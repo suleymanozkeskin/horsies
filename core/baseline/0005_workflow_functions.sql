@@ -662,6 +662,7 @@ BEGIN
             EXECUTE format(
                 'UPDATE %I
                  SET state = 4::smallint,
+                     state_change_seq = state_change_seq + 1,
                      intended_end = $3,
                      ending_started_at = $4,
                      ending_task_policy = 2::smallint,
@@ -698,6 +699,8 @@ BEGIN
               AND w.target_kind = 2
               AND w.fact_kind = 2
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+            PERFORM horsies_owe_run_change(p_workflow_run_id);
 
             RETURN QUERY SELECT
                 'BEGUN'::text, v_began_at, 4::smallint, v_run.workflow_version_id,
@@ -821,6 +824,7 @@ BEGIN
         EXECUTE format(
             'UPDATE %I
              SET state = $3,
+                 state_change_seq = state_change_seq + 1,
                  quarantine_reason = 4::smallint,
                  quarantine_detail = $6,
                  quarantine_event_seq = $4,
@@ -890,6 +894,8 @@ BEGIN
           AND w.target_kind = 2
           AND w.fact_kind = 2
         ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+        PERFORM horsies_owe_run_change(p_workflow_run_id);
 
         RETURN QUERY SELECT
             'QUARANTINED_AT_CRASH_LIMIT'::text, NULL::timestamptz, v_q_state,
@@ -1886,6 +1892,7 @@ BEGIN
     EXECUTE format(
         'UPDATE %I
          SET state = $3,
+             state_change_seq = state_change_seq + 1,
              ended_at = $4,
              ended_xact_id = $5,
              ending_started_at = $6,
@@ -2202,6 +2209,8 @@ BEGIN
       AND w.target_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
+    PERFORM horsies_owe_run_change(p_workflow_run_id);
+
     PERFORM horsies_owe_notice('run_done', p_workflow_run_id::text);
 
     RETURN QUERY SELECT 'ENDED'::text, v_ended_at;
@@ -2430,6 +2439,7 @@ BEGIN
     EXECUTE format(
         'UPDATE %I
          SET state = $3,
+             state_change_seq = state_change_seq + 1,
              quarantine_reason = $4,
              quarantine_detail = $5,
              quarantine_event_seq = $6,
@@ -2499,6 +2509,8 @@ BEGIN
       AND w.target_kind = 2
       AND w.fact_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+    PERFORM horsies_owe_run_change(p_workflow_run_id);
 
     RETURN QUERY SELECT 'QUARANTINED'::text, v_q_state, v_q_seq, v_now;
 END;
@@ -2646,6 +2658,7 @@ BEGIN
     EXECUTE format(
         'UPDATE %I
          SET state = 4::smallint,
+             state_change_seq = state_change_seq + 1,
              intended_end = $3,
              ending_started_at = $4,
              ending_task_policy = $5,
@@ -2677,6 +2690,8 @@ BEGIN
       AND w.target_kind = 2
       AND w.fact_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+    PERFORM horsies_owe_run_change(p_workflow_run_id);
 
     RETURN 'ENDING';
 END;
@@ -2777,26 +2792,34 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
--- Run change notice for caller waits on a workflow run
+-- The notice run_change of a caller wait
 ------------------------------------------------------------------------------------------------------------------------
 
--- horsies_owe_run_change_notice(): the row trigger of horsies_run_change_notices. Every write of a change notice of a
--- workflow run (target_kind 2: its end, a state change or a published value; the writers insert one only when a waiter
--- row of the fact exists) owes the notice 'run_change' with the run id as payload, so that a caller wait on the run
--- reads the run again. The trigger fires before the insert, so a write that finds the notice of its fact still
--- unspent (ON CONFLICT DO NOTHING) owes the notice too: a change is never silent while a waiter row exists.
-CREATE FUNCTION horsies_owe_run_change_notice() RETURNS trigger
+-- horsies_owe_run_change(p_run_id): owes the notice 'run_change' with the run id as payload, so that a caller wait on
+-- the run (app.wait_change, app.wait_published) reads the run again. Every statement path that changes the state of a
+-- workflow run, or writes a published value of a workflow run or a task run, calls it once. It owes one notice per run
+-- per transaction: the run ids that the transaction owed are kept in the transaction-local setting
+-- 'horsies.run_change_owed', which a rollback (also to a savepoint) restores with the outbox row. When the list
+-- reaches c_list_limit_chars characters, the function stops coalescing and owes again (a second notice is harmless;
+-- the list stays bounded). It does not write a change notice row for a durable function run: the writers do that.
+CREATE FUNCTION horsies_owe_run_change(p_run_id uuid) RETURNS void
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
+DECLARE
+    c_list_limit_chars CONSTANT integer := 36 * 1024;
+    v_owed text := coalesce(current_setting('horsies.run_change_owed', true), '');
 BEGIN
-    PERFORM horsies_owe_notice('run_change', NEW.target_id::text);
-    RETURN NEW;
+    IF p_run_id IS NULL THEN
+        RAISE EXCEPTION 'horsies_owe_run_change needs a run id'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF position(p_run_id::text IN v_owed) > 0 THEN
+        RETURN;
+    END IF;
+    IF length(v_owed) < c_list_limit_chars THEN
+        PERFORM set_config('horsies.run_change_owed', v_owed || p_run_id::text || ',', true);
+    END IF;
+    PERFORM horsies_owe_notice('run_change', p_run_id::text);
 END;
 $horsies$;
-
-CREATE TRIGGER horsies_run_change_notices_owe_run_change
-    BEFORE INSERT ON horsies_run_change_notices
-    FOR EACH ROW
-    WHEN (NEW.target_kind = 2)
-    EXECUTE FUNCTION horsies_owe_run_change_notice();

@@ -2412,14 +2412,14 @@ SELECT ddl_case('J', 'step: a recorded read in a graph (no segment)', 'REFUSE ho
     ddl_step53_sql(11, 4, p_segment => 'NULL'));
 SELECT ddl_case('J', 'step: a reply, written ended (kind 23, completed)', 'ACCEPT', ddl_step53_sql(10, 4));
 SELECT ddl_case('J', 'change waiter: a durable run waits for the end of a task run', 'ACCEPT',
-    $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq,
-        waiter_retention_class_id, target_kind, fact_kind, seen_state) VALUES ('00000000-0000-7000-8000-00000000a001', uuidv7(), 4, 0, NULL, 3, 1, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_publish_count,
+        waiter_retention_class_id, target_kind, fact_kind) VALUES ('00000000-0000-7000-8000-00000000a001', uuidv7(), 4, 0, NULL, 3, 1, 1)$q$);
 SELECT ddl_case('J', 'change waiter: target kind 3 (unknown)', 'REFUSE horsies_run_change_waiters_kind',
-    $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq,
-        waiter_retention_class_id, target_kind, fact_kind, seen_state) VALUES (uuidv7(), uuidv7(), 4, 0, NULL, 3, 3, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_publish_count,
+        waiter_retention_class_id, target_kind, fact_kind) VALUES (uuidv7(), uuidv7(), 4, 0, NULL, 3, 3, 1)$q$);
 SELECT ddl_case('J', 'change waiter: a negative step number', 'REFUSE horsies_run_change_waiters_step',
-    $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq,
-        waiter_retention_class_id, target_kind, fact_kind, seen_state) VALUES (uuidv7(), uuidv7(), -1, 0, NULL, 3, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_publish_count,
+        waiter_retention_class_id, target_kind, fact_kind) VALUES (uuidv7(), uuidv7(), -1, 0, NULL, 3, 2, 1)$q$);
 SELECT ddl_case('J', 'change notice: an ended task run that owes its waiters an inbox item', 'ACCEPT',
     $q$INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind) VALUES ('00000000-0000-7000-8000-00000000a001', now(), 0, 1, 1)$q$);
 SELECT ddl_case('J', 'change notice: a second notice of one target and fact', 'REFUSE horsies_run_change_notices_pkey',
@@ -2671,8 +2671,8 @@ $$;
 CREATE FUNCTION k_waiter(p_target_kind int, p_fact int, p_value int, p_state text, p_step text) RETURNS text
 LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id,
-    seen_step_seq, seen_publish_count, waiter_retention_class_id, target_kind, fact_kind, seen_state)
-    VALUES (uuidv7(), uuidv7(), 4, %s, %s, NULL, 3, %s, %s, %s)$f$, p_value, p_step, p_target_kind, p_fact, p_state)
+    seen_state_change_seq, seen_publish_count, waiter_retention_class_id, target_kind, fact_kind)
+    VALUES (uuidv7(), uuidv7(), 4, %s, %s, %s, 3, %s, %s)$f$, p_value, p_state, p_step, p_target_kind, p_fact)
 $$;
 CREATE FUNCTION k_notice(p_target_kind int, p_fact int, p_value int) RETURNS text LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind)
@@ -2776,10 +2776,10 @@ SELECT ddl_case('K', 'waiter: fact 1 with a state token', 'REFUSE horsies_run_ch
 SELECT ddl_case('K', 'waiter: fact 2 (state) of a workflow run, token active', 'ACCEPT', k_waiter(2, 2, 0, '1', 'NULL'));
 SELECT ddl_case('K', 'waiter: fact 2 of a task run (a task run target takes only the end)', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(1, 2, 0, '1', 'NULL'));
 SELECT ddl_case('K', 'waiter: fact 2 with no token', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(2, 2, 0, 'NULL', 'NULL'));
-SELECT ddl_case('K', 'waiter: fact 2 with an ended state as token (an end answers at once)', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(2, 2, 0, '7', 'NULL'));
+SELECT ddl_case('K', 'waiter: fact 2 with token 0 (a state change count starts at 1)', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(2, 2, 0, '0', 'NULL'));
 SELECT ddl_case('K', 'waiter: fact 3 (one published value), token step 0 (none seen)', 'ACCEPT', k_waiter(2, 3, 5, 'NULL', '0'));
 SELECT ddl_case('K', 'waiter: fact 3 with no value name', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(2, 3, 0, 'NULL', '0'));
-SELECT ddl_case('K', 'waiter: fact 3 of a task run', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(1, 3, 5, 'NULL', '0'));
+SELECT ddl_case('K', 'waiter: fact 3 of a task run, token count 0 (none seen)', 'ACCEPT', k_waiter(1, 3, 5, 'NULL', '0'));
 SELECT ddl_case('K', 'waiter: fact 3 with a negative token', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(2, 3, 5, 'NULL', '-1'));
 SELECT ddl_case('K', 'waiter: fact 4 (unknown)', 'REFUSE horsies_run_change_waiters_fact_shape', k_waiter(2, 4, 0, 'NULL', 'NULL'));
 SELECT ddl_case('K', 'notice: fact 3 with its value name', 'ACCEPT', k_notice(2, 3, 5));
@@ -3107,21 +3107,23 @@ SELECT ddl_case('L', 'L7 the progress table is gone', 'REFUSE undefined_table:ho
 
 -- change waiters and notices of a task run's published value
 SELECT ddl_case('L', 'waiter: fact 3 of a task run with its publish count token', 'ACCEPT',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9001, NULL, 0, 3, 1, 3, NULL)$q$);
-SELECT ddl_case('L', 'waiter: fact 3 of a task run with a step token', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9001, 0, NULL, 3, 1, 3, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9001, NULL, 0, 3, 1, 3)$q$);
+SELECT ddl_case('L', 'waiter: fact 3 of a task run with a state change token', 'REFUSE horsies_run_change_waiters_fact_shape',
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9001, 1, NULL, 3, 1, 3)$q$);
 SELECT ddl_case('L', 'waiter: fact 3 of a task run with a negative count', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9001, NULL, -1, 3, 1, 3, NULL)$q$);
-SELECT ddl_case('L', 'waiter: fact 3 of a workflow run with a publish count', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9002, 0, 0, 3, 2, 3, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9001, NULL, -1, 3, 1, 3)$q$);
+SELECT ddl_case('L', 'waiter: fact 3 of a workflow run with its publish count token', 'ACCEPT',
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9002, NULL, 0, 3, 2, 3)$q$);
+SELECT ddl_case('L', 'waiter: fact 3 with both tokens', 'REFUSE horsies_run_change_waiters_fact_shape',
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 9002, 1, 0, 3, 2, 3)$q$);
 SELECT ddl_case('L', 'waiter: fact 1 with a publish count', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, 0, 3, 1, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, 0, 3, 1, 1)$q$);
 SELECT ddl_case('L', 'waiter: fact 2 token state 6 (quarantined while paused)', 'ACCEPT',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 2, 6)$q$);
-SELECT ddl_case('L', 'waiter: fact 2 token state 7 (an end is fact 1)', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 2, 7)$q$);
-SELECT ddl_case('L', 'waiter: fact 2 token state 11 (no such state in )', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 2, 11)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, 6, NULL, 3, 2, 2)$q$);
+SELECT ddl_case('L', 'waiter: fact 2 token 0 (a state change count starts at 1)', 'REFUSE horsies_run_change_waiters_fact_shape',
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, 0, NULL, 3, 2, 2)$q$);
+SELECT ddl_case('L', 'waiter: fact 2 with a publish count', 'REFUSE horsies_run_change_waiters_fact_shape',
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, 0, 3, 2, 2)$q$);
 SELECT ddl_case('L', 'notice: fact 3 of a task run', 'ACCEPT',
     $q$INSERT INTO horsies_run_change_notices VALUES (uuidv7(), now(), 9001, 1, 3)$q$);
 SELECT ddl_case('L', 'notice: fact 2 of a task run (a task run has no state fact)', 'REFUSE horsies_run_change_notices_fact',
@@ -3943,7 +3945,7 @@ SELECT ddl_case('W', 'w73 signal reply', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_signal_replies VALUES (uuidv7(), uuidv7(), 4, now(), 9, 3)$q$);
 SELECT ddl_width('signal reply: the replying run, the signal identity, its seq, the reply step', 'horsies_workflow_run_signal_replies');
 SELECT ddl_case('W', 'w74 change waiter of fact 1', 'ACCEPT',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 1)$q$);
 SELECT ddl_width('change waiter: the target, the waiting run, its wait step, fact 1', 'horsies_run_change_waiters');
 SELECT ddl_case('W', 'w75 change notice of fact 1', 'ACCEPT',
     $q$INSERT INTO horsies_run_change_notices VALUES (uuidv7(), now(), 0, 2, 1)$q$);

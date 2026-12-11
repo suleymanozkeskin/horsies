@@ -222,7 +222,7 @@ pub(crate) async fn run_claim_and_begin_pass(
     request: &ClaimAttemptsRequest,
     registered_bodies: &RegisteredTaskBodies,
     codec: Option<&dyn ValueCodec>,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     stop: &CancellationToken,
 ) -> Result<ClaimPassOutcome, BrokerError> {
     if stop.is_cancelled() {
@@ -264,7 +264,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                 request.worker_id,
                 entry.claim_generation,
                 Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                NoticeDrain::of_held_pools(notice_pump),
+                drain,
             )
             .await?;
             if missing_body_seen.insert(entry.task_name_id) {
@@ -325,7 +325,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                     request.worker_id,
                     entry.claim_generation,
                     Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                    NoticeDrain::of_held_pools(notice_pump),
+                    drain,
                 )
                 .await?;
                 outcome.codec_refused_task_run_ids.push(entry.task_run_id);
@@ -371,14 +371,8 @@ pub(crate) async fn run_claim_and_begin_pass(
         .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
 
-    let begun_batch = begin_attempt_batch(
-        pool,
-        log,
-        request.worker_id,
-        &begin_items,
-        NoticeDrain::of_held_pools(notice_pump),
-    )
-    .await?;
+    let begun_batch =
+        begin_attempt_batch(pool, log, request.worker_id, &begin_items, drain).await?;
 
     // 4. Route each begun/reconciled attempt.
     for item in ready_for_begin {
@@ -624,19 +618,13 @@ pub(crate) async fn begin_attempt_confirmation(
     log: StatementLog,
     worker_id: i32,
     confirmation: &AttemptConfirmation,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
 ) -> Result<AttemptConfirmationBegun, BrokerError> {
     let read = &confirmation.read;
     let item = BeginAttemptItem::from_claimed(&read.claimed, read.deadline_scope);
     let id = read.claimed.task_run_id;
-    let batch = begin_attempt_batch(
-        pool,
-        log,
-        worker_id,
-        std::slice::from_ref(&item),
-        NoticeDrain::of_held_pools(notice_pump),
-    )
-    .await?;
+    let batch =
+        begin_attempt_batch(pool, log, worker_id, std::slice::from_ref(&item), drain).await?;
     let Some(outcome) = batch.outcomes.get(&id) else {
         panic!("the begin of the task confirmation of task run {id} gave no outcome for it");
     };

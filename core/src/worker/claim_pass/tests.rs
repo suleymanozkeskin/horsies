@@ -4,7 +4,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -132,7 +133,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
         &req,
         &bodies,
         None,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &stop,
     )
     .await
@@ -236,7 +237,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         &req,
         &bodies,
         Some(&panic_codec),
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await
@@ -270,7 +271,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         &req,
         &bodies,
         Some(&custom_codec),
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await
@@ -403,7 +404,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         &req,
         &bodies,
         Some(&ContextKeyedCodec),
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await

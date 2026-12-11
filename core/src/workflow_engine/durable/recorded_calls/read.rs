@@ -327,6 +327,7 @@ fn published_read(read: MemberFactRead) -> Result<RecordedRead, DurableBodyError
     match read {
         MemberFactRead::Changed(ObservedFact::WorkflowPublished {
             step_seq,
+            publish_count: _,
             stored_value,
             codec_root,
         }) => Ok(RecordedRead::WorkflowPublished {

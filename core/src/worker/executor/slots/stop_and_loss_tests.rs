@@ -142,7 +142,7 @@ fn unreachable_writer() -> OutcomeWriter {
         crate::broker::core_rows::StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url("postgresql://horsies@127.0.0.1:1/horsies"),
         crate::worker::held_ends::test_held_ends(),
     )
 }

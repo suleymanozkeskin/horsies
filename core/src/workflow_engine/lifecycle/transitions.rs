@@ -70,6 +70,12 @@ static NOTICE_STATE_CHANGE: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid, ParameterType::Timestamptz],
 );
 
+static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
+    "workflow_command_owe_run_change",
+    "SELECT horsies.horsies_owe_run_change($1)",
+    &[ParameterType::Uuid],
+);
+
 static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
     "workflow_command_insert_inbox_command",
     "INSERT INTO horsies.horsies_workflow_run_inbox ( \
@@ -488,12 +494,14 @@ pub(crate) async fn apply_transition_in(
     insert_command_event_in(tx, log, command, target, event, swapped, deadline).await?;
     match event {
         TransitionEvent::StateChange(_) => {
-            let notice = NOTICE_STATE_CHANGE
-                .bind()
-                .value(&command.target.workflow_run_id)
-                .value(&swapped.applied_at)
-                .finish();
-            let _noticed_rows = query_in(tx, log, &notice, deadline).await?;
+            Box::pin(notice_state_change_in(
+                tx,
+                log,
+                command.target.workflow_run_id,
+                swapped.applied_at,
+                deadline,
+            ))
+            .await?;
         }
         TransitionEvent::NoStateChange => {}
     }
@@ -511,6 +519,26 @@ pub(crate) async fn apply_transition_in(
     insert_inbox_follow_up_in(tx, log, command.target.workflow_run_id, follow_up, deadline).await?;
     wake_after_transition_in(tx, log, command, target, transition, deadline).await?;
     Ok(swapped.applied_at)
+}
+
+/// The two notices that a state change owes: the change notice row for the durable runs that wait
+/// for the state, when a waiter exists, and `run_change` for the callers that wait for it (always).
+async fn notice_state_change_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    applied_at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let notice = NOTICE_STATE_CHANGE
+        .bind()
+        .value(&workflow_run_id)
+        .value(&applied_at)
+        .finish();
+    let _noticed_rows = query_in(tx, log, &notice, deadline).await?;
+    let owe = OWE_RUN_CHANGE.bind().value(&workflow_run_id).finish();
+    let _owed_rows = query_in(tx, log, &owe, deadline).await?;
+    Ok(())
 }
 
 /// The move to ending clears a pending version move (the swap's SET list)
@@ -764,6 +792,12 @@ fn swap_statement(
     run_leaf: &str,
 ) -> SwapStatement {
     let (set, set_values) = set_list(transition, command);
+    let set = match transition.event(command.issuer) {
+        TransitionEvent::StateChange(_) => {
+            format!("state_change_seq = state_change_seq + 1, {set}")
+        }
+        TransitionEvent::NoStateChange => set,
+    };
     let guard = match transition {
         Transition::Unblock { quarantine, .. } => {
             SwapGuard::StateAndQuarantine(quarantine.id.event_seq())

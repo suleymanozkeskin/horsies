@@ -251,9 +251,9 @@ ALTER TABLE horsies_run_change_waiters DROP CONSTRAINT horsies_run_change_waiter
 ALTER TABLE horsies_run_change_notices DROP CONSTRAINT horsies_run_change_notices_kind,
     ADD CONSTRAINT horsies_run_change_notices_kind CHECK (target_kind = 2);
 SELECT alt_case('no waiter of a task run', 'REFUSE horsies_run_change_waiters_kind',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 1, 0, NULL, NULL, 3, 1, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 1, 0, NULL, NULL, 3, 1, 1)$q$);
 SELECT alt_case('a waiter of a workflow run', 'ACCEPT',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 1, 0, NULL, NULL, 3, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 1, 0, NULL, NULL, 3, 2, 1)$q$);
 ROLLBACK;
 
 -- ---- the reply record; the alternative is the composed request run (no reply table, no sender of a signal,
@@ -393,7 +393,7 @@ ROLLBACK;
 BEGIN;
 ALTER TABLE horsies_run_change_waiters DROP CONSTRAINT horsies_run_change_waiters_fact_shape,
     ADD CONSTRAINT horsies_run_change_waiters_fact_shape CHECK (
-        fact_kind = 1 AND value_name_id = 0 AND seen_state IS NULL AND seen_step_seq IS NULL
+        fact_kind = 1 AND value_name_id = 0 AND seen_state_change_seq IS NULL
         AND seen_publish_count IS NULL);  -- the token of a task run's published value
 ALTER TABLE horsies_run_change_notices DROP CONSTRAINT horsies_run_change_notices_fact,
     ADD CONSTRAINT horsies_run_change_notices_fact CHECK (fact_kind = 1 AND value_name_id = 0);
@@ -404,9 +404,9 @@ ALTER TABLE horsies_workflow_run_steps ADD CONSTRAINT horsies_workflow_run_steps
     OR (kind IN (13, 14) AND array_ndims(change_target_ids) = 1 AND array_lower(change_target_ids, 1) = 1
         AND cardinality(change_target_ids) BETWEEN 1 AND 10000 AND array_position(change_target_ids, NULL) IS NULL));
 SELECT alt_case('no waiter of a state change (fact 2)', 'REFUSE horsies_run_change_waiters_fact_shape',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 2, 1)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, 1, NULL, 3, 2, 2)$q$);
 SELECT alt_case('an end waiter (fact 1)', 'ACCEPT',
-    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 1, NULL)$q$);
+    $q$INSERT INTO horsies_run_change_waiters VALUES (uuidv7(), uuidv7(), 4, 0, NULL, NULL, 3, 2, 1)$q$);
 SELECT alt_case('no fact list on a wait', 'REFUSE undefined:change_fact_kinds',
     $q$INSERT INTO horsies_workflow_run_steps (change_fact_kinds) VALUES ('{1}')$q$);
 ROLLBACK;

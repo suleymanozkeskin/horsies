@@ -5,6 +5,10 @@
 //! that published it (a step's output, a recorded published value, or a
 //! signal wait's payload). The value is decoded with the role of the step
 //! that stored it, under the run's root.
+//!
+//! One statement reads the state of the run, its `state_change_seq`, the
+//! `publish_count` of the value and the value: a check of the publish count and
+//! the decode of the value use one snapshot.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,6 +26,7 @@ use crate::broker::claims::{is_undefined_table, load_retention_classes_on, reten
 use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -35,7 +40,44 @@ pub struct WorkflowPublishedValue {
     pub value_name_id: i32,
     /// The step whose outcome is the value.
     pub step_seq: i32,
+    /// 1 at the first publish of the name, + 1 at each later publish: the token of a wait.
+    pub publish_count: i32,
     pub value: PublishedValueData,
+}
+
+/// What one read of a published value of a run that exists found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunPublishedValue {
+    /// The run's workflow declares no published value of this name.
+    ValueNameNotDeclared,
+    /// The name is declared and the run has not published it yet.
+    NotPublishedYet,
+    /// The value is published and its count is not past the count that the
+    /// read was asked to pass: the value is not decoded.
+    NotNewerThanToken { publish_count: i32 },
+    /// The value is published with a count past the asked count.
+    Past(WorkflowPublishedValue),
+}
+
+/// One read of a published value of a workflow run, with the state of the run at the same
+/// snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowPublishedSnapshot {
+    pub state: WorkflowRunState,
+    pub state_change_seq: i32,
+    pub published: RunPublishedValue,
+}
+
+/// The answer of [`read_workflow_published_snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowPublishedSnapshotOutcome {
+    Read(WorkflowPublishedSnapshot),
+    /// The run's leaf holds no row of the run.
+    RunNotFound,
+    /// The run's leaf does not exist (`42P01`).
+    MissingLeaf {
+        leaf_name: String,
+    },
 }
 
 /// Outcome of reading one published value of a workflow run.
@@ -45,6 +87,7 @@ pub enum ReadWorkflowPublishedValueOutcome {
     /// The run's workflow declares the name and the run has not published
     /// it yet.
     NotPublishedYet,
+
     /// The run's workflow declares no published value of this name
     /// (`PUBLISHED_VALUE_NOT_DECLARED`).
     ValueNameNotDeclared,
@@ -77,7 +120,8 @@ struct RunLeaves {
 /// step, its kind and its stored value when the run published it.
 fn read_sql(leaves: &RunLeaves) -> String {
     format!(
-        "SELECT r.root_workflow_run_id, vn.value_name_id, pv.step_seq, s.kind AS step_kind, \
+        "SELECT r.root_workflow_run_id, r.state, r.state_change_seq, vn.value_name_id, pv.step_seq, \
+                pv.publish_count, s.kind AS step_kind, \
                 coalesce(o.envelope, sg.payload) AS stored_value \
          FROM horsies.{runs} r \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
@@ -116,6 +160,42 @@ pub async fn read_workflow_published_value(
     value_name: &str,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<ReadWorkflowPublishedValueOutcome, PublishedValueError> {
+    let outcome = read_workflow_published_snapshot(pool, log, run, value_name, 0, codec).await?;
+    Ok(match outcome {
+        WorkflowPublishedSnapshotOutcome::Read(snapshot) => match snapshot.published {
+            RunPublishedValue::Past(found) => ReadWorkflowPublishedValueOutcome::Found(found),
+            RunPublishedValue::ValueNameNotDeclared => {
+                ReadWorkflowPublishedValueOutcome::ValueNameNotDeclared
+            }
+            RunPublishedValue::NotPublishedYet => {
+                ReadWorkflowPublishedValueOutcome::NotPublishedYet
+            }
+            RunPublishedValue::NotNewerThanToken { publish_count } => {
+                unreachable!("a published value has the count {publish_count}, which is not past 0")
+            }
+        },
+        WorkflowPublishedSnapshotOutcome::RunNotFound => {
+            ReadWorkflowPublishedValueOutcome::RunNotFound
+        }
+        WorkflowPublishedSnapshotOutcome::MissingLeaf { leaf_name } => {
+            ReadWorkflowPublishedValueOutcome::MissingLeaf { leaf_name }
+        }
+    })
+}
+
+/// Reads the published value `value_name` of the workflow run `run` and the
+/// state of the run in one statement. A value whose `publish_count` is not past
+/// `after_publish_count` is not decoded ([`ReadWorkflowPublishedValueOutcome::NotNewerThanToken`]).
+///
+/// Errors: as [`read_workflow_published_value`].
+pub async fn read_workflow_published_snapshot(
+    pool: &CorePool,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    value_name: &str,
+    after_publish_count: i32,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowPublishedSnapshotOutcome, PublishedValueError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_WORKFLOW_PUBLISHED_CHECKOUT, deadline).await?;
     let class = run.retention_class_id;
@@ -151,11 +231,16 @@ pub async fn read_workflow_published_value(
     .await;
     match rows {
         Ok(rows) => match first_row(rows) {
-            Some(row) => published_of_row(&row, id, codec),
-            None => Ok(ReadWorkflowPublishedValueOutcome::RunNotFound),
+            Some(row) => Ok(WorkflowPublishedSnapshotOutcome::Read(snapshot_of_row(
+                &row,
+                id,
+                after_publish_count,
+                codec,
+            )?)),
+            None => Ok(WorkflowPublishedSnapshotOutcome::RunNotFound),
         },
         Err(failure) if is_undefined_table(&failure) => {
-            Ok(ReadWorkflowPublishedValueOutcome::MissingLeaf {
+            Ok(WorkflowPublishedSnapshotOutcome::MissingLeaf {
                 leaf_name: leaves.runs,
             })
         }
@@ -163,18 +248,43 @@ pub async fn read_workflow_published_value(
     }
 }
 
+fn snapshot_of_row(
+    row: &Row,
+    workflow_run_id: Uuid,
+    after_publish_count: i32,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowPublishedSnapshot, PublishedValueError> {
+    let state_code: i16 = column(row, "state")?;
+    let state = WorkflowRunState::from_db_code(state_code)
+        .ok_or_else(|| contract(&format!("unknown workflow run state {state_code}")))?;
+    Ok(WorkflowPublishedSnapshot {
+        state,
+        state_change_seq: column(row, "state_change_seq")?,
+        published: published_of_row(row, workflow_run_id, after_publish_count, codec)?,
+    })
+}
+
 /// The outcome that the read's row gives.
 fn published_of_row(
     row: &Row,
     workflow_run_id: Uuid,
+    after_publish_count: i32,
     codec: Option<&dyn ValueCodec>,
-) -> Result<ReadWorkflowPublishedValueOutcome, PublishedValueError> {
+) -> Result<RunPublishedValue, PublishedValueError> {
     let Some(value_name_id) = column::<Option<i32>>(row, "value_name_id")? else {
-        return Ok(ReadWorkflowPublishedValueOutcome::ValueNameNotDeclared);
+        return Ok(RunPublishedValue::ValueNameNotDeclared);
     };
     let Some(step_seq) = column::<Option<i32>>(row, "step_seq")? else {
-        return Ok(ReadWorkflowPublishedValueOutcome::NotPublishedYet);
+        return Ok(RunPublishedValue::NotPublishedYet);
     };
+    let publish_count: i32 = column::<Option<i32>>(row, "publish_count")?.ok_or_else(|| {
+        contract(&format!(
+            "workflow run {workflow_run_id} published step {step_seq} with no publish count"
+        ))
+    })?;
+    if publish_count <= after_publish_count {
+        return Ok(RunPublishedValue::NotNewerThanToken { publish_count });
+    }
     let kind_code: Option<i16> = column(row, "step_kind")?;
     let stored: Option<Vec<u8>> = column(row, "stored_value")?;
     let (Some(kind_code), Some(stored)) = (kind_code, stored) else {
@@ -190,14 +300,13 @@ fn published_of_row(
         Err(ValueCodecError::Erased(erased)) => PublishedValueData::Erased(erased),
         Err(error) => return Err(PublishedValueError::Codec(error)),
     };
-    Ok(ReadWorkflowPublishedValueOutcome::Found(
-        WorkflowPublishedValue {
-            workflow_run_id,
-            value_name_id,
-            step_seq,
-            value,
-        },
-    ))
+    Ok(RunPublishedValue::Past(WorkflowPublishedValue {
+        workflow_run_id,
+        value_name_id,
+        step_seq,
+        publish_count,
+        value,
+    }))
 }
 
 /// The codec role under which a step of kind `kind_code` stored the value

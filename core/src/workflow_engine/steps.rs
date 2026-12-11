@@ -364,6 +364,12 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     ],
 );
 
+static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
+    "graph_steps_owe_run_change",
+    "SELECT horsies.horsies_owe_run_change($1)",
+    &[ParameterType::Uuid],
+);
+
 static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     "graph_steps_peek_open_task_attempts",
     "SELECT task_run_id, state, run_limit_id, limit_key_digest \
@@ -2192,6 +2198,8 @@ async fn execute_stage1_slice_in(
             deadline,
         )
         .await?;
+        Box::pin(owe_run_change_in(tx, log, begun.workflow_run_id, deadline)).await?;
+        emitted_notices = true;
     }
 
     // 5. Phase 1b: Fire due open waits (sleeps & timed signal waits) AFTER matching signals.
@@ -3053,6 +3061,8 @@ async fn advance_graph_state_in(
             deadline,
         )
         .await?;
+        Box::pin(owe_run_change_in(tx, log, begun.workflow_run_id, deadline)).await?;
+        *emitted_notices = true;
     }
 
     // D. Phase 3: ENDING drain (`state == 4`).
@@ -4557,6 +4567,19 @@ async fn insert_step_outcome_in(
     Ok(())
 }
 
+/// Owes the notice `run_change` of a run whose published value this wake-up wrote. A function of its
+/// own and boxed at its calls: the wake-up futures of this file are large.
+async fn owe_run_change_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let owe = OWE_RUN_CHANGE.bind().value(&workflow_run_id).finish();
+    let _owed = query_in(tx, log, &owe, deadline).await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn upsert_published_value_in(
     tx: &mut Transaction<'_>,
@@ -4570,11 +4593,12 @@ async fn upsert_published_value_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "INSERT INTO horsies.{pub_leaf} ( \
-             workflow_run_id, set_at, value_name_id, step_seq, retention_class_id \
-         ) VALUES ($1, $2, $3, $4, $5) \
+        "INSERT INTO horsies.{pub_leaf} AS pv ( \
+             workflow_run_id, set_at, value_name_id, step_seq, publish_count, retention_class_id \
+         ) VALUES ($1, $2, $3, $4, 1, $5) \
          ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
-         DO UPDATE SET set_at = EXCLUDED.set_at, step_seq = EXCLUDED.step_seq"
+         DO UPDATE SET set_at = EXCLUDED.set_at, step_seq = EXCLUDED.step_seq, \
+                       publish_count = pv.publish_count + 1"
     );
     execute_unnamed_in(
         tx,

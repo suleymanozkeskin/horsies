@@ -1076,14 +1076,15 @@ CREATE TABLE horsies_run_limit_growths (
 
 -- one durable function run that waits for a change of another run, a ChangeOf member of a wait for first or a wait
 -- for all: its end (fact 1; a task run or a workflow run), its state (fact 2; a workflow run) or one published value
--- (fact 3; a workflow run;: or a task run). A reply wait (ChangeOf.reply) registers fact 1 on the receiving run, so
+-- (fact 3; a workflow run or a task run). A reply wait (ChangeOf.reply) registers fact 1 on the receiving run, so
 -- the receiver's end wakes it when no reply came (E1 writes no inbox item per unreplied signal). The frontier that
 -- records the wait inserts it (ON CONFLICT updates waiter_step_seq and the token) under the lock of the target:
 -- S(target) for a workflow run, in the frontier's ascending order of workflow run locks; the target's attempt entry
 -- FOR SHARE for a task run of invocation 1. A task run of invocation 2 or 3 (an inline or a database step) is the
 -- member's recorded refusal WAIT_TARGET_RUNS_INSIDE_A_WAKE_UP, by its invocation, ended or not. The change-waiter
 -- pass deletes a row when it writes the waiter's inbox item (kind 5); the waiter's E1 and the frontier that records
--- the answer of the wait delete the waiter's own rows (the index waiter).
+-- the answer of the wait delete the waiter's own rows (the index waiter). Only a durable function run registers a
+-- row: a caller's wait (app.wait_change, app.wait_published) writes none; it listens for the notice run_change.
 CREATE TABLE horsies_run_change_waiters (
     target_id uuid NOT NULL,              -- the task run or workflow run whose change a durable function run waits
                                           -- for
@@ -1091,28 +1092,23 @@ CREATE TABLE horsies_run_change_waiters (
     waiter_step_seq integer NOT NULL,     -- the wait step (kind 13 or 14) that registered the row last
     value_name_id integer NOT NULL,       -- fact 3: the published value name (horsies_value_names); 0 for facts 1 and
                                           -- 2 (a key column holds no NULL)
-    seen_step_seq integer NULL,           -- fact 3 of a workflow run: the token: the step of the publish that the
-                                          -- waiter saw; 0: no publish seen
-    seen_publish_count integer NULL,      -- fact 3 of a task run: the token: the publish count of the value that the
-                                          -- waiter saw; 0: no publish seen
+    seen_state_change_seq integer NULL,   -- fact 2: the token: the state_change_seq of the run that the waiter saw
+    seen_publish_count integer NULL,      -- fact 3: the token: the publish_count of the value that the waiter saw
+                                          -- (a workflow run or a task run); 0: no publish seen
     waiter_retention_class_id smallint NOT NULL,
     target_kind smallint NOT NULL,        -- 1 task run, 2 workflow run
     fact_kind smallint NOT NULL,          -- 1 end, 2 state, 3 one published value
-    seen_state smallint NULL,             -- fact 2: the token: the state code that the waiter saw
     CONSTRAINT horsies_run_change_waiters_pkey PRIMARY KEY (target_id, fact_kind, value_name_id, waiter_run_id),
     CONSTRAINT horsies_run_change_waiters_kind CHECK (target_kind IN (1, 2)),
-    CONSTRAINT horsies_run_change_waiters_step CHECK (waiter_step_seq >= 0),
-    -- a state token is a state code; a published-value token is a step number of a workflow run or a publish count of
-    -- a task run; a task run takes the end and its published values
+    CONSTRAINT horsies_run_change_waiters_step CHECK (waiter_step_seq >= 1),
+    -- a state token is a state change count; a published-value token is a publish count; a task run takes the end
+    -- and its published values
     CONSTRAINT horsies_run_change_waiters_fact_shape CHECK (
-        (fact_kind = 1 AND value_name_id = 0 AND seen_state IS NULL AND seen_step_seq IS NULL
-            AND seen_publish_count IS NULL)
-        OR (fact_kind = 2 AND target_kind = 2 AND value_name_id = 0 AND seen_state IS NOT NULL
-            AND seen_state BETWEEN 1 AND 6 AND seen_step_seq IS NULL AND seen_publish_count IS NULL)
-        OR (fact_kind = 3 AND target_kind = 2 AND value_name_id > 0 AND seen_state IS NULL
-            AND seen_step_seq IS NOT NULL AND seen_step_seq >= 0 AND seen_publish_count IS NULL)
-        OR (fact_kind = 3 AND target_kind = 1 AND value_name_id > 0 AND seen_state IS NULL
-            AND seen_step_seq IS NULL AND seen_publish_count IS NOT NULL AND seen_publish_count >= 0)
+        (fact_kind = 1 AND value_name_id = 0 AND seen_state_change_seq IS NULL AND seen_publish_count IS NULL)
+        OR (fact_kind = 2 AND target_kind = 2 AND value_name_id = 0 AND seen_state_change_seq IS NOT NULL
+            AND seen_state_change_seq >= 1 AND seen_publish_count IS NULL)
+        OR (fact_kind = 3 AND value_name_id > 0 AND seen_state_change_seq IS NULL
+            AND seen_publish_count IS NOT NULL AND seen_publish_count >= 0)
     )
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 CREATE INDEX horsies_run_change_waiters_waiter ON horsies_run_change_waiters (waiter_run_id);
@@ -1563,6 +1559,8 @@ CREATE TABLE horsies_workflow_runs (
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire
     state smallint NOT NULL,
+    state_change_seq integer NOT NULL DEFAULT 1, -- 1 at the start; + 1 in the statement of each state change
+                                          -- (and in no other statement): the token of a state wait
     pause_reason smallint NULL,           -- states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause
                                           -- reached this child (the pause event names the parent in its data)
     quarantine_reason smallint NULL,      -- states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable
@@ -1613,6 +1611,7 @@ CREATE TABLE horsies_workflow_runs (
     trace_carrier text NULL,              -- the carrier of that span, canonical JSON text
     CONSTRAINT horsies_workflow_runs_pkey PRIMARY KEY (id, retention_class_id),
     CONSTRAINT horsies_workflow_runs_state_known CHECK (state BETWEEN 1 AND 10),
+    CONSTRAINT horsies_workflow_runs_state_change_seq_positive CHECK (state_change_seq >= 1),
     CONSTRAINT horsies_workflow_runs_form_known CHECK (form IN (1, 2)),
     CONSTRAINT horsies_workflow_runs_end_time_by_state CHECK ((ended_at IS NOT NULL) = (state BETWEEN 7 AND 10)),
     -- no pause after a node failure, no pause expiry; a run's pause
@@ -2050,14 +2049,18 @@ CREATE TABLE horsies_workflow_run_signal_replies (
 ) PARTITION BY LIST (retention_class_id);
 
 -- The latest published value per workflow run and name. The value is the outcome of step_seq (stored once).
+-- publish_count is the token of a reader, as on a task run's published value: 1 at the first publish of the name, + 1
+-- at each later publish (a reader's skipped publishes are the difference of two counts, less 1).
 CREATE TABLE horsies_workflow_run_published_values (
     workflow_run_id uuid NOT NULL,
     set_at timestamptz NOT NULL,
     value_name_id integer NOT NULL,
     step_seq integer NOT NULL,
+    publish_count integer NOT NULL,
     retention_class_id smallint NOT NULL,
     CONSTRAINT horsies_workflow_run_published_values_pkey PRIMARY KEY (workflow_run_id, value_name_id,
-        retention_class_id)
+        retention_class_id),
+    CONSTRAINT horsies_workflow_run_published_values_count CHECK (publish_count >= 1)
 ) PARTITION BY LIST (retention_class_id);
 
 -- One wake-up of a workflow run (D58p, E16p). Written once, only for a wake-up that began: in the wake-up's last

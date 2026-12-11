@@ -380,9 +380,9 @@ BEGIN
         END IF;
     END IF;
     IF v_outcome IS NOT NULL THEN RETURN 'answered: outcome ' || v_outcome; END IF;
-    INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq,
-        waiter_retention_class_id, target_kind, fact_kind, seen_state)
-    VALUES (p_target, p_waiter, p_step, 0, NULL, 3, p_kind, 1, NULL)
+    INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_publish_count,
+        waiter_retention_class_id, target_kind, fact_kind)
+    VALUES (p_target, p_waiter, p_step, 0, NULL, 3, p_kind, 1)
     ON CONFLICT (target_id, fact_kind, value_name_id, waiter_run_id) DO UPDATE SET waiter_step_seq = excluded.waiter_step_seq;
     RETURN 'registered';
 END $f$;

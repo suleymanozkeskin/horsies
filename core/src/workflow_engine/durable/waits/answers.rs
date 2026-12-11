@@ -200,6 +200,7 @@ mod pure_tests {
     fn a_stored_member_answer_round_trips_and_a_foreign_header_is_unreadable() {
         let answer = ChangeAnswer::Observed(ObservedFact::WorkflowState {
             state: WorkflowRunState::Paused,
+            state_change_seq: 2,
         });
         let bytes = encode_answer(&answer).expect("encode");
         assert_eq!(decode_answer(4, 1, &bytes).expect("decode"), answer);

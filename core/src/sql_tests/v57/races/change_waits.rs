@@ -201,7 +201,7 @@ async fn a_pause_that_waits_for_a_state_wait_registration_writes_the_notice_and_
     let paused = registration_first(
         &h,
         watched(&h, target, WorkflowRunFact::State),
-        SeenToken::State(WorkflowRunState::Active),
+        SeenToken::StateChangeSeq(1),
         waiter,
         run_workflow_run_command(&h.pool, StatementLog::Off, None, &pause),
         LockWait::Advisory,
@@ -244,7 +244,7 @@ async fn a_state_wait_registration_that_waits_for_a_resume_answers_the_change_an
         "got {resumed:?}"
     );
     let state = watched(&h, target, WorkflowRunFact::State);
-    let paused_token = SeenToken::State(WorkflowRunState::Paused);
+    let paused_token = SeenToken::StateChangeSeq(2);
     let (read, ()) = tokio::join!(register(&h, state, paused_token, waiter), async {
         let _registration_waits =
             wait_until_blocked_by(&observer, resumer, LockWait::Advisory).await;

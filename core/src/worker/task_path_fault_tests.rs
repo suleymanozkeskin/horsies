@@ -2772,7 +2772,7 @@ fn held_end_coordinator(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
         StatementLog::Off,
         None,
-        None,
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::relay::AppOutboxRelays::none(),
         crate::worker::worker::WorkerCoordinatorConfig {
             worker_id: fx.ids.worker_id,

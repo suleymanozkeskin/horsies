@@ -50,9 +50,7 @@ use crate::worker::executor::protocol::{
     StartHookLimit, TaskSendPool, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
-use crate::worker::executor::wake_up_host::{
-    publish_body_hosting, BodyHosting, SeatThreadRefused, SeatThreads,
-};
+use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -632,6 +630,19 @@ enum Serving {
     },
 }
 
+impl Serving {
+    /// How this child runs the bodies of its wake-ups. Pure.
+    fn body_hosting(&self) -> BodyHosting {
+        match self {
+            Self::Isolated => BodyHosting::RuntimeTasks,
+            Self::SharedAsync { watch, .. } => {
+                BodyHosting::TimedRuntimeTasks(Arc::new(watch.clone()))
+            }
+            Self::SharedThread { threads, .. } => BodyHosting::SeatThreads(threads.clone()),
+        }
+    }
+}
+
 /// Why a boot step that starts threads failed.
 #[derive(Debug)]
 enum BootThreadsError {
@@ -694,7 +705,7 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 /// records the leases. The writer and the control thread end the process
 /// through `exit`; the lease watch ends it at once
 /// (`run_lease::start_lease_watch`). It publishes how this process hosts
-/// its wake-up bodies ([`publish_body_hosting`]).
+/// its wake-up bodies ([`Serving::body_hosting`]).
 ///
 /// Errors: the first thread that the OS refused, as [`BootThreadsError`];
 /// the child reports it and exits. A refused seat thread is its own cause,
@@ -719,13 +730,9 @@ fn start_threads(
         MailboxBound::for_seats(NonZeroUsize::new(seats).unwrap_or(NonZeroUsize::MIN)).get();
     let writer = FrameWriter::start(socket.try_clone()?, bound, exit.clone())?;
     let serving = match (kind, host_loop_watched(kind, event_loop)) {
-        (TaskChild::Isolated(_), _) => {
-            publish_body_hosting(BodyHosting::RuntimeTasks);
-            Serving::Isolated
-        }
+        (TaskChild::Isolated(_), _) => Serving::Isolated,
         (TaskChild::SharedAsync(_), host) => {
             let watch = PollWatch::start(writer.clone(), host)?;
-            publish_body_hosting(BodyHosting::TimedRuntimeTasks(Arc::new(watch.clone())));
             Serving::SharedAsync { watch, seats }
         }
         (TaskChild::SharedThread(_), host) => {
@@ -735,7 +742,6 @@ fn start_threads(
                 let _main_thread_watch = PollWatch::start(writer.clone(), host)?;
             }
             let threads = start_seat_threads(seats)?;
-            publish_body_hosting(BodyHosting::SeatThreads(threads.clone()));
             Serving::SharedThread { seats, threads }
         }
     };
@@ -970,6 +976,7 @@ fn boot_and_serve_tasks(
         writer,
         held_runs,
         wake_ups,
+        body_hosting: serving.body_hosting(),
     };
     let end = runtime.block_on(async move {
         match serving {

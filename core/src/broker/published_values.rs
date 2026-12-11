@@ -1,8 +1,9 @@
-//! Fenced synchronous task published values (`horsies_task_run_published_values`)
-//! and two-statement change-notice emission (`horsies_run_change_notices`).
+//! Fenced synchronous task published values (`horsies_task_run_published_values`),
+//! the change-notice emission for durable waiters (`horsies_run_change_notices`)
+//! and the notice `run_change` that a caller wait listens for.
 //!
 //! Each publish runs in a single synchronous `READ COMMITTED` transaction with
-//! two distinct SQL statements:
+//! three distinct SQL statements:
 //! 1. **Statement 1 (Fence + Upsert):** Locks the running attempt's row in
 //!    `horsies_attempt_queue` `FOR NO KEY UPDATE` under
 //!    `(task_run_id, retention_class_id, worker_id, claim_generation, attempt)`
@@ -16,6 +17,9 @@
 //!    snapshot guaranteed to observe any waiter row committed before Statement 1
 //!    acquired `FOR NO KEY UPDATE`, inserting into `horsies_run_change_notices`
 //!    with `target_kind = 1, fact_kind = 3, value_name_id` (`ON CONFLICT DO NOTHING`).
+//! 3. **Statement 3 (Caller notice):** `horsies_owe_run_change` owes the notice
+//!    `run_change` with the task run id, at every publish and whether or not a
+//!    waiter exists. The commit rings it through the [`NoticeDrain`] of the call.
 //!
 //! Read helpers query the exact leaf partition naming `(task_run_id, retention_class_id)`
 //! and handle missing leaves (`42P01`) cleanly.
@@ -25,9 +29,10 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_on, query_unnamed_in, query_unnamed_on,
-    roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, first_row, query_in, query_on, query_unnamed_in,
+    query_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::{
@@ -41,7 +46,9 @@ use crate::db::{
 mod workflow_run;
 
 pub use workflow_run::{
-    read_workflow_published_value, ReadWorkflowPublishedValueOutcome, WorkflowPublishedValue,
+    read_workflow_published_snapshot, read_workflow_published_value,
+    ReadWorkflowPublishedValueOutcome, RunPublishedValue, WorkflowPublishedSnapshot,
+    WorkflowPublishedSnapshotOutcome, WorkflowPublishedValue,
 };
 
 static PUBLISHED_CHECKOUT_TAG: TypedStatement =
@@ -55,6 +62,12 @@ static RESOLVE_TASK_VALUE_NAME_ID: TypedStatement = TypedStatement::new(
        AND task_name_id = $1 \
        AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
+);
+
+static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
+    "published_values_owe_run_change",
+    "SELECT horsies.horsies_owe_run_change($1)",
+    &[ParameterType::Uuid],
 );
 
 static INSERT_PUBLISHED_CHANGE_NOTICE: TypedStatement = TypedStatement::new(
@@ -176,10 +189,12 @@ pub async fn resolve_task_value_name_id(
 
 /// Publishes one named value for a running task attempt under `FOR NO KEY UPDATE`
 /// fence serialization and emits any owed `horsies_run_change_notices` row in a
-/// separate second SQL statement within the same synchronous transaction.
+/// separate second SQL statement within the same synchronous transaction; owes
+/// `run_change` in a third statement and drains it after the commit.
 pub async fn publish_task_value(
     pool: &CorePool,
     log: StatementLog,
+    drain: NoticeDrain<'_>,
     request: &PublishTaskValueRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<PublishTaskValueOutcome, PublishedValueError> {
@@ -300,7 +315,16 @@ pub async fn publish_task_value(
         .await
         .map_err(BrokerError::from)?;
 
+    let owe = OWE_RUN_CHANGE
+        .bind()
+        .value(&request.fence.task_run_id)
+        .finish();
+    query_in(&mut tx, log, &owe, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+
     tx.commit(deadline).await.map_err(BrokerError::from)?;
+    drain.after_commit();
 
     Ok(PublishTaskValueOutcome::Published {
         published_at,
@@ -657,6 +681,7 @@ mod tests {
         let p1 = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -682,6 +707,7 @@ mod tests {
         let p2 = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -707,6 +733,7 @@ mod tests {
         let p_stage = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -754,6 +781,7 @@ mod tests {
         let after_end = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -853,9 +881,9 @@ mod tests {
             tx.execute(
                 "INSERT INTO horsies.horsies_run_change_waiters ( \
                      target_id, waiter_run_id, waiter_step_seq, value_name_id, \
-                     seen_step_seq, seen_publish_count, waiter_retention_class_id, \
-                     target_kind, fact_kind, seen_state \
-                 ) VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3, NULL)",
+                     seen_publish_count, waiter_retention_class_id, \
+                     target_kind, fact_kind \
+                 ) VALUES ($1, $2, 1, $3, 0, $4, 1, 3)",
                 &[&task_run_id, &waiter_run_id, &progress_id, &retention_class],
             )
             .await
@@ -871,6 +899,7 @@ mod tests {
         let outcome = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -910,6 +939,7 @@ mod tests {
         let second = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -942,6 +972,7 @@ mod tests {
         let pub_res = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
@@ -989,5 +1020,130 @@ mod tests {
             read_all,
             ReadAllPublishedValuesOutcome::MissingLeaf { .. }
         ));
+    }
+    async fn owed_run_changes(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+        sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+             WHERE channel = 'run_change' AND payload = $1",
+        )
+        .bind(task_run_id.to_string())
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+    }
+
+    fn publish_request(
+        fence: AttemptFence,
+        fx: &TaskSendFixture,
+        value_name_id: i32,
+    ) -> PublishTaskValueRequest {
+        PublishTaskValueRequest {
+            fence,
+            retention_class_id: fx.period_14d_class,
+            value_name_id,
+            value: br#"{"pct":1}"#.to_vec(),
+            codec_root: None,
+            stored_value_limit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn each_publish_of_a_task_value_owes_run_change_with_no_waiter_anywhere() {
+        let fx = TaskSendFixture::new().await;
+        let progress_id = register_value_name(&fx, "plain_task", "progress").await;
+        let (task_run_id, fence) = send_and_begin(&fx, "pub-owes").await;
+        assert_eq!(owed_run_changes(&fx, task_run_id).await, 0);
+        let request = publish_request(fence, &fx, progress_id);
+        for expected in 1..=2_i64 {
+            let outcome = publish_task_value(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &request,
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                outcome,
+                PublishTaskValueOutcome::Published {
+                    change_notice_emitted: false,
+                    ..
+                }
+            ));
+            assert_eq!(owed_run_changes(&fx, task_run_id).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_published_value_wait_wakes_on_the_run_change_notice_of_a_publish() {
+        use crate::broker::process_listener::ProcessListener;
+        use crate::broker::task_waits::{
+            wait_task_run_published, TaskPublishedWaitOutcome, TaskWaitOptions,
+        };
+        use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+
+        let fx = TaskSendFixture::new().await;
+        let progress_id = register_value_name(&fx, "plain_task", "progress").await;
+        let (task_run_id, fence) = send_and_begin(&fx, "pub-wakes").await;
+        let listener = ProcessListener::on_session_url(
+            fx.pool.url(),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let core = std::sync::Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        ));
+        let class = fx.period_14d_class;
+        let started = tokio::time::Instant::now();
+        let waiter = tokio::spawn(async move {
+            // A repoll slice far past the test: only the notice can wake the wait in time.
+            let options = TaskWaitOptions::default()
+                .with_timeout(Some(Duration::from_secs(60)))
+                .with_repoll_slice(Duration::from_secs(120));
+            wait_task_run_published(
+                &core,
+                Some(&listener),
+                StatementLog::Off,
+                task_run_id,
+                class,
+                progress_id,
+                0,
+                &options,
+                None,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!waiter.is_finished(), "nothing is published yet");
+        publish_task_value(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &publish_request(fence, &fx, progress_id),
+            None,
+        )
+        .await
+        .unwrap();
+        let _sent: (i32, i32) = sql::query_as(
+            "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(20), waiter)
+            .await
+            .expect("the run_change notice wakes the wait long before its slice")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                TaskPublishedWaitOutcome::Published(ref value) if value.publish_count == 1
+            ),
+            "got {outcome:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 }

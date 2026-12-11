@@ -51,7 +51,7 @@ impl WorkerCoordinator {
             self.log,
             self.worker_id,
             confirmation,
-            self.notice_pump.as_ref(),
+            NoticeDrain::Pump(&self.notice_pump),
         )
         .await?;
         Ok(match begun {
@@ -85,7 +85,7 @@ impl WorkerCoordinator {
             self.worker_id,
             claimed.claim_generation,
             None,
-            NoticeDrain::of_held_pools(self.notice_pump.as_ref()),
+            NoticeDrain::Pump(&self.notice_pump),
         )
         .await?;
         Ok(released)

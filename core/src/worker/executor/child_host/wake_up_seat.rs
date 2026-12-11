@@ -69,8 +69,8 @@ use crate::worker::executor::protocol::{
     WakeUpPhase,
 };
 use crate::worker::executor::wake_up_host::{
-    HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision, WakeUpBodyPlace,
-    WakeUpCommitError, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
+    BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
+    WakeUpBodyPlace, WakeUpCommitError, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
     WakeUpControlSignal, WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker,
     WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
@@ -186,6 +186,7 @@ pub(super) async fn serve_isolated_wake_up(
     let (signals, mut control) = mpsc::channel(WAKE_UP_CONTROL_SIGNALS);
     let turn = run_wake_up_turn(
         &core,
+        &context.body_hosting,
         &context.app.workflows,
         frame,
         WakeUpSeat::Isolated,
@@ -367,12 +368,13 @@ pub(super) fn give_signal(
 /// the panic of its engine.
 pub(super) async fn run_wake_up_turn(
     core: &Arc<ChildWakeUpCore>,
+    hosting: &BodyHosting,
     workflows: &ChildWorkflows,
     frame: WakeUpFrame,
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
 ) -> TurnEnd {
-    let hosted = hosted_of(&frame, seat);
+    let hosted = hosted_of(&frame, seat, hosting);
     let last = LastTransaction::default();
     let committer = TurnCommitter {
         inner: PostgresWakeUpCommitter::new(Arc::clone(&core.pool), core.log),
@@ -416,7 +418,7 @@ pub(super) async fn run_wake_up_turn(
 ///
 /// When the frame's timing is refused: the worker sends the policy that it
 /// checked at its start, and the frame decode checks the same rules.
-fn hosted_of(frame: &WakeUpFrame, seat: WakeUpSeat) -> HostedWakeUp {
+fn hosted_of(frame: &WakeUpFrame, seat: WakeUpSeat, hosting: &BodyHosting) -> HostedWakeUp {
     let policy = match WakeUpPolicy::new(
         Duration::from_millis(frame.wake_up_time_limit_ms),
         Duration::from_millis(frame.wake_up_time_slice_ms),
@@ -439,6 +441,7 @@ fn hosted_of(frame: &WakeUpFrame, seat: WakeUpSeat) -> HostedWakeUp {
         claim_generation: frame.claim_generation,
         seat_kind: seat.kind(),
         body_place: seat.body_place(),
+        body_hosting: hosting.clone(),
         policy,
     }
 }
@@ -882,20 +885,48 @@ mod tests {
         assert_eq!(begun.workflow_version_id, 11);
         assert_eq!(begun.form, WorkflowForm::DurableFunction);
         assert_eq!(begun.run_state, WorkflowRunState::Active);
-        let hosted = hosted_of(&frame, WakeUpSeat::Isolated);
+        let hosted = hosted_of(&frame, WakeUpSeat::Isolated, &BodyHosting::RuntimeTasks);
         assert_eq!(hosted.seat_kind, WakeUpSeatKind::Alone);
         assert_eq!(hosted.dispatch, None);
         assert_eq!(hosted.policy.wake_up_crash_limit, 3);
         let dispatch = DispatchNumber::new(9).expect("a dispatch number");
-        let shared = hosted_of(&frame, WakeUpSeat::SharedAsync(dispatch));
+        let shared = hosted_of(
+            &frame,
+            WakeUpSeat::SharedAsync(dispatch),
+            &BodyHosting::RuntimeTasks,
+        );
         assert_eq!(shared.seat_kind, WakeUpSeatKind::Shared);
         assert_eq!(shared.dispatch, Some(dispatch));
         assert_eq!(hosted.body_place, WakeUpBodyPlace::RuntimeTask);
         assert_eq!(shared.body_place, WakeUpBodyPlace::RuntimeTask);
-        let thread = hosted_of(&frame, WakeUpSeat::SharedThread(dispatch));
+        let thread = hosted_of(
+            &frame,
+            WakeUpSeat::SharedThread(dispatch),
+            &BodyHosting::RuntimeTasks,
+        );
         assert_eq!(thread.seat_kind, WakeUpSeatKind::Shared);
         assert_eq!(thread.dispatch, Some(dispatch));
         assert_eq!(thread.body_place, WakeUpBodyPlace::BlockingThread);
+    }
+
+    /// A hosted wake-up carries the hosting of its child: two children in one process
+    /// (two tests) each host their bodies as their own kind says.
+    #[test]
+    fn a_hosted_wake_up_carries_the_body_hosting_of_its_child() {
+        let frame = frame();
+        let seat_threads = crate::worker::executor::wake_up_host::SeatThreads::start(
+            std::num::NonZeroUsize::MIN,
+            "hosting-test",
+        )
+        .expect("one seat thread starts");
+        let threaded = hosted_of(
+            &frame,
+            WakeUpSeat::SharedThread(DispatchNumber::new(2).expect("a dispatch number")),
+            &BodyHosting::SeatThreads(seat_threads),
+        );
+        assert!(matches!(threaded.body_hosting, BodyHosting::SeatThreads(_)));
+        let plain = hosted_of(&frame, WakeUpSeat::Isolated, &BodyHosting::RuntimeTasks);
+        assert!(matches!(plain.body_hosting, BodyHosting::RuntimeTasks));
     }
 
     /// The cancel of the running wake-up goes to its host; the cancel of

@@ -164,11 +164,9 @@ impl WatchedFact {
 pub enum SeenToken {
     /// Nothing seen: a state wait answers at once; a value wait answers at the first publish.
     NotSeenYet,
-    /// A workflow run state.
-    State(WorkflowRunState),
-    /// The step of the publish of a workflow run's value.
-    PublishStep(i32),
-    /// The publish count of a task run's value.
+    /// The `state_change_seq` of a workflow run that the member saw.
+    StateChangeSeq(i32),
+    /// The `publish_count` of a published value (of a workflow run or a task run) that the member saw.
     PublishCount(i32),
 }
 
@@ -207,9 +205,13 @@ pub enum ObservedFact {
     },
     WorkflowState {
         state: WorkflowRunState,
+        /// The `state_change_seq` of the run at this read: the token of the member's next wait.
+        state_change_seq: i32,
     },
     WorkflowPublished {
         step_seq: i32,
+        /// The `publish_count` of the value: the token of the member's next wait.
+        publish_count: i32,
         stored_value: Vec<u8>,
         codec_root: Uuid,
     },
@@ -337,7 +339,8 @@ async fn read_workflow_fact(
 
 fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
-        "SELECT w.state, w.root_workflow_run_id, w.result_or_error, pv.step_seq AS published_step, \
+        "SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.result_or_error, \
+                pv.step_seq AS published_step, pv.publish_count AS published_count, \
                 coalesce(o.envelope, sg.payload) AS published_value \
          FROM horsies.{runs} w \
          LEFT JOIN horsies.{published} pv \
@@ -357,9 +360,17 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
 /// The facts of a workflow run that a change wait compares.
 struct WorkflowFactRow {
     state: WorkflowRunState,
+    state_change_seq: i32,
     root: Uuid,
     result: Option<Vec<u8>>,
-    published: Option<(i32, Vec<u8>)>,
+    published: Option<PublishedFact>,
+}
+
+/// The published value of a workflow run as the fact row holds it.
+struct PublishedFact {
+    step_seq: i32,
+    publish_count: i32,
+    stored_value: Vec<u8>,
 }
 
 fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
@@ -371,19 +382,25 @@ fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
         )
     })?;
     let step: Option<i32> = value(row, WORKFLOW_FACT, "published_step")?;
+    let count: Option<i32> = value(row, WORKFLOW_FACT, "published_count")?;
     let stored: Option<Vec<u8>> = value(row, WORKFLOW_FACT, "published_value")?;
-    let published = match (step, stored) {
-        (Some(step_seq), Some(bytes)) => Some((step_seq, bytes)),
-        (None, _) => None,
-        (Some(step_seq), None) => {
+    let published = match (step, count, stored) {
+        (Some(step_seq), Some(publish_count), Some(stored_value)) => Some(PublishedFact {
+            step_seq,
+            publish_count,
+            stored_value,
+        }),
+        (None, _, _) => None,
+        (Some(step_seq), _, _) => {
             return Err(shape(
                 WORKFLOW_FACT,
-                format!("published step {step_seq} has no value"),
+                format!("published step {step_seq} has no count or no value"),
             ));
         }
     };
     Ok(WorkflowFactRow {
         state,
+        state_change_seq: value(row, WORKFLOW_FACT, "state_change_seq")?,
         root: value(row, WORKFLOW_FACT, "root_workflow_run_id")?,
         result: value(row, WORKFLOW_FACT, "result_or_error")?,
         published,
@@ -420,37 +437,36 @@ fn compare_workflow_fact(
             })
         }
         WorkflowRunFact::End => MemberFactRead::Unchanged(SeenToken::NotSeenYet),
-        WorkflowRunFact::State => match token {
-            SeenToken::State(seen) if seen == row.state => MemberFactRead::Unchanged(token),
-            SeenToken::State(_)
-            | SeenToken::NotSeenYet
-            | SeenToken::PublishStep(_)
-            | SeenToken::PublishCount(_) => {
-                MemberFactRead::Changed(ObservedFact::WorkflowState { state: row.state })
-            }
-        },
-        WorkflowRunFact::PublishedValue { .. } => {
-            let seen_step = match token {
-                SeenToken::PublishStep(step) => step,
-                SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishCount(_) => 0,
+        WorkflowRunFact::State => {
+            let seen = match token {
+                SeenToken::StateChangeSeq(seen) => Some(seen),
+                SeenToken::NotSeenYet | SeenToken::PublishCount(_) => None,
             };
-            // A graph node 0 publishes at step 0: with nothing seen yet, any
-            // published row is past the token.
-            let is_past = |step_seq: i32| match token {
-                SeenToken::NotSeenYet => true,
-                SeenToken::PublishStep(_) | SeenToken::State(_) | SeenToken::PublishCount(_) => {
-                    step_seq > seen_step
+            match seen {
+                Some(seen) if row.state_change_seq <= seen => {
+                    MemberFactRead::Unchanged(SeenToken::StateChangeSeq(seen))
                 }
+                Some(_) | None => MemberFactRead::Changed(ObservedFact::WorkflowState {
+                    state: row.state,
+                    state_change_seq: row.state_change_seq,
+                }),
+            }
+        }
+        WorkflowRunFact::PublishedValue { .. } => {
+            let seen_count = match token {
+                SeenToken::PublishCount(count) => count,
+                SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
             };
             match &row.published {
-                Some((step_seq, stored)) if is_past(*step_seq) => {
+                Some(published) if published.publish_count > seen_count => {
                     MemberFactRead::Changed(ObservedFact::WorkflowPublished {
-                        step_seq: *step_seq,
-                        stored_value: stored.clone(),
+                        step_seq: published.step_seq,
+                        publish_count: published.publish_count,
+                        stored_value: published.stored_value.clone(),
                         codec_root: row.root,
                     })
                 }
-                Some(_) | None => MemberFactRead::Unchanged(SeenToken::PublishStep(seen_step)),
+                Some(_) | None => MemberFactRead::Unchanged(SeenToken::PublishCount(seen_count)),
             }
         }
     }
@@ -642,7 +658,7 @@ async fn read_task_published(
     .await?;
     let seen_count = match token {
         SeenToken::PublishCount(count) => count,
-        SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishStep(_) => 0,
+        SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
     };
     let Some(row) = first_row(rows) else {
         return Ok(MemberFactRead::Unchanged(SeenToken::PublishCount(
@@ -677,12 +693,13 @@ pub(crate) struct ChangeWaiterRegistration {
 static REGISTER_WAITER: TypedStatement = TypedStatement::new(
     "change_waiters_register",
     "INSERT INTO horsies.horsies_run_change_waiters ( \
-         target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq, \
-         seen_publish_count, waiter_retention_class_id, target_kind, fact_kind, seen_state \
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
+         seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
      ON CONFLICT (target_id, fact_kind, value_name_id, waiter_run_id) DO UPDATE \
-     SET waiter_step_seq = EXCLUDED.waiter_step_seq, seen_state = EXCLUDED.seen_state, \
-         seen_step_seq = EXCLUDED.seen_step_seq, seen_publish_count = EXCLUDED.seen_publish_count",
+     SET waiter_step_seq = EXCLUDED.waiter_step_seq, \
+         seen_state_change_seq = EXCLUDED.seen_state_change_seq, \
+         seen_publish_count = EXCLUDED.seen_publish_count",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -693,21 +710,18 @@ static REGISTER_WAITER: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int2,
         ParameterType::Int2,
-        ParameterType::Int2,
     ],
 );
 
-/// The token columns of a waiter row, by fact and target kind.
+/// The token columns of a waiter row, by fact.
 struct TokenColumns {
-    seen_state: Option<i16>,
-    seen_step_seq: Option<i32>,
+    seen_state_change_seq: Option<i32>,
     seen_publish_count: Option<i32>,
 }
 
 fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
     let none = TokenColumns {
-        seen_state: None,
-        seen_step_seq: None,
+        seen_state_change_seq: None,
         seen_publish_count: None,
     };
     match (registration.watched, registration.token) {
@@ -727,9 +741,9 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
                 fact: WorkflowRunFact::State,
                 ..
             },
-            SeenToken::State(state),
+            SeenToken::StateChangeSeq(seq),
         ) => TokenColumns {
-            seen_state: Some(state.to_db_code()),
+            seen_state_change_seq: Some(seq),
             ..none
         },
         (
@@ -737,23 +751,14 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
                 fact: WorkflowRunFact::State,
                 ..
             },
-            SeenToken::NotSeenYet | SeenToken::PublishStep(_) | SeenToken::PublishCount(_),
+            SeenToken::NotSeenYet | SeenToken::PublishCount(_),
         ) => none,
         (
             WatchedFact::WorkflowRun {
                 fact: WorkflowRunFact::PublishedValue { .. },
                 ..
-            },
-            token,
-        ) => TokenColumns {
-            seen_step_seq: Some(match token {
-                SeenToken::PublishStep(step) => step,
-                SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishCount(_) => 0,
-            }),
-            ..none
-        },
-        (
-            WatchedFact::TaskRun {
+            }
+            | WatchedFact::TaskRun {
                 fact: TaskRunFact::PublishedValue { .. },
                 ..
             },
@@ -761,7 +766,7 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
         ) => TokenColumns {
             seen_publish_count: Some(match token {
                 SeenToken::PublishCount(count) => count,
-                SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishStep(_) => 0,
+                SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
             }),
             ..none
         },
@@ -786,12 +791,11 @@ pub(crate) async fn register_change_waiter_in_tx(
         .value(&registration.waiter.workflow_run_id)
         .value(&registration.waiter_step_seq)
         .value(&value_name_id)
-        .value(&columns.seen_step_seq)
+        .value(&columns.seen_state_change_seq)
         .value(&columns.seen_publish_count)
         .value(&registration.waiter.retention_class_id)
         .value(&target_kind)
         .value(&fact_kind)
-        .value(&columns.seen_state)
         .finish();
     let _registered = query_in(tx, log, &statement, deadline).await?;
     Ok(())
@@ -834,7 +838,7 @@ static OLDEST_NOTICES: TypedStatement = TypedStatement::new(
 static WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
     "change_waiters_of_notice",
     "SELECT waiter_run_id, waiter_retention_class_id FROM horsies.horsies_run_change_waiters \
-     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 AND waiter_step_seq > 0 \
+     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
      ORDER BY waiter_run_id LIMIT $4",
     &[
         ParameterType::Uuid,
@@ -878,7 +882,7 @@ static DELETE_SPENT_NOTICE: TypedStatement = TypedStatement::new(
      WHERE n.target_id = $1 AND n.fact_kind = $2 AND n.value_name_id = $3 \
        AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
                        WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
-                         AND w.value_name_id = n.value_name_id AND w.waiter_step_seq > 0)",
+                         AND w.value_name_id = n.value_name_id)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -1062,30 +1066,44 @@ fn shape(statement: &'static str, reason: String) -> RowDecodeError {
 mod pure_tests {
     use super::*;
 
-    fn row(state: WorkflowRunState, published: Option<(i32, Vec<u8>)>) -> WorkflowFactRow {
+    fn row(
+        state: WorkflowRunState,
+        state_change_seq: i32,
+        published: Option<PublishedFact>,
+    ) -> WorkflowFactRow {
         WorkflowFactRow {
             state,
+            state_change_seq,
             root: Uuid::nil(),
             result: None,
             published,
         }
     }
 
+    fn publish(step_seq: i32, publish_count: i32) -> PublishedFact {
+        PublishedFact {
+            step_seq,
+            publish_count,
+            stored_value: b"v".to_vec(),
+        }
+    }
+
     #[test]
-    fn a_state_wait_answers_at_once_from_not_seen_yet_and_waits_while_the_state_is_the_seen_one() {
-        let active = row(WorkflowRunState::Active, None);
+    fn a_state_wait_answers_at_once_from_not_seen_yet_and_waits_while_the_count_is_the_seen_one() {
+        let active = row(WorkflowRunState::Active, 1, None);
         assert!(matches!(
             compare_workflow_fact(&active, WorkflowRunFact::State, SeenToken::NotSeenYet),
             MemberFactRead::Changed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Active
+                state: WorkflowRunState::Active,
+                state_change_seq: 1,
             })
         ));
-        let token = SeenToken::State(WorkflowRunState::Active);
+        let token = SeenToken::StateChangeSeq(1);
         assert_eq!(
             compare_workflow_fact(&active, WorkflowRunFact::State, token),
             MemberFactRead::Unchanged(token)
         );
-        let paused = row(WorkflowRunState::Paused, None);
+        let paused = row(WorkflowRunState::Paused, 2, None);
         assert!(matches!(
             compare_workflow_fact(&paused, WorkflowRunFact::State, token),
             MemberFactRead::Changed(_)
@@ -1093,32 +1111,62 @@ mod pure_tests {
     }
 
     #[test]
-    fn a_published_value_wait_answers_only_for_a_publish_step_past_its_token() {
+    fn a_state_wait_answers_a_change_and_its_undo_that_the_state_alone_would_miss() {
+        let back_to_active = row(WorkflowRunState::Active, 3, None);
+        assert!(matches!(
+            compare_workflow_fact(
+                &back_to_active,
+                WorkflowRunFact::State,
+                SeenToken::StateChangeSeq(1)
+            ),
+            MemberFactRead::Changed(ObservedFact::WorkflowState {
+                state: WorkflowRunState::Active,
+                state_change_seq: 3,
+            })
+        ));
+    }
+
+    #[test]
+    fn a_published_value_wait_answers_only_for_a_publish_count_past_its_token() {
         let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
-        let published = row(WorkflowRunState::Active, Some((7, b"v".to_vec())));
+        let published = row(WorkflowRunState::Active, 1, Some(publish(7, 2)));
         assert!(matches!(
             compare_workflow_fact(&published, fact, SeenToken::NotSeenYet),
-            MemberFactRead::Changed(ObservedFact::WorkflowPublished { step_seq: 7, .. })
+            MemberFactRead::Changed(ObservedFact::WorkflowPublished {
+                step_seq: 7,
+                publish_count: 2,
+                ..
+            })
         ));
         assert_eq!(
-            compare_workflow_fact(&published, fact, SeenToken::PublishStep(7)),
-            MemberFactRead::Unchanged(SeenToken::PublishStep(7))
+            compare_workflow_fact(&published, fact, SeenToken::PublishCount(2)),
+            MemberFactRead::Unchanged(SeenToken::PublishCount(2))
         );
-        let none = row(WorkflowRunState::Active, None);
+        let none = row(WorkflowRunState::Active, 1, None);
         assert_eq!(
             compare_workflow_fact(&none, fact, SeenToken::NotSeenYet),
-            MemberFactRead::Unchanged(SeenToken::PublishStep(0))
+            MemberFactRead::Unchanged(SeenToken::PublishCount(0))
         );
     }
 
     #[test]
+    fn the_publish_of_a_graph_node_at_step_zero_answers_a_wait_with_nothing_seen() {
+        let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
+        let published = row(WorkflowRunState::Active, 1, Some(publish(0, 1)));
+        assert!(matches!(
+            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet),
+            MemberFactRead::Changed(ObservedFact::WorkflowPublished { step_seq: 0, .. })
+        ));
+    }
+
+    #[test]
     fn an_end_wait_answers_only_for_an_ended_run() {
-        let ending = row(WorkflowRunState::Ending, None);
+        let ending = row(WorkflowRunState::Ending, 2, None);
         assert_eq!(
             compare_workflow_fact(&ending, WorkflowRunFact::End, SeenToken::NotSeenYet),
             MemberFactRead::Unchanged(SeenToken::NotSeenYet)
         );
-        let failed = row(WorkflowRunState::Failed, None);
+        let failed = row(WorkflowRunState::Failed, 3, None);
         assert!(matches!(
             compare_workflow_fact(&failed, WorkflowRunFact::End, SeenToken::NotSeenYet),
             MemberFactRead::Changed(ObservedFact::WorkflowEnded {

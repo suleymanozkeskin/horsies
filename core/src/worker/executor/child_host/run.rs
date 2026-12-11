@@ -50,6 +50,8 @@ pub(super) struct HostContext {
     /// The database of the child's wake-ups, or none for a child that runs
     /// task attempts only.
     pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
+    /// How the child runs the bodies of its wake-ups: decided at boot by its kind.
+    pub(super) body_hosting: crate::worker::executor::wake_up_host::BodyHosting,
 }
 
 /// The facts of one already-begun run, from its Protocol v11 run frame.

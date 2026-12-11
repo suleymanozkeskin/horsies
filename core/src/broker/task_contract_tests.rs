@@ -1668,6 +1668,7 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
         let _ = publish_task_value(
             &writer_pool,
             StatementLog::Off,
+            crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence,
                 retention_class_id: class_id,

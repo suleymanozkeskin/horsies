@@ -236,12 +236,7 @@ pub(crate) fn compute_retry_delay(
             let next_attempt = u32::try_from(task.retry.retry_count)
                 .unwrap_or(0)
                 .saturating_add(1);
-            let secs = rule.delay_seconds(next_attempt);
-            if secs.is_finite() && secs > 0.0 {
-                Some(Duration::from_secs_f64(secs))
-            } else {
-                Some(Duration::from_secs(1))
-            }
+            Some(rule.retry_delay(next_attempt))
         }
         RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
             None
@@ -258,7 +253,7 @@ pub struct OutcomeWriter {
     log: StatementLog,
     worker_id: i32,
     payload: PayloadPolicy,
-    notice_pump: Option<Arc<OpenPools>>,
+    notice_pump: Arc<OpenPools>,
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     isolated_routes: Arc<HashMap<String, i32>>,
     held_ends: HeldEnds,
@@ -273,7 +268,7 @@ impl OutcomeWriter {
         log: StatementLog,
         worker_id: i32,
         payload: PayloadPolicy,
-        notice_pump: Option<Arc<OpenPools>>,
+        notice_pump: Arc<OpenPools>,
         held_ends: HeldEnds,
     ) -> Self {
         let writer = CoreEndBatchWriter::new(
@@ -281,7 +276,7 @@ impl OutcomeWriter {
             log,
             None,
             EndBatchOptions::default(),
-            notice_pump.clone(),
+            Some(Arc::clone(&notice_pump)),
         );
         let flushers = NonZeroUsize::new(DEFAULT_OUTCOME_FLUSHERS).unwrap_or(NonZeroUsize::MIN);
         let batcher = FinalizeBatcher::new(
@@ -329,7 +324,7 @@ impl OutcomeWriter {
             self.log,
             codec,
             EndBatchOptions::default(),
-            self.notice_pump.clone(),
+            Some(Arc::clone(&self.notice_pump)),
         );
         let flushers = NonZeroUsize::new(DEFAULT_OUTCOME_FLUSHERS).unwrap_or(NonZeroUsize::MIN);
         self.batcher = FinalizeBatcher::new(
@@ -490,7 +485,7 @@ impl OutcomeWriter {
                 self.worker_id,
                 task.claim_generation,
                 None,
-                NoticeDrain::of_held_pools(self.notice_pump.as_ref()),
+                NoticeDrain::Pump(&self.notice_pump),
             )
             .await;
             let err = match released {

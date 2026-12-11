@@ -188,7 +188,7 @@ async fn an_end_that_writes_nothing_is_not_held() {
         StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url("postgresql://horsies@127.0.0.1:1/horsies"),
         ends.clone(),
     );
     let claimed = task(1, ExecutionClass::Isolated);
