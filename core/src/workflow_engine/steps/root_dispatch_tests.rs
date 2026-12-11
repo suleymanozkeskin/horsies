@@ -1,0 +1,519 @@
+//! The start of the root steps of a graph slice:
+//! - the statements of a start do not grow with the roots;
+//! - a start owes one notice on each distinct route;
+//! - the rows of a start of many roots at once equal the rows of the same
+//!   roots started one at a time.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use super::execute_graph_wake_up;
+use super::root_dispatch::{
+    ROOT_ATTEMPT_QUEUE_INSERT, ROOT_CHILD_RUNS_INSERT, ROOT_ROUTE_NOTICES_OWE,
+    ROOT_ROUTE_PRIORITIES_UPSERT, ROOT_TASK_RUNS_INSERT, ROOT_WAKE_UP_QUEUE_INSERT,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
+use crate::test_support::{CapturedEvent, LogCapture};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use crate::workflow_engine::port_tests::support::{
+    plain_stored, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+/// The roots of one start: task roots, then child roots.
+#[derive(Debug, Clone, Copy)]
+struct RootCounts {
+    tasks: i32,
+    children: i32,
+}
+
+/// A graph that the harness builds with `counts` roots.
+const FEW_ROOTS: &str = "wf.roots_few";
+const MANY_ROOTS: &str = "wf.roots_many";
+const ONE_BY_ONE: &str = "wf.roots_one_by_one";
+const AT_ONCE: &str = "wf.roots_at_once";
+const PAST_A_GROUP: &str = "wf.roots_past_a_group";
+
+const FEW: RootCounts = RootCounts {
+    tasks: 2,
+    children: 2,
+};
+const MANY: RootCounts = RootCounts {
+    tasks: 40,
+    children: 20,
+};
+const EQUALITY: RootCounts = RootCounts {
+    tasks: 6,
+    children: 4,
+};
+/// More task roots than one feed group holds.
+const PAST_A_GROUP_TASKS: i32 = FEED_GROUP_EVENTS_MAXIMUM as i32 + 1;
+/// The priority of the task roots, alternating, and of the child roots.
+const TASK_PRIORITIES: [i16; 2] = [10, 20];
+const CHILD_PRIORITY: i16 = 30;
+/// The two child workflows: each has its own wake-up route.
+const CHILD_WORKFLOWS: [&str; 2] = ["wf.child", "wf.grandchild"];
+const STATEMENT_NAMES: [&str; 6] = [
+    ROOT_ROUTE_PRIORITIES_UPSERT,
+    ROOT_TASK_RUNS_INSERT,
+    ROOT_ATTEMPT_QUEUE_INSERT,
+    ROOT_CHILD_RUNS_INSERT,
+    ROOT_WAKE_UP_QUEUE_INSERT,
+    ROOT_ROUTE_NOTICES_OWE,
+];
+
+fn static_input(root: i32) -> Vec<u8> {
+    plain_stored(format!("{{\"root\":{root}}}").as_bytes())
+}
+
+/// `counts.tasks` task roots (steps from 0), then `counts.children` child
+/// roots; the run ends when each root ended.
+fn blueprint(counts: RootCounts) -> GraphBlueprint {
+    let mut nodes = Vec::new();
+    let mut end = Vec::new();
+    for step in 0..counts.tasks {
+        let mut spec = GraphTaskNodeSpec::new("t.a");
+        spec.static_input = Some(static_input(step));
+        spec.priority_override = Some(TASK_PRIORITIES[usize::from(step % 2 == 1)]);
+        nodes.push(GraphNodeSpec::task(
+            step,
+            format!("task{step}"),
+            spec,
+            vec![],
+        ));
+        end.push(GraphEdge::ended(step));
+    }
+    for child in 0..counts.children {
+        let step = counts.tasks + child;
+        let which = usize::from(child % 2 == 1);
+        let mut spec = GraphChildNodeSpec::new(CHILD_WORKFLOWS[which]);
+        spec.priority_override = Some(CHILD_PRIORITY);
+        spec.static_input = Some(static_input(step));
+        nodes.push(GraphNodeSpec::child(
+            step,
+            format!("child{step}"),
+            spec,
+            vec![],
+        ));
+        end.push(GraphEdge::ended(step));
+    }
+    GraphBlueprint {
+        nodes,
+        end: GraphEndRule::all_of(None, end),
+    }
+}
+
+async fn harness() -> GraphTestHarness {
+    let mut cfg = HarnessConfig::default();
+    for name in [FEW_ROOTS, MANY_ROOTS, ONE_BY_ONE, AT_ONCE, PAST_A_GROUP] {
+        cfg = cfg.with_workflow(WorkflowSpecConfig::graph(name));
+    }
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.register_builder(FEW_ROOTS, 1, |_| Ok(blueprint(FEW)));
+    h.register_builder(MANY_ROOTS, 1, |_| Ok(blueprint(MANY)));
+    h.register_builder(ONE_BY_ONE, 1, |_| Ok(blueprint(EQUALITY)));
+    h.register_builder(AT_ONCE, 1, |_| Ok(blueprint(EQUALITY)));
+    h.register_builder(PAST_A_GROUP, 1, |_| {
+        Ok(blueprint(RootCounts {
+            tasks: PAST_A_GROUP_TASKS,
+            children: 0,
+        }))
+    });
+    h
+}
+
+/// Runs the next wake-up of `workflow` with the statement log on; answers its
+/// statement events.
+async fn logged_wake_up(h: &GraphTestHarness, workflow: &str) -> Vec<CapturedEvent> {
+    let begun = h.begin_next_wake_up_of(workflow).await;
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        let _outcome = execute_graph_wake_up(
+            &h.pool,
+            StatementLog::Info,
+            None,
+            &begun,
+            &h.builders,
+            h.wake_up_options.clone(),
+            None,
+        )
+        .await
+        .expect("the graph wake-up");
+    }
+    capture.events()
+}
+
+fn runs_of(events: &[CapturedEvent], statement: &str) -> usize {
+    events
+        .iter()
+        .filter(|event| event.field("statement") == Some(statement))
+        .count()
+}
+
+async fn texts(observer: &Client, sql: &str, run: Uuid) -> Vec<String> {
+    observer
+        .query(sql, &[&run])
+        .await
+        .expect("read the rows")
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_graph_start_runs_the_same_statements_for_four_roots_and_for_sixty() {
+    let h = harness().await;
+    h.start_graph(FEW_ROOTS, 1, b"{}").await;
+    let few = logged_wake_up(&h, FEW_ROOTS).await;
+    h.start_graph(MANY_ROOTS, 1, b"{}").await;
+    let many = logged_wake_up(&h, MANY_ROOTS).await;
+    assert_eq!(
+        many.len(),
+        few.len(),
+        "a build that starts 60 roots runs the statements of a build that starts 4"
+    );
+    for name in STATEMENT_NAMES {
+        assert_eq!(runs_of(&few, name), 1, "{name} once for 4 roots");
+        assert_eq!(runs_of(&many, name), 1, "{name} once for 60 roots");
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_graph_start_runs_a_second_group_statement_for_the_roots_past_one_feed_group() {
+    let mut h = harness().await;
+    h.wake_up_options.max_starts_per_slice = usize::try_from(PAST_A_GROUP_TASKS).expect("a count");
+    let run = h.start_graph(PAST_A_GROUP, 1, b"{}").await;
+    let events = logged_wake_up(&h, PAST_A_GROUP).await;
+    assert_eq!(runs_of(&events, ROOT_TASK_RUNS_INSERT), 2);
+    assert_eq!(runs_of(&events, ROOT_ATTEMPT_QUEUE_INSERT), 2);
+    assert_eq!(runs_of(&events, ROOT_ROUTE_PRIORITIES_UPSERT), 1);
+    assert_eq!(runs_of(&events, ROOT_ROUTE_NOTICES_OWE), 1);
+    let observer = h.db.connect().await;
+    let groups = feed_groups_of(&observer, run).await;
+    assert_eq!(
+        groups,
+        vec![FEED_GROUP_EVENTS_MAXIMUM, 1],
+        "the events of the roots fill a group, then the next"
+    );
+    h.teardown().await;
+}
+
+/// The count of events of each feed group that names `run` as the other run
+/// of a task or child start, in the order of the groups.
+async fn feed_groups_of(observer: &Client, run: Uuid) -> Vec<usize> {
+    observer
+        .query(
+            "SELECT event_count, events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            &[],
+        )
+        .await
+        .expect("read the feed groups")
+        .iter()
+        .filter_map(|row| {
+            let events: Vec<u8> = row.get(1);
+            let decoded = decode_events(&events);
+            let ours = decoded.iter().filter(|event| event.other == run).count();
+            (ours > 0).then_some(decoded.len())
+        })
+        .collect()
+}
+
+/// The head of one packed feed event: what the tests compare.
+#[derive(Debug, PartialEq, Eq)]
+struct FeedEvent {
+    kind: i16,
+    subject: Uuid,
+    other: Uuid,
+    code: i16,
+    detail: i16,
+    number: i64,
+}
+
+/// The bytes of an event up to its data length.
+const FEED_EVENT_HEAD_BYTES: usize = 54;
+/// The width of a length field of an event.
+const FEED_LENGTH_BYTES: usize = 2;
+
+fn length_at(packed: &[u8], at: usize) -> usize {
+    let length = u16::from_be_bytes([packed[at], packed[at + 1]]);
+    usize::from(length)
+}
+
+/// Decodes a feed group: each event is its head, a data length and data, a
+/// reason length and reason.
+fn decode_events(packed: &[u8]) -> Vec<FeedEvent> {
+    let mut events = Vec::new();
+    let mut at = 0;
+    while at < packed.len() {
+        let event = &packed[at..];
+        events.push(FeedEvent {
+            kind: i16::from_be_bytes([event[0], event[1]]),
+            subject: Uuid::from_slice(&event[2..18]).expect("a subject"),
+            other: Uuid::from_slice(&event[18..34]).expect("an other"),
+            code: i16::from_be_bytes([event[34], event[35]]),
+            detail: i16::from_be_bytes([event[36], event[37]]),
+            number: i64::from_be_bytes(event[38..46].try_into().expect("a number")),
+        });
+        let data = length_at(event, FEED_EVENT_HEAD_BYTES);
+        let reason_at = FEED_EVENT_HEAD_BYTES + FEED_LENGTH_BYTES + data;
+        let reason = length_at(event, reason_at);
+        at += reason_at + FEED_LENGTH_BYTES + reason;
+    }
+    events
+}
+
+#[tokio::test]
+async fn a_graph_start_owes_one_notice_on_each_distinct_route_of_its_roots() {
+    let h = harness().await;
+    let run = h.start_graph(MANY_ROOTS, 1, b"{}").await;
+    let _events = logged_wake_up(&h, MANY_ROOTS).await;
+    let observer = h.db.connect().await;
+    let task_routes = routes_of(
+        &observer,
+        "SELECT DISTINCT route_id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+        run,
+    )
+    .await;
+    let child_routes = routes_of(
+        &observer,
+        "SELECT DISTINCT q.route_id FROM horsies.horsies_workflow_runs r \
+         JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+         WHERE r.parent_workflow_run_id = $1",
+        run,
+    )
+    .await;
+    assert_eq!(task_routes.len(), 1, "the task roots share one route");
+    assert_eq!(
+        child_routes.len(),
+        2,
+        "each child workflow has its own route"
+    );
+    let owed: Vec<(String, String)> = observer
+        .query(
+            "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+            &[],
+        )
+        .await
+        .expect("read the owed notices")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    for route in task_routes.iter().chain(&child_routes) {
+        let channel = format!("horsies_route_{route}");
+        let on_route = owed
+            .iter()
+            .filter(|(owed_on, _)| *owed_on == channel)
+            .count();
+        assert_eq!(on_route, 1, "one notice on {channel} for 60 roots");
+    }
+    h.teardown().await;
+}
+
+async fn routes_of(observer: &Client, sql: &str, run: Uuid) -> BTreeSet<i32> {
+    observer
+        .query(sql, &[&run])
+        .await
+        .expect("read the routes")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_graph_start_writes_each_distinct_route_priority_pair_once() {
+    let h = harness().await;
+    let run = h.start_graph(MANY_ROOTS, 1, b"{}").await;
+    let _events = logged_wake_up(&h, MANY_ROOTS).await;
+    let observer = h.db.connect().await;
+    let pairs: Vec<(i32, i16)> = observer
+        .query(
+            "SELECT route_id, priority FROM horsies.horsies_route_priorities \
+             WHERE priority = ANY($1::int2[]) ORDER BY route_id, priority",
+            &[&vec![
+                TASK_PRIORITIES[0],
+                TASK_PRIORITIES[1],
+                CHILD_PRIORITY,
+            ]],
+        )
+        .await
+        .expect("read the pairs")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let task_route = routes_of(
+        &observer,
+        "SELECT DISTINCT route_id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+        run,
+    )
+    .await;
+    let child_routes = routes_of(
+        &observer,
+        "SELECT DISTINCT q.route_id FROM horsies.horsies_workflow_runs r \
+         JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+         WHERE r.parent_workflow_run_id = $1",
+        run,
+    )
+    .await;
+    let mut expected: BTreeSet<(i32, i16)> = BTreeSet::new();
+    for route in &task_route {
+        expected.extend(TASK_PRIORITIES.iter().map(|priority| (*route, *priority)));
+    }
+    for route in &child_routes {
+        expected.insert((*route, CHILD_PRIORITY));
+    }
+    assert_eq!(pairs, expected.into_iter().collect::<Vec<_>>());
+    h.teardown().await;
+}
+
+/// Everything that a start of roots writes for `run`, without the ids and
+/// times that differ between two runs: the task runs with their entries, the
+/// child runs with their entries, the step rows, and the feed events with
+/// their subjects named by step.
+#[derive(Debug, PartialEq)]
+struct StartedRows {
+    task_runs: Vec<String>,
+    child_runs: Vec<String>,
+    steps: Vec<String>,
+    feed_events: Vec<(i16, i32, i16, i16, i64)>,
+    feed_groups: Vec<usize>,
+}
+
+const TASK_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
+     SELECT t.step_seq, t.limit_key_digest, t.task_name_id, t.route_id, t.options_id, \
+            t.run_limit_id, t.priority, t.max_attempts, t.retention_class_id, t.origin, \
+            t.invocation, encode(t.input, 'hex') AS input, t.deadline IS NULL AS no_deadline, \
+            a.state, a.attempt, a.claims, a.origin AS entry_origin, a.route_id AS entry_route, \
+            a.priority AS entry_priority, a.parked_at IS NULL AS entry_unparked, \
+            a.limit_wait_seq, a.due_at = t.due_at AS entry_due_with_run \
+     FROM horsies.horsies_task_runs t \
+     JOIN horsies.horsies_attempt_queue a ON a.task_run_id = t.id \
+     WHERE t.workflow_run_id = $1 ORDER BY t.step_seq) x";
+
+const CHILD_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
+     SELECT r.parent_step_seq, r.request_digest, r.limit_key_digest, r.workflow_version_id, \
+            r.run_limit_id, r.form, r.depth, r.build_stage, r.segment, r.segment_first_seq, \
+            r.state, r.origin, r.open_steps, r.failed_steps, r.next_ended_rank, \
+            r.wake_up_state, r.wake_up_placement, encode(r.input, 'hex') AS input, \
+            r.deadline IS NULL AS no_deadline, q.route_id, q.priority, q.state AS entry_state, \
+            q.run_limit_id AS entry_limit, q.deadline IS NULL AS entry_no_deadline, \
+            q.parked_at IS NULL AS entry_unparked, q.limit_wait_seq \
+     FROM horsies.horsies_workflow_runs r \
+     JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+     WHERE r.parent_workflow_run_id = $1 ORDER BY r.parent_step_seq) x";
+
+const STEP_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
+     SELECT step_seq, kind, state, remaining_dependencies, succeeded_dependencies, \
+            failed_dependencies, input_rank_bound, task_run_id IS NOT NULL AS has_task_run, \
+            child_workflow_run_id IS NOT NULL AS has_child_run, ended_rank, \
+            encode(static_input, 'hex') AS static_input \
+     FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq) x";
+
+async fn started_rows_of(observer: &Client, run: Uuid) -> StartedRows {
+    let step_of_subject = step_of_subject(observer, run).await;
+    let mut feed_events = Vec::new();
+    let mut feed_groups = Vec::new();
+    for row in observer
+        .query(
+            "SELECT events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            &[],
+        )
+        .await
+        .expect("read the feed groups")
+    {
+        let events = decode_events(&row.get::<_, Vec<u8>>(0));
+        let ours: Vec<&FeedEvent> = events.iter().filter(|event| event.other == run).collect();
+        if ours.is_empty() {
+            continue;
+        }
+        feed_groups.push(events.len());
+        feed_events.extend(ours.iter().map(|event| {
+            let step = step_of_subject[&event.subject];
+            (event.kind, step, event.code, event.detail, event.number)
+        }));
+    }
+    StartedRows {
+        task_runs: texts(observer, TASK_ROWS, run).await,
+        child_runs: texts(observer, CHILD_ROWS, run).await,
+        steps: texts(observer, STEP_ROWS, run).await,
+        feed_events,
+        feed_groups,
+    }
+}
+
+/// The step of each task run and child run that `run` started.
+async fn step_of_subject(observer: &Client, run: Uuid) -> BTreeMap<Uuid, i32> {
+    observer
+        .query(
+            "SELECT id, step_seq FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 \
+             UNION ALL \
+             SELECT id, parent_step_seq FROM horsies.horsies_workflow_runs \
+             WHERE parent_workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the started subjects")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_start_of_many_roots_at_once_writes_the_rows_of_the_start_of_one_root_per_slice() {
+    let mut h = harness().await;
+    let roots = usize::try_from(EQUALITY.tasks + EQUALITY.children).expect("a count");
+    h.wake_up_options.max_starts_per_slice = 1;
+    let one_by_one = h.start_graph(ONE_BY_ONE, 1, b"{}").await;
+    for _slice in 0..roots {
+        let _events = logged_wake_up(&h, ONE_BY_ONE).await;
+    }
+    h.wake_up_options.max_starts_per_slice = roots;
+    let at_once = h.start_graph(AT_ONCE, 1, b"{}").await;
+    let _events = logged_wake_up(&h, AT_ONCE).await;
+    let observer = h.db.connect().await;
+    let each = started_rows_of(&observer, one_by_one).await;
+    let together = started_rows_of(&observer, at_once).await;
+    assert_eq!(
+        each.task_runs.len(),
+        usize::try_from(EQUALITY.tasks).expect("a count")
+    );
+    assert_eq!(
+        each.child_runs.len(),
+        usize::try_from(EQUALITY.children).expect("a count")
+    );
+    assert_eq!(together.task_runs, each.task_runs);
+    assert_eq!(together.child_runs, each.child_runs);
+    assert_eq!(together.steps, each.steps);
+    assert_eq!(
+        together.feed_events, each.feed_events,
+        "the same events in the same order"
+    );
+    assert_eq!(
+        each.feed_groups,
+        vec![1; roots],
+        "a group per root, one at a time"
+    );
+    assert_eq!(
+        together.feed_groups,
+        vec![
+            usize::try_from(EQUALITY.tasks).expect("a count"),
+            usize::try_from(EQUALITY.children).expect("a count"),
+        ],
+        "a group per kind, at once"
+    );
+    h.teardown().await;
+}

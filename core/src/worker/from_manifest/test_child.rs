@@ -42,7 +42,7 @@ use crate::workflow_engine::graph_runtime::{
 
 pub(super) mod loss_bodies;
 mod segment_bodies;
-mod timer_bodies;
+pub(super) mod timer_bodies;
 
 /// The exact name of the test that serves as the core test child.
 const CHILD_TEST: &str =

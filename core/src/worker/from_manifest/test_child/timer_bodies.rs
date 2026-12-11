@@ -9,9 +9,39 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::registry::task::TaskRegistry;
-use crate::worker::executor::child_host::ChildWorkflows;
+use std::sync::Arc;
+use std::time::Duration;
 
-/// Registers the tasks and the workflow bodies of this module in the app of
-/// the core test child.
-pub(super) fn register(_registry: &mut TaskRegistry, _workflows: &mut ChildWorkflows) {}
+use crate::core::registry::task::TaskRegistry;
+use crate::worker::executor::child_host::{ChildWorkflows, DurableBody, DurableBodyFuture};
+use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
+
+use super::FLOW_OUTPUT;
+
+/// The durable function that sleeps for [`SLEEP_LENGTH`] and returns
+/// [`FLOW_OUTPUT`].
+pub(in crate::worker::from_manifest) const SLEEP_FLOW: &str = "app.flows.sleep_once";
+
+/// The length of the sleep of [`SLEEP_FLOW`].
+pub(in crate::worker::from_manifest) const SLEEP_LENGTH: Duration = Duration::from_secs(3);
+
+/// Registers the workflow bodies of this module in the app of the core test
+/// child.
+///
+/// # Panics
+///
+/// When a name is registered twice: a defect of the test app.
+pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut ChildWorkflows) {
+    workflows
+        .register_durable(SLEEP_FLOW, 1, sleep_flow())
+        .expect("the sleeping durable function registers");
+}
+
+fn sleep_flow() -> DurableBody {
+    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            ctx.sleep(DurableSleepRequest::after(SLEEP_LENGTH)).await?;
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+        })
+    })
+}

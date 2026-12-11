@@ -1,0 +1,1127 @@
+//! The start of the root steps of one graph slice: a task step becomes a task
+//! run with its attempt queue entry, and a child workflow step becomes a child
+//! run with its first wake-up entry.
+//!
+//! The start has two parts:
+//! - the preparation of a root, one at a time, reads the upstream values,
+//!   takes a place under its run limit when it has one, and records the root
+//!   in [`PendingRootStarts`], with the started step in memory. It writes no
+//!   row of a started root.
+//! - the write of the pending roots ([`write_root_starts_in`]) runs a fixed
+//!   number of statements for all of them: the route priority pairs (once per
+//!   distinct pair), the task runs with one feed group, their attempt queue
+//!   entries, the child runs with one feed group, their wake-up entries, and
+//!   one owed notice per distinct route. The statements do not grow with the
+//!   roots; a feed group holds at most [`FEED_GROUP_EVENTS_MAXIMUM`] events,
+//!   so more roots in one write run the group statements once per that many.
+//!
+//! A run limit place is taken by `horsies_run_limit_arrive_locked`, which
+//! reads no task run or workflow run row, so the rows of a root can follow the
+//! arrival of the roots after it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::{
+    build_upstream_outcome_map, child_entry_deadline, compute_step_limit_key_digest,
+    record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, RegistryLookup,
+    StepOutcomeRow, StepRow, TaskDispatchMeta, WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
+};
+use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::catalog::{BuiltInCode, DeployCode};
+use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
+use crate::core::history::identity::fingerprint::workflow_request_digest;
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::args_merge::{assemble_step_input, NodeInputBinding};
+use crate::workflow_engine::graph_runtime::{
+    mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
+    GraphTaskNodeSpec,
+};
+use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind, UnreadableRecord};
+use crate::workflow_engine::wake_up::BegunWakeUp;
+
+/// The payload of the notice that a start owes on a route. No reader uses
+/// it: a worker's doorbell takes any payload.
+const START_NOTICE_PAYLOAD: &str = "start";
+
+/// The statement names of the writes of started roots.
+pub(super) const ROOT_ROUTE_PRIORITIES_UPSERT: &str = "graph_steps_upsert_route_priorities";
+pub(super) const ROOT_TASK_RUNS_INSERT: &str = "graph_steps_insert_step_task_runs_with_feed";
+pub(super) const ROOT_ATTEMPT_QUEUE_INSERT: &str = "graph_steps_insert_step_attempt_queue_rows";
+pub(super) const ROOT_CHILD_RUNS_INSERT: &str = "graph_steps_insert_child_workflow_runs_with_feed";
+pub(super) const ROOT_WAKE_UP_QUEUE_INSERT: &str = "graph_steps_insert_child_wake_up_queue_rows";
+pub(super) const ROOT_ROUTE_NOTICES_OWE: &str = "graph_steps_owe_start_route_notices";
+
+static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
+    ROOT_ROUTE_PRIORITIES_UPSERT,
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+     SELECT DISTINCT r, p \
+     FROM unnest($1::int4[], $2::int2[]) AS u(r, p) \
+     ORDER BY 1, 2 \
+     ON CONFLICT (route_id, priority) DO NOTHING",
+    &[ParameterType::Int4Array, ParameterType::Int2Array],
+);
+
+// No task run of the ids can exist: each id is minted from the run and the
+// step, and a step starts once, from ready, under the run row lock and the
+// workflow run lock. The rows are written in the order of the arrays, and the
+// feed group holds the events in the order of the steps.
+static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
+    ROOT_TASK_RUNS_INSERT,
+    "WITH ins AS ( \
+         INSERT INTO horsies.horsies_task_runs ( \
+             id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+             key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
+             sent_at, due_at, deadline, task_name_id, route_id, \
+             options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
+             skipped_before, priority, max_attempts, retention_class_id, origin, \
+             hook_index, fired_by, deadline_scope, invocation, input, \
+             trace_carrier, key_text \
+         ) \
+         SELECT \
+             u.id, $1, NULL, u.limit_key_digest, NULL, \
+             NULL, NULL, NULL, NULL, NULL, \
+             $2, u.due_at, NULL, u.task_name_id, u.route_id, \
+             u.options_id, u.step_seq, NULL, u.run_limit_id, NULL, \
+             NULL, u.priority, u.max_attempts, $3, 4::smallint, \
+             NULL, NULL, NULL, 1::smallint, u.input, \
+             NULL, NULL \
+         FROM unnest( \
+             $4::uuid[], $5::uuid[], $6::timestamptz[], $7::int4[], $8::int4[], \
+             $9::int4[], $10::int4[], $11::int4[], $12::int2[], $13::int2[], $14::bytea[] \
+         ) WITH ORDINALITY AS u( \
+             id, limit_key_digest, due_at, task_name_id, route_id, \
+             options_id, step_seq, run_limit_id, priority, max_attempts, input, ord \
+         ) \
+         ORDER BY u.ord \
+         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
+     ) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     SELECT \
+         pg_current_xact_id()::text::bigint, \
+         nextval('horsies.horsies_feed_pending_seq'), \
+         count(*)::smallint, \
+         string_agg( \
+             horsies.horsies_feed_event( \
+                 1::smallint, \
+                 i.id, \
+                 i.workflow_run_id, \
+                 i.origin, \
+                 i.invocation, \
+                 i.task_name_id::bigint, \
+                 i.sent_at, \
+                 NULL::bytea, \
+                 NULL::text \
+             ), \
+             ''::bytea ORDER BY i.step_seq \
+         ) \
+     FROM ins i \
+     HAVING count(*) > 0",
+    &[
+        ParameterType::Uuid,             // $1 workflow_run_id
+        ParameterType::Timestamptz,      // $2 sent_at
+        ParameterType::Int2,             // $3 retention_class_id
+        ParameterType::UuidArray,        // $4 ids
+        ParameterType::UuidArray,        // $5 limit_key_digests
+        ParameterType::TimestamptzArray, // $6 due_ats
+        ParameterType::Int4Array,        // $7 task_name_ids
+        ParameterType::Int4Array,        // $8 route_ids
+        ParameterType::Int4Array,        // $9 options_ids
+        ParameterType::Int4Array,        // $10 step_seqs
+        ParameterType::Int4Array,        // $11 run_limit_ids
+        ParameterType::Int2Array,        // $12 priorities
+        ParameterType::Int2Array,        // $13 max_attempts
+        ParameterType::ByteaArray,       // $14 inputs
+    ],
+);
+
+// No entry of a key can exist: its task run is one that the statement before
+// inserted in this transaction, and only that start writes its entry.
+static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
+    ROOT_ATTEMPT_QUEUE_INSERT,
+    "INSERT INTO horsies.horsies_attempt_queue ( \
+         task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+         lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+         begun_at, stop_requested_at, deadline, route_id, worker_id, \
+         task_name_id, run_limit_id, priority, state, attempt, claims, \
+         origin, suspect_count, stop_cause, retention_class_id, \
+         queue_stripe, cluster_stripe \
+     ) \
+     SELECT \
+         u.task_run_id, $1, u.limit_key_digest, u.due_at, NULL, \
+         NULL, NULL, u.parked_at, NULL, u.limit_wait_seq, \
+         NULL, NULL, NULL, u.route_id, NULL, \
+         u.task_name_id, u.run_limit_id, u.priority, u.state, 1::smallint, 0::smallint, \
+         4::smallint, 0::smallint, NULL, $2, \
+         NULL, NULL \
+     FROM unnest( \
+         $3::uuid[], $4::uuid[], $5::timestamptz[], $6::timestamptz[], $7::int8[], \
+         $8::int4[], $9::int4[], $10::int4[], $11::int2[], $12::int2[] \
+     ) WITH ORDINALITY AS u( \
+         task_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
+         route_id, task_name_id, run_limit_id, priority, state, ord \
+     ) \
+     ORDER BY u.ord",
+    &[
+        ParameterType::Uuid,             // $1 workflow_run_id
+        ParameterType::Int2,             // $2 retention_class_id
+        ParameterType::UuidArray,        // $3 task_run_ids
+        ParameterType::UuidArray,        // $4 limit_key_digests
+        ParameterType::TimestamptzArray, // $5 due_ats
+        ParameterType::TimestamptzArray, // $6 parked_ats
+        ParameterType::Int8Array,        // $7 limit_wait_seqs
+        ParameterType::Int4Array,        // $8 route_ids
+        ParameterType::Int4Array,        // $9 task_name_ids
+        ParameterType::Int4Array,        // $10 run_limit_ids
+        ParameterType::Int2Array,        // $11 priorities
+        ParameterType::Int2Array,        // $12 states (1 or 6)
+    ],
+);
+
+// No run of the ids can exist: each id is minted from the parent run and the
+// step, and a step starts once, from ready, under the run row lock and the
+// workflow run lock.
+static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
+    ROOT_CHILD_RUNS_INSERT,
+    "WITH ins AS ( \
+         INSERT INTO horsies.horsies_workflow_runs ( \
+             id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
+             limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
+             started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
+             started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
+             pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
+             wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
+             parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
+             segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \
+             started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, \
+             state, pause_reason, quarantine_reason, intended_end, form, depth, \
+             wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
+             build_stage, origin, hook_index, fired_by, ending_task_policy, \
+             retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier \
+         ) \
+         SELECT \
+             u.id, $1, $2, u.request_digest, NULL, \
+             u.limit_key_digest, NULL, NULL, \
+             NULL, NULL, NULL, NULL, \
+             $3, u.due_at, NULL, NULL, u.deadline, NULL, \
+             NULL, NULL, NULL, NULL, \
+             NULL, NULL, u.workflow_version_id, NULL, \
+             u.parent_step_seq, 0, 0, 1, u.segment, \
+             u.segment_first_seq, NULL, NULL, u.run_limit_id, \
+             NULL, NULL, NULL, NULL, \
+             1::smallint, NULL, NULL, NULL, u.form, $4, \
+             1::smallint, 0::smallint, 0::smallint, 1::smallint, \
+             u.build_stage, 3::smallint, NULL, NULL, NULL, \
+             $5, u.input, NULL, NULL, NULL, NULL \
+         FROM unnest( \
+             $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
+             $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], \
+             $16::int2[], $17::bytea[], $18::timestamptz[] \
+         ) WITH ORDINALITY AS u( \
+             id, request_digest, limit_key_digest, due_at, workflow_version_id, \
+             parent_step_seq, segment, segment_first_seq, run_limit_id, form, \
+             build_stage, input, deadline, ord \
+         ) \
+         ORDER BY u.ord \
+         RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, \
+                   parent_step_seq \
+     ) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     SELECT \
+         pg_current_xact_id()::text::bigint, \
+         nextval('horsies.horsies_feed_pending_seq'), \
+         count(*)::smallint, \
+         string_agg( \
+             horsies.horsies_feed_event( \
+                 4::smallint, \
+                 i.id, \
+                 i.parent_workflow_run_id, \
+                 i.origin, \
+                 i.form, \
+                 i.workflow_version_id::bigint, \
+                 i.started_at, \
+                 NULL::bytea, \
+                 NULL::text \
+             ), \
+             ''::bytea ORDER BY i.parent_step_seq \
+         ) \
+     FROM ins i \
+     HAVING count(*) > 0",
+    &[
+        ParameterType::Uuid,             // $1 root_workflow_run_id
+        ParameterType::Uuid,             // $2 parent_workflow_run_id
+        ParameterType::Timestamptz,      // $3 started_at
+        ParameterType::Int2,             // $4 depth
+        ParameterType::Int2,             // $5 retention_class_id
+        ParameterType::UuidArray,        // $6 ids
+        ParameterType::UuidArray,        // $7 request_digests
+        ParameterType::UuidArray,        // $8 limit_key_digests
+        ParameterType::TimestamptzArray, // $9 due_ats
+        ParameterType::Int4Array,        // $10 workflow_version_ids
+        ParameterType::Int4Array,        // $11 parent_step_seqs
+        ParameterType::Int4Array,        // $12 segments (NULL for graph, 1 for durable)
+        ParameterType::Int4Array,        // $13 segment_first_seqs (NULL for graph, 0 for durable)
+        ParameterType::Int4Array,        // $14 run_limit_ids
+        ParameterType::Int2Array,        // $15 forms (1 graph, 2 durable)
+        ParameterType::Int2Array,        // $16 build_stages (2 for graph, NULL for durable)
+        ParameterType::ByteaArray,       // $17 inputs
+        ParameterType::TimestamptzArray, // $18 deadlines (the version's run deadline)
+    ],
+);
+
+// No entry of a key can exist: its run is a child run that the statement
+// before inserted in this transaction, and only that start writes its entry.
+static INSERT_CHILD_WAKE_UP_QUEUE_ROWS: TypedStatement = TypedStatement::new(
+    ROOT_WAKE_UP_QUEUE_INSERT,
+    "INSERT INTO horsies.horsies_wake_up_queue ( \
+         workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
+         parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
+         worker_id, run_limit_id, priority, state, retention_class_id, \
+         queue_stripe, cluster_stripe \
+     ) \
+     SELECT \
+         u.workflow_run_id, u.limit_key_digest, u.due_at, NULL, NULL, \
+         u.parked_at, NULL, u.limit_wait_seq, u.deadline, u.route_id, \
+         NULL, u.run_limit_id, u.priority, u.state, $1, \
+         NULL, NULL \
+     FROM unnest( \
+         $2::uuid[], $3::uuid[], $4::timestamptz[], $5::timestamptz[], $6::int8[], \
+         $7::timestamptz[], $8::int4[], $9::int4[], $10::int2[], $11::int2[] \
+     ) WITH ORDINALITY AS u( \
+         workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
+         deadline, route_id, run_limit_id, priority, state, ord \
+     ) \
+     ORDER BY u.ord",
+    &[
+        ParameterType::Int2,             // $1 retention_class_id
+        ParameterType::UuidArray,        // $2 workflow_run_ids
+        ParameterType::UuidArray,        // $3 limit_key_digests
+        ParameterType::TimestamptzArray, // $4 due_ats
+        ParameterType::TimestamptzArray, // $5 parked_ats
+        ParameterType::Int8Array,        // $6 limit_wait_seqs
+        ParameterType::TimestamptzArray, // $7 deadlines (state 6: the run deadline)
+        ParameterType::Int4Array,        // $8 route_ids
+        ParameterType::Int4Array,        // $9 run_limit_ids
+        ParameterType::Int2Array,        // $10 priorities
+        ParameterType::Int2Array,        // $11 states (1 or 6)
+    ],
+);
+
+static OWE_START_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
+    ROOT_ROUTE_NOTICES_OWE,
+    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id::text, $2) \
+     FROM ( \
+         SELECT DISTINCT route_id \
+         FROM unnest($1::int4[]) AS u(route_id) \
+         ORDER BY route_id \
+     ) r",
+    &[ParameterType::Int4Array, ParameterType::Text],
+);
+
+/// What a started root's entry waits for. The codes are those of the entry's
+/// `state` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    /// The entry is ready for a worker (code 1).
+    Ready,
+    /// The entry waits in line for a place under its run limit (code 6).
+    WaitingForPlace,
+}
+
+impl EntryState {
+    const fn code(self) -> i16 {
+        match self {
+            Self::Ready => 1,
+            Self::WaitingForPlace => 6,
+        }
+    }
+}
+
+/// The kind of subject that arrives at a run limit, as the arrival function
+/// takes it.
+#[derive(Debug, Clone, Copy)]
+enum LimitSubject {
+    TaskRun,
+    WorkflowRun,
+}
+
+impl LimitSubject {
+    const fn code(self) -> i16 {
+        match self {
+            Self::TaskRun => 1,
+            Self::WorkflowRun => 2,
+        }
+    }
+}
+
+/// The run limit of a root, and its key.
+struct LimitedRoot<'a> {
+    run_limit_id: i32,
+    scope: Option<i16>,
+    name: Option<&'a str>,
+    key_field: Option<&'a str>,
+    subject_id: Uuid,
+    subject: LimitSubject,
+}
+
+/// Where the entry of a root stands after its arrival at its run limit.
+#[derive(Debug, Clone, Copy)]
+struct Placement {
+    limit_key_digest: Option<Uuid>,
+    state: EntryState,
+    parked_at: Option<DateTime<Utc>>,
+    limit_wait_seq: Option<i64>,
+    due_at: DateTime<Utc>,
+}
+
+/// The answer of a root's arrival at its run limit.
+enum Arrival {
+    Placed(Placement),
+    /// A limit that refuses when full has no place left.
+    Refused,
+}
+
+/// A task root that starts: the row values of its task run and its entry.
+#[derive(Debug)]
+struct StartedTaskRoot {
+    task_run_id: Uuid,
+    step_seq: i32,
+    placement: Placement,
+    task_name_id: i32,
+    route_id: i32,
+    options_id: i32,
+    run_limit_id: Option<i32>,
+    priority: i16,
+    max_attempts: i16,
+    input: Vec<u8>,
+}
+
+/// A child workflow root that starts: the row values of its run and its first
+/// wake-up entry.
+#[derive(Debug)]
+struct StartedChildRoot {
+    child_run_id: Uuid,
+    step_seq: i32,
+    placement: Placement,
+    request_digest: Uuid,
+    workflow_version_id: i32,
+    form: i16,
+    build_stage: Option<i16>,
+    segment: Option<i32>,
+    segment_first_seq: Option<i32>,
+    run_limit_id: Option<i32>,
+    route_id: i32,
+    priority: i16,
+    input: Vec<u8>,
+    run_deadline: Option<DateTime<Utc>>,
+    entry_deadline: Option<DateTime<Utc>>,
+}
+
+/// The roots that a slice started and has not written yet, in the order of
+/// their start.
+#[derive(Debug, Default)]
+pub(super) struct PendingRootStarts {
+    tasks: Vec<StartedTaskRoot>,
+    children: Vec<StartedChildRoot>,
+}
+
+impl PendingRootStarts {
+    /// Whether no root waits for its write.
+    pub(super) fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && self.children.is_empty()
+    }
+
+    /// The route and priority of every root, as two parallel arrays of the
+    /// distinct pairs in order. Pure.
+    fn route_priority_pairs(&self) -> (Vec<i32>, Vec<i16>) {
+        let pairs: BTreeSet<(i32, i16)> = self
+            .tasks
+            .iter()
+            .map(|root| (root.route_id, root.priority))
+            .chain(
+                self.children
+                    .iter()
+                    .map(|root| (root.route_id, root.priority)),
+            )
+            .collect();
+        pairs.into_iter().unzip()
+    }
+
+    /// The route of every root whose entry is ready, in order, with repeats.
+    /// A root that waits for a place owes no notice. Pure.
+    fn ready_routes(&self) -> Vec<i32> {
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|root| root.placement.state == EntryState::Ready)
+            .map(|root| root.route_id);
+        let children = self
+            .children
+            .iter()
+            .filter(|root| root.placement.state == EntryState::Ready)
+            .map(|root| root.route_id);
+        tasks.chain(children).collect()
+    }
+}
+
+/// What the preparation of every root of a slice reads and writes in common:
+/// the slice's run, its time and its limits. Not mutated by a root.
+pub(super) struct RootStartContext<'a> {
+    pub(super) log: StatementLog,
+    pub(super) outcomes_leaf: &'a str,
+    pub(super) begun: &'a BegunWakeUp,
+    pub(super) shape: &'a DecodedGraphShape,
+    pub(super) reg: &'a RegistryLookup,
+    pub(super) static_limit_keys_by_seq: &'a HashMap<i32, String>,
+    pub(super) db_now: DateTime<Utc>,
+    pub(super) stored_value_limit: usize,
+    pub(super) deadline: WorkDeadline,
+}
+
+/// The input of a root: its static input and its bindings to upstream values
+/// that ended before `rank_bound`. `what` names the step in the quarantine
+/// detail. Pure.
+///
+/// Errors: the input cannot be assembled (a stored record is unreadable); the
+/// slice quarantines the run with the returned detail.
+fn assemble_root_input(
+    ctx: &RootStartContext<'_>,
+    steps: &BTreeMap<i32, StepRow>,
+    outcomes: &HashMap<i32, StepOutcomeRow>,
+    rank_bound: i32,
+    step_seq: i32,
+    bindings: &[NodeInputBinding],
+    what: &str,
+) -> Result<Vec<u8>, QuarantineDetail> {
+    let upstream = build_upstream_outcome_map(ctx.shape, steps, outcomes, rank_bound);
+    let static_input = steps.get(&step_seq).and_then(|s| s.static_input.as_deref());
+    assemble_step_input(static_input, bindings, &upstream, ctx.stored_value_limit).map_err(
+        |cause| {
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::StepInput,
+                &format!("failed to assemble input for {what} {step_seq}: {cause}"),
+            )
+        },
+    )
+}
+
+/// The arrival of a root at its run limit, or its free placement without one.
+///
+/// Writes: the run limit rows of `horsies_run_limit_arrive_locked` when the
+/// root has a limit.
+///
+/// Errors: the arrival statement failed, or answered a status that the
+/// function does not define.
+async fn arrive_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &WorkflowRunLeafRow,
+    step_seq: i32,
+    limited: Option<LimitedRoot<'_>>,
+) -> Result<Arrival, BrokerError> {
+    let Some(limited) = limited else {
+        return Ok(Arrival::Placed(Placement {
+            limit_key_digest: None,
+            state: EntryState::Ready,
+            parked_at: None,
+            limit_wait_seq: None,
+            due_at: ctx.db_now,
+        }));
+    };
+    let key_digest = compute_step_limit_key_digest(
+        limited.scope,
+        limited.name.unwrap_or(""),
+        limited.key_field,
+        ctx.static_limit_keys_by_seq
+            .get(&step_seq)
+            .map(String::as_str),
+        run.id,
+    );
+    let rows = query_in(
+        tx,
+        ctx.log,
+        &CALL_RUN_LIMIT_ARRIVE_LOCKED
+            .bind()
+            .value(&limited.run_limit_id)
+            .value(&key_digest)
+            .value(&limited.subject_id)
+            .value(&limited.subject.code())
+            .value(&ctx.begun.retention_class_id)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    let row = one_row(rows, &CALL_RUN_LIMIT_ARRIVE_LOCKED)?;
+    let status: String = column(&row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
+    let due_at: Option<DateTime<Utc>> = column(&row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "due_at")?;
+    let wait_seq: Option<i64> = column(&row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "wait_seq")?;
+    match status.as_str() {
+        "REFUSED" => Ok(Arrival::Refused),
+        "WAITING" => Ok(Arrival::Placed(Placement {
+            limit_key_digest: Some(key_digest),
+            state: EntryState::WaitingForPlace,
+            parked_at: Some(ctx.db_now),
+            limit_wait_seq: wait_seq,
+            due_at: ctx.db_now,
+        })),
+        "HELD" => Ok(Arrival::Placed(Placement {
+            limit_key_digest: Some(key_digest),
+            state: EntryState::Ready,
+            parked_at: None,
+            limit_wait_seq: None,
+            due_at: due_at.map_or(ctx.db_now, |held| held.max(ctx.db_now)),
+        })),
+        other => Err(BrokerError::HistoryReadContract(format!(
+            "horsies_run_limit_arrive_locked answered the status {other:?} for step {step_seq} \
+             of run {}; it answers HELD, WAITING or REFUSED",
+            run.id
+        ))),
+    }
+}
+
+/// Fails step `step_seq` at once with `RUN_LIMIT_FULL`: its limit refused it.
+async fn refuse_root_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    step_seq: i32,
+    message: &str,
+) -> Result<DispatchStepResult, BrokerError> {
+    record_immediate_step_failure_in(
+        tx,
+        ctx.log,
+        ctx.outcomes_leaf,
+        ctx.begun.workflow_run_id,
+        ctx.begun.retention_class_id,
+        run,
+        ctx.reg,
+        steps,
+        outcomes,
+        step_seq,
+        BuiltInCode::RunLimitFull.as_str(),
+        message,
+        ctx.db_now,
+        ctx.deadline,
+    )
+    .await?;
+    Ok(DispatchStepResult::FailedImmediately)
+}
+
+/// The limit of a task root, when its task declares one.
+fn limited_task<'a>(
+    meta: &'a TaskDispatchMeta,
+    spec: &'a GraphTaskNodeSpec,
+    task_run_id: Uuid,
+) -> Option<LimitedRoot<'a>> {
+    meta.run_limit_id.map(|run_limit_id| LimitedRoot {
+        run_limit_id,
+        scope: meta.run_limit_scope,
+        name: meta.run_limit_name.as_deref(),
+        key_field: spec.run_limit_key_field.as_deref(),
+        subject_id: task_run_id,
+        subject: LimitSubject::TaskRun,
+    })
+}
+
+/// The limit of a child root, when its workflow version declares one.
+fn limited_child<'a>(
+    meta: &'a ChildVersionDispatchMeta,
+    spec: &'a GraphChildNodeSpec,
+    child_run_id: Uuid,
+) -> Option<LimitedRoot<'a>> {
+    meta.run_limit_id.map(|run_limit_id| LimitedRoot {
+        run_limit_id,
+        scope: meta.run_limit_scope,
+        name: meta.run_limit_name.as_deref(),
+        key_field: spec.run_limit_key_field.as_deref(),
+        subject_id: child_run_id,
+        subject: LimitSubject::WorkflowRun,
+    })
+}
+
+/// Prepares the start of task step `step_seq`: its input, its place under its
+/// run limit, and its record in `starts`; the step is started in memory.
+///
+/// Writes: the run limit rows of the arrival, or the failed outcome of the
+/// step when its limit refuses it. It writes no row of a started root; that
+/// is [`write_root_starts_in`].
+///
+/// Errors: a statement failed. A task that is not registered, and a step
+/// input that cannot be assembled, answer a quarantine, not an error.
+pub(super) async fn prepare_task_root_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    starts: &mut PendingRootStarts,
+    step_seq: i32,
+    spec: &GraphTaskNodeSpec,
+) -> Result<DispatchStepResult, BrokerError> {
+    let Some((route_id, priority, meta)) = ctx.reg.resolve_task_route(spec) else {
+        return Ok(DispatchStepResult::Quarantine(
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::TaskNotRegistered,
+            },
+        ));
+    };
+    let task_run_id = mint_step_task_run_id(run.root_workflow_run_id, run.id, step_seq)?;
+    let rank_bound = run.next_ended_rank;
+    let input = match assemble_root_input(
+        ctx,
+        steps,
+        outcomes,
+        rank_bound,
+        step_seq,
+        &spec.input_bindings,
+        "step",
+    ) {
+        Ok(input) => input,
+        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+    };
+    let limited = limited_task(meta, spec, task_run_id);
+    let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
+        Arrival::Placed(placement) => placement,
+        Arrival::Refused => {
+            let message = "run limit is full (REFUSE)";
+            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+        }
+    };
+    starts.tasks.push(StartedTaskRoot {
+        task_run_id,
+        step_seq,
+        placement,
+        task_name_id: meta.task_name_id,
+        route_id,
+        options_id: meta.options_id,
+        run_limit_id: meta.run_limit_id,
+        priority,
+        max_attempts: spec.max_attempts,
+        input,
+    });
+    if let Some(step) = steps.get_mut(&step_seq) {
+        step.state = 3;
+        step.task_run_id = Some(task_run_id);
+        step.started_at = Some(ctx.db_now);
+        step.input_rank_bound = Some(rank_bound);
+        step.dirty = true;
+    }
+    run.open_steps += 1;
+    Ok(DispatchStepResult::Started)
+}
+
+/// Fails child step `step_seq` at once with `CHILD_DEPTH_LIMIT_REACHED` when
+/// its child would nest deeper than the tree maximum; answers whether it did.
+async fn refuse_deep_child_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    step_seq: i32,
+) -> Result<Option<DispatchStepResult>, BrokerError> {
+    let child_depth = run.depth.saturating_add(1);
+    if u16::try_from(child_depth).unwrap_or(u16::MAX) <= WORKFLOW_TREE_DEPTH_MAXIMUM {
+        return Ok(None);
+    }
+    record_immediate_step_failure_in(
+        tx,
+        ctx.log,
+        ctx.outcomes_leaf,
+        ctx.begun.workflow_run_id,
+        ctx.begun.retention_class_id,
+        run,
+        ctx.reg,
+        steps,
+        outcomes,
+        step_seq,
+        BuiltInCode::ChildDepthLimitReached.as_str(),
+        &format!(
+            "child workflow depth {child_depth} exceeds maximum {WORKFLOW_TREE_DEPTH_MAXIMUM}"
+        ),
+        ctx.db_now,
+        ctx.deadline,
+    )
+    .await?;
+    Ok(Some(DispatchStepResult::FailedImmediately))
+}
+
+/// The record of a child root from its prepared parts. Pure.
+fn started_child_root(
+    child_run_id: Uuid,
+    step_seq: i32,
+    placement: Placement,
+    meta: &ChildVersionDispatchMeta,
+    spec: &GraphChildNodeSpec,
+    input: Vec<u8>,
+) -> StartedChildRoot {
+    let priority = spec
+        .priority_override
+        .unwrap_or(meta.wake_up_priority)
+        .clamp(1, 100);
+    // A graph child (form 1) waits for its build; a durable child (form 2)
+    // starts at its first segment.
+    let (build_stage, segment, segment_first_seq): (Option<i16>, Option<i32>, Option<i32>) =
+        if meta.form == 1 {
+            (Some(2), None, None)
+        } else {
+            (None, Some(1), Some(0))
+        };
+    StartedChildRoot {
+        child_run_id,
+        step_seq,
+        placement,
+        request_digest: workflow_request_digest(&spec.workflow_name, meta.version, &input, &[]),
+        workflow_version_id: meta.workflow_version_id,
+        form: meta.form,
+        build_stage,
+        segment,
+        segment_first_seq,
+        run_limit_id: meta.run_limit_id,
+        route_id: meta.route_id,
+        priority,
+        run_deadline: meta.run_deadline.instant_after(placement.due_at),
+        entry_deadline: child_entry_deadline(
+            placement.state.code(),
+            meta.run_deadline,
+            placement.due_at,
+        ),
+        input,
+    }
+}
+
+/// Prepares the start of child workflow step `step_seq`: its input, its place
+/// under its run limit, and its record in `starts`; the step is started in
+/// memory.
+///
+/// Writes: the run limit rows of the arrival, or the failed outcome of the
+/// step when its limit refuses it or its depth is too great. It writes no row
+/// of a started root; that is [`write_root_starts_in`].
+///
+/// Errors: a statement failed. A workflow version that is not registered, and
+/// a step input that cannot be assembled, answer a quarantine, not an error.
+pub(super) async fn prepare_child_root_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    starts: &mut PendingRootStarts,
+    step_seq: i32,
+    spec: &GraphChildNodeSpec,
+) -> Result<DispatchStepResult, BrokerError> {
+    if let Some(failed) = refuse_deep_child_in(tx, ctx, run, steps, outcomes, step_seq).await? {
+        return Ok(failed);
+    }
+    let Some(meta) = ctx
+        .reg
+        .resolve_child_version(&spec.workflow_name, spec.version)
+    else {
+        return Ok(DispatchStepResult::Quarantine(
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::WorkflowVersionNotRegistered,
+            },
+        ));
+    };
+    let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
+    let input = match assemble_root_input(
+        ctx,
+        steps,
+        outcomes,
+        run.next_ended_rank,
+        step_seq,
+        &spec.input_bindings,
+        "child step",
+    ) {
+        Ok(input) => input,
+        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+    };
+    let limited = limited_child(meta, spec, child_run_id);
+    let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
+        Arrival::Placed(placement) => placement,
+        Arrival::Refused => {
+            let message = "child workflow run limit is full (REFUSE)";
+            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+        }
+    };
+    starts.children.push(started_child_root(
+        child_run_id,
+        step_seq,
+        placement,
+        meta,
+        spec,
+        input,
+    ));
+    if let Some(step) = steps.get_mut(&step_seq) {
+        step.state = 3;
+        step.child_workflow_run_id = Some(child_run_id);
+        step.started_at = Some(ctx.db_now);
+        step.dirty = true;
+    }
+    run.open_steps += 1;
+    Ok(DispatchStepResult::Started)
+}
+
+/// Checks that a write inserted the rows that it must.
+fn expect_rows_written(
+    statement: &'static str,
+    written: u64,
+    expected: usize,
+) -> Result<(), BrokerError> {
+    if usize::try_from(written).is_ok_and(|count| count == expected) {
+        return Ok(());
+    }
+    Err(BrokerError::HistoryReadContract(format!(
+        "{statement} wrote {written} rows; the start of the roots of a slice writes {expected}"
+    )))
+}
+
+/// Writes the task runs of `roots` with one feed group, and their entries.
+async fn write_task_roots_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    roots: &[StartedTaskRoot],
+) -> Result<(), BrokerError> {
+    let workflow_run_id = ctx.begun.workflow_run_id;
+    let retention = ctx.begun.retention_class_id;
+    let ids: Vec<Uuid> = roots.iter().map(|r| r.task_run_id).collect();
+    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
+    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let task_names: Vec<i32> = roots.iter().map(|r| r.task_name_id).collect();
+    let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
+    let options: Vec<i32> = roots.iter().map(|r| r.options_id).collect();
+    let step_seqs: Vec<i32> = roots.iter().map(|r| r.step_seq).collect();
+    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
+    let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
+    let attempts: Vec<i16> = roots.iter().map(|r| r.max_attempts).collect();
+    let inputs: Vec<&[u8]> = roots.iter().map(|r| r.input.as_slice()).collect();
+    let feed_groups = execute_in(
+        tx,
+        ctx.log,
+        &INSERT_STEP_TASK_RUNS_WITH_FEED
+            .bind()
+            .value(&workflow_run_id)
+            .value(&ctx.db_now)
+            .value(&retention)
+            .value(&ids)
+            .value(&digests)
+            .value(&due_ats)
+            .value(&task_names)
+            .value(&routes)
+            .value(&options)
+            .value(&step_seqs)
+            .value(&limits)
+            .value(&priorities)
+            .value(&attempts)
+            .value(&inputs)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    expect_rows_written(ROOT_TASK_RUNS_INSERT, feed_groups, 1)?;
+    let parked: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.placement.parked_at).collect();
+    let wait_seqs: Vec<Option<i64>> = roots.iter().map(|r| r.placement.limit_wait_seq).collect();
+    let states: Vec<i16> = roots.iter().map(|r| r.placement.state.code()).collect();
+    let entries = execute_in(
+        tx,
+        ctx.log,
+        &INSERT_STEP_ATTEMPT_QUEUE_ROWS
+            .bind()
+            .value(&workflow_run_id)
+            .value(&retention)
+            .value(&ids)
+            .value(&digests)
+            .value(&due_ats)
+            .value(&parked)
+            .value(&wait_seqs)
+            .value(&routes)
+            .value(&task_names)
+            .value(&limits)
+            .value(&priorities)
+            .value(&states)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    expect_rows_written(ROOT_ATTEMPT_QUEUE_INSERT, entries, roots.len())
+}
+
+/// Writes the child runs of `roots` with one feed group, and their first
+/// wake-up entries.
+async fn write_child_roots_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    root_workflow_run_id: Uuid,
+    child_depth: i16,
+    roots: &[StartedChildRoot],
+) -> Result<(), BrokerError> {
+    let retention = ctx.begun.retention_class_id;
+    let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
+    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
+    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
+    let requests: Vec<Uuid> = roots.iter().map(|r| r.request_digest).collect();
+    let versions: Vec<i32> = roots.iter().map(|r| r.workflow_version_id).collect();
+    let step_seqs: Vec<i32> = roots.iter().map(|r| r.step_seq).collect();
+    let segments: Vec<Option<i32>> = roots.iter().map(|r| r.segment).collect();
+    let first_seqs: Vec<Option<i32>> = roots.iter().map(|r| r.segment_first_seq).collect();
+    let forms: Vec<i16> = roots.iter().map(|r| r.form).collect();
+    let stages: Vec<Option<i16>> = roots.iter().map(|r| r.build_stage).collect();
+    let inputs: Vec<&[u8]> = roots.iter().map(|r| r.input.as_slice()).collect();
+    let run_deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.run_deadline).collect();
+    let feed_groups = execute_in(
+        tx,
+        ctx.log,
+        &INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED
+            .bind()
+            .value(&root_workflow_run_id)
+            .value(&ctx.begun.workflow_run_id)
+            .value(&ctx.db_now)
+            .value(&child_depth)
+            .value(&retention)
+            .value(&ids)
+            .value(&requests)
+            .value(&digests)
+            .value(&due_ats)
+            .value(&versions)
+            .value(&step_seqs)
+            .value(&segments)
+            .value(&first_seqs)
+            .value(&limits)
+            .value(&forms)
+            .value(&stages)
+            .value(&inputs)
+            .value(&run_deadlines)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    expect_rows_written(ROOT_CHILD_RUNS_INSERT, feed_groups, 1)?;
+    write_child_entries_in(tx, ctx, roots).await
+}
+
+/// Writes the first wake-up entries of the child runs of `roots`.
+async fn write_child_entries_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    roots: &[StartedChildRoot],
+) -> Result<(), BrokerError> {
+    let retention = ctx.begun.retention_class_id;
+    let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
+    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
+    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
+    let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
+    let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
+    let parked: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.placement.parked_at).collect();
+    let wait_seqs: Vec<Option<i64>> = roots.iter().map(|r| r.placement.limit_wait_seq).collect();
+    let entry_deadlines: Vec<Option<DateTime<Utc>>> =
+        roots.iter().map(|r| r.entry_deadline).collect();
+    let states: Vec<i16> = roots.iter().map(|r| r.placement.state.code()).collect();
+    let entries = execute_in(
+        tx,
+        ctx.log,
+        &INSERT_CHILD_WAKE_UP_QUEUE_ROWS
+            .bind()
+            .value(&retention)
+            .value(&ids)
+            .value(&digests)
+            .value(&due_ats)
+            .value(&parked)
+            .value(&wait_seqs)
+            .value(&entry_deadlines)
+            .value(&routes)
+            .value(&limits)
+            .value(&priorities)
+            .value(&states)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    expect_rows_written(ROOT_WAKE_UP_QUEUE_INSERT, entries, roots.len())
+}
+
+/// Writes every pending root of the slice and empties `starts`.
+///
+/// Writes, in this order and in a number of statements that does not grow with
+/// the roots: the distinct route priority pairs; the task runs with one feed
+/// group and their attempt queue entries; the child runs with one feed group
+/// and their wake-up entries; one owed notice per distinct route of a root
+/// whose entry is ready. Nothing is written when no root is pending.
+///
+/// Errors: a statement failed, and the transaction is aborted then. A write
+/// that inserts another row count than it must is a contract error.
+pub(super) async fn write_root_starts_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    root_workflow_run_id: Uuid,
+    child_depth: i16,
+    starts: &mut PendingRootStarts,
+) -> Result<(), BrokerError> {
+    if starts.is_empty() {
+        return Ok(());
+    }
+    let (route_ids, priorities) = starts.route_priority_pairs();
+    let _pairs_written = execute_in(
+        tx,
+        ctx.log,
+        &UPSERT_ROUTE_PRIORITIES
+            .bind()
+            .value(&route_ids)
+            .value(&priorities)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    for chunk in starts.tasks.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        write_task_roots_in(tx, ctx, chunk).await?;
+    }
+    for chunk in starts.children.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        write_child_roots_in(tx, ctx, root_workflow_run_id, child_depth, chunk).await?;
+    }
+    owe_route_notices_in(tx, ctx, &starts.ready_routes()).await?;
+    *starts = PendingRootStarts::default();
+    Ok(())
+}
+
+/// Owes one notice on each distinct route of `routes`; none when empty.
+async fn owe_route_notices_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    routes: &[i32],
+) -> Result<(), BrokerError> {
+    if routes.is_empty() {
+        return Ok(());
+    }
+    let routes = routes.to_vec();
+    let _owed = query_in(
+        tx,
+        ctx.log,
+        &OWE_START_ROUTE_NOTICES
+            .bind()
+            .value(&routes)
+            .value(&START_NOTICE_PAYLOAD)
+            .finish(),
+        ctx.deadline,
+    )
+    .await?;
+    Ok(())
+}
