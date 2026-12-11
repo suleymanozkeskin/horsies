@@ -377,7 +377,7 @@ pub(super) fn writer_of(fx: &TaskSendFixture) -> OutcomeWriter {
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     )
 }

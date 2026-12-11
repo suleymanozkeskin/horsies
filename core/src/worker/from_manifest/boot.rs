@@ -574,7 +574,7 @@ fn coordinator_of(
         context.pools.pools().session_work_shared(),
         context.log,
         context.start.codec.as_coordinator_codec(),
-        Some(Arc::clone(context.pools)),
+        Arc::clone(context.pools),
         relays,
         WorkerCoordinatorConfig {
             worker_id: ids.worker_id,
@@ -884,7 +884,7 @@ fn serving_parts_of(
         context.log,
         ids.worker_id,
         context.plan.payload.clone(),
-        Some(Arc::clone(context.pools)),
+        Arc::clone(context.pools),
         held_ends.clone(),
     )
     .with_batcher(coordinator.batcher().clone(), setup.isolated_routes_by_name);

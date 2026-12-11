@@ -102,13 +102,13 @@ fn keyed_start(h: &GraphTestHarness, workflow: &str, key: &str, input: &[u8]) ->
     item
 }
 
-fn state_member(h: &GraphTestHarness, run: Uuid, seen: WorkflowRunState) -> WaitMember {
+fn state_member(h: &GraphTestHarness, run: Uuid, seen_state_change_seq: i32) -> WaitMember {
     WaitMember::Change(ChangeOfMember::Observe {
         watched: WatchedFact::WorkflowRun {
             run: at(h, run),
             fact: WorkflowRunFact::State,
         },
-        after: SeenToken::State(seen),
+        after: SeenToken::StateChangeSeq(seen_state_change_seq),
     })
 }
 
@@ -126,9 +126,9 @@ fn end_member(h: &GraphTestHarness, run: Uuid) -> WaitMember {
 /// resume writes it (the pause and resume commands are not part of these tests).
 async fn set_paused(h: &GraphTestHarness, run: Uuid, paused: bool) {
     let set = if paused {
-        "UPDATE horsies.horsies_workflow_runs SET state = 2, pause_reason = 1, pause_event_seq = 1 WHERE id = $1"
+        "UPDATE horsies.horsies_workflow_runs SET state = 2, state_change_seq = state_change_seq + 1, pause_reason = 1, pause_event_seq = 1 WHERE id = $1"
     } else {
-        "UPDATE horsies.horsies_workflow_runs SET state = 1, pause_reason = NULL, pause_event_seq = NULL WHERE id = $1"
+        "UPDATE horsies.horsies_workflow_runs SET state = 1, state_change_seq = state_change_seq + 1, pause_reason = NULL, pause_event_seq = NULL WHERE id = $1"
     };
     execute(h, set, run).await;
     execute(
@@ -185,10 +185,7 @@ async fn a_change_member_answered_and_then_changed_back_still_counts_its_row_goe
     let other = h.start_graph("dur.peer", 1, b"{}").await;
     park(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
     let waiter = h.start_graph("dur.sig", 1, b"{}").await;
-    let members = vec![
-        state_member(&h, target, WorkflowRunState::Active),
-        end_member(&h, other),
-    ];
+    let members = vec![state_member(&h, target, 1), end_member(&h, other)];
     let seen = Arc::new(Mutex::new(Vec::new()));
     park(&h, all_turn(&members, &seen)).await;
     let answers =
@@ -232,7 +229,8 @@ async fn a_change_member_answered_and_then_changed_back_still_counts_its_row_goe
         answered.as_slice(),
         [
             WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Paused
+                state: WorkflowRunState::Paused,
+                ..
             })),
             WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
                 state: WorkflowRunState::Completed,
@@ -321,7 +319,7 @@ async fn a_live_state_wait_on_a_workflow_run_is_answered_by_its_change_to_ending
     let target = h.start_graph("dur.peer", 1, b"{}").await;
     park(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
     let _waiter = h.start_graph("dur.sig", 1, b"{}").await;
-    let member = state_member(&h, target, WorkflowRunState::Active);
+    let member = state_member(&h, target, 1);
     let seen = Arc::new(Mutex::new(None));
     park(&h, first_turn(&member, &seen)).await;
     send(&h, request(&h, target, "dur.peer", "ask", b"1"))
@@ -335,7 +333,8 @@ async fn a_live_state_wait_on_a_workflow_run_is_answered_by_its_change_to_ending
         seen.lock().expect("seen").clone(),
         Some(WaitFirstAnswer::Changed {
             answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Ending
+                state: WorkflowRunState::Ending,
+                ..
             }),
             ..
         })
@@ -590,7 +589,7 @@ async fn registration_first_then_publish(
         .expect("for share");
     let _row = client
         .execute(
-            "INSERT INTO horsies.horsies_run_change_waiters VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3, NULL)",
+            "INSERT INTO horsies.horsies_run_change_waiters VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3)",
             &[
                 &running.claimed.task_run_id,
                 &waiter.workflow_run_id,
@@ -603,7 +602,14 @@ async fn registration_first_then_publish(
     let pool = Arc::clone(&h.pool);
     let publish_call = publish_request(running, h.ids.worker_id, value_name_id);
     let publish = tokio::spawn(async move {
-        publish_task_value(&pool, StatementLog::Off, &publish_call, None).await
+        publish_task_value(
+            &pool,
+            StatementLog::Off,
+            crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+            &publish_call,
+            None,
+        )
+        .await
     });
     assert!(
         wait_for_lock_waiter(h).await,

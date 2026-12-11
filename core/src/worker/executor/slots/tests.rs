@@ -826,3 +826,28 @@ async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
     let _ = pool.stop(Duration::from_secs(1)).await;
     let _ = spawner.stop(Duration::from_secs(10));
 }
+
+#[test]
+fn the_retry_delay_of_an_end_is_the_one_delay_form_of_the_retry_rule() {
+    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
+    assert_eq!(
+        super::outcome::compute_retry_delay(&claimed, Some("TASK_TIMEOUT")),
+        Some(Duration::from_secs(5)),
+        "a fixed interval of 5 seconds"
+    );
+    assert_eq!(
+        super::outcome::compute_retry_delay(&claimed, Some("NOT_LISTED")),
+        None,
+        "a code that the policy does not name admits no retry"
+    );
+    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_seconds": [2],
+        "backoff_strategy": "exponential", "jitter": false, "max_delay_seconds": null,
+        "retry_for": ["TASK_TIMEOUT"]}}"#;
+    let mut second = task(ExecutionClass::Isolated, exponential);
+    second.retry.retry_count = 1;
+    assert_eq!(
+        super::outcome::compute_retry_delay(&second, Some("TASK_TIMEOUT")),
+        Some(Duration::from_secs(4)),
+        "the second retry of an exponential backoff from 2 seconds"
+    );
+}

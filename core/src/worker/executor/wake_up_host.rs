@@ -59,8 +59,8 @@ mod body_task;
 mod turn;
 
 pub use body_hosting::{
-    os_thread_starter, publish_body_hosting, BodyFuture, BodyHosting, SeatJob, SeatJobRefused,
-    SeatThreadRefused, SeatThreads, ThreadStarter, TimedBodies,
+    os_thread_starter, BodyFuture, BodyHosting, SeatJob, SeatJobRefused, SeatThreadRefused,
+    SeatThreads, ThreadStarter, TimedBodies,
 };
 pub use body_task::WakeUpBodyPlace;
 use body_task::{BodyEnd, BodyTask};
@@ -239,7 +239,7 @@ pub enum WakeUpControlSignal {
 }
 
 /// Identity and configuration of one begun wake-up turn hosted in a child seat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct HostedWakeUp {
     pub dispatch: Option<DispatchNumber>,
     pub workflow_run_id: Uuid,
@@ -249,6 +249,8 @@ pub struct HostedWakeUp {
     pub seat_kind: WakeUpSeatKind,
     /// Where the engine of each run of its body runs.
     pub body_place: WakeUpBodyPlace,
+    /// How the child that hosts the turn runs its bodies.
+    pub body_hosting: BodyHosting,
     pub policy: WakeUpPolicy,
 }
 
@@ -873,6 +875,7 @@ mod tests {
             claim_generation: 42,
             seat_kind,
             body_place: WakeUpBodyPlace::RuntimeTask,
+            body_hosting: BodyHosting::RuntimeTasks,
             policy: WakeUpPolicy::new(
                 Duration::from_millis(time_limit_ms),
                 Duration::from_millis(10),
@@ -1582,6 +1585,7 @@ mod tests {
             claim_generation: wu.claim_generation,
             seat_kind: WakeUpSeatKind::Alone,
             body_place: WakeUpBodyPlace::RuntimeTask,
+            body_hosting: BodyHosting::RuntimeTasks,
             policy: WakeUpPolicy::with_crash_limit(3).unwrap(),
         };
         let committer = PostgresWakeUpCommitter::new(Arc::clone(&pool), StatementLog::Off);

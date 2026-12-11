@@ -574,7 +574,7 @@ mod pure_tests {
                 StoredMember::Step { step_seq: 3 },
                 StoredMember::Observe {
                     watched,
-                    after: SeenToken::State(WorkflowRunState::Active),
+                    after: SeenToken::StateChangeSeq(1),
                 },
             ],
             main_members: 2,
@@ -587,6 +587,7 @@ mod pure_tests {
             member: 1,
             answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
                 state: WorkflowRunState::Paused,
+                state_change_seq: 2,
             }),
         };
         let bytes = answer.encode().expect("encode");

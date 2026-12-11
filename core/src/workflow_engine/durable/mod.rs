@@ -651,10 +651,10 @@ static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
     ],
 );
 
-static OWE_DURABLE_NOTICE: TypedStatement = TypedStatement::new(
-    "durable_owe_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
+static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
+    "durable_owe_run_change",
+    "SELECT horsies.horsies_owe_run_change($1)",
+    &[ParameterType::Uuid],
 );
 
 static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
@@ -729,9 +729,14 @@ pub(crate) struct DurablePublishWrite<'a> {
     pub codec: &'a dyn ValueCodec,
 }
 
+/// The third value of a recorded publish when the commit owes the notice `run_change`: a caller
+/// wait on the run listens for it, so every recorded publish owes it.
+const NOTICE_OWED: bool = true;
+
 /// Atomically records a durable `publish(name, value)` step (`kind = 8`), its
-/// outcome row, its `horsies_workflow_run_published_values` upsert, and any
-/// matching change notice (`fact_kind = 3`).
+/// outcome row, its `horsies_workflow_run_published_values` upsert (the publish count of the
+/// value rises by 1), the change notice for durable waiters (`fact_kind = 3`) when a waiter row
+/// exists, and the notice `run_change` (always).
 ///
 /// Returns `Ok(None)` if `name` is not registered for this workflow in
 /// `horsies_value_names` (caller should quarantine / reject).
@@ -842,11 +847,12 @@ pub(crate) async fn persist_durable_publish_in_tx(
             .await?;
 
             let upsert_pub_sql = format!(
-                "INSERT INTO horsies.{} ( \
-                     workflow_run_id, set_at, value_name_id, step_seq, retention_class_id \
-                 ) VALUES ($1, $2, $3, $4, $5) \
+                "INSERT INTO horsies.{} AS pv ( \
+                     workflow_run_id, set_at, value_name_id, step_seq, publish_count, retention_class_id \
+                 ) VALUES ($1, $2, $3, $4, 1, $5) \
                  ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
-                 DO UPDATE SET set_at = EXCLUDED.set_at, step_seq = EXCLUDED.step_seq",
+                 DO UPDATE SET set_at = EXCLUDED.set_at, step_seq = EXCLUDED.step_seq, \
+                               publish_count = pv.publish_count + 1",
                 write.published_leaf
             );
             execute_unnamed_in(
@@ -872,7 +878,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             )
             .await?;
 
-            let noticed = execute_in(
+            let _noticed_durable_waiters = execute_in(
                 tx,
                 log,
                 &EMIT_DURABLE_PUBLISH_NOTICE
@@ -884,22 +890,16 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 deadline,
             )
             .await?;
-
-            let mut emitted_notice = false;
-            if noticed > 0 {
-                let _ = query_in(
-                    tx,
-                    log,
-                    &OWE_DURABLE_NOTICE
-                        .bind()
-                        .value(&"run_change")
-                        .value(&write.workflow_run_id.to_string())
-                        .finish(),
-                    deadline,
-                )
-                .await?;
-                emitted_notice = true;
-            }
+            let _owed = query_in(
+                tx,
+                log,
+                &OWE_DURABLE_RUN_CHANGE
+                    .bind()
+                    .value(&write.workflow_run_id)
+                    .finish(),
+                deadline,
+            )
+            .await?;
 
             Ok(Some((
                 DurablePublishOutcome::Published {
@@ -907,7 +907,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     value_name_id,
                 },
                 stored_bytes,
-                emitted_notice,
+                NOTICE_OWED,
             )))
         }
         Err(ValueCodecError::StoredSizeExceeded {

@@ -40,9 +40,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::body_hosting::{
-    process_body_hosting, BodyFuture, BodyHosting, SeatJob, SeatThreads, TimedBodies,
-};
+use super::body_hosting::{BodyFuture, BodyHosting, SeatJob, SeatThreads, TimedBodies};
 use super::WakeUpBodyDecision;
 use crate::worker::executor::protocol::DispatchNumber;
 
@@ -83,27 +81,9 @@ pub(super) struct BodyTask {
 }
 
 impl BodyTask {
-    /// Starts `body` at `place` of this process's hosting. `dispatch` names
+    /// Starts `body` at `place` of `hosting`, the hosting of the child. `dispatch` names
     /// the wake-up of a shared child. `workflow_run_id` is the run of the
     /// wake-up. Must run inside the child's runtime.
-    pub(super) fn start<F>(
-        place: WakeUpBodyPlace,
-        dispatch: Option<DispatchNumber>,
-        workflow_run_id: Uuid,
-        body: F,
-    ) -> Self
-    where
-        F: Future<Output = WakeUpBodyDecision> + Send + 'static,
-    {
-        Self::start_in(
-            &process_body_hosting(),
-            place,
-            (dispatch, workflow_run_id),
-            body,
-        )
-    }
-
-    /// [`Self::start`] in `hosting`.
     pub(super) fn start_in<F>(
         hosting: &BodyHosting,
         place: WakeUpBodyPlace,

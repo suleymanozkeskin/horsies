@@ -170,7 +170,7 @@ pub(super) async fn relay_world_with(wake: WorldWake, schema: OutboxSchema) -> R
         Arc::new(session_core_pool_for_test_url(h.db.url(), 2)),
         StatementLog::Off,
         None,
-        None,
+        crate::broker::pools::open_pools_for_test_url(h.db.url()),
         relays,
         worker_config(&h),
     );

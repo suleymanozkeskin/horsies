@@ -2,22 +2,19 @@
 //! `app.wait_published` on a workflow run ref) over the shared process
 //! listener.
 //!
-//! - A wait registers a waiter row on the run: a row of the change waiters
-//!   with the wait's own id as `waiter_run_id` and step 0 (no wait step of a
-//!   durable run has step 0). The writers of a change probe those rows, so the
-//!   run is noticed: each notice that they write owes the `run_change` notice
-//!   with the run id as payload. The change-waiter pass leaves step 0 rows
-//!   alone; the wait deletes its own row when it answers.
-//! - The wait takes the target's lock S, reads the fact, compares it with the
-//!   token, and registers its row when the fact is not past the token, in one
-//!   transaction. A change and a registration serialize on that lock, so no
-//!   change is missed between the read and the row.
-//! - The wait reads again at each `run_change` notice and after each
-//!   reconnect of the listener (a gap). It never polls.
-//! - The token is the fact that the wait compared: the state of the run for a
-//!   state wait, the step of the publish for a published value wait. The wait
-//!   answers when the stored fact differs from the token (state), or is past
-//!   it (published value).
+//! - A wait writes no row. Every state change of a workflow run and every
+//!   published value owes the notice `run_change` with the run id as payload;
+//!   the wait subscribes to it, reads the run once, and reads it again at each
+//!   notice, after each gap of the listener, and at each bounded slice
+//!   (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE`). With no listener (a caller behind
+//!   a transaction pooler) only the slice wakes it.
+//! - A read takes no lock: one statement reads the fact and, for a published
+//!   value, the value in the same snapshot.
+//! - The token of a state wait is the `state_change_seq` of the run; the token
+//!   of a published value wait is the name of the value and its
+//!   `publish_count`. A wait answers when the stored count is past the
+//!   token's. `skipped` of an answer is the stored count less the token's
+//!   less 1.
 //! - Holds no pooled connection across a wait: each read checks one out and
 //!   returns it.
 
@@ -35,53 +32,51 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::broker::process_listener::{
-    fixed_channel, ListenError, ProcessListener, RUN_CHANGE_CHANNEL,
+use super::{DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE, MIN_WORKFLOW_WAIT_REPOLL_SLICE};
+use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_on, query_unnamed_on, StatementLog,
 };
+use crate::broker::error::BrokerError;
+use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_CHANGE_CHANNEL};
 use crate::broker::published_values::{
-    read_workflow_published_value, PublishedValueData, PublishedValueError,
-    ReadWorkflowPublishedValueOutcome,
+    read_workflow_published_snapshot, PublishedValueData, PublishedValueError, RunPublishedValue,
+    WorkflowPublishedSnapshotOutcome,
 };
 use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
 use crate::broker::workflow_reads::{
-    locate_workflow_run, read_workflow_run, WorkflowAbsenceReason, WorkflowReadError,
-    WorkflowReadOutcome, WorkflowRunLocation,
+    locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
+    WorkflowRunLocation,
 };
 use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PayloadFilter, TypedStatement, WakeEvent,
-    WakeSubscription, WorkDeadline,
+    CorePool, ParameterType, PayloadFilter, TypedStatement, WakeEvent, WakeSubscription,
 };
-use crate::workflow_engine::change_waiters::{
-    read_change_fact_in_tx, register_change_waiter_in_tx, ChangeMemberRefusal,
-    ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken, WatchedFact,
-    WorkflowRunFact,
-};
-use crate::workflow_engine::signals::target_run::{lock_runs_in_key_order_in, RunLockMode};
 
-/// The wait step of a caller's waiter row: no wait step of a durable run has it.
-const CALLER_WAIT_STEP_SEQ: i32 = 0;
-
-/// The bytes of a [`ChangeToken`]: the run id, a kind byte and the 4-byte value.
-pub const CHANGE_TOKEN_BYTES: usize = 21;
+/// The bytes of a [`ChangeToken`]: the run id (16), a kind byte (1), the count
+/// (4) and the value name id (4; 0 for a state token).
+pub const CHANGE_TOKEN_BYTES: usize = 25;
 
 const KIND_STATE: u8 = 1;
-const KIND_PUBLISHED_STEP: u8 = 2;
+const KIND_PUBLISHED: u8 = 2;
 
 /// What a [`ChangeToken`] saw of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeSeen {
-    /// A state wait saw this state.
-    State(WorkflowRunState),
-    /// A published value wait saw the publish of this step.
-    PublishedStep(i32),
+    /// A state wait saw this `state_change_seq` (at least 1).
+    StateChangeSeq(i32),
+    /// A published value wait saw this `publish_count` (at least 1) of the
+    /// value with this registered name id (at least 1).
+    Published {
+        value_name_id: i32,
+        publish_count: i32,
+    },
 }
 
 /// The version of a workflow run that a change wait answered: the next wait
-/// of the same fact passes it as `after`. It names its run.
+/// of the same fact passes it as `after`. It names its run and, for a
+/// published value, its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeToken {
     workflow_run_id: Uuid,
@@ -95,26 +90,35 @@ pub enum ChangeTokenRefused {
     WrongLength { actual: usize },
     #[error("a change token has the unknown kind byte {kind}")]
     UnknownKind { kind: u8 },
-    #[error("a change token names the unknown workflow run state {code}")]
-    UnknownState { code: i32 },
-    #[error("a change token names the publish step {step}, which is below 1")]
-    StepBelowOne { step: i32 },
+    #[error("a change token names the count {count}, which is below 1")]
+    CountBelowOne { count: i32 },
+    #[error("a state change token names the value name id {value_name_id}; it names none")]
+    StateTokenNamesAValue { value_name_id: i32 },
+    #[error("a published value token names the value name id {value_name_id}, which is below 1")]
+    PublishedTokenNamesNoValue { value_name_id: i32 },
 }
 
 impl ChangeToken {
-    /// The token of a state that a state wait saw.
-    pub const fn of_state(workflow_run_id: Uuid, state: WorkflowRunState) -> Self {
+    /// The token of the `state_change_seq` that a state wait saw.
+    pub const fn of_state_change_seq(workflow_run_id: Uuid, state_change_seq: i32) -> Self {
         Self {
             workflow_run_id,
-            seen: ChangeSeen::State(state),
+            seen: ChangeSeen::StateChangeSeq(state_change_seq),
         }
     }
 
-    /// The token of the publish step that a published value wait saw.
-    pub const fn of_published_step(workflow_run_id: Uuid, step_seq: i32) -> Self {
+    /// The token of the publish that a published value wait saw.
+    pub const fn of_published(
+        workflow_run_id: Uuid,
+        value_name_id: i32,
+        publish_count: i32,
+    ) -> Self {
         Self {
             workflow_run_id,
-            seen: ChangeSeen::PublishedStep(step_seq),
+            seen: ChangeSeen::Published {
+                value_name_id,
+                publish_count,
+            },
         }
     }
 
@@ -130,21 +134,25 @@ impl ChangeToken {
 
     /// The bytes of the token (the payload of its opaque text form).
     pub fn to_bytes(self) -> [u8; CHANGE_TOKEN_BYTES] {
-        let (kind, value) = match self.seen {
-            ChangeSeen::State(state) => (KIND_STATE, i32::from(state.to_db_code())),
-            ChangeSeen::PublishedStep(step) => (KIND_PUBLISHED_STEP, step),
+        let (kind, count, value_name_id) = match self.seen {
+            ChangeSeen::StateChangeSeq(seq) => (KIND_STATE, seq, 0),
+            ChangeSeen::Published {
+                value_name_id,
+                publish_count,
+            } => (KIND_PUBLISHED, publish_count, value_name_id),
         };
         let mut bytes = [0_u8; CHANGE_TOKEN_BYTES];
         bytes[..16].copy_from_slice(self.workflow_run_id.as_bytes());
         bytes[16] = kind;
-        bytes[17..].copy_from_slice(&value.to_be_bytes());
+        bytes[17..21].copy_from_slice(&count.to_be_bytes());
+        bytes[21..].copy_from_slice(&value_name_id.to_be_bytes());
         bytes
     }
 
     /// Reads the bytes of a token.
     ///
-    /// Errors: a wrong length, an unknown kind byte, an unknown state code or
-    /// a publish step below 1.
+    /// Errors: a wrong length, an unknown kind byte, a count below 1, a state
+    /// token that names a value, a published value token that names none.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeTokenRefused> {
         let Ok(fixed) = <[u8; CHANGE_TOKEN_BYTES]>::try_from(bytes) else {
             return Err(ChangeTokenRefused::WrongLength {
@@ -153,21 +161,25 @@ impl ChangeToken {
         };
         let mut id_bytes = [0_u8; 16];
         id_bytes.copy_from_slice(&fixed[..16]);
-        let mut value_bytes = [0_u8; 4];
-        value_bytes.copy_from_slice(&fixed[17..]);
-        let value = i32::from_be_bytes(value_bytes);
+        let mut count_bytes = [0_u8; 4];
+        count_bytes.copy_from_slice(&fixed[17..21]);
+        let mut name_bytes = [0_u8; 4];
+        name_bytes.copy_from_slice(&fixed[21..]);
+        let count = i32::from_be_bytes(count_bytes);
+        let value_name_id = i32::from_be_bytes(name_bytes);
         let workflow_run_id = Uuid::from_bytes(id_bytes);
+        if count < 1 {
+            return Err(ChangeTokenRefused::CountBelowOne { count });
+        }
         match fixed[16] {
-            KIND_STATE => {
-                let unknown = ChangeTokenRefused::UnknownState { code: value };
-                let code = i16::try_from(value).map_err(|_| unknown)?;
-                let state = WorkflowRunState::from_db_code(code).ok_or(unknown)?;
-                Ok(Self::of_state(workflow_run_id, state))
+            KIND_STATE if value_name_id == 0 => {
+                Ok(Self::of_state_change_seq(workflow_run_id, count))
             }
-            KIND_PUBLISHED_STEP if value >= 1 => {
-                Ok(Self::of_published_step(workflow_run_id, value))
+            KIND_STATE => Err(ChangeTokenRefused::StateTokenNamesAValue { value_name_id }),
+            KIND_PUBLISHED if value_name_id >= 1 => {
+                Ok(Self::of_published(workflow_run_id, value_name_id, count))
             }
-            KIND_PUBLISHED_STEP => Err(ChangeTokenRefused::StepBelowOne { step: value }),
+            KIND_PUBLISHED => Err(ChangeTokenRefused::PublishedTokenNamesNoValue { value_name_id }),
             kind => Err(ChangeTokenRefused::UnknownKind { kind }),
         }
     }
@@ -199,21 +211,43 @@ pub struct ChangeWaitRequest<'a> {
     pub after: ChangeAfter,
     /// The longest wait (`None`: no limit; zero is refused before any read).
     pub max_wait: Option<Duration>,
+    /// The slice between two reads when no notice arrives (at least
+    /// `MIN_WORKFLOW_WAIT_REPOLL_SLICE`).
+    pub repoll_slice: Duration,
+}
+
+impl ChangeWaitRequest<'_> {
+    /// The default slice between two reads.
+    pub const DEFAULT_REPOLL_SLICE: Duration = DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE;
+
+    fn effective_repoll_slice(&self) -> Duration {
+        self.repoll_slice.max(MIN_WORKFLOW_WAIT_REPOLL_SLICE)
+    }
 }
 
 /// The answer of a change wait.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeWaitOutcome {
-    /// The state of the run differs from the token (or no token was given).
+    /// The run changed state past the token (or no token was given).
     StateChanged {
         state: WorkflowRunState,
         token: ChangeToken,
+        /// The state changes between the token and this one.
+        skipped: u32,
     },
     /// A value is published past the token (or no token was given); an
     /// erased value is [`PublishedValueData::Erased`].
     PublishedValue {
         value: PublishedValueData,
         token: ChangeToken,
+        /// The publishes of the value between the token and this one.
+        skipped: u32,
+    },
+    /// The run has ended and published no value newer than the token (or none,
+    /// with no token): it cannot publish again.
+    EndedWithoutNewPublish {
+        workflow_run_id: Uuid,
+        state: WorkflowRunStateCode,
     },
     /// The limit passed with no change; the run was in this state at the last read.
     TimedOut {
@@ -227,6 +261,12 @@ pub enum ChangeWaitOutcome {
     },
     /// The token was made by the other kind of wait.
     TokenOfAnotherFact { workflow_run_id: Uuid },
+    /// The token names another published value than the wait.
+    TokenOfAnotherValue {
+        workflow_run_id: Uuid,
+        token_value_name_id: i32,
+        wait_value_name_id: i32,
+    },
     /// No such run.
     Absent {
         workflow_run_id: Uuid,
@@ -239,24 +279,16 @@ pub enum ChangeWaitOutcome {
 pub enum ChangeWaitError {
     #[error(transparent)]
     InvalidLimit(#[from] WaitLimitRefused),
-    /// The listener refused the subscription to `run_change`.
-    #[error("the change wait of run {workflow_run_id} cannot listen: {cause}")]
-    Listen {
-        workflow_run_id: Uuid,
-        cause: ListenError,
-    },
-    /// The listener stopped during the wait: no further notice comes.
-    #[error("the listener stopped during the change wait of run {workflow_run_id}")]
-    ListenerStopped { workflow_run_id: Uuid },
     /// The run's workflow declares no published value of this name.
     #[error("the workflow of run {workflow_run_id} declares no published value {value_name:?}")]
     ValueNameNotDeclared {
         workflow_run_id: Uuid,
         value_name: String,
     },
-    /// A published value that the wait saw is not readable any more.
-    #[error("the published value of run {workflow_run_id} that a change wait saw is not readable: {reason}")]
-    PublishedValueNotReadable {
+    /// The run was found at the start of the wait, and a read of it found a
+    /// contract that does not hold.
+    #[error("a read of run {workflow_run_id} for a change wait found: {reason}")]
+    ReadContract {
         workflow_run_id: Uuid,
         reason: String,
     },
@@ -270,13 +302,6 @@ pub enum ChangeWaitError {
 
 static CHANGE_WAIT_CHECKOUT: TypedStatement =
     TypedStatement::new("workflow_waits_change_checkout", "SELECT 1", &[]);
-
-static DELETE_CALLER_MARK: TypedStatement = TypedStatement::new(
-    "workflow_waits_change_delete_mark",
-    "DELETE FROM horsies.horsies_run_change_waiters \
-     WHERE waiter_run_id = $1 AND waiter_step_seq = 0",
-    &[ParameterType::Uuid],
-);
 
 static RESOLVE_VALUE_NAME: TypedStatement = TypedStatement::new(
     "workflow_waits_change_resolve_value_name",
@@ -292,36 +317,72 @@ static RESOLVE_VALUE_NAME: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// What one round (one read of the fact) found.
-enum Round {
-    /// The fact is past the token.
-    Answered(ObservedFact),
-    /// No change: the waiter row is registered.
-    Waiting,
-    Refused(ChangeMemberRefusal),
+const READ_STATE: &str = "workflow_waits_change_read_state";
+
+/// What one read of the run found.
+enum Read {
+    Answer(ChangeWaitOutcome),
+    /// No change past the token; the run is in this state.
+    Pending(WorkflowRunStateCode),
 }
 
-/// The wait's target: the run, the fact, and the token that the wait holds.
-struct Target {
-    watched: WatchedFact,
-    token: SeenToken,
-    mark: Uuid,
+/// The token's count, when the wait holds one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeenCount {
+    NotSeenYet,
+    Seen(i32),
+}
+
+impl SeenCount {
+    /// The count that a stored count must pass.
+    const fn to_pass(self) -> i32 {
+        match self {
+            Self::NotSeenYet => 0,
+            Self::Seen(count) => count,
+        }
+    }
+
+    /// The changes between the token and a stored count: stored less token less 1; 0 with no token.
+    fn skipped_before(self, stored: i32) -> u32 {
+        match self {
+            Self::NotSeenYet => 0,
+            Self::Seen(count) => u32::try_from(stored - count - 1).unwrap_or(0),
+        }
+    }
+}
+
+/// The wait's fixed facts: the run, the fact, what the token saw.
+struct Watch<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    fact: WatchedKind<'a>,
+    seen: SeenCount,
+    codec: Option<&'a dyn ValueCodec>,
+}
+
+/// The fact of a wait, with the value's registered id once resolved.
+enum WatchedKind<'a> {
+    State,
+    PublishedValue {
+        value_name: &'a str,
+        value_name_id: i32,
+    },
 }
 
 /// Waits for a change of a workflow run: the state of the run, or one of its
-/// published values. Reads, registers its waiter row, and reads again at each
-/// `run_change` notice (and after each gap of the listener) until the fact is
-/// past the token or the limit passes.
+/// published values. Subscribes to `run_change` (when a listener is given),
+/// reads, and reads again at each notice, gap and slice until the fact is past
+/// the token, the run ended with no newer publish, or the limit passes.
 ///
-/// The wait leaves no row behind when it answers or fails; a wait whose
-/// caller is dropped leaves its row for the next change of the run to find.
+/// The wait writes no row and holds no pooled connection across a wait.
 ///
-/// Errors: a zero limit (before any read); a failed read; a listener that
-/// refuses the subscription or stops; a value name that the workflow does not
-/// declare.
+/// Errors: a zero limit (before any read); a failed read; a value name that
+/// the workflow does not declare. A listener that cannot subscribe or that
+/// stops is not an error: the wait reads at each slice.
 pub async fn wait_workflow_run_change(
     pool: &CorePool,
-    listener: &ProcessListener,
+    listener: Option<&ProcessListener>,
     log: StatementLog,
     request: &ChangeWaitRequest<'_>,
     codec: Option<&dyn ValueCodec>,
@@ -329,9 +390,6 @@ pub async fn wait_workflow_run_change(
     let limit = WaitLimit::parse(request.max_wait)?;
     let deadline = limit.deadline_from(Instant::now());
     let id = request.workflow_run_id;
-    if let Some(refused) = token_refusal(request) {
-        return Ok(refused);
-    }
     let run = match locate_workflow_run(pool, log, id).await? {
         WorkflowReadOutcome::Found(run) => run,
         WorkflowReadOutcome::Absent(reason) => {
@@ -341,155 +399,290 @@ pub async fn wait_workflow_run_change(
             })
         }
     };
-    let subscription = match subscribe_run_change(listener, id, deadline).await {
-        Ok(Some(subscription)) => subscription,
-        Ok(None) => return timed_out(pool, log, run).await,
-        Err(cause) => {
-            return Err(ChangeWaitError::Listen {
-                workflow_run_id: id,
-                cause,
-            })
-        }
+    let fact = match request.fact {
+        ChangeWaitedFact::State => WatchedKind::State,
+        ChangeWaitedFact::PublishedValue { value_name } => WatchedKind::PublishedValue {
+            value_name,
+            value_name_id: resolve_value_name(pool, log, run, value_name).await?,
+        },
     };
-    let mark = Uuid::new_v4();
-    let answer = wait_rounds(pool, log, run, request, mark, &subscription, deadline).await;
-    delete_caller_mark(pool, log, mark).await;
-    let outcome = answer?;
-    match outcome {
-        RoundsEnd::Answered(fact) => answer_of(pool, log, run, request, fact, codec).await,
-        RoundsEnd::LimitPassed => timed_out(pool, log, run).await,
-        RoundsEnd::Refused(refusal) => Ok(absence_of(id, refusal)),
+    if let Some(refused) = token_refusal(request, &fact) {
+        return Ok(refused);
     }
+    let watch = Watch {
+        pool,
+        log,
+        run,
+        fact,
+        seen: seen_count_of(request.after),
+        codec,
+    };
+    let mut subscription = subscribe_run_change(listener, id, deadline).await;
+    watch_rounds(&watch, &mut subscription, request, deadline).await
 }
 
-/// How the rounds of one wait ended.
-enum RoundsEnd {
-    Answered(ObservedFact),
-    LimitPassed,
-    Refused(ChangeMemberRefusal),
+/// The count that the token of a request holds.
+const fn seen_count_of(after: ChangeAfter) -> SeenCount {
+    match after {
+        ChangeAfter::NotSeenYet => SeenCount::NotSeenYet,
+        ChangeAfter::Token(token) => match token.seen() {
+            ChangeSeen::StateChangeSeq(count)
+            | ChangeSeen::Published {
+                publish_count: count,
+                ..
+            } => SeenCount::Seen(count),
+        },
+    }
 }
 
 /// The refusal of a token that does not belong to the wait, or `None`.
-fn token_refusal(request: &ChangeWaitRequest<'_>) -> Option<ChangeWaitOutcome> {
+fn token_refusal(
+    request: &ChangeWaitRequest<'_>,
+    fact: &WatchedKind<'_>,
+) -> Option<ChangeWaitOutcome> {
     let ChangeAfter::Token(token) = request.after else {
         return None;
     };
-    if token.workflow_run_id() != request.workflow_run_id {
+    let workflow_run_id = request.workflow_run_id;
+    if token.workflow_run_id() != workflow_run_id {
         return Some(ChangeWaitOutcome::TokenOfAnotherRun {
             token_run_id: token.workflow_run_id(),
-            wait_run_id: request.workflow_run_id,
+            wait_run_id: workflow_run_id,
         });
     }
-    match (request.fact, token.seen()) {
-        (ChangeWaitedFact::State, ChangeSeen::State(_))
-        | (ChangeWaitedFact::PublishedValue { .. }, ChangeSeen::PublishedStep(_)) => None,
-        (ChangeWaitedFact::State, ChangeSeen::PublishedStep(_))
-        | (ChangeWaitedFact::PublishedValue { .. }, ChangeSeen::State(_)) => {
-            Some(ChangeWaitOutcome::TokenOfAnotherFact {
-                workflow_run_id: request.workflow_run_id,
-            })
-        }
-    }
-}
-
-/// The absence that a refused member names.
-fn absence_of(workflow_run_id: Uuid, refusal: ChangeMemberRefusal) -> ChangeWaitOutcome {
-    let reason = match refusal {
-        ChangeMemberRefusal::RunNotFound => WorkflowAbsenceReason::RunNotFound,
-        ChangeMemberRefusal::RunNotFoundMayStillCommit => {
-            WorkflowAbsenceReason::RunNotFoundMayStillCommit
-        }
-        ChangeMemberRefusal::RunDroppedByRetention => WorkflowAbsenceReason::RunDroppedByRetention,
-        ChangeMemberRefusal::WaitTargetRunsInsideWakeUp => unreachable!(
-            "run {workflow_run_id} is a workflow run: only a task run refuses as a wake-up step"
+    match (fact, token.seen()) {
+        (WatchedKind::State, ChangeSeen::StateChangeSeq(_)) => None,
+        (
+            WatchedKind::PublishedValue { value_name_id, .. },
+            ChangeSeen::Published {
+                value_name_id: token_value_name_id,
+                ..
+            },
+        ) => (token_value_name_id != *value_name_id).then_some(
+            ChangeWaitOutcome::TokenOfAnotherValue {
+                workflow_run_id,
+                token_value_name_id,
+                wait_value_name_id: *value_name_id,
+            },
         ),
-    };
-    ChangeWaitOutcome::Absent {
-        workflow_run_id,
-        reason,
+        (WatchedKind::State, ChangeSeen::Published { .. })
+        | (WatchedKind::PublishedValue { .. }, ChangeSeen::StateChangeSeq(_)) => {
+            Some(ChangeWaitOutcome::TokenOfAnotherFact { workflow_run_id })
+        }
     }
 }
 
 /// Subscribes to the `run_change` notices of one run, within the wait's limit.
-/// `None`: the limit passed during the subscription.
+/// `None`: no listener was given, the subscription failed (the wait then reads
+/// at each slice), or the limit passed during it (the first read answers).
 async fn subscribe_run_change(
-    listener: &ProcessListener,
+    listener: Option<&ProcessListener>,
     workflow_run_id: Uuid,
     deadline: Option<Instant>,
-) -> Result<Option<WakeSubscription>, ListenError> {
+) -> Option<WakeSubscription> {
+    let listener = listener?;
     let channel = fixed_channel(RUN_CHANGE_CHANNEL);
     let filter = PayloadFilter::Payload(workflow_run_id.to_string());
     let subscribe = listener.subscribe_wake(channel, filter);
-    match deadline {
-        None => subscribe.await.map(Some),
+    let subscribed = match deadline {
+        None => subscribe.await,
         Some(at) => match tokio::time::timeout_at(at, subscribe).await {
-            Ok(subscribed) => subscribed.map(Some),
-            Err(_elapsed) => Ok(None),
+            Ok(subscribed) => subscribed,
+            Err(_elapsed) => return None,
         },
+    };
+    match subscribed {
+        Ok(subscription) => Some(subscription),
+        Err(cause) => {
+            tracing::warn!(
+                workflow_run_id = %workflow_run_id,
+                error = %cause,
+                "a change wait cannot subscribe to run_change: it reads at each slice"
+            );
+            None
+        }
     }
 }
 
-/// Runs the rounds of one wait: a round, then a wait for the next notice.
-async fn wait_rounds(
-    pool: &CorePool,
-    log: StatementLog,
-    run: WorkflowRunLocation,
+/// The rounds of one wait: a read, then a wait for the next notice, gap or slice.
+async fn watch_rounds(
+    watch: &Watch<'_>,
+    subscription: &mut Option<WakeSubscription>,
     request: &ChangeWaitRequest<'_>,
-    mark: Uuid,
-    subscription: &WakeSubscription,
     deadline: Option<Instant>,
-) -> Result<RoundsEnd, ChangeWaitError> {
-    let target = target_of(pool, log, run, request, mark).await?;
+) -> Result<ChangeWaitOutcome, ChangeWaitError> {
+    let slice = request.effective_repoll_slice();
     loop {
-        match read_round(pool, log, &target).await? {
-            Round::Answered(fact) => return Ok(RoundsEnd::Answered(fact)),
-            Round::Refused(refusal) => return Ok(RoundsEnd::Refused(refusal)),
-            Round::Waiting => {}
-        }
-        let event = match deadline {
-            None => subscription.recv().await,
-            Some(at) => match tokio::time::timeout_at(at, subscription.recv()).await {
-                Ok(event) => event,
-                Err(_elapsed) => return Ok(RoundsEnd::LimitPassed),
-            },
+        let state = match read_once(watch).await? {
+            Read::Answer(outcome) => return Ok(outcome),
+            Read::Pending(state) => state,
         };
-        match event {
-            WakeEvent::Notified | WakeEvent::Gap => {}
-            WakeEvent::Stopped => {
-                return Err(ChangeWaitError::ListenerStopped {
-                    workflow_run_id: run.workflow_run_id,
-                })
+        let wait_for = match deadline {
+            None => slice,
+            Some(at) => {
+                let now = Instant::now();
+                if now >= at {
+                    return Ok(ChangeWaitOutcome::TimedOut {
+                        workflow_run_id: watch.run.workflow_run_id,
+                        state,
+                    });
+                }
+                at.saturating_duration_since(now).min(slice)
             }
-        }
+        };
+        wait_for_wake(subscription, wait_for).await;
     }
 }
 
-/// The watched fact and the token of a request.
-async fn target_of(
-    pool: &CorePool,
-    log: StatementLog,
-    run: WorkflowRunLocation,
-    request: &ChangeWaitRequest<'_>,
-    mark: Uuid,
-) -> Result<Target, ChangeWaitError> {
-    let fact = match request.fact {
-        ChangeWaitedFact::State => WorkflowRunFact::State,
-        ChangeWaitedFact::PublishedValue { value_name } => WorkflowRunFact::PublishedValue {
-            value_name_id: resolve_value_name(pool, log, run, value_name).await?,
-        },
+/// Waits for one wake event or the end of the slice. A stopped listener ends the
+/// subscription: the wait reads at each slice from then on.
+async fn wait_for_wake(subscription: &mut Option<WakeSubscription>, wait_for: Duration) {
+    let Some(active) = subscription.as_mut() else {
+        tokio::time::sleep(wait_for).await;
+        return;
     };
-    let token = match request.after {
-        ChangeAfter::NotSeenYet => SeenToken::NotSeenYet,
-        ChangeAfter::Token(token) => match token.seen() {
-            ChangeSeen::State(state) => SeenToken::State(state),
-            ChangeSeen::PublishedStep(step) => SeenToken::PublishStep(step),
+    tokio::select! {
+        event = active.recv() => match event {
+            WakeEvent::Notified | WakeEvent::Gap => {}
+            WakeEvent::Stopped => *subscription = None,
         },
+        () = tokio::time::sleep(wait_for) => {}
+    }
+}
+
+/// One read of the run, as the fact of the wait.
+async fn read_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
+    match &watch.fact {
+        WatchedKind::State => read_state_once(watch).await,
+        WatchedKind::PublishedValue {
+            value_name,
+            value_name_id,
+        } => read_published_once(watch, value_name, *value_name_id).await,
+    }
+}
+
+async fn read_state_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
+    let id = watch.run.workflow_run_id;
+    let class = watch.run.retention_class_id;
+    let deadline = watch.pool.caller_work_deadline();
+    let mut conn = checkout_batch(watch.pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
+    let classes = load_retention_classes_on(&mut conn, watch.log, &[class], deadline).await?;
+    let Some(&meta) = classes.get(&class) else {
+        return Err(ChangeWaitError::ReadContract {
+            workflow_run_id: id,
+            reason: format!("retention_class_id {class} is not registered"),
+        });
     };
-    Ok(Target {
-        watched: WatchedFact::WorkflowRun { run, fact },
-        token,
-        mark,
-    })
+    let leaf = retention_leaf_name("horsies_workflow_runs", id, class, meta)?;
+    let sql = format!(
+        "SELECT state, state_change_seq FROM horsies.{leaf} WHERE id = $1 AND retention_class_id = $2"
+    );
+    let rows = query_unnamed_on(
+        &mut conn,
+        watch.log,
+        READ_STATE,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&id, &class],
+        deadline,
+    )
+    .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(failure) if crate::broker::claims::is_undefined_table(&failure) => {
+            return absent_now(watch).await;
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
+    let Some(row) = first_row(rows) else {
+        return absent_now(watch).await;
+    };
+    let state_code: i16 = column_of(&row, "state").map_err(BrokerError::from)?;
+    let stored: i32 = column_of(&row, "state_change_seq").map_err(BrokerError::from)?;
+    let state = WorkflowRunState::from_db_code(state_code).ok_or_else(|| {
+        ChangeWaitError::ReadContract {
+            workflow_run_id: id,
+            reason: format!("unknown workflow run state {state_code}"),
+        }
+    })?;
+    if stored > watch.seen.to_pass() {
+        return Ok(Read::Answer(ChangeWaitOutcome::StateChanged {
+            state,
+            token: ChangeToken::of_state_change_seq(id, stored),
+            skipped: watch.seen.skipped_before(stored),
+        }));
+    }
+    Ok(Read::Pending(state.state_code()))
+}
+
+fn column_of<'r, T: tokio_postgres::types::FromSql<'r>>(
+    row: &'r crate::db::Row,
+    name: &'static str,
+) -> Result<T, crate::broker::core_rows::RowDecodeError> {
+    row.try_get(name)
+        .map_err(|cause| crate::broker::core_rows::RowDecodeError::Column {
+            statement: READ_STATE,
+            column: name,
+            cause,
+        })
+}
+
+/// The answer of a wait whose run is gone at a read: the absence, classified.
+async fn absent_now(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
+    let id = watch.run.workflow_run_id;
+    match locate_workflow_run(watch.pool, watch.log, id).await? {
+        WorkflowReadOutcome::Absent(reason) => Ok(Read::Answer(ChangeWaitOutcome::Absent {
+            workflow_run_id: id,
+            reason,
+        })),
+        WorkflowReadOutcome::Found(_) => Err(ChangeWaitError::ReadContract {
+            workflow_run_id: id,
+            reason: "the run was found at the start of the wait and is not readable now".to_owned(),
+        }),
+    }
+}
+
+async fn read_published_once(
+    watch: &Watch<'_>,
+    value_name: &str,
+    value_name_id: i32,
+) -> Result<Read, ChangeWaitError> {
+    let id = watch.run.workflow_run_id;
+    let outcome = read_workflow_published_snapshot(
+        watch.pool,
+        watch.log,
+        watch.run,
+        value_name,
+        watch.seen.to_pass(),
+        watch.codec,
+    )
+    .await?;
+    let snapshot = match outcome {
+        WorkflowPublishedSnapshotOutcome::Read(snapshot) => snapshot,
+        WorkflowPublishedSnapshotOutcome::RunNotFound
+        | WorkflowPublishedSnapshotOutcome::MissingLeaf { .. } => return absent_now(watch).await,
+    };
+    match snapshot.published {
+        RunPublishedValue::Past(found) => Ok(Read::Answer(ChangeWaitOutcome::PublishedValue {
+            token: ChangeToken::of_published(id, value_name_id, found.publish_count),
+            skipped: watch.seen.skipped_before(found.publish_count),
+            value: found.value,
+        })),
+        RunPublishedValue::ValueNameNotDeclared => Err(ChangeWaitError::ValueNameNotDeclared {
+            workflow_run_id: id,
+            value_name: value_name.to_owned(),
+        }),
+        RunPublishedValue::NotPublishedYet | RunPublishedValue::NotNewerThanToken { .. } => {
+            let state = snapshot.state.state_code();
+            if state.is_terminal() {
+                return Ok(Read::Answer(ChangeWaitOutcome::EndedWithoutNewPublish {
+                    workflow_run_id: id,
+                    state,
+                }));
+            }
+            Ok(Read::Pending(state))
+        }
+    }
 }
 
 /// The registered id of a value name that the run's workflow declares.
@@ -519,156 +712,6 @@ async fn resolve_value_name(
     Ok(column(&row, &RESOLVE_VALUE_NAME, "value_name_id").map_err(BrokerError::from)?)
 }
 
-/// One round: under the lock S of the run, reads the fact and compares it
-/// with the token; registers the waiter row when the fact is not past it.
-async fn read_round(
-    pool: &CorePool,
-    log: StatementLog,
-    target: &Target,
-) -> Result<Round, BrokerError> {
-    let deadline: WorkDeadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let run_id = target.watched.target_id();
-    lock_runs_in_key_order_in(&mut tx, log, &[(run_id, RunLockMode::Shared)], deadline).await?;
-    let read = read_change_fact_in_tx(&mut tx, log, target.watched, target.token, deadline).await?;
-    let round = match read {
-        MemberFactRead::Changed(fact) => Round::Answered(fact),
-        MemberFactRead::Refused(refusal) => Round::Refused(refusal),
-        MemberFactRead::Unchanged(seen) => {
-            let Some(run) = target.watched.workflow_run() else {
-                unreachable!("a change wait of a workflow run watches a workflow run");
-            };
-            let registration = ChangeWaiterRegistration {
-                watched: target.watched,
-                token: seen,
-                waiter: WorkflowRunLocation {
-                    workflow_run_id: target.mark,
-                    retention_class_id: run.retention_class_id,
-                },
-                waiter_step_seq: CALLER_WAIT_STEP_SEQ,
-            };
-            register_change_waiter_in_tx(&mut tx, log, &registration, deadline).await?;
-            Round::Waiting
-        }
-    };
-    tx.commit(deadline).await?;
-    Ok(round)
-}
-
-/// Deletes the waiter row of a finished wait. A failed delete leaves the row:
-/// it costs one owed notice per change of the run until the next wait of
-/// the run is answered; the failure is logged.
-async fn delete_caller_mark(pool: &CorePool, log: StatementLog, mark: Uuid) {
-    let deadline = pool.caller_work_deadline();
-    let deleted = async {
-        let mut conn = checkout_batch(pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
-        let statement = DELETE_CALLER_MARK.bind().value(&mark).finish();
-        query_on(&mut conn, log, &statement, deadline)
-            .await
-            .map_err(BrokerError::from)
-    }
-    .await;
-    if let Err(cause) = deleted {
-        tracing::warn!(
-            waiter_id = %mark,
-            error = %cause,
-            "a finished change wait could not delete its waiter row"
-        );
-    }
-}
-
-/// The timeout answer: the state of the run at this read.
-async fn timed_out(
-    pool: &CorePool,
-    log: StatementLog,
-    run: WorkflowRunLocation,
-) -> Result<ChangeWaitOutcome, ChangeWaitError> {
-    let id = run.workflow_run_id;
-    match read_workflow_run(pool, log, id, Some(run.retention_class_id), None).await? {
-        WorkflowReadOutcome::Found(detail) => Ok(ChangeWaitOutcome::TimedOut {
-            workflow_run_id: id,
-            state: detail.run.state_code,
-        }),
-        WorkflowReadOutcome::Absent(reason) => Ok(ChangeWaitOutcome::Absent {
-            workflow_run_id: id,
-            reason,
-        }),
-    }
-}
-
-/// The answer of a wait whose fact is past the token. A published value is
-/// read and decoded once more, so the value and its token are of one publish.
-async fn answer_of(
-    pool: &CorePool,
-    log: StatementLog,
-    run: WorkflowRunLocation,
-    request: &ChangeWaitRequest<'_>,
-    fact: ObservedFact,
-    codec: Option<&dyn ValueCodec>,
-) -> Result<ChangeWaitOutcome, ChangeWaitError> {
-    let id = run.workflow_run_id;
-    match (fact, request.fact) {
-        (ObservedFact::WorkflowState { state }, ChangeWaitedFact::State)
-        | (ObservedFact::WorkflowEnded { state, .. }, ChangeWaitedFact::State) => {
-            Ok(ChangeWaitOutcome::StateChanged {
-                state,
-                token: ChangeToken::of_state(id, state),
-            })
-        }
-        (
-            ObservedFact::WorkflowPublished { .. },
-            ChangeWaitedFact::PublishedValue { value_name },
-        ) => published_answer(pool, log, run, value_name, codec).await,
-        (
-            ObservedFact::WorkflowState { .. }
-            | ObservedFact::WorkflowEnded { .. }
-            | ObservedFact::WorkflowPublished { .. }
-            | ObservedFact::TaskEnded { .. }
-            | ObservedFact::TaskPublished { .. },
-            ChangeWaitedFact::State | ChangeWaitedFact::PublishedValue { .. },
-        ) => Err(ChangeWaitError::PublishedValueNotReadable {
-            workflow_run_id: id,
-            reason: "the fact read does not belong to the fact of the wait".to_owned(),
-        }),
-    }
-}
-
-async fn published_answer(
-    pool: &CorePool,
-    log: StatementLog,
-    run: WorkflowRunLocation,
-    value_name: &str,
-    codec: Option<&dyn ValueCodec>,
-) -> Result<ChangeWaitOutcome, ChangeWaitError> {
-    let id = run.workflow_run_id;
-    match read_workflow_published_value(pool, log, run, value_name, codec).await? {
-        ReadWorkflowPublishedValueOutcome::Found(found) => Ok(ChangeWaitOutcome::PublishedValue {
-            token: ChangeToken::of_published_step(id, found.step_seq),
-            value: found.value,
-        }),
-        ReadWorkflowPublishedValueOutcome::NotPublishedYet => {
-            Err(ChangeWaitError::PublishedValueNotReadable {
-                workflow_run_id: id,
-                reason: "the value that the wait saw is not published".to_owned(),
-            })
-        }
-        ReadWorkflowPublishedValueOutcome::ValueNameNotDeclared => {
-            Err(ChangeWaitError::ValueNameNotDeclared {
-                workflow_run_id: id,
-                value_name: value_name.to_owned(),
-            })
-        }
-        ReadWorkflowPublishedValueOutcome::RunNotFound
-        | ReadWorkflowPublishedValueOutcome::MissingLeaf { .. } => {
-            Err(ChangeWaitError::PublishedValueNotReadable {
-                workflow_run_id: id,
-                reason: "the run is no longer readable".to_owned(),
-            })
-        }
-    }
-}
-
 #[cfg(test)]
 mod pure_tests {
     use super::*;
@@ -676,16 +719,19 @@ mod pure_tests {
     #[test]
     fn a_token_round_trips_through_its_bytes_for_each_kind() {
         let run = Uuid::from_u128(0x0123_4567_89ab_7def_8123_4567_89ab_cdef);
-        let state = ChangeToken::of_state(run, WorkflowRunState::Paused);
+        let state = ChangeToken::of_state_change_seq(run, 4);
         assert_eq!(ChangeToken::from_bytes(&state.to_bytes()), Ok(state));
-        let step = ChangeToken::of_published_step(run, 7);
-        assert_eq!(ChangeToken::from_bytes(&step.to_bytes()), Ok(step));
+        let published = ChangeToken::of_published(run, 9, 7);
+        assert_eq!(
+            ChangeToken::from_bytes(&published.to_bytes()),
+            Ok(published)
+        );
     }
 
     #[test]
-    fn bytes_of_the_wrong_length_kind_state_or_step_are_refused_each_by_its_own_variant() {
+    fn bytes_of_the_wrong_length_kind_count_or_value_are_refused_each_by_its_own_variant() {
         let run = Uuid::from_u128(1);
-        let mut good = ChangeToken::of_published_step(run, 3).to_bytes();
+        let mut good = ChangeToken::of_published(run, 2, 3).to_bytes();
         assert_eq!(
             ChangeToken::from_bytes(&good[..20]),
             Err(ChangeTokenRefused::WrongLength { actual: 20 })
@@ -695,17 +741,30 @@ mod pure_tests {
             ChangeToken::from_bytes(&good),
             Err(ChangeTokenRefused::UnknownKind { kind: 9 })
         );
-        let mut state = ChangeToken::of_state(run, WorkflowRunState::Active).to_bytes();
-        state[17..].copy_from_slice(&99_i32.to_be_bytes());
+        let mut zero = ChangeToken::of_published(run, 2, 3).to_bytes();
+        zero[17..21].copy_from_slice(&0_i32.to_be_bytes());
+        assert_eq!(
+            ChangeToken::from_bytes(&zero),
+            Err(ChangeTokenRefused::CountBelowOne { count: 0 })
+        );
+        let mut state = ChangeToken::of_state_change_seq(run, 3).to_bytes();
+        state[21..].copy_from_slice(&5_i32.to_be_bytes());
         assert_eq!(
             ChangeToken::from_bytes(&state),
-            Err(ChangeTokenRefused::UnknownState { code: 99 })
+            Err(ChangeTokenRefused::StateTokenNamesAValue { value_name_id: 5 })
         );
-        let mut step = ChangeToken::of_published_step(run, 3).to_bytes();
-        step[17..].copy_from_slice(&0_i32.to_be_bytes());
+        let mut nameless = ChangeToken::of_published(run, 2, 3).to_bytes();
+        nameless[21..].copy_from_slice(&0_i32.to_be_bytes());
         assert_eq!(
-            ChangeToken::from_bytes(&step),
-            Err(ChangeTokenRefused::StepBelowOne { step: 0 })
+            ChangeToken::from_bytes(&nameless),
+            Err(ChangeTokenRefused::PublishedTokenNamesNoValue { value_name_id: 0 })
         );
+    }
+
+    #[test]
+    fn skipped_is_the_stored_count_less_the_token_less_one() {
+        assert_eq!(SeenCount::NotSeenYet.skipped_before(5), 0);
+        assert_eq!(SeenCount::Seen(2).skipped_before(3), 0);
+        assert_eq!(SeenCount::Seen(2).skipped_before(6), 3);
     }
 }

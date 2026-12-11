@@ -743,6 +743,15 @@ pub(crate) fn handle_for_test_url(url: &str) -> CoreHandle {
     .expect("the URL of a test database is accepted by the statement layer")
 }
 
+/// The open pools of the core handle on the test database of `url`: the required pool holder of a
+/// worker part that a test builds.
+#[cfg(test)]
+pub(crate) fn open_pools_for_test_url(url: &str) -> Arc<OpenPools> {
+    handle_for_test_url(url)
+        .pools()
+        .expect("the pools of a test database open")
+}
+
 /// A main core pool on the test database of `url`, for the free lifecycle
 /// writers that tests call with a pool of their own. The same pool as the
 /// main pool of [`handle_for_test_url`]; connects to nothing until the first

@@ -727,7 +727,7 @@ async fn waits_for_a_state_change(
             run: watched,
             fact: WorkflowRunFact::State,
         },
-        after: SeenToken::State(WorkflowRunState::Active),
+        after: SeenToken::StateChangeSeq(1),
     });
     let answer = ctx.wait_first(&[member], until_hour()).await?;
     answers.lock().expect("answers").push(answer);
@@ -771,7 +771,8 @@ async fn a_change_wait_on_the_state_of_another_run_is_answered_by_its_quarantine
             answers[..],
             [WaitFirstAnswer::Changed {
                 answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                    state: WorkflowRunState::Quarantined
+                    state: WorkflowRunState::Quarantined,
+                    ..
                 }),
                 ..
             }]

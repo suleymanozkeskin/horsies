@@ -706,9 +706,9 @@ BEGIN
     IF coalesce(v_count, 0) <> p_seen THEN
         v := 'answered: PublishedValueChanged (count ' || coalesce(v_count, 0) || ')';
     ELSE
-        INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq,
-            seen_publish_count, waiter_retention_class_id, target_kind, fact_kind, seen_state)
-        VALUES (p_task, p_waiter, p_step, p_value, NULL, p_seen, 3, 1, 3, NULL)
+        INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id,
+            seen_publish_count, waiter_retention_class_id, target_kind, fact_kind)
+        VALUES (p_task, p_waiter, p_step, p_value, p_seen, 3, 1, 3)
         ON CONFLICT (target_id, fact_kind, value_name_id, waiter_run_id)
         DO UPDATE SET waiter_step_seq = excluded.waiter_step_seq, seen_publish_count = excluded.seen_publish_count;
         v := 'waiting (one waiter row)';

@@ -16,6 +16,7 @@ use crate::broker::claims::{
     SkippedWorkflowRunIds, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::ExecutionMode;
@@ -305,7 +306,7 @@ pub struct WorkerCoordinator {
     session_pool: Arc<CorePool>,
     log: StatementLog,
     codec: Option<Arc<dyn ValueCodec>>,
-    notice_pump: Option<Arc<OpenPools>>,
+    notice_pump: Arc<OpenPools>,
     /// The relays of the app's separate app databases (each its pool, its
     /// outbox and its wake); their pools close at shutdown.
     app_outboxes: AppOutboxRelays,
@@ -339,7 +340,7 @@ impl WorkerCoordinator {
         session_pool: Arc<CorePool>,
         log: StatementLog,
         codec: Option<Arc<dyn ValueCodec>>,
-        notice_pump: Option<Arc<OpenPools>>,
+        notice_pump: Arc<OpenPools>,
         app_outboxes: AppOutboxRelays,
         config: WorkerCoordinatorConfig,
     ) -> Self {
@@ -349,7 +350,7 @@ impl WorkerCoordinator {
             log,
             codec.clone(),
             config.end_batch_options,
-            notice_pump.clone(),
+            Some(Arc::clone(&notice_pump)),
         );
         let batcher = FinalizeBatcher::new(
             writer,
@@ -357,7 +358,7 @@ impl WorkerCoordinator {
             config.end_batch_queue_capacity,
             regains,
         );
-        let releaser = TaskEndDeadWorkerReleaser::new(notice_pump.clone());
+        let releaser = TaskEndDeadWorkerReleaser::new(Some(Arc::clone(&notice_pump)));
 
         Self {
             worker_id: config.worker_id,
@@ -447,7 +448,7 @@ impl WorkerCoordinator {
             &request,
             &self.registered_bodies,
             self.codec.as_deref(),
-            self.notice_pump.as_ref(),
+            NoticeDrain::Pump(&self.notice_pump),
             stop,
         )
         .await?;
@@ -794,7 +795,7 @@ impl WorkerCoordinator {
         let report = relay_same_db_commands(
             &self.main_pool,
             self.log,
-            self.notice_pump.as_ref(),
+            Some(&self.notice_pump),
             self.codec.as_deref(),
             RELAY_BATCH,
         )
@@ -1092,7 +1093,7 @@ mod tests {
             session_pool,
             StatementLog::Off,
             None,
-            None,
+            crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: fx.ids.worker_id,
@@ -1193,6 +1194,7 @@ mod tests {
         let _ = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence: fence0,
                 retention_class_id: fx.period_14d_class,
@@ -1508,7 +1510,7 @@ mod tests {
             session_pool,
             StatementLog::Off,
             None,
-            None,
+            crate::broker::pools::open_pools_for_test_url(db.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: ids.worker_id,
@@ -1711,7 +1713,9 @@ mod tests {
             pool(),
             StatementLog::Off,
             None,
-            None,
+            crate::broker::pools::open_pools_for_test_url(
+                "postgresql://horsies@127.0.0.1:1/horsies",
+            ),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
                 worker_id: 1,

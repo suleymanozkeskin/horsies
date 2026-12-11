@@ -294,7 +294,7 @@ BEGIN
         $q$SELECT target_id, fact_kind, value_name_id, target_kind FROM horsies_run_change_notices
            WHERE noticed_at >= $1::timestamptz AND noticed_at <= horsies_now() ORDER BY noticed_at, target_id LIMIT 16$q$);
     PERFORM bench_plan(p_phase, 'the change-waiter pass: the waiters of one target and fact, by key order (change waiters primary key)', 'horsies_run_change_waiters_pkey',
-        $q$SELECT waiter_run_id, waiter_step_seq, waiter_retention_class_id, seen_state, seen_step_seq
+        $q$SELECT waiter_run_id, waiter_step_seq, waiter_retention_class_id, seen_state_change_seq, seen_publish_count
            FROM horsies_run_change_waiters
            WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 AND waiter_run_id > $4
            ORDER BY waiter_run_id LIMIT 64$q$);
@@ -651,11 +651,11 @@ SELECT uuidv7(), horsies_now() + (k - 25) * interval '1 minute', horsies_now() +
        horsies_now(), NULL, NULL, 4, NULL, 50, 7, 3, NULL, NULL, 5,
        md5('wakey|' || k)::uuid, NULL
 FROM generate_series(1, 50) k;
-INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq,
-    waiter_retention_class_id, target_kind, fact_kind, seen_state)
+INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq,
+    seen_publish_count, waiter_retention_class_id, target_kind, fact_kind)
 SELECT md5('target|' || (k % 1000))::uuid, uuidv7(), 3, CASE WHEN k % 3 = 2 THEN 5 ELSE 0 END,
-       CASE WHEN k % 3 = 2 THEN 0 END, 3, CASE WHEN k % 3 = 0 THEN 1 ELSE 2 END, 1 + k % 3,
-       CASE WHEN k % 3 = 1 THEN 1 END
+       CASE WHEN k % 3 = 1 THEN 1 END, CASE WHEN k % 3 = 2 THEN 0 END,
+       3, CASE WHEN k % 3 = 0 THEN 1 ELSE 2 END, 1 + k % 3
 FROM generate_series(1, 20000) k;
 INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind)
 SELECT md5('target|' || k)::uuid, horsies_now() - k * interval '1 second', 0, 1 + k % 2, 1 FROM generate_series(1, 20) k;

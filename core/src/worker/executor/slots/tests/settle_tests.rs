@@ -65,7 +65,7 @@ fn writer_on(url: &str, ends: HeldEnds) -> OutcomeWriter {
         StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url(url),
         ends,
     )
 }
@@ -279,7 +279,7 @@ async fn a_held_end_is_sent_again_through_a_cut_database_and_written_once() {
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url(&proxy.proxy_url_for(fx.pool.url())),
         ends.clone(),
     );
     proxy.cut_connections();
@@ -338,7 +338,7 @@ async fn a_failure_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
         ends,
     );
 

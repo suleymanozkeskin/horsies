@@ -189,7 +189,7 @@ async fn a_value_wait_registration_that_waits_for_a_publish_answers_the_new_publ
         gate.lock_run_exclusive(publisher).await;
         go.send(()).expect("the code waits");
         let _publish_waits = wait_until_blocked_by(&observer, gate.pid(), LockWait::Advisory).await;
-        let token = SeenToken::PublishStep(seen);
+        let token = SeenToken::PublishCount(1);
         let (read, ()) = tokio::join!(register(&h, progress, token, waiter), async {
             let _registration_queues_behind_the_publish =
                 wait_until_blocked_count(&observer, gate.pid(), LockWait::Advisory, 2).await;

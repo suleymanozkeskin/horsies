@@ -298,7 +298,7 @@ async fn a_change_waiter_pass_that_waits_for_the_waiters_end_writes_no_item_and_
 /// `first` an item.
 async fn paused_with_a_waiter(h: &GraphTestHarness, target: Uuid, first: Uuid) {
     let state = watched(h, target, WorkflowRunFact::State);
-    let read = register(h, state, SeenToken::State(WorkflowRunState::Active), first).await;
+    let read = register(h, state, SeenToken::StateChangeSeq(1), first).await;
     assert!(matches!(read, MemberFactRead::Unchanged(_)), "got {read:?}");
     let pause = command(h, target, WorkflowRunCommandAction::Pause);
     let paused = run_workflow_run_command(&h.pool, StatementLog::Off, None, &pause).await;
@@ -313,7 +313,7 @@ async fn paused_with_a_waiter(h: &GraphTestHarness, target: Uuid, first: Uuid) {
 /// resumes `target`; neither waits for the held pass.
 async fn register_and_resume(h: &GraphTestHarness, target: Uuid, second: Uuid) {
     let state = watched(h, target, WorkflowRunFact::State);
-    let paused = SeenToken::State(WorkflowRunState::Paused);
+    let paused = SeenToken::StateChangeSeq(2);
     let read = finishes_without_waiting(
         "the second registration",
         register(h, state, paused, second),

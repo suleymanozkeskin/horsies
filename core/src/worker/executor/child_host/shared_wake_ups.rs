@@ -172,6 +172,7 @@ impl WakeUpOnSeat {
     async fn run(self, frame: WakeUpFrame, mut control: mpsc::Receiver<WakeUpControlSignal>) {
         let end = run_wake_up_turn(
             &self.core,
+            &self.context.body_hosting,
             &self.context.app.workflows,
             frame,
             self.hosts.seat_kind.seat(self.dispatch),

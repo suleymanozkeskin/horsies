@@ -63,7 +63,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
         &request,
         &bodies,
         None,
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
     .await

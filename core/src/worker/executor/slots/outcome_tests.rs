@@ -145,7 +145,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     )
     .with_codec_and_routes(None, routes);
@@ -295,7 +295,7 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         StatementLog::Off,
         fx.ids.worker_id,
         PayloadPolicy::default(),
-        None,
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
     for (stop_cause, end) in [

@@ -2081,6 +2081,7 @@ mod tests {
         let pub_res = publish_task_value(
             &fx.core,
             StatementLog::Off,
+            crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
             &PublishTaskValueRequest {
                 fence: fence1,
                 retention_class_id: fx.period_14d_class,

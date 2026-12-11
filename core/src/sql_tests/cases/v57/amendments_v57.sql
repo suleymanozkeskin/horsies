@@ -354,9 +354,9 @@ DELETE FROM horsies_attempt_queue WHERE task_run_id = z57_id('t1');
 SELECT z57_check('after the end the value stays (it lives as long as the task run record); a publish is refused',
     (SELECT publish_count FROM horsies_task_run_published_values WHERE task_run_id = z57_id('t1')) = 3
     AND z57_publish_task(z57_id('t1'), 1::smallint, 5, 1) LIKE 'refused%');
-SELECT z57_check('the CHECKs: a task run waiter needs seen_publish_count and no seen_step_seq; a notice of fact 3'
+SELECT z57_check('the CHECKs: a task run waiter needs seen_publish_count and no state change token; a notice of fact 3'
                  || 'may name a task run',
-    z57_try(format($q$INSERT INTO horsies_run_change_waiters VALUES (%L, %L, 1, 1, 0, NULL, 3, 1, 3, NULL)$q$,
+    z57_try(format($q$INSERT INTO horsies_run_change_waiters VALUES (%L, %L, 1, 1, 1, NULL, 3, 1, 3)$q$,
                    z57_id('t1'), z57_id('w1'))) = 'REFUSE horsies_run_change_waiters_fact_shape'
     AND z57_try(format($q$INSERT INTO horsies_run_change_notices VALUES (%L, horsies_now(), 1, 1, 3)$q$, z57_id('t1')))
         = 'ACCEPT');

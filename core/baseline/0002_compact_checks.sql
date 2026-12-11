@@ -416,7 +416,7 @@ COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known ON hor
 COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known ON horsies_task_run_superseded_attempts IS 'readable form: ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25)';
 COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end ON horsies_task_run_superseded_attempts IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))';
 
--- horsies_workflow_runs: 13 of 28 CHECKs in form A
+-- horsies_workflow_runs: 13 of 29 CHECKs in form A
 ALTER TABLE horsies_workflow_runs
     DROP CONSTRAINT horsies_workflow_runs_form_known,
     DROP CONSTRAINT horsies_workflow_runs_pause_by_state,

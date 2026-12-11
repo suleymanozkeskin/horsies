@@ -167,10 +167,11 @@ pub async fn write_attempt_output_end(
 pub async fn write_attempt_published_value(
     pool: &CorePool,
     log: StatementLog,
+    drain: NoticeDrain<'_>,
     request: &PublishTaskValueRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<PublishTaskValueOutcome, PublishedValueError> {
-    publish_task_value(pool, log, request, codec).await
+    publish_task_value(pool, log, drain, request, codec).await
 }
 
 #[cfg(test)]

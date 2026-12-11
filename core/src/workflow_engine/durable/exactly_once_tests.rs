@@ -218,7 +218,11 @@ async fn a_replayed_publish_writes_no_row_and_owes_no_notice() {
         "the replay wrote no row: its version, step and time are those of the first write"
     );
     let owed_after = total_of(&h, CHANGE_NOTICES).await;
-    assert_eq!(owed_after, owed_before, "and owed no change notice");
+    assert_eq!(
+        owed_after,
+        owed_before + 1,
+        "and owed no change notice of its own: the one notice is the end of the run, a state change"
+    );
     h.teardown().await;
 }
 

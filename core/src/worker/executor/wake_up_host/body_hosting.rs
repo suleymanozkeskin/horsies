@@ -12,8 +12,8 @@
 //! - A shared async child times the polls of its wake-up bodies
 //!   ([`TimedBodies`]), as it times the polls of its task bodies, so a body
 //!   that holds a runtime thread past the blocked-loop limit is reported.
-//! - [`publish_body_hosting`] sets the hosting of the process once, at boot.
-//!   A process is one child: the hosting is the fact of that child.
+//! - [`BodyHosting`] is the fact of the child. The child host decides it at boot and every
+//!   hosted wake-up carries it (`HostedWakeUp::body_hosting`); no process-wide setting exists.
 //! - Effects: [`SeatThreads::start`] starts threads; [`SeatThreads::run`]
 //!   queues one job; nothing else.
 
@@ -193,28 +193,15 @@ pub enum BodyHosting {
     SeatThreads(SeatThreads),
 }
 
-/// The hosting of this process, set once by the child host at boot.
-static BODY_HOSTING: OnceLock<BodyHosting> = OnceLock::new();
-
-/// Sets the hosting of this process.
-///
-/// # Panics
-///
-/// When the hosting was set before: a process boots one child, so a second
-/// set is a defect of the child host.
-pub fn publish_body_hosting(hosting: BodyHosting) {
-    if BODY_HOSTING.set(hosting).is_err() {
-        panic!("the body hosting of this child was published twice");
+impl std::fmt::Debug for BodyHosting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::RuntimeTasks => "RuntimeTasks",
+            Self::TimedRuntimeTasks(_) => "TimedRuntimeTasks",
+            Self::SeatThreads(_) => "SeatThreads",
+        };
+        formatter.write_str(name)
     }
-}
-
-/// The hosting of this process: [`BodyHosting::RuntimeTasks`] until it is
-/// set.
-pub(super) fn process_body_hosting() -> BodyHosting {
-    BODY_HOSTING
-        .get()
-        .cloned()
-        .unwrap_or(BodyHosting::RuntimeTasks)
 }
 
 #[cfg(test)]

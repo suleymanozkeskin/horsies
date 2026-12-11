@@ -1,7 +1,8 @@
 //! 0.9.0 caller waits for task run completion over the shared process-wide
 //! [`ProcessListener`].
 //!
-//! Operating invariants:
+//! Operating invariants (`wait_task_run_published` also subscribes to `run_change`, which
+//! every publish owes):
 //! - Accepts any positive timeout duration (`> Duration::ZERO`) or unlimited
 //!   wait (`None` / [`crate::WaitLimit::NoLimit`]) via [`WaitLimit::parse`].
 //! - Subscribes to `TASK_DONE_CHANNEL` (`"task_done"`) filtered to the target
@@ -23,7 +24,9 @@ use crate::broker::history_reads::{
     read_task_run_end, read_task_run_output_chunks, read_task_run_published_value, TaskReadError,
 };
 use crate::broker::output_chunks::{OutputChunkRow, ReadOutputChunksRequest};
-use crate::broker::process_listener::{fixed_channel, ProcessListener, TASK_DONE_CHANNEL};
+use crate::broker::process_listener::{
+    fixed_channel, ProcessListener, RUN_CHANGE_CHANNEL, TASK_DONE_CHANNEL,
+};
 use crate::broker::published_values::TaskPublishedValue;
 use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
 use crate::catalog::TaskRunStateCode;
@@ -32,7 +35,7 @@ use crate::core::history::reads::{
     TaskRunEndRecord,
 };
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CorePool, PayloadFilter, WakeEvent};
+use crate::db::{CorePool, PayloadFilter, WakeEvent, WakeSubscription};
 
 /// Default bounded internal repoll slice while awaiting a listener wake.
 pub const DEFAULT_TASK_WAIT_REPOLL_SLICE: Duration = Duration::from_secs(1);
@@ -394,6 +397,67 @@ pub enum TaskOutputWaitOutcome {
     },
 }
 
+/// What a subscription within a wait's limit gave.
+enum SubscribeWithin {
+    /// The subscription, or `None` when no listener was given or it refused (the wait repolls).
+    Subscribed(Option<WakeSubscription>),
+    /// The limit passed during the subscription.
+    LimitPassed,
+}
+
+/// Subscribes to `channel` filtered to one run id, within the wait's deadline.
+async fn subscribe_within(
+    listener: Option<&ProcessListener>,
+    channel_name: &str,
+    run_id: Uuid,
+    deadline: Option<Instant>,
+) -> SubscribeWithin {
+    let Some(proc_listener) = listener else {
+        return SubscribeWithin::Subscribed(None);
+    };
+    let channel = fixed_channel(channel_name);
+    let filter = PayloadFilter::Payload(run_id.to_string());
+    let subscribe = proc_listener.subscribe_wake(channel, filter);
+    let subscribed = match deadline {
+        None => subscribe.await,
+        Some(at) => match tokio::time::timeout_at(at, subscribe).await {
+            Ok(subscribed) => subscribed,
+            Err(_elapsed) => return SubscribeWithin::LimitPassed,
+        },
+    };
+    SubscribeWithin::Subscribed(subscribed.ok())
+}
+
+/// Waits for an event of either subscription or the end of the slice. A stopped
+/// subscription is dropped: the wait repolls at each slice.
+async fn wait_for_task_wake(
+    done_sub: &mut Option<WakeSubscription>,
+    change_sub: &mut Option<WakeSubscription>,
+    wait_for: Duration,
+) {
+    tokio::select! {
+        event = recv_or_pending(done_sub.as_mut()) => {
+            if event == WakeEvent::Stopped {
+                *done_sub = None;
+            }
+        }
+        event = recv_or_pending(change_sub.as_mut()) => {
+            if event == WakeEvent::Stopped {
+                *change_sub = None;
+            }
+        }
+        () = tokio::time::sleep(wait_for) => {}
+    }
+}
+
+/// The next event of a subscription; never ready when there is none.
+async fn recv_or_pending(sub: Option<&mut WakeSubscription>) -> WakeEvent {
+    match sub {
+        Some(active) => active.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn probe_published_once(
     pool: &CorePool,
@@ -537,42 +601,29 @@ pub async fn wait_task_run_published(
         }
     }
 
-    let mut wake_sub = match listener {
-        Some(proc_listener) => {
-            let channel = fixed_channel(TASK_DONE_CHANNEL);
-            let filter = PayloadFilter::Payload(task_run_id.to_string());
-            match deadline {
-                Some(dl) => {
-                    let remaining = dl.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Ok(TaskPublishedWaitOutcome::TimedOut {
-                            task_run_id,
-                            last_state,
-                        });
-                    }
-                    match tokio::time::timeout(
-                        remaining,
-                        proc_listener.subscribe_wake(channel, filter),
-                    )
-                    .await
-                    {
-                        Ok(Ok(sub)) => Some(sub),
-                        Ok(Err(_)) => None,
-                        Err(_) => {
-                            return Ok(TaskPublishedWaitOutcome::TimedOut {
-                                task_run_id,
-                                last_state,
-                            });
-                        }
-                    }
-                }
-                None => proc_listener.subscribe_wake(channel, filter).await.ok(),
+    // A publish owes `run_change` and an end owes `task_done`: the wait listens to both.
+    let mut wake_sub =
+        match subscribe_within(listener, TASK_DONE_CHANNEL, task_run_id, deadline).await {
+            SubscribeWithin::Subscribed(sub) => sub,
+            SubscribeWithin::LimitPassed => {
+                return Ok(TaskPublishedWaitOutcome::TimedOut {
+                    task_run_id,
+                    last_state,
+                });
             }
-        }
-        None => None,
-    };
+        };
+    let mut change_sub =
+        match subscribe_within(listener, RUN_CHANGE_CHANNEL, task_run_id, deadline).await {
+            SubscribeWithin::Subscribed(sub) => sub,
+            SubscribeWithin::LimitPassed => {
+                return Ok(TaskPublishedWaitOutcome::TimedOut {
+                    task_run_id,
+                    last_state,
+                });
+            }
+        };
 
-    if wake_sub.is_some() {
+    if wake_sub.is_some() || change_sub.is_some() {
         if let Some(outcome) = probe_published_once(
             pool,
             log,
@@ -606,21 +657,7 @@ pub async fn wait_task_run_published(
             None => slice,
         };
 
-        if let Some(sub) = wake_sub.as_mut() {
-            tokio::select! {
-                event = sub.recv() => {
-                    match event {
-                        WakeEvent::Notified | WakeEvent::Gap => {}
-                        WakeEvent::Stopped => {
-                            wake_sub = None;
-                        }
-                    }
-                }
-                () = tokio::time::sleep(wait_for) => {}
-            }
-        } else {
-            tokio::time::sleep(wait_for).await;
-        }
+        wait_for_task_wake(&mut wake_sub, &mut change_sub, wait_for).await;
 
         if let Some(outcome) = probe_published_once(
             pool,

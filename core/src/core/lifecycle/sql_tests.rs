@@ -202,9 +202,9 @@ async fn end_task_run_success_returns_permits_writes_feed_updates_key_and_notifi
         .execute(
             "INSERT INTO horsies.horsies_run_change_waiters (
                 target_id, waiter_run_id, waiter_step_seq, value_name_id,
-                seen_step_seq, seen_publish_count, waiter_retention_class_id,
-                target_kind, fact_kind, seen_state
-            ) VALUES ($1, $2, 1, 0, NULL, NULL, 1, 1, 1, NULL)",
+                seen_publish_count, waiter_retention_class_id,
+                target_kind, fact_kind
+            ) VALUES ($1, $2, 1, 0, NULL, 1, 1, 1)",
             &[&task_id, &waiter_run],
         )
         .await
