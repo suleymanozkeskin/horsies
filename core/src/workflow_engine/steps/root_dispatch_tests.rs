@@ -517,3 +517,46 @@ async fn a_start_of_many_roots_at_once_writes_the_rows_of_the_start_of_one_root_
     );
     h.teardown().await;
 }
+
+/// The resume of a paused graph unparks its step tasks, which wait on one
+/// route, and owes one notice on that route, not one notice per step task.
+#[tokio::test]
+async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    let h = harness().await;
+    let run = h.start_graph(FEW_ROOTS, 1, b"{}").await;
+    let _built = logged_wake_up(&h, FEW_ROOTS).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _pause_follow_up = logged_wake_up(&h, FEW_ROOTS).await;
+    let observer = h.db.connect().await;
+    let parked: i64 = observer
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+             WHERE workflow_run_id = $1 AND state = 4",
+            &[&run],
+        )
+        .await
+        .expect("count the parked step tasks")
+        .get(0);
+    assert_eq!(parked, 2, "the two task roots are parked");
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let resumed = logged_wake_up(&h, FEW_ROOTS).await;
+    assert_eq!(
+        runs_of(&resumed, ROOT_ROUTE_NOTICES_OWE),
+        1,
+        "one notice statement for the two unparked step tasks"
+    );
+    let waiting: i64 = observer
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
+            &[&run],
+        )
+        .await
+        .expect("count the waiting step tasks")
+        .get(0);
+    assert_eq!(waiting, 2, "the step tasks wait to be claimed again");
+    h.teardown().await;
+}

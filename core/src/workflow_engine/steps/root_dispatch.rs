@@ -1108,19 +1108,30 @@ async fn owe_route_notices_in(
     ctx: &RootStartContext<'_>,
     routes: &[i32],
 ) -> Result<(), BrokerError> {
+    owe_start_notices_on_routes_in(tx, ctx.log, routes, ctx.deadline).await
+}
+
+/// Owes one `start` notice on each distinct route of `routes`; none when
+/// empty. Writes in `tx`; it does not commit.
+pub(super) async fn owe_start_notices_on_routes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    routes: &[i32],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
     if routes.is_empty() {
         return Ok(());
     }
     let routes = routes.to_vec();
     let _owed = query_in(
         tx,
-        ctx.log,
+        log,
         &OWE_START_ROUTE_NOTICES
             .bind()
             .value(&routes)
             .value(&START_NOTICE_PAYLOAD)
             .finish(),
-        ctx.deadline,
+        deadline,
     )
     .await?;
     Ok(())

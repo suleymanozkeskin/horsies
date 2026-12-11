@@ -10,8 +10,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::tests::{
-    approval, at, count, durable, finish_step_tasks, request, send, state_of, turn, until_hour,
-    waits_for_ask, BodyFuture,
+    approval, at, begin_next, count, durable, finish_step_tasks, request, send, state_of, turn,
+    until_hour, waits_for_ask, BodyFuture,
 };
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
@@ -44,11 +44,12 @@ use crate::workflow_engine::durable::recorded_calls::{
 };
 use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
-    WaitFirstAnswer, WaitMember,
+    WaitFirstAnswer, WaitMember, WaitUntil,
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
 };
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt,
 };
@@ -356,6 +357,47 @@ fn second_ask() -> WaitMember {
         name: "ask".to_owned(),
         match_key: SignalMatchKey::Key("second".to_owned()),
     })
+}
+
+/// Waits for `ask` for a day: its wake-up is not due when the wait of another
+/// run reaches its hour.
+async fn waits_for_ask_for_a_day(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let ask = WaitMember::Signal(SignalArrival::Declared {
+        name: "ask".to_owned(),
+        match_key: SignalMatchKey::NoKey,
+    });
+    let a_day = WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(
+        86_400,
+    )));
+    ctx.wait_first(&[ask], a_day).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+#[tokio::test]
+async fn a_change_member_on_a_run_that_never_changes_returns_time_reached_at_its_until() {
+    let h = calls_fixture().await;
+    h.install_test_clock().await;
+    let target = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| Box::pin(waits_for_ask_for_a_day(ctx))).await;
+    let _waiter = h.start_graph("dur.sig", 1, b"{}").await;
+    let member = end_member(&h, target);
+    let seen = Arc::new(Mutex::new(None));
+    park(&h, first_turn(&member, &seen)).await;
+    assert!(
+        begin_next(&h).await.is_none(),
+        "no wake-up is due before the until of the wait"
+    );
+    assert!(seen.lock().expect("seen").is_none(), "the wait is open");
+
+    h.advance_clock(3_601).await;
+    let done = turn(&h, first_turn(&member, &seen)).await;
+    assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
+    assert!(matches!(
+        seen.lock().expect("seen").clone(),
+        Some(WaitFirstAnswer::TimeReached { .. })
+    ));
 }
 
 #[tokio::test]

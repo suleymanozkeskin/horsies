@@ -81,7 +81,10 @@ pub struct LingerWakeRoutes {
     /// No seat of this worker held the run (the doorbell of an armed
     /// waiting entry, or a wake-up that ended).
     pub not_held: u64,
-    /// The payload named no run.
+    /// The payload was a doorbell word of the route channel (`send` or
+    /// `start`): it names no run and wakes no seat.
+    pub doorbells: u64,
+    /// The payload was neither a doorbell word nor a run id.
     pub unreadable: u64,
     /// The wakes of every held wake-up after a reconnect or an overflow.
     pub woken_after_gap: u64,
@@ -129,8 +132,34 @@ pub(crate) async fn route_linger_wakes(
     }
 }
 
-/// Routes the wake of the run that `payload` names, and counts it.
+/// The words that a notice on a route channel carries to ring the doorbell of
+/// the workers that serve the route, with no run to wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteDoorbellWord {
+    /// A task send made work.
+    Send,
+    /// A workflow start or a step start made work.
+    Start,
+}
+
+impl RouteDoorbellWord {
+    /// The doorbell word that `payload` is, when it is one. Pure.
+    fn from_payload(payload: &str) -> Option<Self> {
+        match payload {
+            "send" => Some(Self::Send),
+            "start" => Some(Self::Start),
+            _ => None,
+        }
+    }
+}
+
+/// Routes the wake of the run that `payload` names, and counts it. A
+/// doorbell word is counted and wakes nobody.
 fn route_payload(payload: &str, live: &LiveWakeUps, routes: &mut LingerWakeRoutes) {
+    if let Some(_word) = RouteDoorbellWord::from_payload(payload) {
+        routes.doorbells = routes.doorbells.saturating_add(1);
+        return;
+    }
     match Uuid::parse_str(payload) {
         Ok(run) => match live.wake_run(run) {
             WakeUpSignalRouting::Routed => routes.routed = routes.routed.saturating_add(1),
@@ -139,7 +168,8 @@ fn route_payload(payload: &str, live: &LiveWakeUps, routes: &mut LingerWakeRoute
         Err(refused) => {
             tracing::warn!(
                 payload,
-                "a notice on a wake-up route names no workflow run ({refused}); it is ignored"
+                "a notice on a wake-up route is neither a doorbell word nor a workflow run id \
+                 ({refused}); it is ignored"
             );
             routes.unreadable = routes.unreadable.saturating_add(1);
         }
@@ -195,11 +225,33 @@ mod tests {
             LingerWakeRoutes {
                 routed: 1,
                 not_held: 1,
+                doorbells: 0,
                 unreadable: 1,
                 woken_after_gap: 0,
             }
         );
         assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
         assert_eq!(held.take_signal(), None);
+    }
+
+    /// The doorbell words of the route channel are counted as doorbells, and
+    /// a payload that is neither a word nor a run id still counts as unreadable.
+    #[test]
+    fn a_doorbell_word_is_counted_and_a_stray_payload_is_still_unreadable() {
+        let live = LiveWakeUps::new();
+        let mut routes = LingerWakeRoutes::default();
+        route_payload("send", &live, &mut routes);
+        route_payload("start", &live, &mut routes);
+        route_payload("starts", &live, &mut routes);
+        assert_eq!(
+            routes,
+            LingerWakeRoutes {
+                routed: 0,
+                not_held: 0,
+                doorbells: 2,
+                unreadable: 1,
+                woken_after_gap: 0,
+            }
+        );
     }
 }
