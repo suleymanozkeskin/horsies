@@ -63,6 +63,8 @@ pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedW
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;
 
 /// Maximum skipped workflow run ids forwarded in one wake-up claim statement.
+/// The served worker skips none; the tests build a list.
+#[cfg(test)]
 pub const MAX_SKIPPED_WORKFLOW_RUN_IDS: usize = MONITORING_LIST_CAP;
 
 /// PostgreSQL advisory lock namespace for workflow runs (`S(R)` / `X(R)`).
@@ -1120,6 +1122,7 @@ pub struct ClaimAttemptsOutcome {
 }
 
 /// Error returned when constructing [`SkippedWorkflowRunIds`] above [`MAX_SKIPPED_WORKFLOW_RUN_IDS`].
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
     "too many skipped workflow run ids: got {count}, maximum is {MAX_SKIPPED_WORKFLOW_RUN_IDS}"
@@ -1141,6 +1144,7 @@ impl SkippedWorkflowRunIds {
     }
 
     /// Build a bounded, sorted, deduplicated skip list.
+    #[cfg(test)]
     pub fn from_ids(
         ids: impl IntoIterator<Item = Uuid>,
     ) -> Result<Self, TooManySkippedWorkflowRuns> {

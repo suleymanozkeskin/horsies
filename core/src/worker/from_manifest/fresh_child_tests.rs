@@ -239,7 +239,7 @@ fn assert_fresh_child_of_the_retry(pid_file: &Path, lost: Uuid, other: Uuid) {
 
 /// The claim lease of the worker of
 /// [`a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the_worker_lives`].
-const SHORT_CLAIM_LEASE_MS: u64 = 2_000;
+pub(super) const SHORT_CLAIM_LEASE_MS: u64 = 2_000;
 
 /// How long the fresh child of that test takes to become ready: about three
 /// claim leases.
@@ -328,7 +328,7 @@ async fn a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the
 
 /// The generation and the first lease end of the claim of the retry of
 /// `task_run_id`, once the worker claimed it.
-async fn claim_of_the_retry_when_claimed(
+pub(super) async fn claim_of_the_retry_when_claimed(
     database: &TestDatabase,
     task_run_id: Uuid,
 ) -> (i64, chrono::DateTime<chrono::Utc>) {
@@ -362,7 +362,7 @@ async fn claim_of_the_retry_when_claimed(
 /// Polls the claim of the retry until the database clock passes
 /// `first_lease_end`, and fails when the claim is not the same claim of the
 /// worker at any poll. Answers the lease end that the claim holds then.
-async fn wait_past_the_lease_end(
+pub(super) async fn wait_past_the_lease_end(
     database: &TestDatabase,
     task_run_id: Uuid,
     generation: i64,

@@ -677,8 +677,9 @@ fn a_first_backstop_that_is_due_with_no_new_work_kills_the_child() {
 
 fn timed_out_isolated(work: RunWork) -> AttemptEnd {
     let cancel = match work {
-        RunWork::AsyncTask { .. } => TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-        RunWork::ThreadTask { .. } | RunWork::Refusal => TimeoutCancel::NoSignal,
+        RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. } | RunWork::Refusal => {
+            TimeoutCancel::NoSignal
+        }
     };
     AttemptEnd::TimedOut {
         timeout: TaskTimeoutMs::new(TIMEOUT_MS).unwrap(),

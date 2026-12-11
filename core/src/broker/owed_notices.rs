@@ -34,8 +34,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::{column, RowDecodeError};
+use crate::caught_future::{caught, Panicked};
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
@@ -316,6 +318,18 @@ pub(crate) struct NoticePump {
     stage: Mutex<RunStage>,
     watch: Mutex<WatchList>,
     counters: PumpCounters,
+    death: PumpDeath,
+    /// A test makes the next drain run panic.
+    #[cfg(test)]
+    panic_at_next_run: std::sync::atomic::AtomicBool,
+}
+
+/// The first panic of a task of a pump: its text, and the signal that it
+/// raised. A worker that serves reads it, and stops with the pump named.
+#[derive(Default)]
+struct PumpDeath {
+    cause: Mutex<Option<String>>,
+    raised: CancellationToken,
 }
 
 /// Locks a mutex of the pump. A poisoned lock means a panic while it was
@@ -337,7 +351,56 @@ impl NoticePump {
             stage: Mutex::new(RunStage::Idle),
             watch: Mutex::new(WatchList::default()),
             counters: PumpCounters::default(),
+            death: PumpDeath::default(),
+            #[cfg(test)]
+            panic_at_next_run: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Resolves with the text of the panic when a task of this pump
+    /// panicked. A task that panics leaves its stage free, so a later poke
+    /// starts a new run; the panic is reported here and logged once.
+    pub(crate) async fn died(&self) -> String {
+        self.death.raised.cancelled().await;
+        lock(&self.death.cause)
+            .clone()
+            .unwrap_or_else(|| "the pump panicked".to_owned())
+    }
+
+    /// Notes the panic `text` of a task of this pump.
+    fn record_death(&self, text: String) {
+        tracing::error!(
+            cause = %text,
+            "a task of the notice pump panicked ({text}); its owed notices wait for the next drain"
+        );
+        let mut cause = lock(&self.death.cause);
+        if cause.is_none() {
+            *cause = Some(text);
+        }
+        drop(cause);
+        self.death.raised.cancel();
+    }
+
+    /// Panics when a test asked the next drain run to panic.
+    #[cfg(test)]
+    fn panic_if_a_test_asks(&self) {
+        if self
+            .panic_at_next_run
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            std::panic::resume_unwind(Box::new("the drain run was made to panic by a test"));
+        }
+    }
+
+    /// A production build never panics at a drain run.
+    #[cfg(not(test))]
+    fn panic_if_a_test_asks(&self) {}
+
+    /// Makes the next drain run of this pump panic.
+    #[cfg(test)]
+    pub(crate) fn panic_at_next_run_for_test(&self) {
+        self.panic_at_next_run
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The counts since the pump was built.
@@ -386,7 +449,7 @@ impl NoticePump {
         if !start {
             return;
         }
-        let task = spawn_on_process_runtime(Self::run(Arc::clone(owner)));
+        let task = spawn_on_process_runtime(Self::run_caught(Arc::clone(owner)));
         match task {
             Ok(_detached) => {}
             Err(refusal) => {
@@ -400,8 +463,30 @@ impl NoticePump {
         }
     }
 
+    /// [`NoticePump::run`], with its panic caught: the stage is freed and
+    /// the panic is the death of the pump.
+    async fn run_caught<P: PumpPool>(owner: Arc<P>) {
+        if let Err(Panicked(text)) = caught(Self::run(Arc::clone(&owner))).await {
+            *lock(&owner.pump().stage) = RunStage::Idle;
+            owner.pump().record_death(text);
+        }
+    }
+
+    /// [`NoticePump::watch_task`], with its panic caught: the watch list is
+    /// emptied and the panic is the death of the pump.
+    async fn watch_caught<P: PumpPool>(owner: Arc<P>) {
+        if let Err(Panicked(text)) = caught(Self::watch_task(Arc::clone(&owner))).await {
+            let mut list = lock(&owner.pump().watch);
+            list.entries.clear();
+            list.task_running = false;
+            drop(list);
+            owner.pump().record_death(text);
+        }
+    }
+
     /// Drain runs until no poke came during the last one.
     async fn run<P: PumpPool>(owner: Arc<P>) {
+        owner.pump().panic_if_a_test_asks();
         loop {
             let end = drain_run(owner.pool(), RunDeadline::EachDrain).await;
             log_drain_run_end(&end);
@@ -454,7 +539,7 @@ impl NoticePump {
         if !start_task {
             return WatchStart::Watching;
         }
-        match spawn_on_process_runtime(Self::watch_task(Arc::clone(owner))) {
+        match spawn_on_process_runtime(Self::watch_caught(Arc::clone(owner))) {
             Ok(_detached) => WatchStart::Watching,
             Err(refusal) => {
                 let mut list = lock(&owner.pump().watch);

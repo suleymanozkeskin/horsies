@@ -16,7 +16,10 @@
 //!      `begin`, and return in `erased_input_begun` for immediate finalization
 //!      with `ended_how = 23` (`STORED_INPUT_UNREADABLE`) without launching a child.
 //! 4. Run synchronous parent batch `begin` via [`begin_attempt_batch`] (Group A
-//!    and Group B).
+//!    and Group B) for the attempts that a seat takes now ([`BeginRoom`]). An
+//!    attempt claimed beyond the free seats (claim-ahead) is not begun: it stays
+//!    claimed and is returned in `claimed_ahead`, to be begun by
+//!    [`begin_claimed_ahead`] once a seat takes it.
 //! 5. Deliver begun attempts ready for Protocol v11 hand-off to child seats
 //!    (and route any `AlreadyBegun` with `state = 5` stop request directly to
 //!    `stopped_before_launch` without running user code).
@@ -176,6 +179,74 @@ pub enum AttemptConfirmationBegun {
     NotBegun(BeginAttemptOutcome),
 }
 
+/// An attempt claimed beyond the free seats of its class (claim-ahead): its
+/// task run is read and its input decoded, and it is claimed, not begun. It
+/// begins when a seat takes it ([`begin_claimed_ahead`]), so its task run
+/// reads `claimed` while it waits and its dispatch phase (claim to begin)
+/// covers the wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedAheadAttempt {
+    pub read: ReadAttempt,
+    /// The decoded input: an attempt whose input was erased is never held
+    /// ahead (it reaches no child).
+    pub input: Vec<u8>,
+}
+
+/// The attempts that the seats of each execution mode take now: the free
+/// seats of the pools when a claim pass runs. Each claimed attempt that
+/// reaches a child takes one place of its mode; one with no place left is
+/// returned claimed, not begun ([`ClaimedAheadAttempt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeginRoom {
+    pub isolated: usize,
+    pub shared_async: usize,
+    pub shared_thread: usize,
+}
+
+/// Whether a place of a [`BeginRoom`] was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaceTaken {
+    Taken,
+    NoPlaceLeft,
+}
+
+impl BeginRoom {
+    /// A room that every claimed attempt fits: the pass begins them all.
+    #[cfg(test)]
+    pub const fn unbounded() -> Self {
+        Self {
+            isolated: usize::MAX,
+            shared_async: usize::MAX,
+            shared_thread: usize::MAX,
+        }
+    }
+
+    /// Takes one place of `mode`, when one is left.
+    fn take(&mut self, mode: ExecutionMode) -> PlaceTaken {
+        let places = match mode {
+            ExecutionMode::Isolated => &mut self.isolated,
+            ExecutionMode::SharedAsync => &mut self.shared_async,
+            ExecutionMode::SharedThread => &mut self.shared_thread,
+        };
+        match places.checked_sub(1) {
+            Some(left) => {
+                *places = left;
+                PlaceTaken::Taken
+            }
+            None => PlaceTaken::NoPlaceLeft,
+        }
+    }
+}
+
+/// What a claim pass reads besides its claim request: the task bodies of
+/// the worker, the value codec and the places that the seats give now.
+#[derive(Clone, Copy)]
+pub(crate) struct ClaimPassScope<'a> {
+    pub(crate) registered_bodies: &'a RegisteredTaskBodies,
+    pub(crate) codec: Option<&'a dyn ValueCodec>,
+    pub(crate) begin_room: BeginRoom,
+}
+
 /// Complete outcome of one [`run_claim_and_begin_pass`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimPassOutcome {
@@ -184,6 +255,10 @@ pub struct ClaimPassOutcome {
     /// The claimed fresh-process confirmations, not begun: each begins only
     /// once its fresh isolated child is ready.
     pub confirmations: Vec<AttemptConfirmation>,
+    /// The attempts claimed beyond the free seats, with their input read
+    /// and decoded, not begun: each begins once a seat takes it
+    /// ([`begin_claimed_ahead`]).
+    pub claimed_ahead: Vec<ClaimedAheadAttempt>,
     /// Begun attempts whose stored input was erased (`ValueErased`); finalize
     /// immediately with `ended_how = 23` (`STORED_INPUT_UNREADABLE`), no child launch.
     pub erased_input_begun: Vec<PreparedBegunAttempt>,
@@ -205,16 +280,27 @@ pub struct ClaimPassOutcome {
     pub cut_at_stop: bool,
 }
 
+/// An attempt ready for the batch begin: its read and its decoded input
+/// (none when the codec erased it).
+struct ReadyForBegin {
+    read: ReadAttempt,
+    decoded_input: Option<Vec<u8>>,
+}
+
 /// Runs one claim -> body check -> pre-begin input/codec check -> batch `begin` pass.
 pub(crate) async fn run_claim_and_begin_pass(
     pool: &CorePool,
     log: StatementLog,
     request: &ClaimAttemptsRequest,
-    registered_bodies: &RegisteredTaskBodies,
-    codec: Option<&dyn ValueCodec>,
+    scope: ClaimPassScope<'_>,
     drain: NoticeDrain<'_>,
     stop: &CancellationToken,
 ) -> Result<ClaimPassOutcome, BrokerError> {
+    let ClaimPassScope {
+        registered_bodies,
+        codec,
+        mut begin_room,
+    } = scope;
     if stop.is_cancelled() {
         return Ok(ClaimPassOutcome {
             worker_live: true,
@@ -278,11 +364,6 @@ pub(crate) async fn run_claim_and_begin_pass(
     let read_keys: Vec<TaskRunInputKey> = hosted.iter().map(TaskRunInputKey::of_claimed).collect();
     let input_read = read_task_run_inputs(pool, log, &read_keys).await?;
 
-    struct ReadyForBegin {
-        read: ReadAttempt,
-        decoded_input: Option<Vec<u8>>,
-    }
-
     let mut ready_for_begin: Vec<ReadyForBegin> = Vec::with_capacity(hosted.len());
 
     for entry in hosted {
@@ -339,10 +420,19 @@ pub(crate) async fn run_claim_and_begin_pass(
             BeginForm::Batch {
                 read,
                 decoded_input,
-            } => ready_for_begin.push(ReadyForBegin {
-                read,
-                decoded_input,
-            }),
+            } => match (decoded_input, begin_room.take(read.claimed.execution_mode)) {
+                (Some(input), PlaceTaken::NoPlaceLeft) => {
+                    outcome
+                        .claimed_ahead
+                        .push(ClaimedAheadAttempt { read, input });
+                }
+                (decoded_input @ Some(_), PlaceTaken::Taken) | (decoded_input @ None, _) => {
+                    ready_for_begin.push(ReadyForBegin {
+                        read,
+                        decoded_input,
+                    });
+                }
+            },
         }
     }
 
@@ -355,17 +445,37 @@ pub(crate) async fn run_claim_and_begin_pass(
         return Ok(outcome);
     }
 
-    // 3. Synchronous parent batch begin.
-    let begin_items: Vec<BeginAttemptItem> = ready_for_begin
+    begin_and_route(
+        pool,
+        log,
+        request.worker_id,
+        ready_for_begin,
+        drain,
+        &mut outcome,
+    )
+    .await?;
+
+    Ok(outcome)
+}
+
+/// Begins `ready` in one batch and routes each outcome into `outcome`:
+/// begun attempts with a decoded input to dispatch, erased inputs and stop
+/// requests before launch to their immediate end, every other case to the
+/// reconciled count.
+async fn begin_and_route(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    ready: Vec<ReadyForBegin>,
+    drain: NoticeDrain<'_>,
+    outcome: &mut ClaimPassOutcome,
+) -> Result<(), BrokerError> {
+    let begin_items: Vec<BeginAttemptItem> = ready
         .iter()
         .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
-
-    let begun_batch =
-        begin_attempt_batch(pool, log, request.worker_id, &begin_items, drain).await?;
-
-    // 4. Route each begun/reconciled attempt.
-    for item in ready_for_begin {
+    let begun_batch = begin_attempt_batch(pool, log, worker_id, &begin_items, drain).await?;
+    for item in ready {
         let id = item.read.claimed.task_run_id;
         match begun_batch.outcomes.get(&id) {
             Some(BeginAttemptOutcome::Begun {
@@ -377,8 +487,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                     effective_deadline: *effective_deadline,
                     stop_requested_before_launch: None,
                 };
-                let prepared =
-                    build_prepared(request.worker_id, item.read, begin, item.decoded_input);
+                let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
                 if prepared.decoded_input.is_some() {
                     outcome.ready_to_dispatch.push(prepared);
                 } else {
@@ -395,8 +504,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                     effective_deadline: *effective_deadline,
                     stop_requested_before_launch: *stop_requested,
                 };
-                let prepared =
-                    build_prepared(request.worker_id, item.read, begin, item.decoded_input);
+                let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
                 if prepared.stop_requested_before_launch.is_some() {
                     outcome.stopped_before_launch.push(prepared);
                 } else if prepared.decoded_input.is_some() {
@@ -416,7 +524,37 @@ pub(crate) async fn run_claim_and_begin_pass(
             }
         }
     }
+    Ok(())
+}
 
+/// Begins the attempts `attempts` that were claimed ahead of the free
+/// seats, now that seats take them, in one batch of the worker `worker_id`.
+/// A case that begins no attempt (the claim was lost, the lease or the
+/// deadline passed, the run is paused, ...) wrote what it owes and is
+/// counted in `reconciled_without_dispatch`.
+///
+/// Errors: the begin failed ([`BrokerError`]); every attempt stays claimed
+/// and not begun, for its claim lease.
+pub(crate) async fn begin_claimed_ahead(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    attempts: &[ClaimedAheadAttempt],
+    drain: NoticeDrain<'_>,
+) -> Result<ClaimPassOutcome, BrokerError> {
+    let ready = attempts
+        .iter()
+        .map(|attempt| ReadyForBegin {
+            read: attempt.read.clone(),
+            decoded_input: Some(attempt.input.clone()),
+        })
+        .collect();
+    let mut outcome = ClaimPassOutcome {
+        worker_live: true,
+        claimed_count: attempts.len(),
+        ..Default::default()
+    };
+    begin_and_route(pool, log, worker_id, ready, drain, &mut outcome).await?;
     Ok(outcome)
 }
 

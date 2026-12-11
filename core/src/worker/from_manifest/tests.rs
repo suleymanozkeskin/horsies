@@ -166,6 +166,7 @@ pub(super) fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> W
         self_stop: Arc::new(FnSelfStopHook(move |_trigger| {
             stopped.store(true, Ordering::Release);
         })),
+        loop_fault: LoopFault::default(),
     }
 }
 

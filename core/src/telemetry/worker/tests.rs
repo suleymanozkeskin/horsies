@@ -949,7 +949,6 @@ fn each_settlement_gives_one_attempt_recorded_with_its_record() {
             Settlement::Written(WrittenEnd::ClaimReleased),
             AttemptRecord::ClaimReleased,
         ),
-        (Settlement::NothingOwed, AttemptRecord::NothingOwed),
         (Settlement::NotHeld, AttemptRecord::NotHeld),
         (
             Settlement::RecordedByCancel,

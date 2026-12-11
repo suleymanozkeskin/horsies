@@ -147,6 +147,8 @@ pub enum HeldCommandRelayEnd {
     /// ended, and the recovery turn relayed the held commands alone at its
     /// interval.
     ListenerStopped,
+    /// The loop panicked: its death is reported by the run end.
+    Panicked,
 }
 
 /// Relays the held commands of the horsies database at each relay notice

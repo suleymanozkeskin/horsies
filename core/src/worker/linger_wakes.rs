@@ -100,6 +100,8 @@ pub enum LingerWakeEnd {
     /// The listener stopped while the router ran (it was closed): lingering
     /// wake-ups suspend at the end of their linger time.
     ListenerStopped(LingerWakeRoutes),
+    /// The router panicked: its death is reported by the run end.
+    Panicked,
 }
 
 /// Routes the notices of `notices` to the wake-ups of `live` until `stop`.

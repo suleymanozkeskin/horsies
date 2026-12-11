@@ -88,7 +88,7 @@ fn one_shared_async_child(max_drain_time_ms: u64) -> Value {
 /// The manifest of [`worker_document_on`] whose every profile is `profile`
 /// and whose task runs in `execution`, with the claim-ahead option
 /// `prefetch_buffer`.
-fn manifest_with(
+pub(super) fn manifest_with(
     url: &str,
     command: &ChildCommand,
     profile: &Value,
@@ -332,8 +332,8 @@ async fn a_draining_child_is_killed_at_its_max_drain_time_and_its_occupants_end_
 }
 
 /// A worker of one isolated child with a claim-ahead option of 2 holds 3
-/// begun attempts (one on its child, two waiting in its pool) and no more,
-/// while 2 more tasks wait in the queue.
+/// attempts and no more: one begun on its child, two claimed and not begun
+/// while the seat is taken, while 2 more tasks wait in the queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claim_ahead_worker_holds_waiting_tasks_up_to_its_budget() {
     let database = TestDatabase::create_empty().await;
@@ -351,21 +351,24 @@ async fn a_claim_ahead_worker_holds_waiting_tasks_up_to_its_budget() {
     pool.close();
     let begun = "SELECT count(*) FROM horsies.horsies_attempt_queue \
                  WHERE task_run_id = ANY($1) AND state = 3";
+    let claimed = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+                   WHERE task_run_id = ANY($1) AND state = 2";
     let waiting = "SELECT count(*) FROM horsies.horsies_attempt_queue \
                    WHERE task_run_id = ANY($1) AND state = 1";
     until_count(
         &database,
-        "the worker holds 3 begun attempts",
-        begun,
+        "the worker holds 2 claimed attempts",
+        claimed,
         &ids,
-        3,
+        2,
     )
     .await;
     let watched = Instant::now();
     while watched.elapsed() < HELD_WATCH {
+        assert_eq!(count_of(&database, begun, &ids).await, 1, "one on the seat");
         assert_eq!(
-            count_of(&database, begun, &ids).await,
-            3,
+            count_of(&database, claimed, &ids).await,
+            2,
             "held at the budget"
         );
         tokio::time::sleep(POLL).await;

@@ -60,15 +60,21 @@ use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationSe
 use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
+use super::claimed_ahead::ClaimedAhead;
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
 use super::registry_refresh::run_registry_refresh;
-use super::services::{run_relays, AppOutboxRelaysEnd};
+use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
+use super::supervision::{
+    LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath, Supervision,
+};
 use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
 use super::workflows::modes_of_budget;
-use super::WorkerStopped;
+use super::{WorkerRunEnd, WorkerStopped};
+use crate::db::WakeSubscription;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
+use crate::worker::claim_pass::BeginRoom;
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
 use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungBudgets};
 use crate::worker::executor::slots::route::ClaimPlan;
@@ -77,7 +83,7 @@ use crate::worker::executor::slots::{
     OutcomeWriter, PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
-use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd};
+use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
 use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};
 
 /// What the serve loops share.
@@ -89,8 +95,11 @@ struct Serving<'a> {
     queue_names: &'a QueueNames,
     claim_plan: ClaimPlan,
     /// The attempts that the worker claims ahead of its free seats (the
-    /// profile's claim-ahead option); they wait in the pools.
+    /// profile's claim-ahead option); they wait claimed, not begun, in
+    /// `ahead`.
     claim_ahead: u32,
+    /// The claim-ahead attempts that wait for a seat, claimed and not begun.
+    ahead: &'a ClaimedAhead,
     /// The dispatch of the begun wake-ups to the children.
     wake_ups: &'a WakeUpService,
     /// The task of each dispatched attempt and wake-up, until its end was
@@ -104,6 +113,8 @@ struct Serving<'a> {
     freed: &'a Arc<Notify>,
     /// The wake-ups that the children hold, by the budget of their seat.
     live_wake_ups: &'a LiveWakeUps,
+    /// Where a loop that lost its listener reports its death.
+    deaths: &'a ServiceDeaths,
 }
 
 /// How the services beside the claim loop ended.
@@ -113,16 +124,20 @@ struct ServicesEnd {
     linger_wakes: LingerWakeEnd,
 }
 
-/// Serves `booted` until `stop` is cancelled or an operator asks the drain
-/// of the worker, then stops it gracefully ([`stop_serving`]).
+/// Serves `booted` until `stop` is cancelled, an operator asks the drain
+/// of the worker, or a service loop dies ([`Supervision`]), then stops it
+/// gracefully ([`stop_serving`]). A worker that stopped for a death ends as
+/// [`WorkerRunEnd::ServiceLoopDied`], with the first loop that died.
 pub(super) async fn serve_until_stopped(
     mut booted: BootedWorker,
     stop: &CancellationToken,
-) -> WorkerStopped {
-    let drain = booted.beats.liveness.drain_token();
+    fault: LoopFault,
+) -> WorkerRunEnd {
     let attempts = TaskTracker::new();
     let dispatched = Arc::new(Dispatched::default());
     let freed = Arc::new(Notify::new());
+    let deaths = ServiceDeaths::default();
+    let ahead = ClaimedAhead::default();
     let wake_ups = WakeUpService::of(
         booted.serving.children.wake_up_seats(),
         WakeUpServiceParts {
@@ -132,53 +147,197 @@ pub(super) async fn serve_until_stopped(
             tasks: attempts.clone(),
         },
     );
-    let services = {
-        let parts = &mut booted.serving;
-        let ServingNotices {
-            claim_wakes,
-            held_commands,
-            linger_wakes,
-        } = &mut parts.notices;
-        let serving = Serving {
-            coordinator: &parts.coordinator,
-            writer: &parts.writer,
-            children: &parts.children,
-            held_ends: &parts.held_ends,
-            queue_names: &parts.queue_names,
-            claim_plan: parts.claim_plan,
-            claim_ahead: parts.claim_ahead,
-            wake_ups: &wake_ups,
-            attempts: &attempts,
-            dispatched: &dispatched,
-            freed: &freed,
-            live_wake_ups: &booted.beats.wake_ups,
-        };
-        let serve_stop = stop.child_token();
-        let ended = async {
-            tokio::select! {
-                () = stop.cancelled() => {}
-                () = drain.cancelled() => {}
-            }
-            serve_stop.cancel();
-        };
-        let ((), (), (), (), (), app_outbox_relays, held_command_relay, (), linger_wakes) = tokio::join!(
-            ended,
-            claim_loop(&serving, claim_wakes, &serve_stop),
-            recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop),
-            renew_claims_loop(&parts.coordinator, &serve_stop),
-            run_registry_refresh(&parts.registry_refresh, &serve_stop),
-            run_relays(&parts.coordinator, &serve_stop),
-            relay_held_commands_at_notices(&parts.coordinator, held_commands, &serve_stop),
-            parts.scheduler.run_until(&serve_stop),
-            route_linger_wakes(linger_wakes, &booted.beats.wake_ups, &serve_stop),
+    let shared = ServeShared {
+        attempts: &attempts,
+        dispatched: &dispatched,
+        freed: &freed,
+        wake_ups: &wake_ups,
+        ahead: &ahead,
+        deaths: &deaths,
+    };
+    let services = run_services(&mut booted, &shared, stop, fault).await;
+    let stopped = stop_serving(booted, attempts, services, &wake_ups, &ahead).await;
+    match deaths.first() {
+        None => WorkerRunEnd::Stopped(stopped),
+        Some(death) => WorkerRunEnd::ServiceLoopDied { death, stopped },
+    }
+}
+
+/// What the serve loops of a worker share besides its parts.
+struct ServeShared<'a> {
+    attempts: &'a TaskTracker,
+    dispatched: &'a Arc<Dispatched>,
+    freed: &'a Arc<Notify>,
+    wake_ups: &'a WakeUpService,
+    ahead: &'a ClaimedAhead,
+    deaths: &'a ServiceDeaths,
+}
+
+/// Runs the service loops of `booted` beside each other, each under
+/// [`Supervision`], until `stop`, the drain, or the first death of a loop
+/// cancels the serve stop and every loop ends.
+async fn run_services(
+    booted: &mut BootedWorker,
+    shared: &ServeShared<'_>,
+    stop: &CancellationToken,
+    fault: LoopFault,
+) -> ServicesEnd {
+    let drain = booted.beats.liveness.drain_token();
+    let parts = &mut booted.serving;
+    let serve_stop = stop.child_token();
+    let supervision = Supervision {
+        deaths: shared.deaths,
+        serve_stop: &serve_stop,
+        fault,
+    };
+    let ended = raise_serve_stop(stop, &drain, shared.deaths, &serve_stop);
+    let ServingNotices {
+        claim_wakes,
+        held_commands,
+        linger_wakes,
+    } = &mut parts.notices;
+    let serving = Serving {
+        coordinator: &parts.coordinator,
+        writer: &parts.writer,
+        children: &parts.children,
+        held_ends: &parts.held_ends,
+        queue_names: &parts.queue_names,
+        claim_plan: parts.claim_plan,
+        claim_ahead: parts.claim_ahead,
+        ahead: shared.ahead,
+        wake_ups: shared.wake_ups,
+        attempts: shared.attempts,
+        dispatched: shared.dispatched,
+        freed: shared.freed,
+        live_wake_ups: &booted.beats.wake_ups,
+        deaths: shared.deaths,
+    };
+    let notices = NoticeServices {
+        coordinator: &parts.coordinator,
+        held_commands,
+        linger_wakes,
+        live_wake_ups: &booted.beats.wake_ups,
+        router: &mut parts.router,
+    };
+    let joined = tokio::join!(
+        ended,
+        supervision.run(
+            ServiceLoop::ClaimLoop,
+            claim_loop(&serving, claim_wakes, &serve_stop)
+        ),
+        supervision.run(
+            ServiceLoop::RecoveryTurns,
+            recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop)
+        ),
+        supervision.run(
+            ServiceLoop::ClaimRenewal,
+            renew_claims_loop(&parts.coordinator, &serve_stop)
+        ),
+        supervision.run(
+            ServiceLoop::RegistryRefresh,
+            run_registry_refresh(&parts.registry_refresh, &serve_stop)
+        ),
+        supervision.run(
+            ServiceLoop::Scheduler,
+            parts.scheduler.run_until(&serve_stop)
+        ),
+        notices.run(&supervision),
+    );
+    joined.6
+}
+
+/// Cancels `serve_stop` when `stop` is cancelled, the operator asks the
+/// `drain`, or a service loop of `deaths` died.
+async fn raise_serve_stop(
+    stop: &CancellationToken,
+    drain: &CancellationToken,
+    deaths: &ServiceDeaths,
+    serve_stop: &CancellationToken,
+) {
+    tokio::select! {
+        () = stop.cancelled() => {}
+        () = drain.cancelled() => {}
+        () = deaths.raised() => {}
+    }
+    serve_stop.cancel();
+}
+
+/// The service loops that read notices (and the pump that sends them): the
+/// relays, the held command relay, the linger wake router, the stop notice
+/// router and the notice pump.
+struct NoticeServices<'a> {
+    coordinator: &'a Arc<WorkerCoordinator>,
+    held_commands: &'a WakeSubscription,
+    linger_wakes: &'a LingerWakeNotices,
+    live_wake_ups: &'a LiveWakeUps,
+    router: &'a mut StopNoticeRouter,
+}
+
+impl NoticeServices<'_> {
+    /// Runs the five loops beside each other under `supervision`, until the
+    /// serve stop or a death. Gives how the three that return an end ended.
+    async fn run(self, supervision: &Supervision<'_>) -> ServicesEnd {
+        let serve_stop = supervision.serve_stop;
+        let (relays, held, linger, _router, _pump) = tokio::join!(
+            supervision.run(
+                ServiceLoop::AppOutboxRelays,
+                run_relays(self.coordinator, serve_stop)
+            ),
+            supervision.run(
+                ServiceLoop::HeldCommandRelay,
+                relay_held_commands_at_notices(self.coordinator, self.held_commands, serve_stop)
+            ),
+            supervision.run(
+                ServiceLoop::LingerWakes,
+                route_linger_wakes(self.linger_wakes, self.live_wake_ups, serve_stop)
+            ),
+            supervision.run(
+                ServiceLoop::StopNoticeRouter,
+                watch_router(self.router, supervision)
+            ),
+            supervision.run(
+                ServiceLoop::NoticePump,
+                watch_notice_pump(self.coordinator, supervision)
+            ),
         );
         ServicesEnd {
-            app_outbox_relays,
-            held_command_relay,
-            linger_wakes,
+            app_outbox_relays: relays.unwrap_or(AppOutboxRelaysEnd::Panicked),
+            held_command_relay: held.unwrap_or(HeldCommandRelayEnd::Panicked),
+            linger_wakes: linger.unwrap_or(LingerWakeEnd::Panicked),
         }
-    };
-    stop_serving(booted, attempts, services, &wake_ups).await
+    }
+}
+
+/// Records the death of the stop notice router when its task ends before
+/// the serve stop. Returns at the serve stop or at that death.
+async fn watch_router(router: &mut StopNoticeRouter, supervision: &Supervision<'_>) {
+    tokio::select! {
+        () = supervision.serve_stop.cancelled() => {}
+        end = router.ended() => {
+            let cause = match end {
+                RouterEnd::Returned(_) => ServiceLoopCause::ListenerStopped,
+                RouterEnd::Panicked(text) => ServiceLoopCause::Panicked(text.clone()),
+            };
+            supervision.deaths.record(ServiceLoopDeath {
+                service: ServiceLoop::StopNoticeRouter,
+                cause,
+            });
+        }
+    }
+}
+
+/// Records the death of the notice pump when one of its tasks panics.
+/// Returns at the serve stop or at that death.
+async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Supervision<'_>) {
+    tokio::select! {
+        () = supervision.serve_stop.cancelled() => {}
+        text = coordinator.notice_pump_died() => {
+            supervision.deaths.record(ServiceLoopDeath {
+                service: ServiceLoop::NoticePump,
+                cause: ServiceLoopCause::Panicked(text),
+            });
+        }
+    }
 }
 
 /// Claims wake-ups and attempts until `stop` is cancelled. After a wait
@@ -238,10 +397,11 @@ enum ClaimStep {
 }
 
 /// One step of the claim loop: the claim gate, the free capacity, the
-/// wake-up claims of each budget, then one task claim turn of at most the
-/// free seats that no waiting wake-up holds, the dispatch of each attempt,
-/// and the linger preemption of the budgets that need a seat (`rung`: the
-/// budgets whose task route doorbells rang before this step).
+/// wake-up claims of each budget, the begin of the claim-ahead attempts that
+/// a free seat takes, then one task claim turn of at most the free seats
+/// that no waiting wake-up holds and the claim-ahead room, the dispatch of
+/// each attempt, and the linger preemption of the budgets that need a seat
+/// (`rung`: the budgets whose task route doorbells rang before this step).
 async fn claim_once(
     serving: &Serving<'_>,
     rung: &RungBudgets,
@@ -255,20 +415,76 @@ async fn claim_once(
     }
     let free = serving.children.free_capacity();
     let begun = claim_wake_ups(serving, free, stop).await;
-    let dispatched = match NonZeroUsize::new(task_room(serving, free)) {
-        None => 0,
-        Some(room) => match serving.coordinator.run_claim_turn(stop, room).await {
-            Ok(turn) => dispatch_turn(serving, turn),
-            Err(error) => {
-                tracing::warn!(%error, "a claim turn of the worker failed ({error}); it claims again");
-                0
-            }
-        },
-    };
+    let begun_ahead = begin_claimed_ahead(serving).await;
+    let dispatched = claim_tasks(serving, stop).await;
     preempt_lingering_wake_ups(serving, free, rung);
-    match (begun, dispatched) {
-        (0, 0) => ClaimStep::WaitForWork,
+    match (begun, begun_ahead, dispatched) {
+        (0, 0, 0) => ClaimStep::WaitForWork,
         _ => ClaimStep::ClaimAgain,
+    }
+}
+
+/// One task claim turn into the free seats now and the claim-ahead room.
+/// Each claimed attempt that a free seat of its mode takes is begun and
+/// dispatched; the others are kept claimed ([`ClaimedAhead`]). Returns how
+/// many it dispatched or kept. A failed turn is logged; the next step claims
+/// again.
+async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
+    let free = serving.children.free_capacity();
+    let Some(room) = NonZeroUsize::new(task_room(serving, free)) else {
+        return 0;
+    };
+    match serving
+        .coordinator
+        .run_claim_turn(stop, room, begin_room_of(free))
+        .await
+    {
+        Ok(turn) => dispatch_turn(serving, turn),
+        Err(error) => {
+            tracing::warn!(%error, "a claim turn of the worker failed ({error}); it claims again");
+            0
+        }
+    }
+}
+
+/// The places that the free seats `free` give a claim pass. Pure.
+fn begin_room_of(free: FreeCapacity) -> BeginRoom {
+    let places = |seats: u32| usize::try_from(seats).unwrap_or(usize::MAX);
+    BeginRoom {
+        isolated: places(free.isolated),
+        shared_async: places(free.shared_async),
+        shared_thread: places(free.shared_thread),
+    }
+}
+
+/// Begins the claim-ahead attempts that the free seats take now, oldest
+/// first, and dispatches each begun attempt. The held claim of an attempt
+/// ends at its begin. A failed begin is logged, and the attempts stay held
+/// and claimed; the next step begins them again. Returns how many it took.
+async fn begin_claimed_ahead(serving: &Serving<'_>) -> usize {
+    let taken = serving.ahead.take_for(serving.children.free_capacity());
+    if taken.is_empty() {
+        return 0;
+    }
+    match serving.coordinator.begin_claimed_ahead(&taken).await {
+        Ok(turn) => {
+            for attempt in &taken {
+                serving
+                    .coordinator
+                    .release_held_claim(attempt.read.claimed.task_run_id);
+            }
+            dispatch_turn(serving, turn);
+            taken.len()
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "the begin of the claim-ahead attempts failed ({error}); they stay claimed and \
+                 the next step begins them again"
+            );
+            serving.ahead.put_back(taken);
+            0
+        }
     }
 }
 
@@ -281,7 +497,10 @@ async fn claim_once(
 fn preempt_lingering_wake_ups(serving: &Serving<'_>, free: FreeCapacity, rung: &RungBudgets) {
     for budget in serving.claim_plan.budgets() {
         let demand = SeatDemand {
-            waiting_past_free: serving.children.waiting_past_free_of(budget),
+            waiting_past_free: serving
+                .children
+                .waiting_past_free_of(budget)
+                .saturating_add(serving.ahead.waiting_of(budget)),
             open_seats: open_seats(free, budget),
             doorbell: match rung.rang(budget) {
                 true => Doorbell::Rang,
@@ -351,7 +570,11 @@ fn task_room(serving: &Serving<'_>, free: FreeCapacity) -> usize {
         .into_iter()
         .map(|budget| open_seats(free, budget))
         .fold(0_usize, usize::saturating_add);
-    let ahead = claim_ahead_room(serving.claim_ahead, serving.children.tasks_claimed_ahead());
+    let waiting = serving
+        .children
+        .tasks_claimed_ahead()
+        .saturating_add(u32::try_from(serving.ahead.len()).unwrap_or(u32::MAX));
+    let ahead = claim_ahead_room(serving.claim_ahead, waiting);
     free_seats.saturating_add(ahead)
 }
 
@@ -427,14 +650,23 @@ async fn claim_wake_ups_of(
     begun
 }
 
-/// Dispatches each attempt of `turn`, and submits each claimed task
-/// confirmation to the isolated pool not begun; returns how many it
-/// dispatched or submitted.
+/// Dispatches each attempt of `turn`, submits each claimed task
+/// confirmation to the isolated pool not begun, and keeps each attempt
+/// claimed ahead of the seats, held for the claim renewal; returns how many
+/// it dispatched, submitted or kept.
 fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
     let dispatched = turn
         .ready_to_dispatch
         .len()
-        .saturating_add(turn.confirmations.len());
+        .saturating_add(turn.confirmations.len())
+        .saturating_add(turn.claimed_ahead.len());
+    for attempt in &turn.claimed_ahead {
+        let claimed = &attempt.read.claimed;
+        serving
+            .coordinator
+            .hold_claim(claimed.task_run_id, claimed.claim_generation);
+    }
+    serving.ahead.keep(turn.claimed_ahead);
     for dispatchable in turn.ready_to_dispatch {
         dispatch(serving, dispatchable);
     }
@@ -558,10 +790,7 @@ async fn settle_attempt(
 /// the attempt owed.
 pub(super) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
     match settlement {
-        Settlement::Written(_)
-        | Settlement::NothingOwed
-        | Settlement::NotHeld
-        | Settlement::RecordedByCancel => {}
+        Settlement::Written(_) | Settlement::NotHeld | Settlement::RecordedByCancel => {}
         Settlement::LeftToRecovery
         | Settlement::EndWriteSpanEnded(_)
         | Settlement::EndBatcherClosed(_)
@@ -594,8 +823,8 @@ enum WorkWake {
 /// Waits for a claim wake of `wakes`, a freed seat, a ready child,
 /// [`CLAIM_POLL_INTERVAL`] or `stop`. After a doorbell or a reconnect it
 /// takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes, which the
-/// next claim turn answers too. A listener that stopped is logged once; the
-/// loop then claims at the safety poll alone. Gives the budgets whose task
+/// next claim turn answers too. A listener that stopped is the death of the
+/// claim wake listener ([`ServiceLoop::ClaimWakeListener`]). Gives the budgets whose task
 /// route doorbells rang, and whether a gap of a reconnect was taken.
 async fn wait_for_work(
     serving: &Serving<'_>,
@@ -619,11 +848,10 @@ async fn wait_for_work(
             let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE, &mut rung, &mut gap);
         }
         WorkWake::Claim(ClaimWake::ListenerStopped) => {
-            tracing::error!(
-                "the listener of the claim wakes stopped; the worker claims at its safety poll \
-                 of {CLAIM_POLL_INTERVAL:?} alone"
-            );
             wakes.note_listener_stopped();
+            serving
+                .deaths
+                .record_listener_stopped(ServiceLoop::ClaimWakeListener);
         }
     }
     TakenWakes { rung, gap }
@@ -677,7 +905,8 @@ async fn renew_claims_loop(coordinator: &WorkerCoordinator, stop: &CancellationT
     }
 }
 
-/// Stops a serving worker whose services ended as `services`: the pools
+/// Stops a serving worker whose services ended as `services`: the claims
+/// held ahead of the seats are released unbegun, the pools
 /// stop by their drain timeout (a running wake-up is cancelled; a wake-up
 /// that no child took is released unhosted by its task), the stop notice
 /// router stops, the subscriptions are dropped, the end path stops after
@@ -688,7 +917,9 @@ async fn stop_serving(
     attempts: TaskTracker,
     services: ServicesEnd,
     wake_ups: &WakeUpService,
+    ahead: &ClaimedAhead,
 ) -> WorkerStopped {
+    release_claimed_ahead(&booted.serving.coordinator, ahead).await;
     let BootedWorker {
         connection,
         beats,
@@ -727,6 +958,29 @@ async fn stop_serving(
     }
 }
 
+/// Releases each claim-ahead attempt that no seat took: it was never begun,
+/// so it waits again, due at once, with no attempt used. A release that
+/// failed is logged; that entry waits for its claim lease.
+async fn release_claimed_ahead(coordinator: &WorkerCoordinator, ahead: &ClaimedAhead) {
+    for attempt in ahead.take_all() {
+        let id = attempt.read.claimed.task_run_id;
+        coordinator.release_held_claim(id);
+        match coordinator.release_claimed_ahead(&attempt).await {
+            Ok(released) => tracing::info!(
+                task_run_id = %id,
+                released = ?released,
+                "the worker stopped while it held a claim-ahead attempt; its claim is released"
+            ),
+            Err(error) => tracing::warn!(
+                task_run_id = %id,
+                %error,
+                "the claim of a claim-ahead attempt was not released at the stop ({error}); it \
+                 waits for its claim lease"
+            ),
+        }
+    }
+}
+
 /// Stops a worker whose first generation of children did not finish
 /// booting: no wake-up was begun, no attempt was dispatched, no relay ran.
 pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
@@ -740,6 +994,7 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         TaskTracker::new(),
         services,
         &WakeUpService::NotServed,
+        &ClaimedAhead::default(),
     )
     .await
 }

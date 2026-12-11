@@ -247,7 +247,6 @@ fn record_of(settled: Settlement) -> Result<AttemptRecord, i32> {
             next_retry_at,
         },
         Settlement::Written(WrittenEnd::ClaimReleased) => AttemptRecord::ClaimReleased,
-        Settlement::NothingOwed => AttemptRecord::NothingOwed,
         Settlement::NotHeld => AttemptRecord::NotHeld,
         Settlement::RecordedByCancel => AttemptRecord::RecordedByCancel,
         Settlement::LeftToRecovery => AttemptRecord::LeftToRecovery,
@@ -575,7 +574,6 @@ impl TelemetryOn {
                 );
             }
             Settlement::Written(WrittenEnd::Terminal(_) | WrittenEnd::ClaimReleased)
-            | Settlement::NothingOwed
             | Settlement::NotHeld
             | Settlement::RecordedByCancel
             | Settlement::LeftToRecovery

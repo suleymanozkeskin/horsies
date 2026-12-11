@@ -149,7 +149,6 @@ fn a_timeout_reads_as_task_timeout_with_its_text_for_every_cancel() {
         TimeoutCancel::NoSignal,
         TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
         TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
-        TimeoutCancel::Ended(CancelEnd::KilledWithChild),
     ] {
         let read = read(&claimed, timed_out(RetryPlacement::Isolated, cancel));
 

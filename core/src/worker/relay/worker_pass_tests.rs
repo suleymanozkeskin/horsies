@@ -450,7 +450,7 @@ async fn app_outbox_pass(world: &RelayWorld) -> Vec<AppDatabaseRelayReport> {
 /// The report of the app database `orders` in one pass.
 fn orders_relay(reports: &[AppDatabaseRelayReport]) -> &RelayPassReport {
     match reports {
-        [only] if only.database == orders() => match &only.outcome {
+        [only] => match &only.outcome {
             AppDatabaseRelayOutcome::Relayed(relayed) => relayed,
             AppDatabaseRelayOutcome::BatchReadFailed(error) => {
                 panic!("the outbox read failed: {error}")

@@ -464,7 +464,9 @@ async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
         LingerWakeEnd::RanUntilTheStop(routes) => {
             assert!(routes.routed >= 1, "the step's end was routed: {routes:?}");
         }
-        other @ (LingerWakeEnd::NotRun | LingerWakeEnd::ListenerStopped(_)) => {
+        other @ (LingerWakeEnd::NotRun
+        | LingerWakeEnd::ListenerStopped(_)
+        | LingerWakeEnd::Panicked) => {
             panic!("the linger wake router ran until the stop: {other:?}")
         }
     }

@@ -25,7 +25,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::boot::{boot_worker, Booted};
-use super::serve::serve_until_stopped;
 use super::services::AppOutboxRelaysEnd;
 use super::tests::{
     definitions, ended_run, other_connections, parsed, recorded_pid, registered_class,
@@ -96,9 +95,20 @@ pub(super) struct RunningWorker {
 impl RunningWorker {
     /// Runs a worker of `manifest` with `definitions`.
     pub(super) fn start(manifest: WorkerManifest, definitions: AppDefinitions) -> Self {
+        Self::start_with_fault(manifest, definitions, LoopFault::default())
+    }
+
+    /// Runs a worker of `manifest` with `definitions` and the planted
+    /// `fault` of one of its service loops.
+    pub(super) fn start_with_fault(
+        manifest: WorkerManifest,
+        definitions: AppDefinitions,
+        fault: LoopFault,
+    ) -> Self {
         let self_stopped = Arc::new(AtomicBool::new(false));
         let start = WorkerStart {
             definitions,
+            loop_fault: fault,
             ..start_of(manifest, &self_stopped)
         };
         let stop = CancellationToken::new();
@@ -108,6 +118,16 @@ impl RunningWorker {
             stop,
             self_stopped,
         }
+    }
+
+    /// Waits for the end of the worker, which no stop asked for, within the
+    /// stop bound.
+    pub(super) async fn end_by_itself(self) -> WorkerRunEnd {
+        tokio::time::timeout(STOP_WAIT, self.worker)
+            .await
+            .expect("the worker ends within its bound")
+            .expect("the worker task ends")
+            .expect("the worker started")
     }
 
     /// Stops the worker and returns what its stop did.
@@ -126,6 +146,9 @@ impl RunningWorker {
             WorkerRunEnd::Stopped(stopped) => stopped,
             WorkerRunEnd::StoppedDuringBoot(boot) => {
                 panic!("the worker served before its stop: {boot:?}")
+            }
+            WorkerRunEnd::ServiceLoopDied { death, .. } => {
+                panic!("a service loop of the worker died: {death:?}")
             }
         }
     }

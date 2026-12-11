@@ -712,14 +712,6 @@ impl StopRoutes {
     }
 }
 
-/// Where the router reads its stop notices.
-enum NoticeSource {
-    Listening(PayloadSubscription),
-    /// The listener stopped (it was closed): the router routes the stops
-    /// that the stop poll after each beat finds, and no notice.
-    ListenerStopped,
-}
-
 /// What the router does next.
 enum RouterEvent {
     Stop,
@@ -785,22 +777,15 @@ enum NoticeSourceStep {
 /// The next event of the router: the stop first, then a notice, then a
 /// beat ring.
 async fn next_router_event(
-    notices: &NoticeSource,
+    notices: &PayloadSubscription,
     beats: &BeatBell,
     stop: &CancellationToken,
 ) -> RouterEvent {
-    match notices {
-        NoticeSource::Listening(subscription) => tokio::select! {
-            biased;
-            () = stop.cancelled() => RouterEvent::Stop,
-            event = subscription.recv() => RouterEvent::Notice(event),
-            () = beats.rung() => RouterEvent::BeatRung,
-        },
-        NoticeSource::ListenerStopped => tokio::select! {
-            biased;
-            () = stop.cancelled() => RouterEvent::Stop,
-            () = beats.rung() => RouterEvent::BeatRung,
-        },
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => RouterEvent::Stop,
+        event = notices.recv() => RouterEvent::Notice(event),
+        () = beats.rung() => RouterEvent::BeatRung,
     }
 }
 
@@ -808,9 +793,9 @@ async fn next_router_event(
 /// notice of `subscription` names to its held attempt in `live`, and polls
 /// the stop states of the held attempts through `poller` at a reconnect of
 /// the listener, at an overflow or an unreadable notice, and at each ring of
-/// `beats` (after each committed beat). A listener that stopped is logged;
-/// the router then routes what the polls after each beat find. The task
-/// returns the stops it routed.
+/// `beats` (after each committed beat). The task returns the stops it
+/// routed at `stop`, or when the listener stopped: a router with no
+/// listener ends, and the worker that serves reports its death.
 pub fn spawn_cancel_router<P: AttemptStopPoller + 'static>(
     subscription: PayloadSubscription,
     live: LiveDispatches,
@@ -824,7 +809,7 @@ pub fn spawn_cancel_router<P: AttemptStopPoller + 'static>(
             poller,
             routes: StopRoutes::default(),
         };
-        let mut notices = NoticeSource::Listening(subscription);
+        let notices = subscription;
         loop {
             match next_router_event(&notices, &beats, &stop).await {
                 RouterEvent::Stop => break,
@@ -833,10 +818,10 @@ pub fn spawn_cancel_router<P: AttemptStopPoller + 'static>(
                     NoticeSourceStep::Listening => {}
                     NoticeSourceStep::ListenerStopped => {
                         tracing::error!(
-                            "the listener of the stop notices stopped; stop requests reach the \
-                             held attempts by the stop poll after each beat alone"
+                            "the listener of the stop notices stopped; the stop notice router \
+                             ends"
                         );
-                        notices = NoticeSource::ListenerStopped;
+                        break;
                     }
                 },
             }

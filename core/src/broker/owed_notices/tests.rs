@@ -209,6 +209,25 @@ async fn a_poke_starts_a_run_that_sends_the_owed_notices() {
     assert_eq!(owner.pump.counts().runs, 1);
 }
 
+/// A drain run that panics is the death of the pump: the pump reports the
+/// panic text, frees its stage, and the next poke sends the owed notices.
+#[tokio::test]
+async fn a_drain_run_that_panics_is_the_death_of_the_pump_and_the_next_poke_drains() {
+    let pool = migrated_pool().await;
+    let (_listener, mut receiver) = listening_connection(pool.url(), &[CHANNEL]).await;
+    owe(&pool, 1).await;
+    let owner = owner(&pool);
+    owner.pump.panic_at_next_run_for_test();
+    NoticePump::poke(&owner);
+    let cause = tokio::time::timeout(NOTICE_BOUND, owner.pump.died())
+        .await
+        .expect("the pump reports its death");
+    assert_eq!(cause, "the drain run was made to panic by a test");
+    assert_eq!(*lock(&owner.pump.stage), RunStage::Idle);
+    NoticePump::poke(&owner);
+    assert_eq!(next_notice(&mut receiver, NOTICE_BOUND).await, notice("1"));
+}
+
 /// Pokes during a run make it drain once more, once: two runs in all.
 #[tokio::test]
 async fn pokes_during_a_run_make_it_drain_once_more() {

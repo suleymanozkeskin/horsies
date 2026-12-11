@@ -12,8 +12,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    renew_attempt_leases, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
-    ClaimedWakeUp, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+    release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimRouteInput,
+    ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome, SkippedWorkflowRunIds,
+    WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -33,7 +34,8 @@ use crate::db::CorePool;
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
-    run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass, AttemptConfirmation,
+    begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
+    AttemptConfirmation, BeginRoom, ClaimPassOutcome, ClaimPassScope, ClaimedAheadAttempt,
     PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
 };
 use crate::worker::claim_skips::LearnedSkips;
@@ -144,6 +146,9 @@ pub struct WorkerClaimTurn {
     /// child, not begun: each begins only once its fresh isolated child is
     /// ready ([`WorkerCoordinator::begin_attempt_confirmation`]).
     pub confirmations: Vec<AttemptConfirmation>,
+    /// The attempts claimed beyond the free seats, not begun: each begins
+    /// once a seat takes it ([`WorkerCoordinator::begin_claimed_ahead`]).
+    pub claimed_ahead: Vec<ClaimedAheadAttempt>,
     pub erased_input_settled: Vec<(Uuid, HeldEndWrite)>,
     pub stopped_before_launch_settled: Vec<(Uuid, HeldEndWrite)>,
     pub missing_body_task_name_ids: Vec<i32>,
@@ -414,6 +419,12 @@ impl WorkerCoordinator {
         &self.batcher
     }
 
+    /// Resolves with the text of the panic when a task of the notice pump
+    /// of the worker's pools panicked.
+    pub async fn notice_pump_died(&self) -> String {
+        self.notice_pump.notices().died().await
+    }
+
     /// Notes the claimed, not begun attempt `task_run_id` of
     /// `claim_generation`: its lease is renewed until it is released
     /// ([`WorkerCoordinator::release_held_claim`]).
@@ -475,11 +486,14 @@ impl WorkerCoordinator {
     /// stopped-before-launch attempts through the unified 64-item end batcher.
     /// The pass claims at most `room` attempts, and never more than the
     /// claim limit of the coordinator: the claim loop gives the seats that
-    /// take a task at once.
+    /// take a task at once. It begins the claimed attempts only into
+    /// `begin_room` (the free seats of each mode); the others stay claimed
+    /// in `claimed_ahead`.
     pub async fn run_claim_turn(
         &self,
         stop: &CancellationToken,
         room: NonZeroUsize,
+        begin_room: BeginRoom,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         let now_tokio = TokioInstant::now();
         let skipped = {
@@ -502,13 +516,72 @@ impl WorkerCoordinator {
             &self.main_pool,
             self.log,
             &request,
-            &self.registered_bodies,
-            self.codec.as_deref(),
+            ClaimPassScope {
+                registered_bodies: &self.registered_bodies,
+                codec: self.codec.as_deref(),
+                begin_room,
+            },
             NoticeDrain::Pump(&self.notice_pump),
             stop,
         )
         .await?;
+        self.settle_pass(pass).await
+    }
 
+    /// Begins the attempts `attempts`, claimed ahead of the free seats,
+    /// now that seats take them, and finishes the pass as a claim turn
+    /// does. The caller released their held claims or keeps them on an
+    /// error.
+    ///
+    /// Errors: the begin failed ([`WorkerCoordinatorError::Broker`]), or an
+    /// end write failed; every attempt stays claimed and not begun, for its
+    /// claim lease.
+    pub async fn begin_claimed_ahead(
+        &self,
+        attempts: &[ClaimedAheadAttempt],
+    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+        let pass = begin_claimed_ahead(
+            &self.main_pool,
+            self.log,
+            self.worker_id,
+            attempts,
+            NoticeDrain::Pump(&self.notice_pump),
+        )
+        .await?;
+        self.settle_pass(pass).await
+    }
+
+    /// Releases the claim of `attempt`, claimed ahead and never begun: the
+    /// entry waits again, due at once, with no attempt used and no attempt
+    /// row.
+    ///
+    /// Errors: the release failed ([`WorkerCoordinatorError::Broker`]); the
+    /// entry stays claimed by this worker until its claim lease expires.
+    pub async fn release_claimed_ahead(
+        &self,
+        attempt: &ClaimedAheadAttempt,
+    ) -> Result<ReleaseAttemptOutcome, WorkerCoordinatorError> {
+        let claimed = &attempt.read.claimed;
+        let released = release_attempt(
+            &self.main_pool,
+            self.log,
+            claimed.task_run_id,
+            self.worker_id,
+            claimed.claim_generation,
+            None,
+            NoticeDrain::Pump(&self.notice_pump),
+        )
+        .await?;
+        Ok(released)
+    }
+
+    /// Finishes a claim pass: learns the missing bodies, ends the erased
+    /// inputs and the stops before launch, and tags each attempt to
+    /// dispatch.
+    async fn settle_pass(
+        &self,
+        pass: ClaimPassOutcome,
+    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         if !pass.missing_body_task_name_ids.is_empty() {
             let mut skips = self
                 .learned_skips
@@ -548,6 +621,7 @@ impl WorkerCoordinator {
         Ok(WorkerClaimTurn {
             ready_to_dispatch,
             confirmations: pass.confirmations,
+            claimed_ahead: pass.claimed_ahead,
             erased_input_settled,
             stopped_before_launch_settled,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
@@ -1219,7 +1293,11 @@ mod tests {
 
         let stop = CancellationToken::new();
         let turn = coord
-            .run_claim_turn(&stop, NonZeroUsize::new(16).unwrap())
+            .run_claim_turn(
+                &stop,
+                NonZeroUsize::new(16).unwrap(),
+                BeginRoom::unbounded(),
+            )
             .await
             .unwrap();
         assert!(turn.worker_live);

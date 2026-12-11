@@ -1,0 +1,360 @@
+//! The supervision of the service loops of a serving worker.
+//!
+//! A worker that serves runs its service loops beside each other: the claim
+//! loop, the recovery turns, the claim renewal, the registry refresh, the
+//! relays, the scheduler, the linger wake router, the stop notice router
+//! and the notice pump. A loop that ends while the worker serves, or that
+//! panics, leaves the worker without the work of that loop (no claims, no
+//! recovery, no lease renewal, no relays). Such a worker stops with the
+//! first loop that died ([`ServiceLoopDeath`]), so that the process
+//! supervisor restarts it. A stop of the worker (the stop token or the
+//! drain) ends every loop and is no death.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::fmt;
+use std::future::Future;
+use std::sync::{Mutex, PoisonError};
+
+use tokio_util::sync::CancellationToken;
+
+use crate::caught_future::{caught, Panicked};
+use crate::worker::error::WorkerError;
+
+/// One service loop of a serving worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceLoop {
+    /// The claim of wake-ups and attempts, and their dispatch.
+    ClaimLoop,
+    /// The listener subscription that wakes the claim loop.
+    ClaimWakeListener,
+    /// The recovery turns (reaper, expiry, deadlines, maintenance).
+    RecoveryTurns,
+    /// The lease renewal of the claimed attempts that wait for a seat or a
+    /// fresh child.
+    ClaimRenewal,
+    /// The takeover of the registry rows of dead registrants.
+    RegistryRefresh,
+    /// The relays of the separate app databases.
+    AppOutboxRelays,
+    /// The relay of the held commands at each relay notice.
+    HeldCommandRelay,
+    /// The scheduler.
+    Scheduler,
+    /// The router of the wake notices of lingering wake-ups.
+    LingerWakes,
+    /// The router of the stop notices of running tasks.
+    StopNoticeRouter,
+    /// The drain of the owed notices of the worker's pools.
+    NoticePump,
+}
+
+impl ServiceLoop {
+    /// Every service loop that runs under [`Supervision::run`]: a test makes
+    /// each of them panic. The claim wake listener is no loop of its own: the
+    /// claim loop reports its stop.
+    #[cfg(test)]
+    pub(super) const SUPERVISED: [ServiceLoop; 10] = [
+        Self::ClaimLoop,
+        Self::RecoveryTurns,
+        Self::ClaimRenewal,
+        Self::RegistryRefresh,
+        Self::AppOutboxRelays,
+        Self::HeldCommandRelay,
+        Self::Scheduler,
+        Self::LingerWakes,
+        Self::StopNoticeRouter,
+        Self::NoticePump,
+    ];
+
+    /// The name of the loop, as the error of a dead worker reports it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ClaimLoop => "claim loop",
+            Self::ClaimWakeListener => "claim wake listener",
+            Self::RecoveryTurns => "recovery turns",
+            Self::ClaimRenewal => "claim renewal",
+            Self::RegistryRefresh => "registry refresh",
+            Self::AppOutboxRelays => "app outbox relays",
+            Self::HeldCommandRelay => "held command relay",
+            Self::Scheduler => "scheduler",
+            Self::LingerWakes => "linger wakes",
+            Self::StopNoticeRouter => "stop notice router",
+            Self::NoticePump => "notice pump",
+        }
+    }
+}
+
+/// Why a service loop is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceLoopCause {
+    /// The loop returned while the worker served.
+    EndedWhileServing,
+    /// The listener of the loop's subscription stopped.
+    ListenerStopped,
+    /// The loop panicked, with the text of its panic.
+    Panicked(String),
+}
+
+impl fmt::Display for ServiceLoopCause {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EndedWhileServing => formatter.write_str("ended while the worker served"),
+            Self::ListenerStopped => formatter.write_str("lost its listener"),
+            Self::Panicked(text) => write!(formatter, "panicked: {text}"),
+        }
+    }
+}
+
+/// The first service loop that died: the loop and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceLoopDeath {
+    pub service: ServiceLoop,
+    pub cause: ServiceLoopCause,
+}
+
+impl ServiceLoopDeath {
+    /// The error of a worker that stopped for this death. Pure.
+    pub fn into_error(self) -> WorkerError {
+        WorkerError::ServiceLoopDied {
+            service: self.service.name(),
+            reason: self.cause.to_string(),
+        }
+    }
+}
+
+/// A fault that a test plants: the named loop panics when it starts.
+/// Present in test builds only; a production build has no fault.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoopFault {
+    #[cfg(test)]
+    panic_in: Option<ServiceLoop>,
+}
+
+impl LoopFault {
+    /// The fault that makes `service` panic when it starts.
+    #[cfg(test)]
+    pub const fn panicking_in(service: ServiceLoop) -> Self {
+        Self {
+            panic_in: Some(service),
+        }
+    }
+
+    /// Panics when `service` is the loop of the fault.
+    #[cfg(test)]
+    fn trip(self, service: ServiceLoop) {
+        match self.panic_in {
+            Some(target) if target == service => {
+                std::panic::resume_unwind(Box::new(format!(
+                    "the {} was made to panic by a test",
+                    service.name()
+                )));
+            }
+            Some(_) | None => {}
+        }
+    }
+
+    /// A production build plants no fault.
+    #[cfg(not(test))]
+    fn trip(self, _service: ServiceLoop) {}
+}
+
+/// The first death of a service loop, and the signal that a death raised.
+#[derive(Debug, Default)]
+pub(super) struct ServiceDeaths {
+    first: Mutex<Option<ServiceLoopDeath>>,
+    raised: CancellationToken,
+}
+
+impl ServiceDeaths {
+    /// Records `death` when no earlier death was recorded, and raises the
+    /// signal. The first death is the one that the worker reports.
+    pub(super) fn record(&self, death: ServiceLoopDeath) {
+        tracing::error!(
+            service = death.service.name(),
+            cause = %death.cause,
+            "a service loop of the worker died ({}: {}); the worker stops",
+            death.service.name(),
+            death.cause
+        );
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        if first.is_none() {
+            *first = Some(death);
+        }
+        drop(first);
+        self.raised.cancel();
+    }
+
+    /// Records that the listener of the subscription of `service` stopped.
+    pub(super) fn record_listener_stopped(&self, service: ServiceLoop) {
+        self.record(ServiceLoopDeath {
+            service,
+            cause: ServiceLoopCause::ListenerStopped,
+        });
+    }
+
+    /// Resolves when a death was recorded.
+    pub(super) async fn raised(&self) {
+        self.raised.cancelled().await;
+    }
+
+    /// The first death, when one was recorded.
+    pub(super) fn first(&self) -> Option<ServiceLoopDeath> {
+        self.first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// What a supervised loop reads: where deaths go, the serve stop that tells
+/// a stop from a death, and the planted fault.
+#[derive(Clone, Copy)]
+pub(super) struct Supervision<'a> {
+    pub(super) deaths: &'a ServiceDeaths,
+    pub(super) serve_stop: &'a CancellationToken,
+    pub(super) fault: LoopFault,
+}
+
+impl Supervision<'_> {
+    /// Runs the loop `future` of `service`. It gives the output of the loop,
+    /// or `None` when the loop panicked. A loop that returns before the
+    /// serve stop is a death ([`ServiceLoopCause::EndedWhileServing`]); a
+    /// panic is a death at any time.
+    pub(super) async fn run<F: Future>(
+        &self,
+        service: ServiceLoop,
+        future: F,
+    ) -> Option<F::Output> {
+        let fault = self.fault;
+        let guarded = async move {
+            fault.trip(service);
+            future.await
+        };
+        match caught(guarded).await {
+            Ok(output) => {
+                match self.serve_stop.is_cancelled() {
+                    true => {}
+                    false => self.deaths.record(ServiceLoopDeath {
+                        service,
+                        cause: ServiceLoopCause::EndedWhileServing,
+                    }),
+                }
+                Some(output)
+            }
+            Err(Panicked(text)) => {
+                self.deaths.record(ServiceLoopDeath {
+                    service,
+                    cause: ServiceLoopCause::Panicked(text),
+                });
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supervision<'a>(
+        deaths: &'a ServiceDeaths,
+        serve_stop: &'a CancellationToken,
+    ) -> Supervision<'a> {
+        Supervision {
+            deaths,
+            serve_stop,
+            fault: LoopFault::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loop_that_returns_before_the_stop_is_a_death_and_one_after_it_is_not() {
+        let deaths = ServiceDeaths::default();
+        let stop = CancellationToken::new();
+        assert_eq!(
+            supervision(&deaths, &stop)
+                .run(ServiceLoop::Scheduler, async { 5_u8 })
+                .await,
+            Some(5)
+        );
+        assert_eq!(
+            deaths.first(),
+            Some(ServiceLoopDeath {
+                service: ServiceLoop::Scheduler,
+                cause: ServiceLoopCause::EndedWhileServing,
+            })
+        );
+
+        let quiet = ServiceDeaths::default();
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        let _output = supervision(&quiet, &stopped)
+            .run(ServiceLoop::Scheduler, async { 5_u8 })
+            .await;
+        assert_eq!(quiet.first(), None);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_loop_is_a_death_with_its_text_and_the_first_death_stays() {
+        let deaths = ServiceDeaths::default();
+        let stop = CancellationToken::new();
+        let output = supervision(&deaths, &stop)
+            .run(ServiceLoop::ClaimRenewal, async {
+                if std::hint::black_box(true) {
+                    std::panic::resume_unwind(Box::new("the renewal broke"));
+                }
+                1_u8
+            })
+            .await;
+        assert_eq!(output, None);
+        let _later = supervision(&deaths, &stop)
+            .run(ServiceLoop::Scheduler, async { 0_u8 })
+            .await;
+        assert_eq!(
+            deaths.first(),
+            Some(ServiceLoopDeath {
+                service: ServiceLoop::ClaimRenewal,
+                cause: ServiceLoopCause::Panicked("the renewal broke".to_owned()),
+            })
+        );
+        assert!(deaths.raised.is_cancelled());
+    }
+
+    #[test]
+    fn a_stopped_listener_is_the_death_of_the_loop_that_listened() {
+        let deaths = ServiceDeaths::default();
+        deaths.record_listener_stopped(ServiceLoop::ClaimWakeListener);
+        assert_eq!(
+            deaths.first(),
+            Some(ServiceLoopDeath {
+                service: ServiceLoop::ClaimWakeListener,
+                cause: ServiceLoopCause::ListenerStopped,
+            })
+        );
+    }
+
+    #[test]
+    fn a_death_becomes_the_error_that_names_its_loop() {
+        let error = ServiceLoopDeath {
+            service: ServiceLoop::RecoveryTurns,
+            cause: ServiceLoopCause::ListenerStopped,
+        }
+        .into_error();
+        assert!(
+            matches!(
+                &error,
+                WorkerError::ServiceLoopDied { service: "recovery turns", reason }
+                    if reason == "lost its listener"
+            ),
+            "{error:?}"
+        );
+    }
+}

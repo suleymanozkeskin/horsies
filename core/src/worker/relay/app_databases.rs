@@ -362,7 +362,6 @@ fn more_rows_may_wait(outcome: &AppDatabaseRelayOutcome) -> bool {
 /// The relay pass of one separate app database.
 #[derive(Debug)]
 pub struct AppDatabaseRelayReport {
-    pub database: AppDatabaseName,
     pub outcome: AppDatabaseRelayOutcome,
 }
 
@@ -409,10 +408,7 @@ async fn relay_pass(
             AppDatabaseRelayOutcome::BatchReadFailed(error)
         }
     };
-    AppDatabaseRelayReport {
-        database: database.clone(),
-        outcome,
-    }
+    AppDatabaseRelayReport { outcome }
 }
 
 /// Where a relay pass reads its commands.

@@ -2838,6 +2838,7 @@ async fn begun_through(
         .run_claim_turn(
             &CancellationToken::new(),
             std::num::NonZeroUsize::new(16).expect("16 is not zero"),
+            crate::worker::claim_pass::BeginRoom::unbounded(),
         )
         .await
         .expect("the claim turn runs");

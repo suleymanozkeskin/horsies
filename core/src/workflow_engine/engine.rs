@@ -19,10 +19,13 @@ pub use crate::core::defaults::{
     END_JOIN_NOT_MET_CAP, GRAPH_NODE_COUNT_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM,
 };
 pub use crate::workflow_engine::args_merge::{
-    assemble_step_input, decode_end_join_not_met_detail, decode_opaque_input_bag,
-    decode_step_error_envelope, encode_end_join_not_met_envelope, encode_step_error_envelope,
-    is_opaque_input_bag, is_step_error_envelope, ArgsMergeError, EndJoinNotMetDetail,
+    assemble_step_input, decode_step_error_envelope, encode_end_join_not_met_envelope,
+    encode_step_error_envelope, is_step_error_envelope, ArgsMergeError, EndJoinNotMetDetail,
     GraphOpaqueInputBag, NodeInputBinding, StepErrorEnvelope, UpstreamStepOutcome,
+};
+#[cfg(test)]
+pub use crate::workflow_engine::args_merge::{
+    decode_end_join_not_met_detail, decode_opaque_input_bag, is_opaque_input_bag,
 };
 pub use crate::workflow_engine::graph_runtime::{
     check_graph_inputs, mint_child_workflow_run_id, mint_step_task_run_id,

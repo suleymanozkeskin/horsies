@@ -668,6 +668,16 @@ const PLACEHOLDER_TASK_ID: &str = "00000000-0000-0000-0000-000000000000";
 /// know before the run. It exits 0 at the stop frame; 3 at any other frame
 /// or after [`ANSWERING_CHILD_FRAMES`] frames.
 pub(crate) fn child_answering_every_run(pid_file: &Path, value: u32) -> ChildCommand {
+    child_answering_every_run_after(pid_file, value, 0)
+}
+
+/// [`child_answering_every_run`], whose child holds each run for
+/// `hold_seconds` seconds before it answers (it takes no frame meanwhile).
+pub(crate) fn child_answering_every_run_after(
+    pid_file: &Path,
+    value: u32,
+    hold_seconds: u32,
+) -> ChildCommand {
     let bytes = encode_child_frame(&result_frame(&task(0, ExecutionClass::Isolated), value))
         .unwrap()
         .to_bytes();
@@ -683,7 +693,7 @@ pub(crate) fn child_answering_every_run(pid_file: &Path, value: u32) -> ChildCom
     shell(&format!(
         "echo $$ > '{pid}'; {boot}for n in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
          *'\"kind\":\"run_lease\"'*) ;; \
-         *'\"kind\":\"run\"'*) id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
+         *'\"kind\":\"run\"'*) id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; sleep {hold_seconds}; \
          printf '{format}' \"$id\" >&\"$0\";; \
          *) exit 3;; esac; done; exit 3",
         pid = pid_file.display(),

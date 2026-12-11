@@ -14,6 +14,7 @@ extern crate self as horsies_core;
 // its items by module path (`horsies_core::core::…`).
 pub(crate) mod broker;
 pub mod catalog;
+pub(crate) mod caught_future;
 #[doc(hidden)]
 pub mod core;
 pub mod db;
@@ -273,8 +274,9 @@ pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
 // The worker entry: one worker process from its manifest and the app's
 // definitions. The client bridges and the CLI call it.
 pub use crate::worker::from_manifest::{
-    run_worker, AppCodec, AppDefinitions, BootStep, RegistrationRefused, StoppedDuringBoot,
-    WakeUpPolicyRefused, WorkerRunEnd, WorkerStart, WorkerStartRefused, WorkerStopped, WORKER_BOOT,
+    run_worker, AppCodec, AppDefinitions, BootStep, RegistrationRefused, ServiceLoop,
+    ServiceLoopCause, ServiceLoopDeath, StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd,
+    WorkerStart, WorkerStartRefused, WorkerStopped, WORKER_BOOT,
 };
 pub use crate::worker::runner_beats::{ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger};
 // The registration input of the worker entry (`AppDefinitions`).

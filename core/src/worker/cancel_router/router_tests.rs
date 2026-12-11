@@ -225,8 +225,10 @@ async fn an_overflow_of_the_stop_notice_queue_polls_the_held_attempts() {
     database.drop().await;
 }
 
+/// A beat ring polls the held attempts; a listener that stopped ends the
+/// router (a worker that serves reports the death of its router).
 #[tokio::test]
-async fn each_beat_ring_polls_the_held_attempts_and_a_stopped_listener_leaves_the_beat_polls() {
+async fn each_beat_ring_polls_the_held_attempts_and_a_stopped_listener_ends_the_router() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
     let subscription = listener
@@ -234,12 +236,12 @@ async fn each_beat_ring_polls_the_held_attempts_and_a_stopped_listener_leaves_th
         .await
         .expect("subscribe the stop notices");
     let live = LiveDispatches::new();
-    let (first, second) = (fresh_key(1), fresh_key(2));
+    let first = fresh_key(1);
     let _held_first = live.hold(first, CancelBell::default(), None).expect("hold");
     let beats = BeatBell::new();
     let stop = CancellationToken::new();
     let poller = StoppedKeys {
-        stopped: vec![first, second],
+        stopped: vec![first],
     };
     let task = spawn_cancel_router(
         subscription,
@@ -249,22 +251,20 @@ async fn each_beat_ring_polls_the_held_attempts_and_a_stopped_listener_leaves_th
         stop.clone(),
     );
 
-    listener.close_shared_for_test().await;
     beats.ring();
     until_stopped(&live, first).await;
-    let _held_second = live
-        .hold(second, CancelBell::default(), None)
-        .expect("hold");
-    beats.ring();
-    until_stopped(&live, second).await;
-
-    let routes = stop_router(stop, task).await;
+    listener.close_shared_for_test().await;
+    let routes = tokio::time::timeout(ROUTE_WAIT, task)
+        .await
+        .expect("the router ends when its listener stopped")
+        .expect("the router task ends");
     assert_eq!(
         routes,
         StopRoutes {
-            after_beat: 2,
+            after_beat: 1,
             ..StopRoutes::default()
         }
     );
+    assert!(!stop.is_cancelled(), "the router ended with no stop");
     database.drop().await;
 }

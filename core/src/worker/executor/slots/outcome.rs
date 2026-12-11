@@ -433,8 +433,7 @@ impl OutcomeWriter {
         );
         match self.submit_item(task, item, false).await {
             Settlement::Written(_) => Settlement::RecordedByCancel,
-            other @ (Settlement::NothingOwed
-            | Settlement::NotHeld
+            other @ (Settlement::NotHeld
             | Settlement::LeftToRecovery
             | Settlement::RecordedByCancel
             | Settlement::EndWriteSpanEnded(_)

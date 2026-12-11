@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::OpenPools;
+use crate::caught_future::Panicked;
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::PostgresConfig;
@@ -158,6 +159,8 @@ pub enum AppOutboxRelaysEnd {
     /// The LISTEN of a relay stopped while the relays ran: every relay
     /// ended then, and the worker served on without them.
     ListenerStopped(AppOutboxListenStopped),
+    /// The loop of the relays panicked: its death is reported by the run end.
+    Panicked,
 }
 
 /// Runs the relays of `coordinator` until `stop` is cancelled. A stopped
@@ -183,7 +186,23 @@ pub(super) async fn run_relays(
 /// The running router of the stop notices of a worker.
 pub(super) struct StopNoticeRouter {
     stop: CancellationToken,
-    task: JoinHandle<StopRoutes>,
+    task: RouterTask,
+}
+
+/// The task of the router: running, or ended with the way it ended.
+enum RouterTask {
+    Running(JoinHandle<StopRoutes>),
+    Ended(RouterEnd),
+}
+
+/// How the task of the stop notice router ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RouterEnd {
+    /// The task returned, with the stops that it routed: at its stop, or
+    /// because its listener stopped.
+    Returned(StopRoutes),
+    /// The task panicked, with the text of its panic; its counts are lost.
+    Panicked(String),
 }
 
 /// What the stop notice router of a worker reads.
@@ -214,25 +233,80 @@ impl StopNoticeRouter {
             start.beats,
             stop.clone(),
         );
-        Self { stop, task }
+        Self {
+            stop,
+            task: RouterTask::Running(task),
+        }
+    }
+
+    /// Waits until the task of the router ended, and says how. The router
+    /// stops only at [`StopNoticeRouter::stop`], so an end seen before it
+    /// is an end while the worker serves. Cancel-safe.
+    pub(super) async fn ended(&mut self) -> &RouterEnd {
+        if let RouterTask::Running(task) = &mut self.task {
+            let end = match task.await {
+                Ok(routes) => RouterEnd::Returned(routes),
+                Err(join_error) => match join_error.try_into_panic() {
+                    Ok(panic) => RouterEnd::Panicked(Panicked::of_payload(panic.as_ref()).0),
+                    Err(cancelled) => unreachable!(
+                        "the stop notice router is never aborted, yet its task ended: {cancelled}"
+                    ),
+                },
+            };
+            self.task = RouterTask::Ended(end);
+        }
+        match &self.task {
+            RouterTask::Ended(end) => end,
+            RouterTask::Running(_) => unreachable!("the task of the router ended just above"),
+        }
     }
 
     /// Stops the router and waits for its task; its subscription ends with
-    /// it. Returns the stops that it routed.
-    ///
-    /// # Panics
-    ///
-    /// When the router task panicked: its panic is resumed here.
-    pub(super) async fn stop(self) -> StopRoutes {
+    /// it. Returns the stops that it routed: none when its task panicked
+    /// (the panic is a service loop death, reported by the serve loop).
+    pub(super) async fn stop(mut self) -> StopRoutes {
         self.stop.cancel();
-        match self.task.await {
-            Ok(routes) => routes,
-            Err(join_error) => match join_error.try_into_panic() {
-                Ok(panic) => std::panic::resume_unwind(panic),
-                Err(cancelled) => unreachable!(
-                    "the stop notice router is never aborted, yet its task ended: {cancelled}"
-                ),
-            },
+        match self.ended().await {
+            RouterEnd::Returned(routes) => *routes,
+            RouterEnd::Panicked(_) => StopRoutes::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn router_of(task: JoinHandle<StopRoutes>) -> StopNoticeRouter {
+        StopNoticeRouter {
+            stop: CancellationToken::new(),
+            task: RouterTask::Running(task),
+        }
+    }
+
+    /// A router task that panics ends with its panic text, and its stop
+    /// then gives no counts; one that returns ends with its counts.
+    #[tokio::test]
+    async fn a_router_task_that_panics_ends_with_its_text_and_one_that_returns_with_its_counts() {
+        let panicking = tokio::spawn(async {
+            if std::hint::black_box(true) {
+                std::panic::resume_unwind(Box::new("the router broke"));
+            }
+            StopRoutes::default()
+        });
+        let mut router = router_of(panicking);
+        assert_eq!(
+            router.ended().await,
+            &RouterEnd::Panicked("the router broke".to_owned())
+        );
+        assert_eq!(router.stop().await, StopRoutes::default());
+
+        let routed = StopRoutes {
+            by_notice: 3,
+            ..StopRoutes::default()
+        };
+        let mut returning = router_of(tokio::spawn(async move { routed }));
+        assert_eq!(returning.ended().await, &RouterEnd::Returned(routed));
+        assert_eq!(returning.stop().await, routed);
     }
 }

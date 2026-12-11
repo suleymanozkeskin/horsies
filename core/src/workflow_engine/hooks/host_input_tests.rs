@@ -32,7 +32,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{ExecutionMode, HookTargetSpec, RegistrationError, WorkflowForm};
 use crate::catalog::QuarantineReason;
 use crate::worker::claim_pass::{
-    run_claim_and_begin_pass, PreparedBegunAttempt, RegisteredTaskBodies,
+    run_claim_and_begin_pass, BeginRoom, ClaimPassScope, PreparedBegunAttempt, RegisteredTaskBodies,
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTaskRequest,
@@ -61,8 +61,11 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
         &h.pool,
         StatementLog::Off,
         &request,
-        &bodies,
-        None,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: None,
+            begin_room: BeginRoom::unbounded(),
+        },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )

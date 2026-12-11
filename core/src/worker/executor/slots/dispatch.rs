@@ -179,10 +179,11 @@ impl fmt::Display for NotRunCause {
     }
 }
 
-/// How a shared async run that passed its deadline ended: in its child, read
-/// from the child's frames, or at a kill of its child by the worker. Stored
-/// as `cancel_end` in the `data` of its `TASK_TIMEOUT` error, for Python and
-/// Rust children alike.
+/// How a shared async run that passed its deadline ended in its child, read
+/// from the child's frames. A run that ends at the kill of its child (the
+/// worker killed it before the child reported) carries no cancel end
+/// ([`TimeoutCancel::NoSignal`]): the design names no end for it, and the
+/// `TASK_TIMEOUT` error data of 0.9.0 carries none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelEnd {
     /// The task and its work ended within the cancel grace after the cancel
@@ -191,9 +192,6 @@ pub enum CancelEnd {
     /// Something of the run was alive after the cancel grace, and the child
     /// sent `second_cancel`.
     DroppedAfterGrace,
-    /// The run ended when the worker killed its child, before the child
-    /// reported its end.
-    KilledWithChild,
 }
 
 /// What the attempt of a run that passed its deadline records about the
@@ -411,8 +409,6 @@ pub enum Settlement {
     /// The statement applied (or a replay found its own write), and left
     /// the row as its [`WrittenEnd`] says.
     Written(WrittenEnd),
-    /// The child wrote what the case needs; nothing was owed.
-    NothingOwed,
     /// The statement found the row not held by this claim and wrote nothing.
     NotHeld,
     /// Nothing was written: stale recovery or the lease decides the row.

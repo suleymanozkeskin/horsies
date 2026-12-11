@@ -296,7 +296,9 @@ pub fn encode_end_join_not_met_envelope(detail: &EndJoinNotMetDetail) -> Vec<u8>
 }
 
 /// Decodes an [`EndJoinNotMetDetail`] from a [`StepErrorEnvelope`]'s plain JSON
-/// `data_stored` payload.
+/// `data_stored` payload. The tests read the detail that the worker wrote;
+/// no served path reads it back (the clients decode it).
+#[cfg(test)]
 pub fn decode_end_join_not_met_detail(
     envelope: &StepErrorEnvelope,
 ) -> Result<Option<EndJoinNotMetDetail>, ArgsMergeError> {
@@ -438,6 +440,7 @@ pub enum OpaqueBindingKind {
 }
 
 impl OpaqueBindingKind {
+    #[cfg(test)]
     fn from_u8(v: u8) -> Result<Self, ArgsMergeError> {
         match v {
             1 => Ok(Self::NodeValue),
@@ -468,6 +471,9 @@ pub struct GraphOpaqueInputBag {
 }
 
 /// Returns `true` when `stored` is a binary opaque input bag (`0x01 || "HGI1"`).
+/// The tests read the bags that the worker assembled; no served path reads one
+/// back (the child decodes it).
+#[cfg(test)]
 pub fn is_opaque_input_bag(stored: &[u8]) -> bool {
     stored.len() > OPAQUE_INPUT_BAG_MAGIC.len()
         && stored[0] == CODEC_HEADER_CUSTOM
@@ -475,6 +481,7 @@ pub fn is_opaque_input_bag(stored: &[u8]) -> bool {
 }
 
 /// Decodes a binary opaque input bag (`0x01 || "HGI1"`).
+#[cfg(test)]
 pub fn decode_opaque_input_bag(stored: &[u8]) -> Result<GraphOpaqueInputBag, ArgsMergeError> {
     if !is_opaque_input_bag(stored) {
         return Err(ArgsMergeError::MalformedEnvelope {
@@ -1039,6 +1046,7 @@ impl<'a> ByteCursor<'a> {
         Ok(u32::from_be_bytes(arr))
     }
 
+    #[cfg(test)]
     fn read_i32(&mut self, label: &str) -> Result<i32, ArgsMergeError> {
         let slice = self.read_exact(4, label)?;
         let arr: [u8; 4] = slice

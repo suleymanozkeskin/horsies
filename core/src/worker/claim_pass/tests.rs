@@ -131,8 +131,11 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
         &fx.core,
         StatementLog::Off,
         &req,
-        &bodies,
-        None,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: None,
+            begin_room: BeginRoom::unbounded(),
+        },
         NoticeDrain::LeaveInOutbox,
         &stop,
     )
@@ -235,8 +238,11 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         &fx.core,
         StatementLog::Off,
         &req,
-        &bodies,
-        Some(&panic_codec),
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: Some(&panic_codec),
+            begin_room: BeginRoom::unbounded(),
+        },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
@@ -269,8 +275,11 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         &fx.core,
         StatementLog::Off,
         &req,
-        &bodies,
-        Some(&custom_codec),
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: Some(&custom_codec),
+            begin_room: BeginRoom::unbounded(),
+        },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
@@ -402,8 +411,11 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         &fx.core,
         StatementLog::Off,
         &req,
-        &bodies,
-        Some(&ContextKeyedCodec),
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: Some(&ContextKeyedCodec),
+            begin_room: BeginRoom::unbounded(),
+        },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
     )
@@ -416,5 +428,28 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         out.ready_to_dispatch[0].decoded_input.as_deref(),
         Some(plain.as_slice()),
         "the input that the schedule's create encoded"
+    );
+}
+
+/// Each mode has its own places: a place is taken once, and a mode with
+/// none left gives none, whatever the other modes hold.
+#[test]
+fn a_begin_room_gives_each_mode_its_own_places_and_no_place_past_them() {
+    let mut room = BeginRoom {
+        isolated: 1,
+        shared_async: 0,
+        shared_thread: 2,
+    };
+    assert_eq!(room.take(ExecutionMode::Isolated), PlaceTaken::Taken);
+    assert_eq!(room.take(ExecutionMode::Isolated), PlaceTaken::NoPlaceLeft);
+    assert_eq!(
+        room.take(ExecutionMode::SharedAsync),
+        PlaceTaken::NoPlaceLeft
+    );
+    assert_eq!(room.take(ExecutionMode::SharedThread), PlaceTaken::Taken);
+    assert_eq!(room.take(ExecutionMode::SharedThread), PlaceTaken::Taken);
+    assert_eq!(
+        room.take(ExecutionMode::SharedThread),
+        PlaceTaken::NoPlaceLeft
     );
 }

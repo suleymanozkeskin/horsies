@@ -60,6 +60,9 @@ mod attempt_confirmations;
 mod boot;
 mod child_exits;
 mod claimed;
+mod claimed_ahead;
+#[cfg(test)]
+mod claimed_ahead_tests;
 mod confirmations;
 #[cfg(test)]
 mod drain_tests;
@@ -83,6 +86,9 @@ mod serve;
 #[cfg(test)]
 mod serve_tests;
 mod services;
+mod supervision;
+#[cfg(test)]
+mod supervision_tests;
 #[cfg(test)]
 mod test_child;
 #[cfg(test)]
@@ -98,6 +104,9 @@ mod workflows;
 
 pub use notices::HeldCommandRelayEnd;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
+#[cfg(test)]
+pub(crate) use supervision::LoopFault;
+pub use supervision::{ServiceLoop, ServiceLoopCause, ServiceLoopDeath};
 pub use wake_ups::UnhostedWakeUps;
 
 use std::sync::Arc;
@@ -184,6 +193,9 @@ pub struct WorkerStart {
     /// children: a production worker ends its process
     /// ([`crate::worker::runner_beats::ProcessExitSelfStopHook`]).
     pub self_stop: Arc<dyn SelfStopHook>,
+    /// A fault that a test plants in one service loop of the worker.
+    #[cfg(test)]
+    pub loop_fault: LoopFault,
 }
 
 /// One step of the worker boot, in its order.
@@ -357,6 +369,14 @@ pub enum WorkerRunEnd {
     StoppedDuringBoot(StoppedDuringBoot),
     /// The worker served, then stopped.
     Stopped(WorkerStopped),
+    /// A service loop of the worker died while it served ([`ServiceLoop`]):
+    /// the worker stopped gracefully, as for any stop, and `death` names the
+    /// first loop that died and why. The process supervisor restarts the
+    /// process; the error form is [`ServiceLoopDeath::into_error`].
+    ServiceLoopDied {
+        death: ServiceLoopDeath,
+        stopped: WorkerStopped,
+    },
 }
 
 /// Boots the worker of `start`, serves until `stop` is cancelled (or an
@@ -373,6 +393,9 @@ pub enum WorkerRunEnd {
 ///   gracefully; the report names how each part stopped.
 /// - `Ok(`[`WorkerRunEnd::StoppedDuringBoot`]`)`: the stop came before the
 ///   worker served.
+/// - `Ok(`[`WorkerRunEnd::ServiceLoopDied`]`)`: a service loop ended or
+///   panicked while the worker served; the worker stopped gracefully, and
+///   the end names the first loop that died.
 /// - `Err(`[`WorkerStartRefused`]`)`: the first refusal of a boot step.
 ///   What the boot opened is closed. After a refusal at or past the
 ///   registration, the worker row stays registered with no beat, and a
@@ -405,6 +428,10 @@ async fn run_worker_with(
     schedule: &StartRetrySchedule,
     stop: CancellationToken,
 ) -> Result<WorkerRunEnd, WorkerStartRefused> {
+    #[cfg(test)]
+    let fault = start.loop_fault;
+    #[cfg(not(test))]
+    let fault = supervision::LoopFault::default();
     let booted = match boot::boot_worker(start, schedule, &stop).await? {
         boot::Booted::Serving(booted) => booted,
         boot::Booted::StoppedDuringBoot(stopped) => {
@@ -412,9 +439,7 @@ async fn run_worker_with(
         }
     };
     log_boot_step(BootStep::Serving);
-    Ok(WorkerRunEnd::Stopped(
-        serve::serve_until_stopped(*booted, &stop).await,
-    ))
+    Ok(serve::serve_until_stopped(*booted, &stop, fault).await)
 }
 
 /// Logs that the boot reached `step`.
