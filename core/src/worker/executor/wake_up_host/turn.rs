@@ -215,10 +215,15 @@ impl<'a> Turn<'a> {
             steps_recorded_before: self.steps_recorded,
         };
         let raw_future = body_factory(context);
-        let task = BodyTask::start(self.hosted.body_place, self.hosted.dispatch, async move {
-            let _sentinel = sentinel;
-            raw_future.await
-        });
+        let task = BodyTask::start(
+            self.hosted.body_place,
+            self.hosted.dispatch,
+            self.hosted.workflow_run_id,
+            async move {
+                let _sentinel = sentinel;
+                raw_future.await
+            },
+        );
         (task, BodyControl { cancel, dropped })
     }
 

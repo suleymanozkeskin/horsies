@@ -1,30 +1,39 @@
 //! The worker parent: a lost child whose exit was or was not seen, the
 //! retry of a run that timed out, a start hook that fails in a replacement
-//! child (Python `clients/python/tests/unit/test_child_start_hooks.py`), and the
-//! drain of the pool at the stop.
+//! child, and the drain of the pool at the stop.
+//!
+//! The end of an occupant of a lost child whose exit was seen is the share
+//! of one exit report that the one child exit path settles for every
+//! occupant (`settle_child_exit`); no per-run crash verdict exists to test
+//! here.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::scripted::{
-    answer_of, boot, ended, exit_at_stop, input, isolated_config, isolated_init, reported,
-    result_frame, run_frame, send, serving, shell, start_isolated, submit_isolated, take,
-    take_init, task, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
+    answer_of, boot, ended, exit_at_stop, input, isolated_config, isolated_init, own_seat_end,
+    reported, result_frame, run_frame, send, serving, shell, start_isolated, submit_isolated, take,
+    take_init, task, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{LossSight, RunStopReport, RunWork, SeatRun, SeatRuns};
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
-use crate::broker::PostgresBroker;
+use crate::catalog::SeatEndCode;
 use crate::core::config::payload::PayloadPolicy;
-use crate::test_support::sql::{self, TestPool, TestPoolOptions};
-use crate::test_support::{CapturedEvent, LogCapture};
 use crate::worker::executor::protocol::{
-    CancelGraceMs, ChildAfterFrame, DispatchNumber, FailureDetail, IsolatedWork, ProcessId,
-    RssReading, RunRef, SeatEnd, SharedResultFrame, TaskTimeoutMs,
+    CancelGraceMs, ChildAfterFrame, DispatchNumber, IsolatedWork, ProcessId, RssReading, RunRef,
+    SeatEnd, SharedResultFrame, TaskTimeoutMs,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame, Spawner};
 
@@ -75,7 +84,8 @@ fn a_timed_out_run_that_was_not_stuck_retries_in_its_class() {
                 rss: RssReading::Unreadable,
                 child: ChildAfterFrame::ServesOn,
             })
-            .unwrap();
+            .unwrap()
+            .ended();
         assert_eq!(
             end,
             AttemptEnd::TimedOut {
@@ -120,39 +130,30 @@ fn a_loss_whose_exit_was_not_seen_gives_no_verdict_for_any_cause() {
     }
 }
 
-/// No server listens on port 1: a write that reached the pool would fail
-/// after the acquire timeout and settle as a failed write, not as left to
+/// A writer on a pool whose server does not exist: a write that reached the
+/// pool would fail after the acquire timeout, not settle as left to
 /// recovery.
 fn unreachable_writer() -> OutcomeWriter {
-    let pool = TestPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_secs(1))
-        .connect_lazy("postgresql://horsies@127.0.0.1:1/horsies");
-    let broker = Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    ));
-    let successes = super::outcome::test_successes(&broker, WORKER_ID);
     OutcomeWriter::new(
-        broker,
-        crate::test_support::child_specs::no_child_specs(),
-        WORKER_ID.to_owned(),
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            "postgresql://horsies@127.0.0.1:1/horsies",
+            1,
+        )),
+        crate::broker::core_rows::StatementLog::Off,
+        1,
         PayloadPolicy::default(),
-        successes,
-        crate::worker::executor::slots::outcome::test_holding(),
-        crate::worker::executor::slots::outcome::test_claim_holder(),
+        None,
+        crate::worker::held_ends::test_held_ends(),
     )
 }
 
-/// A loss with no exit seen, at the writer, with the log line: crash recovery writes nothing, and
-/// the row is left to stale recovery. One line names the task and the pid
-/// of its child (Python logs it at `CRITICAL`; the core at warning).
+/// An end whose exit was not seen is left to recovery and sends no
+/// statement: the settle does not wait for the pool.
 #[tokio::test]
 async fn an_end_whose_exit_was_not_seen_is_left_to_recovery_with_no_write() {
     let writer = unreachable_writer();
     let claimed = task(1, ExecutionClass::Isolated);
-    let capture = LogCapture::new();
-    let _default = capture.set_default();
+
     let settled = tokio::time::timeout(
         Duration::from_millis(500),
         writer.settle(
@@ -164,134 +165,8 @@ async fn an_end_whose_exit_was_not_seen_is_left_to_recovery_with_no_write() {
     )
     .await
     .expect("no statement is sent, so the settle does not wait for the pool");
+
     assert_eq!(settled, Settlement::LeftToRecovery);
-    let task_id = claimed.task_id.to_string();
-    let lines: Vec<CapturedEvent> = capture.lines_starting(
-        tracing::Level::WARN,
-        "the exit of the task's child was not seen",
-    );
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0].field("task_id"), Some(task_id.as_str()));
-    assert_eq!(lines[0].field("pid"), Some("4242"));
-}
-
-// ---------------------------------------------------------------------------
-// A loss whose exit was seen
-// ---------------------------------------------------------------------------
-
-/// A RUNNING plain task held by [`WORKER_ID`] on queue `queue`. Returns the
-/// id and the claim generation.
-async fn seed_running(pool: &TestPool, queue: &str) -> (Uuid, DateTime<Utc>) {
-    let id = Uuid::new_v4();
-    let generation = sql::query_scalar(
-        "INSERT INTO horsies_tasks (
-            id, task_name, queue_name, priority, input, task_options, execution,
-            retention_class_key, sent_at, created_at,
-            command_fingerprint_version, command_fingerprint, idempotency_key_digest,
-            status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-            started_at, finalizing_at, finalizing_by_worker_id,
-            worker_pid, worker_hostname, worker_process_name,
-            retry_count, max_retries, next_retry_at, good_until, task_origin,
-            updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
-         ) VALUES (
-            $1, 'app.tasks.scripted', $2, 100, '{}', NULL, 'ISOLATED',
-            'forever', date_trunc('milliseconds', NOW()) - interval '31 minutes',
-            NOW() - interval '31 minutes',
-            1, decode(repeat('05', 32), 'hex'), NULL,
-            'RUNNING', NOW() - interval '31 minutes',
-            date_trunc('milliseconds', NOW()) - interval '30 minutes', $3, NULL,
-            NOW() - interval '30 minutes', NULL, NULL,
-            4242, 'slots-host', 'slots-process',
-            0, 0, NULL, NULL, 'PLAIN',
-            NOW(), FALSE, NULL, NULL
-         ) RETURNING claimed_at",
-    )
-    .bind(id)
-    .bind(queue)
-    .bind(WORKER_ID)
-    .fetch_one(pool)
-    .await
-    .expect("seed a RUNNING task");
-    (id, generation)
-}
-
-async fn history_row(pool: &TestPool, task_id: Uuid) -> serde_json::Value {
-    sql::query_scalar("SELECT to_jsonb(h) FROM horsies_task_history h WHERE task_id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .expect("read the history row")
-}
-
-async fn remove_task(pool: &TestPool, task_id: Uuid) {
-    for statement in [
-        "DELETE FROM horsies_task_attempts WHERE task_id = $1",
-        "DELETE FROM horsies_heartbeats WHERE task_id = $1",
-        "DELETE FROM horsies_tasks WHERE id = $1",
-        "DELETE FROM horsies_task_history WHERE task_id = $1",
-    ] {
-        sql::query(statement)
-            .bind(task_id)
-            .execute(pool)
-            .await
-            .expect("remove the test task");
-    }
-}
-
-/// The crash path of a loss whose exit was seen fails the row with
-/// `WORKER_CRASHED`. The live row is gone, and the history row keeps the
-/// claimant and the process that ran the task as provenance.
-#[tokio::test]
-async fn a_crash_whose_exit_was_seen_fails_the_row_with_worker_crashed() {
-    let pool = crate::test_support::migrated_pool().await;
-    let queue = format!("slots_{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let (task_id, generation) = seed_running(&pool, &queue).await;
-    let broker = Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    ));
-    let successes = super::outcome::test_successes(&broker, WORKER_ID);
-    let writer = OutcomeWriter::new(
-        broker,
-        crate::test_support::child_specs::no_child_specs(),
-        WORKER_ID.to_owned(),
-        PayloadPolicy::default(),
-        successes,
-        crate::worker::executor::slots::outcome::test_holding(),
-        crate::worker::executor::slots::outcome::test_claim_holder(),
-    );
-    let claimed = ClaimedTask {
-        task_id,
-        queue_name: queue,
-        claimed_at: generation,
-        ..task(1, ExecutionClass::Isolated)
-    };
-
-    let settled = writer
-        .settle(
-            &claimed,
-            AttemptEnd::Crashed {
-                reason: FailureDetail::cut("child died: signal 9 (SIGKILL)"),
-            },
-        )
-        .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    let live: Option<i64> = sql::query_scalar("SELECT 1::bigint FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_optional(&pool)
-        .await
-        .expect("read the live row");
-    assert_eq!(live, None);
-    let history = history_row(&pool, task_id).await;
-    assert_eq!(history["status"], "FAILED");
-    assert_eq!(history["error_code"], "WORKER_CRASHED");
-    assert_eq!(history["last_claimed_worker_id"], WORKER_ID);
-    assert!(!history["started_at"].is_null(), "{history}");
-    assert_eq!(history["last_worker_hostname"], "slots-host");
-    assert_eq!(history["last_worker_pid"], 4242);
-    assert_eq!(history["last_worker_process_name"], "slots-process");
-    remove_task(&pool, task_id).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -384,11 +259,11 @@ async fn a_task_that_ends_during_the_drain_keeps_its_result() {
 }
 
 /// The stop gives a busy child its drain timeout, then kills it; its task
-/// takes the crash path. The kill is the worker's (`KILLED_BY_PARENT`), so
-/// the reason is the text of a lost child
-/// (`dispatch::LOST_CHILD_REASON_PREFIX`).
+/// ends with the exit of its child. The kill is the worker's, so the exit
+/// report of the child names the worker stop as its trigger, and the task
+/// is an occupant of it with the drain-bound seat end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_drain_deadline_kills_a_busy_child_and_its_task_takes_the_crash_path() {
+async fn the_drain_deadline_kills_a_busy_child_and_its_task_ends_with_the_exit_of_its_child() {
     let first = task(1, ExecutionClass::Isolated);
     let script = format!(
         "{}{}exec sleep 60",
@@ -411,14 +286,8 @@ async fn the_drain_deadline_kills_a_busy_child_and_its_task_takes_the_crash_path
             killed: vec![first.task_id]
         }
     );
-    assert_eq!(
-        answer_of(receiver).await,
-        AttemptEnd::Crashed {
-            reason: FailureDetail::cut(
-                "Worker child lost: killed by the worker: signal 9 (SIGKILL)"
-            ),
-        }
-    );
+    let end = answer_of(receiver).await;
+    assert_eq!(own_seat_end(&end), SeatEndCode::WorkerShutdownDrainBound);
     ended(pid.as_pid_t()).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }

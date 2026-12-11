@@ -90,9 +90,8 @@ mod placement_tests;
 mod placement_watch_tests;
 #[cfg(test)]
 mod ready_wake_tests;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod report_tests;
+#[cfg(test)]
+mod report_tests;
 #[cfg(test)]
 mod run_lease_tests;
 #[cfg(test)]
@@ -116,17 +115,12 @@ mod slot_defect_tests;
 // mod slot_points_tests;
 #[cfg(test)]
 mod start_tests;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod stop_and_loss_tests;
-// Deferred to stored-form vector re-enablement:
-// #[cfg(test)]
-// mod stored_form_vector_tests;
+#[cfg(test)]
+mod stop_and_loss_tests;
 #[cfg(test)]
 mod tests;
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod timeout_order_tests;
+#[cfg(test)]
+mod timeout_order_tests;
 #[cfg(test)]
 mod worker_children_tests;
 

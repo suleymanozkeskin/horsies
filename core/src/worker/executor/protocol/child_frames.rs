@@ -251,6 +251,12 @@ pub struct RunRef {
 pub enum LoopCulprit {
     /// The task of this run, or a task with its mark.
     Run(RunRef),
+    /// The body of the wake-up with this dispatch number, of this workflow
+    /// run: a wake-up belongs to no task run.
+    WakeUp {
+        dispatch: DispatchNumber,
+        workflow_run_id: Uuid,
+    },
     /// Code that belongs to no run.
     Unknown,
 }
@@ -868,7 +874,14 @@ struct HeldWire<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CulpritWire {
-    Run { dispatch: u64, task_id: Uuid },
+    Run {
+        dispatch: u64,
+        task_id: Uuid,
+    },
+    WakeUp {
+        dispatch: u64,
+        workflow_run_id: Uuid,
+    },
     Unknown,
 }
 
@@ -978,6 +991,13 @@ fn culprit_wire(culprit: LoopCulprit) -> CulpritWire {
         LoopCulprit::Run(run) => CulpritWire::Run {
             dispatch: run.dispatch.get(),
             task_id: run.task_id,
+        },
+        LoopCulprit::WakeUp {
+            dispatch,
+            workflow_run_id,
+        } => CulpritWire::WakeUp {
+            dispatch: dispatch.get(),
+            workflow_run_id,
         },
         LoopCulprit::Unknown => CulpritWire::Unknown,
     }
@@ -1667,6 +1687,13 @@ fn decode_culprit(culprit: &Fields<'_>) -> Result<LoopCulprit, MalformedFrame> {
         "run" => {
             culprit.only(&["kind", "dispatch", "task_id"])?;
             Ok(LoopCulprit::Run(decode_run_ref(culprit)?))
+        }
+        "wake_up" => {
+            culprit.only(&["kind", "dispatch", "workflow_run_id"])?;
+            Ok(LoopCulprit::WakeUp {
+                dispatch: culprit.dispatch("dispatch")?,
+                workflow_run_id: culprit.task_id("workflow_run_id")?,
+            })
         }
         "unknown" => {
             culprit.only(&["kind"])?;

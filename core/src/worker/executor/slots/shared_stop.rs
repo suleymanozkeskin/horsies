@@ -21,6 +21,8 @@
 //! reported, ends with what it returned at every end of its child whose
 //! exit was seen; the slot decides that before the exit is settled.
 
+use uuid::Uuid;
+
 use crate::worker::executor::protocol::{BlockedWhere, RunRef};
 
 /// What held a blocked event loop.
@@ -28,6 +30,9 @@ use crate::worker::executor::protocol::{BlockedWhere, RunRef};
 pub enum LoopHolder {
     /// This run, still in flight, held it.
     Run(RunRef),
+    /// The body of the wake-up of this workflow run, still in flight, held
+    /// it.
+    WakeUp { workflow_run_id: Uuid },
     /// Code of no run in flight held it.
     Unknown,
 }

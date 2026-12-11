@@ -130,10 +130,10 @@ fn the_sum_covers_shared_async_children() {
         ..WorkerProfile::default()
     };
     assert_eq!(
-        compare_memory_limits(&profile, &host_ram(3511)),
+        compare_memory_limits(&profile, &host_ram(6511)),
         MemoryLimitsFit::ExceedMachine {
-            total_mb: 3512,
-            machine_mb: 3511
+            total_mb: 6512,
+            machine_mb: 6511
         }
     );
 }
@@ -159,10 +159,10 @@ fn the_sum_covers_shared_thread_children() {
         ..WorkerProfile::default()
     };
     assert_eq!(
-        compare_memory_limits(&profile, &host_ram(1655)),
+        compare_memory_limits(&profile, &host_ram(3055)),
         MemoryLimitsFit::ExceedMachine {
-            total_mb: 1656,
-            machine_mb: 1655
+            total_mb: 3056,
+            machine_mb: 3055
         }
     );
 }
@@ -187,10 +187,53 @@ fn only_shared_children_are_summed() {
         ..WorkerProfile::default()
     };
     assert_eq!(
-        compare_memory_limits(&profile, &host_ram(2000)),
+        compare_memory_limits(&profile, &host_ram(4000)),
         MemoryLimitsFit::Fit {
-            total_mb: 2000,
-            machine_mb: 2000
+            total_mb: 4000,
+            machine_mb: 4000
+        }
+    );
+}
+
+/// A shared slot holds the child that it serves and a draining child beside
+/// it: the sum of each shared mode counts both, and the fit reports the sum
+/// (it never refuses).
+#[test]
+fn a_shared_slot_counts_its_draining_child_in_the_sum() {
+    let async_profile = WorkerProfile {
+        shared_async: shared_async(3, 10, memory_limit(100)),
+        ..WorkerProfile::default()
+    };
+    let thread_profile = WorkerProfile {
+        shared_thread: shared_thread(3, 8, memory_limit(100)),
+        ..WorkerProfile::default()
+    };
+    for profile in [async_profile, thread_profile] {
+        assert_eq!(
+            compare_memory_limits(&profile, &host_ram(600)),
+            MemoryLimitsFit::Fit {
+                total_mb: 600,
+                machine_mb: 600
+            }
+        );
+        assert_eq!(
+            compare_memory_limits(&profile, &host_ram(599)),
+            MemoryLimitsFit::ExceedMachine {
+                total_mb: 600,
+                machine_mb: 599
+            }
+        );
+    }
+}
+
+/// An isolated child has one process per slot: no drain overlap.
+#[test]
+fn an_isolated_child_adds_no_draining_child_to_the_sum() {
+    assert_eq!(
+        compare_memory_limits(&limited(3, 100), &host_ram(300)),
+        MemoryLimitsFit::Fit {
+            total_mb: 300,
+            machine_mb: 300
         }
     );
 }

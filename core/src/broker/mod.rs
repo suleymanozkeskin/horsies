@@ -11,9 +11,6 @@ pub mod connect;
 pub mod core_rows;
 #[cfg(test)]
 mod end_kind_tests;
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod enqueue_identity_ports;
 pub mod enqueue_task;
 pub mod error;
 pub mod expiry_and_orphans;
@@ -24,15 +21,7 @@ mod first_send_race_tests;
 pub mod history_reads;
 pub mod installation;
 pub mod lifecycle_operations;
-// Deferred to task-path phase
-// #[cfg(test)]
-// pub(crate) mod lifecycle_tests;
 pub mod migrations;
-// Deferred to observability phase
-// #[cfg(test)]
-// mod monitoring_schema_tests;
-// #[cfg(test)]
-// pub(crate) mod monitoring_test_database;
 pub mod outbox;
 pub mod output_chunks;
 pub(crate) mod owed_notices;
@@ -40,8 +29,6 @@ pub mod partition_maintenance;
 #[cfg(test)]
 mod pgbouncer_contract_tests;
 pub mod pools;
-// Deferred to task-path phase
-// pub mod postgres;
 pub mod process_listener;
 pub mod published_values;
 pub mod queue_pauses;
@@ -53,22 +40,13 @@ pub mod run_limits;
 pub mod schedules;
 #[cfg(test)]
 mod send_failure_tests;
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod send_path_tests;
 #[cfg(test)]
 mod session_url_tests;
-// Deferred to task-path phase
-// #[cfg(test)]
-// mod start_deadline_tests;
 #[cfg(test)]
 mod task_contract_tests;
 pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;
-// Deferred to task-path phase
-// #[cfg(test)]
-// pub(crate) mod terminalization_matrix;
 pub mod wait_limit;
 // Deferred to observability phase
 // #[cfg(test)]

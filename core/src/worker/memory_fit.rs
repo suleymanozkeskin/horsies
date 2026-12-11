@@ -8,6 +8,10 @@
 //! - Usable memory: the cgroup limit of this process when it is below the
 //!   host RAM, else the host RAM. An unreadable cgroup falls back to the
 //!   host RAM; nothing readable is unreadable.
+//! - A shared slot holds at most two children: the one that it serves and a
+//!   draining child beside it, while the replacement boots. The sum of a
+//!   shared mode counts both ([`CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK`]):
+//!   the fit reports the worst case. An isolated child has no drain overlap.
 //! - At boot the worker logs the result and starts in every case: a
 //!   deployment can move between machine sizes.
 //!
@@ -68,6 +72,10 @@ pub const CGROUP_PATH_MAX_DEPTH: usize = 32;
 const CGROUP_NO_LIMIT: &str = "max";
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
+
+/// The children that one shared slot holds at the drain peak: the child that
+/// it serves and the draining child beside it.
+pub const CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK: u64 = 2;
 
 /// The total RAM of the host, in MB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,10 +477,10 @@ enum ModeMemory {
     NotSet,
 }
 
-fn mode_memory(count: u32, limit: &MemoryLimitSetting) -> ModeMemory {
+fn mode_memory(children: u64, limit: &MemoryLimitSetting) -> ModeMemory {
     match limit {
         MemoryLimitSetting::MemoryLimit { mb } => {
-            ModeMemory::Mb(u64::from(count) * u64::from(mb.get()))
+            ModeMemory::Mb(children.saturating_mul(u64::from(mb.get())))
         }
         MemoryLimitSetting::NoMemoryLimit {} => ModeMemory::NotSet,
     }
@@ -481,7 +489,7 @@ fn mode_memory(count: u32, limit: &MemoryLimitSetting) -> ModeMemory {
 fn isolated_memory(isolated: &IsolatedSetting) -> ModeMemory {
     match isolated {
         IsolatedSetting::IsolatedChildren(children) => {
-            mode_memory(children.count.get(), &children.recycle.above)
+            mode_memory(u64::from(children.count.get()), &children.recycle.above)
         }
         IsolatedSetting::NoIsolatedChildren {} => ModeMemory::Mb(0),
     }
@@ -489,24 +497,26 @@ fn isolated_memory(isolated: &IsolatedSetting) -> ModeMemory {
 
 fn shared_async_memory(shared_async: &SharedAsyncSetting) -> ModeMemory {
     match shared_async {
-        SharedAsyncSetting::SharedAsyncChildren(children) => {
-            mode_memory(children.count.get(), &children.recycle.above)
-        }
+        SharedAsyncSetting::SharedAsyncChildren(children) => mode_memory(
+            u64::from(children.count.get()) * CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK,
+            &children.recycle.above,
+        ),
         SharedAsyncSetting::NoSharedAsyncChildren {} => ModeMemory::Mb(0),
     }
 }
 
 fn shared_thread_memory(shared_thread: &SharedThreadSetting) -> ModeMemory {
     match shared_thread {
-        SharedThreadSetting::SharedThreadChildren(children) => {
-            mode_memory(children.count.get(), &children.recycle.above)
-        }
+        SharedThreadSetting::SharedThreadChildren(children) => mode_memory(
+            u64::from(children.count.get()) * CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK,
+            &children.recycle.above,
+        ),
         SharedThreadSetting::NoSharedThreadChildren {} => ModeMemory::Mb(0),
     }
 }
 
-/// Compare the sum over every mode of the per-child memory limits with the
-/// usable memory. Pure.
+/// Compare the sum over every mode of the per-child memory limits, at the
+/// drain peak of the shared modes, with the usable memory. Pure.
 pub fn compare_memory_limits(profile: &WorkerProfile, machine: &UsableMemory) -> MemoryLimitsFit {
     let mut total_mb: u64 = 0;
     for mode in [

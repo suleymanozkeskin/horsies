@@ -336,6 +336,34 @@ fn a_blocked_loop_names_its_holder_once() {
     );
 }
 
+/// A blocked loop that names a wake-up has that wake-up as its holder, and
+/// the kill of the child names its workflow run as the culprit.
+#[test]
+fn a_blocked_loop_names_the_wake_up_that_held_it() {
+    let now = Instant::now();
+    let mut runs = runs_with(2, vec![seat(1, async_work(), now)]);
+    let workflow_run_id = Uuid::from_u128(500);
+    let frame = LoopBlockedFrame {
+        culprit: LoopCulprit::WakeUp {
+            dispatch: DispatchNumber::new(9).expect("a dispatch number"),
+            workflow_run_id,
+        },
+        blocked_ms: 5_200,
+        location: BlockedWhere::cut("app/tasks.py:12"),
+    };
+
+    assert_eq!(
+        runs.note_loop_blocked(&frame),
+        Ok(LoopBlockStep::KillNow {
+            holder: LoopHolder::WakeUp { workflow_run_id }
+        })
+    );
+    assert_eq!(
+        runs.kill(),
+        &blocked_kill(LoopHolder::WakeUp { workflow_run_id })
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The service of a child
 // ---------------------------------------------------------------------------

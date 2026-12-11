@@ -87,8 +87,10 @@ async fn ended_run_detail(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
 /// A wake-up body that blocks a runtime thread of a shared async child past
 /// the blocked-loop limit is reported by the child's poll watch, as the body
 /// of a task is: the worker kills the child at the limit, long before the
-/// wake-up's time limit and its cancel grace would pass, and the run's next
-/// wake-up runs on the isolated child and ends the run. The body blocks
+/// wake-up's time limit and its cancel grace would pass. The report names the
+/// wake-up as the culprit: its record has the blocked-loop seat end and the
+/// run counts one crash. The run's next wake-up runs on the isolated child
+/// and ends the run. The body blocks
 /// with a thread sleep inside its poll.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wake_up_body_that_blocks_a_runtime_thread_of_a_shared_async_child_is_killed_at_the_blocked_loop_limit(
@@ -131,6 +133,16 @@ async fn a_wake_up_body_that_blocks_a_runtime_thread_of_a_shared_async_child_is_
     assert_eq!(records[1].0, SeatEndCode::WorkflowRunEnded);
     let (first_end, exit) = records[0];
     assert_eq!(exit, Some(1), "the child was killed: {first_end:?}");
+    assert_eq!(
+        first_end,
+        SeatEndCode::BlockedSharedEventLoop,
+        "the wake-up held the event loop: it is the named culprit"
+    );
+    assert_eq!(
+        wake_up_crash_count(&database, run).await,
+        1,
+        "the blamed wake-up counts one crash"
+    );
     let held = first_wake_up_time(&database, run).await;
     assert!(
         held >= LOOP_BLOCK_LIMIT.saturating_sub(Duration::from_millis(500)),
@@ -145,6 +157,19 @@ async fn a_wake_up_body_that_blocks_a_runtime_thread_of_a_shared_async_child_is_
     assert_stopped_clean(&stopped);
     let _children = assert_nothing_left(pid_directory.path(), &database).await;
     database.drop().await;
+}
+
+/// The crash count of the wake-ups of `run`.
+async fn wake_up_crash_count(database: &TestDatabase, run: Uuid) -> i16 {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT wake_up_crash_count FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the run");
+    row.get(0)
 }
 
 /// The time from the begin to the end of the first wake-up record of `run`.

@@ -10,6 +10,11 @@
 //!   process (isolated, shared async, shared thread; zero split-once incident
 //!   children).
 //!
+//! A shared slot holds at most two children: the child that it serves and a
+//! draining child beside it, while the replacement boots. The count of a
+//! shared mode is the drain peak: each slot counts one more child. The fit
+//! reports that worst case and never refuses a boot.
+//!
 //! The relay connections of each separate app database are counted per app
 //! database (`app_database_relays`) and compared per server (`servers`):
 //! with the worker's own connections when the app database is on the server
@@ -198,11 +203,15 @@ impl ChildMode {
     }
 }
 
-/// Connection pools of the `children` child processes of one execution mode.
+/// Connection pools of the child processes of one execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModePools {
     pub mode: ChildMode,
+    /// The children that serve: one per slot.
     pub children: u32,
+    /// The children that drain beside the served ones at the drain peak:
+    /// one per slot of a shared mode, none for isolated children.
+    pub draining_children: u32,
     pub per_child: u32,
     /// Per-child database-step connections (`0` for isolated children or when disabled).
     pub database_step_connections: u32,
@@ -210,25 +219,41 @@ pub struct ModePools {
 }
 
 impl ModePools {
-    /// Total connections opened by all children of this mode (runtime pool plus
-    /// configured database-step connections per child).
+    /// The children of this mode at the drain peak: the served children and
+    /// the draining ones.
+    pub fn peak_children(&self) -> u64 {
+        u64::from(self.children) + u64::from(self.draining_children)
+    }
+
+    /// Total connections opened by all children of this mode at the drain
+    /// peak (runtime pool plus configured database-step connections per
+    /// child).
     pub fn connections(&self) -> u64 {
-        u64::from(self.children)
+        self.peak_children()
             * (u64::from(self.per_child) + u64::from(self.database_step_connections))
     }
 
-    /// Total database-step connections across all children of this mode.
+    /// Total database-step connections across all children of this mode at
+    /// the drain peak.
     pub fn database_step_total(&self) -> u64 {
-        u64::from(self.children) * u64::from(self.database_step_connections)
+        self.peak_children() * u64::from(self.database_step_connections)
     }
 
     /// Additional connections opened by task code with one sending loop per child.
     pub fn task_sends(&self) -> u64 {
-        u64::from(self.children) * u64::from(self.task_send_pool)
+        self.peak_children() * u64::from(self.task_send_pool)
     }
 
     fn label(&self) -> String {
-        format!("{} {} children", self.children, self.mode.words())
+        match self.draining_children {
+            0 => format!("{} {} children", self.children, self.mode.words()),
+            draining => format!(
+                "{} {} children ({} serving + {draining} draining)",
+                self.peak_children(),
+                self.mode.words(),
+                self.children,
+            ),
+        }
     }
 
     fn term(&self) -> String {
@@ -358,6 +383,7 @@ fn isolated_pools(isolated: &IsolatedSetting) -> Option<ModePools> {
         IsolatedSetting::IsolatedChildren(children) => Some(ModePools {
             mode: ChildMode::Isolated,
             children: children.count.get(),
+            draining_children: 0,
             per_child: children.pool.max_size.connections.get(),
             database_step_connections: 0,
             task_send_pool: children.task_send_pool.connections.get(),
@@ -371,6 +397,7 @@ fn shared_async_pools(shared_async: &SharedAsyncSetting) -> Option<ModePools> {
         SharedAsyncSetting::SharedAsyncChildren(children) => Some(ModePools {
             mode: ChildMode::SharedAsync,
             children: children.count.get(),
+            draining_children: children.count.get(),
             per_child: children.resolved_max_pool_size().get(),
             database_step_connections: children.database_step_connections.get(),
             task_send_pool: children.task_send_pool.connections.get(),
@@ -384,6 +411,7 @@ fn shared_thread_pools(shared_thread: &SharedThreadSetting) -> Option<ModePools>
         SharedThreadSetting::SharedThreadChildren(children) => Some(ModePools {
             mode: ChildMode::SharedThread,
             children: children.count.get(),
+            draining_children: children.count.get(),
             per_child: children.resolved_max_pool_size().get(),
             database_step_connections: children.database_step_connections.get(),
             task_send_pool: children.task_send_pool.connections.get(),
@@ -419,6 +447,9 @@ pub enum WorkerWorkloadKind {
 pub struct WakeUpSeatPoolSizing {
     pub mode: ChildMode,
     pub children: u32,
+    /// The children that drain beside the served ones at the drain peak
+    /// (see [`ModePools::draining_children`]).
+    pub draining_children: u32,
     pub wake_up_seats_per_child: u32,
     pub wake_up_pool_max_size: u32,
     pub database_step_connections: u32,
@@ -430,9 +461,10 @@ impl WakeUpSeatPoolSizing {
         self.children.saturating_mul(self.wake_up_seats_per_child)
     }
 
-    /// Total child DB connections opened by all wake-up children of this mode.
+    /// Total child DB connections opened by all wake-up children of this
+    /// mode at the drain peak.
     pub fn connections(&self) -> u64 {
-        u64::from(self.children)
+        (u64::from(self.children) + u64::from(self.draining_children))
             * (u64::from(self.wake_up_pool_max_size) + u64::from(self.database_step_connections))
     }
 }
@@ -444,6 +476,7 @@ pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing>
         out.push(WakeUpSeatPoolSizing {
             mode: ChildMode::Isolated,
             children: children.count.get(),
+            draining_children: 0,
             wake_up_seats_per_child: 1,
             wake_up_pool_max_size: children.pool.max_size.connections.get(),
             database_step_connections: 0,
@@ -453,6 +486,7 @@ pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing>
         out.push(WakeUpSeatPoolSizing {
             mode: ChildMode::SharedAsync,
             children: children.count.get(),
+            draining_children: children.count.get(),
             wake_up_seats_per_child: children.seats.get(),
             wake_up_pool_max_size: children.resolved_max_pool_size().get(),
             database_step_connections: children.database_step_connections.get(),
@@ -462,6 +496,7 @@ pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing>
         out.push(WakeUpSeatPoolSizing {
             mode: ChildMode::SharedThread,
             children: children.count.get(),
+            draining_children: children.count.get(),
             wake_up_seats_per_child: children.seats.get(),
             wake_up_pool_max_size: children.resolved_max_pool_size().get(),
             database_step_connections: children.database_step_connections.get(),

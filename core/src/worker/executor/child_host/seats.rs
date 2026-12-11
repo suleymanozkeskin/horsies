@@ -1501,9 +1501,9 @@ enum BlockReport {
 enum WatchedOccupant {
     /// The body and the work of a task run.
     Run(RunRef),
-    /// The body of a wake-up: it belongs to no task run, so a report of it
-    /// names no run.
-    WakeUp,
+    /// The body of the wake-up of `workflow_run_id`: it belongs to no task
+    /// run, so a report of it names the wake-up.
+    WakeUp { workflow_run_id: Uuid },
 }
 
 struct WatchedRun {
@@ -1581,7 +1581,7 @@ impl PollWatch {
                 .values()
                 .find_map(|watched| match watched.occupant {
                     WatchedOccupant::Run(run) if run.task_id == task_id => Some(run),
-                    WatchedOccupant::Run(_) | WatchedOccupant::WakeUp => None,
+                    WatchedOccupant::Run(_) | WatchedOccupant::WakeUp { .. } => None,
                 })
                 .map_or(LoopCulprit::Unknown, LoopCulprit::Run),
         };
@@ -1607,13 +1607,14 @@ impl PollWatch {
         polls
     }
 
-    /// Watch the polls of the body of the wake-up with `dispatch`.
-    fn register_wake_up(&self, dispatch: DispatchNumber) -> RunPolls {
+    /// Watch the polls of the body of the wake-up with `dispatch` of the
+    /// workflow run `workflow_run_id`.
+    fn register_wake_up(&self, dispatch: DispatchNumber, workflow_run_id: Uuid) -> RunPolls {
         let polls = RunPolls::new(self.epoch);
         lock_runs(&self.runs).insert(
             dispatch,
             WatchedRun {
-                occupant: WatchedOccupant::WakeUp,
+                occupant: WatchedOccupant::WakeUp { workflow_run_id },
                 polls: polls.clone(),
                 report: BlockReport::NotReported,
             },
@@ -1639,7 +1640,7 @@ impl PollWatch {
         let limit = u64::try_from(block_limit.as_millis()).unwrap_or(u64::MAX);
         let mut runs = lock_runs(&self.runs);
         let mut frames = Vec::new();
-        for watched in runs.values_mut() {
+        for (dispatch, watched) in runs.iter_mut() {
             let (blocked_ms, location) = match watched.polls.longest_poll(now) {
                 PollsNow::NoPollInProgress => continue,
                 PollsNow::Longest {
@@ -1651,7 +1652,10 @@ impl PollWatch {
                 watched.report = BlockReport::Reported;
                 let culprit = match watched.occupant {
                     WatchedOccupant::Run(run) => LoopCulprit::Run(run),
-                    WatchedOccupant::WakeUp => LoopCulprit::Unknown,
+                    WatchedOccupant::WakeUp { workflow_run_id } => LoopCulprit::WakeUp {
+                        dispatch: *dispatch,
+                        workflow_run_id,
+                    },
                 };
                 frames.push(ChildFrame::LoopBlocked(LoopBlockedFrame {
                     culprit,
@@ -1677,8 +1681,13 @@ impl Drop for LeaveWatch {
 }
 
 impl TimedBodies for PollWatch {
-    fn timed(&self, dispatch: DispatchNumber, body: BodyFuture) -> BodyFuture {
-        let polls = self.register_wake_up(dispatch);
+    fn timed(
+        &self,
+        dispatch: DispatchNumber,
+        workflow_run_id: Uuid,
+        body: BodyFuture,
+    ) -> BodyFuture {
+        let polls = self.register_wake_up(dispatch, workflow_run_id);
         let started = polls.start_of(0, WAKE_UP_BODY_LOCATION);
         let timed = Watched::new(body, started, self.epoch);
         let leave = LeaveWatch {

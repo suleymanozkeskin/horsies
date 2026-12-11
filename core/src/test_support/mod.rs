@@ -3,14 +3,11 @@
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
 //! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
-//! child spec source of the workflow tests ([`child_specs`]), and the
 //! telemetry of a worker under test ([`telemetry`]). The test binary
 //! allocates through [`allocator`], which counts the heap bytes of each
 //! thread.
 
 pub(crate) mod allocator;
-// Deferred to workflow-engine phase
-// pub(crate) mod child_specs;
 pub(crate) mod commit_waits;
 mod database;
 mod log_capture;

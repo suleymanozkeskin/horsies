@@ -33,6 +33,8 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::{fmt, io, thread};
 
+use uuid::Uuid;
+
 use super::WakeUpBodyDecision;
 use crate::worker::executor::protocol::DispatchNumber;
 
@@ -168,9 +170,15 @@ pub type BodyFuture = Pin<Box<dyn Future<Output = WakeUpBodyDecision> + Send + '
 
 /// A child that times the polls of its wake-up bodies.
 pub trait TimedBodies: Send + Sync {
-    /// `body` of the wake-up with dispatch number `dispatch`, with each of
-    /// its polls timed until it is dropped.
-    fn timed(&self, dispatch: DispatchNumber, body: BodyFuture) -> BodyFuture;
+    /// `body` of the wake-up with dispatch number `dispatch` of the workflow
+    /// run `workflow_run_id`, with each of its polls timed until it is
+    /// dropped. A report of a blocked poll names both.
+    fn timed(
+        &self,
+        dispatch: DispatchNumber,
+        workflow_run_id: Uuid,
+        body: BodyFuture,
+    ) -> BodyFuture;
 }
 
 /// How the child process of this fact runs its wake-up bodies.
