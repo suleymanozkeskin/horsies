@@ -441,6 +441,9 @@ async fn graph_at_its_timeout(
     (run, begun)
 }
 
+/// The `outcome_kind` of a wait that its timer ended.
+const TIMER_OUTCOME_KIND: i16 = 2;
+
 /// The wait of `run` has one outcome: a signal took it, or its timer ended
 /// it, and the signal is consumed exactly when the signal took it.
 async fn assert_one_outcome_of_the_wait(h: &GraphTestHarness, run: Uuid) -> i16 {
@@ -513,7 +516,26 @@ async fn a_signal_that_races_the_timeout_of_a_graph_signal_wait_gives_one_outcom
         }
     );
     wake_up.expect("the wake-up");
-    let _kind = assert_one_outcome_of_the_wait(&h, run).await;
+    let kind = assert_one_outcome_of_the_wait(&h, run).await;
+    // The signal arrived at or after the due time of the wait (the clock passed
+    // the due time before the signal was written), so the timer answers the
+    // wait although the signal committed first, and the signal stays buffered.
+    let times = observer
+        .query_one(
+            "SELECT s.arrived_at >= st.due_at AS arrived_after_due \
+             FROM horsies.horsies_workflow_run_signals s \
+             JOIN horsies.horsies_workflow_run_steps st \
+               ON st.workflow_run_id = s.workflow_run_id AND st.step_seq = 0 \
+             WHERE s.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the arrival time and the due time");
+    assert!(
+        times.get::<_, bool>(0),
+        "the signal of this order arrived at or after the due time"
+    );
+    assert_eq!(kind, TIMER_OUTCOME_KIND, "the timer answers the wait");
     h.teardown().await;
 }
 

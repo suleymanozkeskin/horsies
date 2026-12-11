@@ -45,7 +45,7 @@ use crate::broker::terminalization::{
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode,
-    QuarantineReason, WorkflowOrigin, WorkflowRunState,
+    QuarantineReason, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -94,6 +94,7 @@ use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
+pub(crate) use root_dispatch::{owe_start_notices_on_routes_in, ROOT_ROUTE_NOTICES_OWE};
 use root_dispatch::{
     prepare_child_root_in, prepare_task_root_in, write_root_starts_in, PendingRootStarts,
     RootStartContext,
@@ -361,12 +362,6 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int2,
     ],
-);
-
-static OWE_NOTICE: TypedStatement = TypedStatement::new(
-    "graph_steps_owe_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
 );
 
 static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
@@ -933,7 +928,34 @@ pub async fn execute_graph_wake_up(
             Stage2PreOutcome::Continue
         };
         if pre_outcome == Stage2PreOutcome::Paused {
+            let mut paused_run = initial_run.clone();
+            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+            let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
+            enter_ending_when_run_deadline_is_due_in(
+                &mut tx,
+                log,
+                begun,
+                &mut paused_run,
+                db_now,
+                deadline,
+            )
+            .await?;
+            tx.commit(deadline).await?;
             drop(conn);
+            if paused_run.state == WorkflowRunState::Ending.to_db_code() {
+                return finish_end_workflow_run(
+                    pool,
+                    log,
+                    begun,
+                    WorkflowRunState::Expired.to_db_code(),
+                    None,
+                    paused_run.ending_task_policy,
+                    18,
+                    0,
+                    notice_pump,
+                )
+                .await;
+            }
             return finalize_release_action(
                 pool,
                 log,
@@ -1957,31 +1979,7 @@ async fn execute_stage1_slice_in(
                 Some(2) | Some(4) if run.state == 1 => {
                     // The resume and unblock follow-up (the restore): unpark the step
                     // tasks; a resume also resumes the children.
-                    let unparked = query_in(
-                        tx,
-                        log,
-                        &UNPARK_WAITING_STEP_TASKS
-                            .bind()
-                            .value(&begun.workflow_run_id)
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                    for urow in &unparked {
-                        let tid: Uuid = column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
-                        let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
-                        let ch = format!("horsies_route_{rid}");
-                        let _owed_rows = query_in(
-                            tx,
-                            log,
-                            &OWE_NOTICE
-                                .bind()
-                                .value(&ch)
-                                .value(&tid.to_string())
-                                .finish(),
-                            deadline,
-                        )
-                        .await?;
+                    if unpark_step_tasks_in(tx, log, begun.workflow_run_id, deadline).await? {
                         emitted_notices = true;
                     }
                     if item.command == Some(2) {
@@ -2104,31 +2102,7 @@ async fn execute_stage1_slice_in(
                     run.state = 1;
 
                     // Unpark parked step tasks (`state 4 -> 1`) and emit route notices.
-                    let unparked = query_in(
-                        tx,
-                        log,
-                        &UNPARK_WAITING_STEP_TASKS
-                            .bind()
-                            .value(&begun.workflow_run_id)
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                    for urow in &unparked {
-                        let tid: Uuid = column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
-                        let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
-                        let ch = format!("horsies_route_{rid}");
-                        let _ = query_in(
-                            tx,
-                            log,
-                            &OWE_NOTICE
-                                .bind()
-                                .value(&ch)
-                                .value(&tid.to_string())
-                                .finish(),
-                            deadline,
-                        )
-                        .await?;
+                    if unpark_step_tasks_in(tx, log, begun.workflow_run_id, deadline).await? {
                         emitted_notices = true;
                     }
 
@@ -2320,6 +2294,9 @@ async fn execute_stage1_slice_in(
         }
     }
 
+    // The run deadline is due in an active or a paused run: the run enters its ending.
+    enter_ending_when_run_deadline_is_due_in(tx, log, begun, &mut run, db_now, deadline).await?;
+
     // 6. Run fixpoint join propagation, skip cascade, dispatch, ending drain, and end check.
     // Boxed: the advance's future is large, and a debug build keeps a stack
     // slot for it in every caller's frame.
@@ -2357,6 +2334,87 @@ async fn execute_stage1_slice_in(
         .await?;
 
     Ok((post_action, child_cascades, emitted_notices))
+}
+
+/// Unparks the parked step tasks of `workflow_run_id` (`state 4 -> 1`) and
+/// owes one notice on each distinct route of the unparked entries. Gives
+/// whether any entry was unparked. Writes in `tx`; it does not commit.
+async fn unpark_step_tasks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<bool, BrokerError> {
+    let unparked = query_in(
+        tx,
+        log,
+        &UNPARK_WAITING_STEP_TASKS
+            .bind()
+            .value(&workflow_run_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let mut routes: Vec<i32> = Vec::with_capacity(unparked.len());
+    for urow in &unparked {
+        routes.push(column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?);
+    }
+    owe_start_notices_on_routes_in(tx, log, &routes, deadline).await?;
+    Ok(!routes.is_empty())
+}
+
+/// Whether the run deadline of a run in `state` is due at `db_now`. An
+/// active run and a paused run end at their deadline; the other states have
+/// their own rules. Pure.
+fn run_deadline_is_due(
+    state: i16,
+    run_deadline: Option<DateTime<Utc>>,
+    db_now: DateTime<Utc>,
+) -> bool {
+    let applies = matches!(
+        WorkflowRunState::from_db_code(state),
+        Some(WorkflowRunState::Active | WorkflowRunState::Paused)
+    );
+    applies && run_deadline.is_some_and(|due| due <= db_now)
+}
+
+/// Enters the ending of `run` (intended end expired, running steps included,
+/// cause: the run deadline passed) when its deadline is due, as the active
+/// and the paused wake-up both do. Writes in `tx`; it does not commit.
+async fn enter_ending_when_run_deadline_is_due_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    run: &mut WorkflowRunLeafRow,
+    db_now: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    if !run_deadline_is_due(run.state, begun.deadline, db_now) {
+        return Ok(());
+    }
+    let expired = WorkflowRunState::Expired.to_db_code();
+    let policy = EndingTaskPolicy::IncludeRunning.to_db_code();
+    let _ending_status = query_in(
+        tx,
+        log,
+        &CALL_ENTER_WORKFLOW_ENDING
+            .bind()
+            .value(&begun.workflow_run_id)
+            .value(&begun.retention_class_id)
+            .value(&expired)
+            .value(&policy)
+            .value(&WorkflowStateChangeCause::EndingByDeadline.to_db_code())
+            .value(&Option::<Vec<u8>>::None)
+            .value(&Option::<String>::None)
+            .value(&Option::<Vec<u8>>::None)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    run.state = WorkflowRunState::Ending.to_db_code();
+    run.intended_end = Some(expired);
+    run.ending_task_policy = Some(policy);
+    Ok(())
 }
 
 /// The steps that are open with work: a task step or a child step in state 3

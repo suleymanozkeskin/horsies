@@ -13,6 +13,7 @@
 )]
 
 use super::*;
+use crate::workflow_engine::steps::owe_start_notices_on_routes_in;
 
 /// What phase 1 found.
 pub(super) enum Phase1Result {
@@ -760,7 +761,7 @@ async fn park_waiting_step_tasks(
     Ok(())
 }
 
-/// Unparks the step tasks and owes the notice of each route.
+/// Unparks the step tasks and owes one notice on each distinct route.
 async fn unpark_waiting_step_tasks(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
@@ -776,21 +777,12 @@ async fn unpark_waiting_step_tasks(
         cx.deadline,
     )
     .await?;
+    let mut routes: Vec<i32> = Vec::with_capacity(unparked.len());
     for urow in &unparked {
-        let tid: Uuid = column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
-        let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
-        let ch = format!("horsies_route_{rid}");
-        let _owed_rows = query_in(
-            tx,
-            cx.log,
-            &OWE_NOTICE
-                .bind()
-                .value(&ch)
-                .value(&tid.to_string())
-                .finish(),
-            cx.deadline,
-        )
-        .await?;
+        routes.push(column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?);
+    }
+    if !routes.is_empty() {
+        owe_start_notices_on_routes_in(tx, cx.log, &routes, cx.deadline).await?;
         state.emitted_notices = true;
     }
     Ok(())
@@ -945,7 +937,7 @@ async fn enter_ending_by_command(
 
 /// Settles the open wait for first or wait for all (its answer in inbox
 /// order, then its time), and enters the ending of a run whose end window
-/// has passed.
+/// or deadline has passed.
 async fn settle_waits(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
@@ -980,19 +972,37 @@ async fn settle_waits(
         state.run_counters_dirty = true;
         state.phase1_steps_recorded += settled;
     }
-    if end_window_passed(&state.run, cx.db_now) {
-        enter_ending_at_end_window(tx, cx, state).await?;
+    let due = due_run_timer(
+        state.run.state,
+        state.run.end_window_ends_at,
+        cx.begun.deadline,
+        cx.db_now,
+    );
+    if let Some(timer) = due {
+        enter_ending_at_run_timer(tx, cx, state, timer).await?;
     }
     Ok(())
 }
 
-/// The end window of an end request has passed: the run ends cancelled by
-/// the window.
-async fn enter_ending_at_end_window(
+/// A run timer is due: the run enters its ending, cancelled by the end
+/// window or expired by the run deadline. The ending drain runs in this
+/// wake-up, and the function's code does not.
+async fn enter_ending_at_run_timer(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
+    timer: DueRunTimer,
 ) -> Result<(), BrokerError> {
+    let (intended_end, cause) = match timer {
+        DueRunTimer::EndWindow => (
+            WorkflowRunState::Cancelled,
+            WorkflowStateChangeCause::EndingByEndWindow,
+        ),
+        DueRunTimer::RunDeadline => (
+            WorkflowRunState::Expired,
+            WorkflowStateChangeCause::EndingByDeadline,
+        ),
+    };
     let _ending_status = query_in(
         tx,
         cx.log,
@@ -1000,9 +1010,9 @@ async fn enter_ending_at_end_window(
             .bind()
             .value(&cx.begun.workflow_run_id)
             .value(&cx.begun.retention_class_id)
-            .value(&WorkflowRunState::Cancelled.to_db_code())
+            .value(&intended_end.to_db_code())
             .value(&EndingTaskPolicy::IncludeRunning.to_db_code())
-            .value(&WorkflowStateChangeCause::EndingByEndWindow.to_db_code())
+            .value(&cause.to_db_code())
             .value(&None::<Vec<u8>>)
             .value(&None::<String>)
             .value(&None::<Vec<u8>>)
@@ -1011,7 +1021,7 @@ async fn enter_ending_at_end_window(
     )
     .await?;
     state.run.state = WorkflowRunState::Ending.to_db_code();
-    state.run.intended_end = Some(WorkflowRunState::Cancelled.to_db_code());
+    state.run.intended_end = Some(intended_end.to_db_code());
     state.run.ending_task_policy = Some(EndingTaskPolicy::IncludeRunning.to_db_code());
     Ok(())
 }

@@ -619,7 +619,6 @@ async fn a_child_node_at_a_full_wait_limit_waits_in_line_and_starts_when_a_place
 }
 
 #[tokio::test]
-#[ignore = "a run with a timer past its next wake-up is not re-armed to its run deadline, and a paused run ignores a passed deadline: see the report of the part 3 build"]
 async fn a_paused_graph_run_whose_deadline_passes_ends_expired() {
     let mut h = GraphTestHarness::default_harness().await;
     h.install_test_clock().await;

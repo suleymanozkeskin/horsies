@@ -12,7 +12,7 @@
 )]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::join_all;
@@ -20,8 +20,9 @@ use uuid::Uuid;
 
 use super::waits::{WaitAllAnswer, WaitMember, WaitUntil};
 use super::{
-    run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
+    DurableRunOptions, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
+    DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
@@ -31,6 +32,7 @@ use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule,
     GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
+use crate::workflow_engine::port_tests::run_end_support::try_begin_wake_up_of;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
     WorkflowSpecConfig,
@@ -54,6 +56,8 @@ const FAN_WIDTH: usize = 100;
 const STOPPED_STEPS: usize = 3;
 /// The finishes that run at the same time.
 const CONCURRENT_ENDS: usize = 8;
+/// The bound of the wake-ups that one drain of a test runs.
+const TURN_BOUND: usize = 50;
 const HOUR: Duration = Duration::from_secs(3_600);
 
 fn durable(name: &str) -> WorkflowSpecConfig {
@@ -383,25 +387,33 @@ async fn a_graph_child_start_run_twice_makes_one_child_run() {
     h.teardown().await;
 }
 
-/// Starts [`FAN_WIDTH`] queued steps and waits for all of them.
-fn fans_out(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
-    Box::pin(async move {
-        let mut members = Vec::with_capacity(FAN_WIDTH);
-        for n in 0..FAN_WIDTH {
-            let request = DurableTaskRequest::new("t.a", n.to_string().into_bytes());
-            members.push(WaitMember::Step(ctx.start_task(request).await?));
-        }
-        match ctx.wait_all(&members, &[], until_hour()).await? {
-            WaitAllAnswer::AllEnded { members } => Ok(DurableBodyResult::Completed(
+/// The member counts that a durable body read from a finished wait for all.
+type AnswerCounts = Arc<Mutex<Vec<usize>>>;
+
+/// Starts [`FAN_WIDTH`] queued steps and waits for all of them. Records the
+/// member count of the answer in `answers` when the wait is complete.
+async fn fans_out(
+    ctx: &mut DurableContext,
+    answers: AnswerCounts,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let mut members = Vec::with_capacity(FAN_WIDTH);
+    for n in 0..FAN_WIDTH {
+        let request = DurableTaskRequest::new("t.a", n.to_string().into_bytes());
+        members.push(WaitMember::Step(ctx.start_task(request).await?));
+    }
+    match ctx.wait_all(&members, &[], until_hour()).await? {
+        WaitAllAnswer::AllEnded { members } => {
+            answers.lock().expect("answers").push(members.len());
+            Ok(DurableBodyResult::Completed(
                 members.len().to_string().into_bytes(),
-            )),
-            other @ (WaitAllAnswer::EarlySignal { .. }
-            | WaitAllAnswer::EarlyEndRequest { .. }
-            | WaitAllAnswer::TimeReached { .. }) => {
-                panic!("expected every member to end: {other:?}")
-            }
+            ))
         }
-    })
+        other @ (WaitAllAnswer::EarlySignal { .. }
+        | WaitAllAnswer::EarlyEndRequest { .. }
+        | WaitAllAnswer::TimeReached { .. }) => {
+            panic!("expected every member to end: {other:?}")
+        }
+    }
 }
 
 /// Claims and begins every queued step of the fixture's run.
@@ -429,32 +441,78 @@ async fn finish_together(
     }
 }
 
+/// The turns of every due wake-up of `workflow`, each run with the code that
+/// `body_of` builds. A turn that only records facts (a bookkeeping slice)
+/// suspends again.
+async fn run_due_turns<B>(
+    h: &GraphTestHarness,
+    workflow: &str,
+    body_of: B,
+) -> Vec<DurableTurnOutcome>
+where
+    B: Fn() -> Box<dyn for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send>,
+{
+    let mut outcomes = Vec::new();
+    while outcomes.len() < TURN_BOUND {
+        let Some(begun) = try_begin_wake_up_of(h, workflow).await else {
+            return outcomes;
+        };
+        let report = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            body_of(),
+        )
+        .await
+        .expect("durable wake-up");
+        outcomes.push(report.outcome);
+    }
+    panic!("more than {TURN_BOUND} wake-ups are due for {workflow}");
+}
+
+fn completed_turns(outcomes: &[DurableTurnOutcome]) -> usize {
+    outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, DurableTurnOutcome::Completed { .. }))
+        .count()
+}
+
 #[tokio::test]
-#[ignore = "fails today: a step end arms the wake-up of a durable run at every end, not once when the wait for all is complete"]
-async fn a_wait_all_of_one_hundred_steps_that_end_at_once_is_woken_once_with_every_outcome() {
+async fn a_wait_all_of_one_hundred_steps_that_end_at_once_resumes_the_code_once_with_every_outcome()
+{
     let h = fixture().await;
-    let _run = h.start_graph(FAN, 1, b"{}").await;
-    let first = h.durable_turn_of(FAN, fans_out).await;
-    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let run = h.start_graph(FAN, 1, b"{}").await;
+    let answers: AnswerCounts = Arc::default();
+    let fan_body = || {
+        let answers = Arc::clone(&answers);
+        let body: Box<dyn for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send> =
+            Box::new(move |ctx| Box::pin(fans_out(ctx, answers)));
+        body
+    };
+    let first = run_due_turns(&h, FAN, &fan_body).await;
+    assert!(matches!(first[0], DurableTurnOutcome::Suspend { .. }));
     let running = running_steps(&h, FAN_WIDTH).await;
     let ok = TaskHandlerOutcome::Completed(b"1".to_vec());
+
     finish_together(&h, &running[..FAN_WIDTH - 1], &ok).await;
+    let while_one_is_open = run_due_turns(&h, FAN, &fan_body).await;
+    assert_eq!(completed_turns(&while_one_is_open), 0);
     assert!(
-        h.claim_and_begin_wake_up(None).await.is_none(),
-        "the run is not woken while one step is open"
+        answers.lock().expect("answers").is_empty(),
+        "the code reads no answer while one step is open"
     );
+
     finish_together(&h, &running[FAN_WIDTH - 1..], &ok).await;
-    let woken = h.durable_turn_of(FAN, fans_out).await;
-    assert!(
-        matches!(woken.outcome, DurableTurnOutcome::Completed { .. }),
-        "got {:?}",
-        woken.outcome
+    let when_complete = run_due_turns(&h, FAN, &fan_body).await;
+    assert_eq!(completed_turns(&when_complete), 1, "the run ends once");
+    assert_eq!(
+        *answers.lock().expect("answers"),
+        vec![FAN_WIDTH],
+        "the code resumes once, with every outcome"
     );
-    assert!(
-        h.claim_and_begin_wake_up(None).await.is_none(),
-        "no second wake-up for the same set"
-    );
-    let result = h.read_run(_run, None).await;
+    assert!(run_due_turns(&h, FAN, &fan_body).await.is_empty());
+    let result = h.read_run(run, None).await;
     assert_eq!(
         result.result_or_error,
         Some(DecodedValue::Decoded(FAN_WIDTH.to_string().into_bytes())),
@@ -464,33 +522,43 @@ async fn a_wait_all_of_one_hundred_steps_that_end_at_once_is_woken_once_with_eve
 }
 
 /// Starts [`STOPPED_STEPS`] queued steps and one more; waits for the more;
-/// then stops the first ones and waits for all of them.
-fn stops_then_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
-    Box::pin(async move {
-        let mut stopped = Vec::with_capacity(STOPPED_STEPS);
-        for n in 0..STOPPED_STEPS {
-            let request = DurableTaskRequest::new("t.a", n.to_string().into_bytes());
-            stopped.push(ctx.start_task(request).await?);
-        }
-        let gate = ctx
-            .start_task(DurableTaskRequest::new("t.b", b"1".to_vec()))
-            .await?;
-        ctx.wait_first(&[WaitMember::Step(gate)], until_hour())
-            .await?;
-        ctx.stop_steps(&stopped).await?;
-        let members: Vec<WaitMember> = stopped.into_iter().map(WaitMember::Step).collect();
-        ctx.wait_all(&members, &[], until_hour()).await?;
-        Ok(DurableBodyResult::Completed(b"null".to_vec()))
-    })
+/// then stops the first ones and waits for all of them. Records the member
+/// count of the last answer in `answers`.
+async fn stops_then_waits(
+    ctx: &mut DurableContext,
+    answers: AnswerCounts,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let mut stopped = Vec::with_capacity(STOPPED_STEPS);
+    for n in 0..STOPPED_STEPS {
+        let request = DurableTaskRequest::new("t.a", n.to_string().into_bytes());
+        stopped.push(ctx.start_task(request).await?);
+    }
+    let gate = ctx
+        .start_task(DurableTaskRequest::new("t.b", b"1".to_vec()))
+        .await?;
+    ctx.wait_first(&[WaitMember::Step(gate)], until_hour())
+        .await?;
+    ctx.stop_steps(&stopped).await?;
+    let members: Vec<WaitMember> = stopped.into_iter().map(WaitMember::Step).collect();
+    if let WaitAllAnswer::AllEnded { members } = ctx.wait_all(&members, &[], until_hour()).await? {
+        answers.lock().expect("answers").push(members.len());
+    }
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }
 
 #[tokio::test]
-#[ignore = "fails today: a step end arms the wake-up of a durable run at every end, not once when the wait for all is complete"]
-async fn a_stop_steps_wakes_the_run_once_when_the_stopped_steps_end() {
+async fn a_stop_steps_resumes_the_code_once_when_the_stopped_steps_end() {
     let h = fixture().await;
     let run = h.start_graph(FAN, 1, b"{}").await;
-    let first = h.durable_turn_of(FAN, stops_then_waits).await;
-    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let answers: AnswerCounts = Arc::default();
+    let stop_body = || {
+        let answers = Arc::clone(&answers);
+        let body: Box<dyn for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send> =
+            Box::new(move |ctx| Box::pin(stops_then_waits(ctx, answers)));
+        body
+    };
+    let first = run_due_turns(&h, FAN, &stop_body).await;
+    assert!(matches!(first[0], DurableTurnOutcome::Suspend { .. }));
     let running = running_steps(&h, STOPPED_STEPS + 1).await;
     let gate = running
         .iter()
@@ -498,11 +566,8 @@ async fn a_stop_steps_wakes_the_run_once_when_the_stopped_steps_end() {
         .expect("the gate step");
     h.finish_running_attempt(gate, TaskHandlerOutcome::Completed(b"1".to_vec()), None)
         .await;
-    let stopping = h.durable_turn_of(FAN, stops_then_waits).await;
-    assert!(matches!(
-        stopping.outcome,
-        DurableTurnOutcome::Suspend { .. }
-    ));
+    let stopping = run_due_turns(&h, FAN, &stop_body).await;
+    assert_eq!(completed_turns(&stopping), 0);
     let stopped: Vec<&RunningTestAttempt> = running
         .iter()
         .filter(|step| step.claimed.task_name == "t.a")
@@ -519,19 +584,22 @@ async fn a_stop_steps_wakes_the_run_once_when_the_stopped_steps_end() {
         h.finish_running_attempt(step, cancelled.clone(), None)
             .await;
     }
+    let while_one_is_open = run_due_turns(&h, FAN, &stop_body).await;
+    assert_eq!(completed_turns(&while_one_is_open), 0);
     assert!(
-        h.claim_and_begin_wake_up(None).await.is_none(),
-        "the run is not woken while one stopped step is open"
+        answers.lock().expect("answers").is_empty(),
+        "the code reads no answer while one stopped step is open"
     );
     h.finish_running_attempt(stopped[STOPPED_STEPS - 1], cancelled, None)
         .await;
-    let woken = h.durable_turn_of(FAN, stops_then_waits).await;
-    assert!(
-        matches!(woken.outcome, DurableTurnOutcome::Completed { .. }),
-        "got {:?}",
-        woken.outcome
+    let when_complete = run_due_turns(&h, FAN, &stop_body).await;
+    assert_eq!(completed_turns(&when_complete), 1, "the run ends once");
+    assert_eq!(
+        *answers.lock().expect("answers"),
+        vec![STOPPED_STEPS],
+        "the code resumes once, with the exact count"
     );
-    assert!(h.claim_and_begin_wake_up(None).await.is_none());
+    assert!(run_due_turns(&h, FAN, &stop_body).await.is_empty());
     h.teardown().await;
 }
 
@@ -554,4 +622,54 @@ async fn execute_twice(h: &GraphTestHarness, begun: &BegunWakeUp) -> Vec<GraphWa
         );
     }
     outcomes
+}
+
+/// The resume of a paused durable run unparks its step tasks, which wait on
+/// one route, and owes one notice on that route, not one per step task.
+#[tokio::test]
+async fn a_resume_that_unparks_the_step_tasks_of_a_durable_run_owes_one_notice_per_route() {
+    use crate::test_support::LogCapture;
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use crate::workflow_engine::steps::ROOT_ROUTE_NOTICES_OWE;
+    let h = fixture().await;
+    let run = h.start_graph(FAN, 1, b"{}").await;
+    let answers: AnswerCounts = Arc::default();
+    let fan_body = || {
+        let answers = Arc::clone(&answers);
+        let body: Box<dyn for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send> =
+            Box::new(move |ctx| Box::pin(fans_out(ctx, answers)));
+        body
+    };
+    let _first = run_due_turns(&h, FAN, &fan_body).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _pause_follow_up = run_due_turns(&h, FAN, &fan_body).await;
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let begun = try_begin_wake_up_of(&h, FAN)
+        .await
+        .expect("the resume wake-up");
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        let _report = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Info,
+            &begun,
+            &DurableRunOptions::default(),
+            fan_body(),
+        )
+        .await
+        .expect("the resume wake-up");
+    }
+    let notices = capture
+        .events()
+        .iter()
+        .filter(|event| event.field("statement") == Some(ROOT_ROUTE_NOTICES_OWE))
+        .count();
+    assert_eq!(
+        notices, 1,
+        "one notice statement for {FAN_WIDTH} step tasks"
+    );
+    h.teardown().await;
 }

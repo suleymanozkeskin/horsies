@@ -6374,17 +6374,41 @@ where
     })
 }
 
-/// Whether the end window of the run's end request has passed while the run
-/// is active or paused (the states whose wake-up applies the window).
-fn end_window_passed(run: &DurableRunRow, db_now: DateTime<Utc>) -> bool {
-    let window_passed = run
-        .end_window_ends_at
-        .is_some_and(|ends_at| ends_at <= db_now);
+/// The run timer that is due in a run, and with it the ending that it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DueRunTimer {
+    /// The end window of an end request passed: the run ends cancelled.
+    EndWindow,
+    /// The run deadline passed: the run ends expired.
+    RunDeadline,
+}
+
+/// The run timer that is due at `db_now` in a run of `state`. An active run
+/// and a paused run apply both timers. When both are due, the earlier one
+/// decides, and the end window wins a tie (the rule of the begin of a
+/// wake-up in a stopped state). Pure.
+fn due_run_timer(
+    state: i16,
+    end_window_ends_at: Option<DateTime<Utc>>,
+    run_deadline: Option<DateTime<Utc>>,
+    db_now: DateTime<Utc>,
+) -> Option<DueRunTimer> {
     let applies = matches!(
-        WorkflowRunState::from_db_code(run.state),
+        WorkflowRunState::from_db_code(state),
         Some(WorkflowRunState::Active | WorkflowRunState::Paused)
     );
-    window_passed && applies
+    if !applies {
+        return None;
+    }
+    let window_is_due = end_window_ends_at.filter(|ends_at| *ends_at <= db_now);
+    let deadline_is_due = run_deadline.filter(|due| *due <= db_now);
+    match (window_is_due, deadline_is_due) {
+        (None, None) => None,
+        (Some(_), None) => Some(DueRunTimer::EndWindow),
+        (None, Some(_)) => Some(DueRunTimer::RunDeadline),
+        (Some(window), Some(due)) if window <= due => Some(DueRunTimer::EndWindow),
+        (Some(_), Some(_)) => Some(DueRunTimer::RunDeadline),
+    }
 }
 
 /// The state change cause of a run that its code ends: after an accepted end
@@ -6469,5 +6493,75 @@ fn earliest_due(
         (Some(due), Some(window)) => Some(due.min(window)),
         (Some(due), None) => Some(due),
         (None, window) => window,
+    }
+}
+
+#[cfg(test)]
+mod due_run_timer_tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn at(second: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 11, 12, 0, second)
+            .single()
+            .expect("a valid time")
+    }
+
+    const ACTIVE: i16 = 1;
+    const PAUSED: i16 = 2;
+    const ENDING: i16 = 4;
+    const QUARANTINED: i16 = 3;
+
+    #[test]
+    fn no_timer_is_due_when_none_is_set_or_none_has_passed() {
+        assert_eq!(due_run_timer(ACTIVE, None, None, at(30)), None);
+        assert_eq!(
+            due_run_timer(ACTIVE, Some(at(31)), Some(at(40)), at(30)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_passed_deadline_is_due_in_an_active_and_in_a_paused_run() {
+        for state in [ACTIVE, PAUSED] {
+            assert_eq!(
+                due_run_timer(state, None, Some(at(30)), at(30)),
+                Some(DueRunTimer::RunDeadline)
+            );
+        }
+    }
+
+    #[test]
+    fn a_passed_end_window_is_due_in_an_active_and_in_a_paused_run() {
+        for state in [ACTIVE, PAUSED] {
+            assert_eq!(
+                due_run_timer(state, Some(at(10)), None, at(30)),
+                Some(DueRunTimer::EndWindow)
+            );
+        }
+    }
+
+    #[test]
+    fn the_earlier_of_two_passed_timers_decides_and_the_window_wins_a_tie() {
+        assert_eq!(
+            due_run_timer(ACTIVE, Some(at(20)), Some(at(10)), at(30)),
+            Some(DueRunTimer::RunDeadline)
+        );
+        assert_eq!(
+            due_run_timer(ACTIVE, Some(at(10)), Some(at(20)), at(30)),
+            Some(DueRunTimer::EndWindow)
+        );
+        assert_eq!(
+            due_run_timer(ACTIVE, Some(at(10)), Some(at(10)), at(30)),
+            Some(DueRunTimer::EndWindow)
+        );
+    }
+
+    #[test]
+    fn a_run_in_another_state_applies_no_timer_here() {
+        for state in [ENDING, QUARANTINED] {
+            assert_eq!(due_run_timer(state, Some(at(1)), Some(at(1)), at(30)), None);
+        }
     }
 }

@@ -62,7 +62,7 @@ pub(super) const ROOT_TASK_RUNS_INSERT: &str = "graph_steps_insert_step_task_run
 pub(super) const ROOT_ATTEMPT_QUEUE_INSERT: &str = "graph_steps_insert_step_attempt_queue_rows";
 pub(super) const ROOT_CHILD_RUNS_INSERT: &str = "graph_steps_insert_child_workflow_runs_with_feed";
 pub(super) const ROOT_WAKE_UP_QUEUE_INSERT: &str = "graph_steps_insert_child_wake_up_queue_rows";
-pub(super) const ROOT_ROUTE_NOTICES_OWE: &str = "graph_steps_owe_start_route_notices";
+pub(crate) const ROOT_ROUTE_NOTICES_OWE: &str = "graph_steps_owe_start_route_notices";
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     ROOT_ROUTE_PRIORITIES_UPSERT,
@@ -1108,19 +1108,30 @@ async fn owe_route_notices_in(
     ctx: &RootStartContext<'_>,
     routes: &[i32],
 ) -> Result<(), BrokerError> {
+    owe_start_notices_on_routes_in(tx, ctx.log, routes, ctx.deadline).await
+}
+
+/// Owes one `start` notice on each distinct route of `routes`; none when
+/// empty. Writes in `tx`; it does not commit.
+pub(crate) async fn owe_start_notices_on_routes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    routes: &[i32],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
     if routes.is_empty() {
         return Ok(());
     }
     let routes = routes.to_vec();
     let _owed = query_in(
         tx,
-        ctx.log,
+        log,
         &OWE_START_ROUTE_NOTICES
             .bind()
             .value(&routes)
             .value(&START_NOTICE_PAYLOAD)
             .finish(),
-        ctx.deadline,
+        deadline,
     )
     .await?;
     Ok(())

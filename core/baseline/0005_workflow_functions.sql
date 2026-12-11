@@ -1297,7 +1297,10 @@ BEGIN
         INTO v_has_ready;
     END IF;
 
-    IF p_ended_how = 1 AND p_next_due_at IS NULL AND NOT v_has_inbox AND NOT v_has_ready THEN
+    v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+
+    IF p_ended_how = 1 AND p_next_due_at IS NULL AND v_timer IS NULL
+       AND NOT v_has_inbox AND NOT v_has_ready THEN
         DELETE FROM horsies_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
@@ -1344,6 +1347,8 @@ BEGIN
     v_next_due := CASE
         WHEN p_ended_how = 1 AND (v_has_inbox OR v_has_ready)
             THEN least(v_now, coalesce(p_next_due_at, v_now))
+        WHEN p_ended_how = 1
+            THEN least(p_next_due_at, v_timer)
         ELSE coalesce(p_next_due_at, v_now)
     END;
 

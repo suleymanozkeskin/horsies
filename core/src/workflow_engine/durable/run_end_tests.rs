@@ -945,7 +945,6 @@ async fn start_with_deadline(h: &GraphTestHarness, workflow: &str, seconds: u64)
 }
 
 #[tokio::test]
-#[ignore = "a run with a timer past its next wake-up is not re-armed to its run deadline, and a paused run ignores a passed deadline: see the report of the part 3 build"]
 async fn a_paused_run_whose_deadline_passes_ends_expired() {
     let h = harness().await;
     h.install_test_clock().await;
@@ -977,7 +976,6 @@ async fn a_paused_run_whose_deadline_passes_ends_expired() {
 }
 
 #[tokio::test]
-#[ignore = "a run with a timer past its next wake-up is not re-armed to its run deadline, and a paused run ignores a passed deadline: see the report of the part 3 build"]
 async fn an_active_durable_run_whose_deadline_passes_during_a_long_sleep_ends_expired() {
     let h = harness().await;
     h.install_test_clock().await;
