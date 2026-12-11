@@ -623,3 +623,53 @@ async fn execute_twice(h: &GraphTestHarness, begun: &BegunWakeUp) -> Vec<GraphWa
     }
     outcomes
 }
+
+/// The resume of a paused durable run unparks its step tasks, which wait on
+/// one route, and owes one notice on that route, not one per step task.
+#[tokio::test]
+async fn a_resume_that_unparks_the_step_tasks_of_a_durable_run_owes_one_notice_per_route() {
+    use crate::test_support::LogCapture;
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use crate::workflow_engine::steps::ROOT_ROUTE_NOTICES_OWE;
+    let h = fixture().await;
+    let run = h.start_graph(FAN, 1, b"{}").await;
+    let answers: AnswerCounts = Arc::default();
+    let fan_body = || {
+        let answers = Arc::clone(&answers);
+        let body: Box<dyn for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send> =
+            Box::new(move |ctx| Box::pin(fans_out(ctx, answers)));
+        body
+    };
+    let _first = run_due_turns(&h, FAN, &fan_body).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _pause_follow_up = run_due_turns(&h, FAN, &fan_body).await;
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let begun = try_begin_wake_up_of(&h, FAN)
+        .await
+        .expect("the resume wake-up");
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        let _report = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Info,
+            &begun,
+            &DurableRunOptions::default(),
+            fan_body(),
+        )
+        .await
+        .expect("the resume wake-up");
+    }
+    let notices = capture
+        .events()
+        .iter()
+        .filter(|event| event.field("statement") == Some(ROOT_ROUTE_NOTICES_OWE))
+        .count();
+    assert_eq!(
+        notices, 1,
+        "one notice statement for {FAN_WIDTH} step tasks"
+    );
+    h.teardown().await;
+}

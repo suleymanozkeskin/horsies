@@ -94,9 +94,10 @@ use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
+pub(crate) use root_dispatch::{owe_start_notices_on_routes_in, ROOT_ROUTE_NOTICES_OWE};
 use root_dispatch::{
-    owe_start_notices_on_routes_in, prepare_child_root_in, prepare_task_root_in,
-    write_root_starts_in, PendingRootStarts, RootStartContext,
+    prepare_child_root_in, prepare_task_root_in, write_root_starts_in, PendingRootStarts,
+    RootStartContext,
 };
 use step_flush::{flush_dirty_steps_and_run_in, FlushedRun, StepRowsInLeaf};
 

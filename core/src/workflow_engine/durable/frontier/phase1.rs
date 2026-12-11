@@ -13,6 +13,7 @@
 )]
 
 use super::*;
+use crate::workflow_engine::steps::owe_start_notices_on_routes_in;
 
 /// What phase 1 found.
 pub(super) enum Phase1Result {
@@ -760,7 +761,7 @@ async fn park_waiting_step_tasks(
     Ok(())
 }
 
-/// Unparks the step tasks and owes the notice of each route.
+/// Unparks the step tasks and owes one notice on each distinct route.
 async fn unpark_waiting_step_tasks(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
@@ -776,21 +777,12 @@ async fn unpark_waiting_step_tasks(
         cx.deadline,
     )
     .await?;
+    let mut routes: Vec<i32> = Vec::with_capacity(unparked.len());
     for urow in &unparked {
-        let tid: Uuid = column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
-        let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
-        let ch = format!("horsies_route_{rid}");
-        let _owed_rows = query_in(
-            tx,
-            cx.log,
-            &OWE_NOTICE
-                .bind()
-                .value(&ch)
-                .value(&tid.to_string())
-                .finish(),
-            cx.deadline,
-        )
-        .await?;
+        routes.push(column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?);
+    }
+    if !routes.is_empty() {
+        owe_start_notices_on_routes_in(tx, cx.log, &routes, cx.deadline).await?;
         state.emitted_notices = true;
     }
     Ok(())
