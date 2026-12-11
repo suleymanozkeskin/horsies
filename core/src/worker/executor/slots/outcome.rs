@@ -40,7 +40,7 @@ use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
+use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::result::{read_task_result_text, TaskResultText};

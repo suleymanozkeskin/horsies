@@ -28,7 +28,6 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::arm_wake_up;
 
 #[tokio::test]
 async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_cleanly() {
@@ -276,18 +275,30 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
         .find(|r| r.workflow_version_id == wf_ver_id)
         .expect("wf.sig_ok route")
         .route_id;
-    let _ = arm_wake_up(
-        &h.pool,
-        StatementLog::Off,
-        run_id,
-        h.workflow_class_id,
-        route_id,
-        50,
-        Utc::now(),
-        None,
-    )
-    .await
-    .unwrap();
+    // Arms the wake-up with the SQL function that the served paths call.
+    let armed_at = Utc::now();
+    let no_run_limit_id: Option<i32> = None;
+    let no_limit_key_digest: Option<Uuid> = None;
+    let status: String = client
+        .query_one(
+            "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &run_id,
+                &h.workflow_class_id,
+                &route_id,
+                &50_i16,
+                &armed_at,
+                &no_run_limit_id,
+                &no_limit_key_digest,
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        matches!(status.as_str(), "ARMED" | "UPDATED"),
+        "the wake-up of the run is armed or updated: {status}"
+    );
 
     let _ = h.drive_until_quiescent(None, 30).await;
 

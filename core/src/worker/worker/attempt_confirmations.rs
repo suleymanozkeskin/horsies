@@ -26,10 +26,7 @@ pub enum AttemptConfirmationBegin {
     Begun(PreparedBegunAttempt),
     /// A stop request had reached the attempt before its launch: its end
     /// was written (`write`), and no child runs it.
-    StoppedBeforeLaunch {
-        attempt: PreparedBegunAttempt,
-        write: HeldEndWrite,
-    },
+    StoppedBeforeLaunch { write: HeldEndWrite },
     /// The begin began no attempt and wrote what its case owes.
     NotBegun(BeginAttemptOutcome),
 }
@@ -58,7 +55,7 @@ impl WorkerCoordinator {
             AttemptConfirmationBegun::Begun(attempt) => AttemptConfirmationBegin::Begun(attempt),
             AttemptConfirmationBegun::StoppedBeforeLaunch(attempt) => {
                 let write = self.write_stopped_before_launch(&attempt).await?;
-                AttemptConfirmationBegin::StoppedBeforeLaunch { attempt, write }
+                AttemptConfirmationBegin::StoppedBeforeLaunch { write }
             }
             AttemptConfirmationBegun::NotBegun(outcome) => {
                 AttemptConfirmationBegin::NotBegun(outcome)

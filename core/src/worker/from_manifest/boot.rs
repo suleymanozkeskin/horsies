@@ -118,6 +118,8 @@ pub(super) struct BootPlan {
     pub(super) payload: PayloadPolicy,
     pub(super) prefetch_buffer: u32,
     pub(super) claim_lease: Duration,
+    /// The oldest claimed, not begun attempt whose lease the worker renews.
+    pub(super) max_claim_renew_age: Duration,
     pub(super) workload: WorkerWorkloadKind,
     /// The wake-up policy: none for a worker of no workflow version.
     pub(super) wake_up_policy: Option<WakeUpPolicy>,
@@ -164,6 +166,9 @@ pub(super) fn plan_of(
         process_config: manifest.worker_process_config(&selected),
         launch: launch_of(manifest, connection),
         claim_lease: claim_lease_of(manifest.claim.claim_lease, &recovery),
+        max_claim_renew_age: Duration::from_millis(u64::from(
+            manifest.claim.max_claim_renew_age_ms.0.get(),
+        )),
         prefetch_buffer: manifest.claim.prefetch_buffer.0.get(),
         payload: manifest.payload.to_config(),
         workload: workload_of(definitions),
@@ -587,6 +592,7 @@ fn coordinator_of(
             wake_up_policy: plan.wake_up_policy,
             claim_limit: claim_budget(profile, plan.prefetch_buffer).get(),
             claim_lease: plan.claim_lease,
+            max_claim_renew_age: plan.max_claim_renew_age,
             end_batch_flushers: END_BATCH_FLUSHERS,
             end_batch_queue_capacity: finalize_queue_bound(profile, plan.prefetch_buffer).get(),
             end_batch_options: EndBatchOptions::default(),

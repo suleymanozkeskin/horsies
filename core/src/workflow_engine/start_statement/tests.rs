@@ -31,6 +31,7 @@
 //!   [`a_batch_with_a_refused_item_writes_no_run_of_the_batch`] (the one
 //!   transaction of a batch).
 
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use super::*;

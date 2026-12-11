@@ -38,7 +38,9 @@ use crate::workflow_engine::port_tests::support::{
     WorkflowSpecConfig,
 };
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::{BeginWakeUpOutcome, BegunWakeUp};
+use crate::workflow_engine::wake_up::{
+    yield_wake_up, BeginWakeUpOutcome, BegunWakeUp, WakeUpReleaseOutcome, YieldWakeUpRequest,
+};
 
 /// A durable function with the published value [`STATUS`].
 const DURABLE: &str = "dur.once";
@@ -357,7 +359,86 @@ async fn a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice() {
     let ends = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
                 WHERE workflow_run_id = $1 AND step_seq = 0 AND state = 4";
     assert_eq!(count_of(&h, ends, run).await, 1, "the sleep ended once");
+    a_stale_generation_is_refused_by_the_claim_fence(&h, run, &begun).await;
     h.teardown().await;
+}
+
+/// Two guards hold a repeated wake-up: the step row that is already ended,
+/// and the claim fence. This sees the fence alone: the entry of the run is
+/// armed and claimed again (a newer generation), and a yield with the
+/// generation of the first claim is refused and leaves the newer claim as it
+/// was.
+async fn a_stale_generation_is_refused_by_the_claim_fence(
+    h: &GraphTestHarness,
+    run: Uuid,
+    stale: &BegunWakeUp,
+) {
+    let route_id = h
+        .all_wake_up_routes()
+        .into_iter()
+        .find(|route| route.workflow_version_id == stale.workflow_version_id)
+        .expect("the wake-up route of the run")
+        .route_id;
+    let armed_at = chrono::Utc::now();
+    let no_run_limit_id: Option<i32> = None;
+    let no_limit_key_digest: Option<Uuid> = None;
+    let _armed: String =
+        h.db.client()
+            .query_one(
+                "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &run,
+                    &stale.retention_class_id,
+                    &route_id,
+                    &50_i16,
+                    &armed_at,
+                    &no_run_limit_id,
+                    &no_limit_key_digest,
+                ],
+            )
+            .await
+            .expect("arm the wake-up again")
+            .get(0);
+    let Some(BeginWakeUpOutcome::Begun(newer)) = h.claim_and_begin_wake_up(None).await else {
+        panic!("the armed wake-up begins again");
+    };
+    assert!(newer.claim_generation > stale.claim_generation);
+    let refused = yield_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        &YieldWakeUpRequest {
+            workflow_run_id: run,
+            retention_class_id: stale.retention_class_id,
+            worker_id: stale.worker_id,
+            claim_generation: stale.claim_generation,
+            steps_recorded: 0,
+            next_route_id: None,
+        },
+    )
+    .await
+    .expect("the stale yield");
+    assert_eq!(
+        refused,
+        WakeUpReleaseOutcome::LostClaim,
+        "the generation check refuses the older claim"
+    );
+    let held: (i16, i64) = {
+        let row =
+            h.db.client()
+                .query_one(
+                    "SELECT state, claim_generation FROM horsies.horsies_wake_up_queue \
+                 WHERE workflow_run_id = $1",
+                    &[&run],
+                )
+                .await
+                .expect("the entry");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(
+        held,
+        (2, newer.claim_generation),
+        "the newer claim stays as it was"
+    );
 }
 
 #[tokio::test]

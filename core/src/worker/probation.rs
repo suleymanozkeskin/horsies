@@ -338,7 +338,7 @@ pub struct MixedExitClassification {
 
 /// Classifies every occupant of a dead or killed child process that held
 /// task attempts and wake-ups, by the rules of [`classify_child_exit`] and
-/// [`classify_wake_up_child_exit`] over the occupants of both kinds: an
+/// the wake-up rules over the occupants of both kinds: an
 /// unexplained death of 2 or more non-stuck occupants makes every one of
 /// them a suspect with one incident; a blocked loop names its culprit among
 /// both kinds, and every other occupant is its neighbour. Pure.
@@ -763,30 +763,6 @@ impl WakeUpProbationRouting {
     pub const fn uses_isolated_route(self) -> bool {
         !matches!(self, Self::DeclaredRoute { .. })
     }
-
-    pub const fn next_suspect_count(self) -> u8 {
-        match self {
-            Self::DeclaredRoute {
-                next_suspect_count, ..
-            }
-            | Self::IsolatedOnce {
-                next_suspect_count, ..
-            }
-            | Self::KeepForFreshConfirmation {
-                next_suspect_count, ..
-            }
-            | Self::IsolatedForLife { next_suspect_count } => next_suspect_count,
-        }
-    }
-
-    pub const fn next_placement(self) -> i16 {
-        match self {
-            Self::DeclaredRoute { next_placement, .. }
-            | Self::IsolatedOnce { next_placement, .. }
-            | Self::KeepForFreshConfirmation { next_placement, .. } => next_placement,
-            Self::IsolatedForLife { .. } => 2,
-        }
-    }
 }
 
 /// Computes the deterministic solo-at-once probation transition for a workflow
@@ -860,7 +836,8 @@ pub const fn decide_wake_up_probation(
     }
 }
 
-/// Per-occupant verdict produced by [`classify_wake_up_child_exit`].
+/// Per-occupant verdict that [`classify_child_exit_with_wake_ups`] gives a
+/// wake-up occupant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpProbationVerdict {
     pub workflow_run_id: Uuid,
@@ -880,29 +857,8 @@ pub struct WakeUpExitClassification {
     pub incident: Option<ChildProcessIncidentDraft>,
 }
 
-/// Classifies every workflow wake-up occupant of a dead or killed child process
-/// under solo-at-once probation and fresh-process confirmation.
-///
-/// Guarantees:
-/// - Shared unexplained death holding `>= 2` non-stuck wake-ups writes one
-///   incident draft (with `workflow_groups`) and routes every non-stuck
-///   occupant solo onto `ISOLATED` (`code 11`, unblamed) -> 0 second kills of
-///   innocent co-tenants.
-/// - Single non-stuck occupant in a reused child (`occupants_done >= 1`) gets
-///   `code 16` (`LostInReusedChildProcess`, `KeepForFreshConfirmation`).
-/// - Single non-stuck occupant in a fresh child (`occupants_done == 0`) gets
-///   `code 8` (`CrashedAloneInFreshChildProcess`, blamed, `IsolatedForLife`).
-pub fn classify_wake_up_child_exit(
-    execution_mode: ExecutionMode,
-    occupants_done: u64,
-    trigger: ChildExitTrigger,
-    occupants: &[WakeUpOccupantFacts],
-) -> WakeUpExitClassification {
-    let scope = ExitScope::of(trigger, &[], occupants);
-    classify_wake_ups_in(scope, execution_mode, occupants_done, trigger, occupants)
-}
-
-/// [`classify_wake_up_child_exit`] of the wake-ups of an exit of `scope`.
+/// The wake-up half of [`classify_child_exit_with_wake_ups`]: the verdicts of
+/// the wake-up occupants of an exit of `scope`.
 fn classify_wake_ups_in(
     scope: ExitScope,
     execution_mode: ExecutionMode,
@@ -1477,12 +1433,13 @@ mod tests {
             occupants.push(make_wf(i, 200, "innocent.wf", 0, 1));
         }
 
-        let death = classify_wake_up_child_exit(
+        let death = classify_child_exit_with_wake_ups(
             ExecutionMode::SharedAsync,
             4,
             ChildExitTrigger::UnexpectedDeath {
                 exit_facts: sigsegv,
             },
+            &[],
             &occupants,
         );
         let incident = death
@@ -1497,7 +1454,7 @@ mod tests {
         );
         assert_eq!(incident.payload.workflow_groups[1].count, 5);
 
-        for v in &death.verdicts {
+        for v in &death.wake_ups {
             assert_eq!(v.seat_end, SeatEndCode::LostWithSharedChildProcess);
             assert!(!v.blamed);
             assert_eq!(
@@ -1522,30 +1479,32 @@ mod tests {
         }
 
         // Guilty runs solo in a REUSED isolated child (occupants_done = 2) and crashes -> code 16!
-        let reused = classify_wake_up_child_exit(
+        let reused = classify_child_exit_with_wake_ups(
             ExecutionMode::Isolated,
             2,
             ChildExitTrigger::UnexpectedDeath {
                 exit_facts: sigsegv,
             },
+            &[],
             &[make_wf(1, 100, "guilty.wf", 1, 1)],
         );
         assert!(reused.incident.is_none());
-        let v16 = &reused.verdicts[0];
+        let v16 = &reused.wake_ups[0];
         assert_eq!(v16.seat_end, SeatEndCode::LostInReusedChildProcess);
         assert!(!v16.blamed);
         assert!(v16.requires_fresh_process);
 
         // Guilty runs solo in a FRESH isolated child (occupants_done = 0) and crashes -> code 8 blamed!
-        let fresh = classify_wake_up_child_exit(
+        let fresh = classify_child_exit_with_wake_ups(
             ExecutionMode::Isolated,
             0,
             ChildExitTrigger::UnexpectedDeath {
                 exit_facts: sigsegv,
             },
+            &[],
             &[make_wf(1, 100, "guilty.wf", 1, 1)],
         );
-        let v8 = &fresh.verdicts[0];
+        let v8 = &fresh.wake_ups[0];
         assert_eq!(v8.seat_end, SeatEndCode::CrashedAloneInFreshChildProcess);
         assert!(v8.blamed);
         assert_eq!(

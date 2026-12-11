@@ -24,24 +24,25 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+#[cfg(test)]
 pub use crate::broker::claims::{
-    claim_wake_ups, ClaimWakeUpsOutcome, ClaimWakeUpsRequest, ClaimedWakeUp, SkippedWorkflowRunIds,
-    TooManySkippedWorkflowRuns, WakeUpClaimRouteInput, MAX_SKIPPED_WORKFLOW_RUN_IDS,
+    claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
 };
-use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
-use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
-    query_unnamed_on, roll_back, RowDecodeError, StatementLog,
-};
-use crate::broker::error::BrokerError;
-pub use crate::broker::expiry_and_orphans::{
-    run_wake_up_deadline_pass, run_workflow_arrival_pass, WakeUpDeadlinePassReport,
-};
-use crate::broker::registries::WorkflowForm;
-use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
+#[cfg(test)]
+use crate::broker::expiry_and_orphans::{run_wake_up_deadline_pass, run_workflow_arrival_pass};
+#[cfg(test)]
 use crate::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MS, DEFAULT_WAKE_UP_TIME_LIMIT_MS, DEFAULT_WAKE_UP_TIME_SLICE_MS,
 };
+
+use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 
 /// Default cooperative cancel grace window for a wake-up turn (5 s).
@@ -50,20 +51,6 @@ pub const DEFAULT_WAKE_UP_CANCEL_GRACE_MS: u64 = 5_000;
 // ---------------------------------------------------------------------------
 // Prepared SQL statements
 // ---------------------------------------------------------------------------
-
-static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
-    "wake_up_call_arm_wake_up",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Timestamptz,
-        ParameterType::Int4,
-        ParameterType::Uuid,
-    ],
-);
 
 static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_begin_wake_up",
@@ -138,42 +125,6 @@ static CALL_KEEP_FOR_FRESH_CONFIRMATION: TypedStatement = TypedStatement::new(
     ],
 );
 
-static LOAD_WORKFLOW_INBOX: TypedStatement = TypedStatement::new(
-    "wake_up_load_workflow_inbox",
-    "SELECT \
-         seq, \
-         kind, \
-         step_seq, \
-         outcome_kind, \
-         signal_seq, \
-         command, \
-         ending_task_policy, \
-         other_run_id, \
-         fact_kind \
-     FROM horsies.horsies_workflow_run_inbox \
-     WHERE workflow_run_id = $1 \
-     ORDER BY seq ASC",
-    &[ParameterType::Uuid],
-);
-
-static LOAD_WORKFLOW_OPEN_WAITS: TypedStatement = TypedStatement::new(
-    "wake_up_load_workflow_open_waits",
-    "SELECT step_seq, kind, due_at \
-     FROM horsies.horsies_workflow_run_open_waits \
-     WHERE workflow_run_id = $1 \
-     ORDER BY step_seq ASC",
-    &[ParameterType::Uuid],
-);
-
-static LOAD_WORKFLOW_READY_STEPS: TypedStatement = TypedStatement::new(
-    "wake_up_load_workflow_ready_steps",
-    "SELECT step_seq \
-     FROM horsies.horsies_workflow_run_ready_steps \
-     WHERE workflow_run_id = $1 \
-     ORDER BY step_seq ASC",
-    &[ParameterType::Uuid],
-);
-
 static CALL_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wake_up_commit_waits_for_replication",
     "SELECT horsies.horsies_commit_waits_for_replication() AS waited",
@@ -237,7 +188,9 @@ pub struct WakeUpPolicy {
 
 impl WakeUpPolicy {
     /// Constructs a [`WakeUpPolicy`] using locked engine timing defaults and
-    /// an explicit positive `wake_up_crash_limit`.
+    /// an explicit positive `wake_up_crash_limit`. The worker boot builds its
+    /// policy with [`WakeUpPolicy::new`]; tests use the defaults.
+    #[cfg(test)]
     pub fn with_crash_limit(wake_up_crash_limit: i16) -> Result<Self, WakeUpPolicyError> {
         Self::new(
             Duration::from_millis(DEFAULT_WAKE_UP_TIME_LIMIT_MS),
@@ -288,16 +241,6 @@ impl WakeUpPolicy {
 // ---------------------------------------------------------------------------
 // Public request & outcome types
 // ---------------------------------------------------------------------------
-
-/// Outcome of [`arm_wake_up`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArmWakeUpOutcome {
-    Armed,
-    Updated,
-    AlreadyArmed,
-    AlreadyClaimed,
-    ParkedForLimit,
-}
 
 /// Parameters for [`begin_wake_up`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,69 +310,6 @@ pub enum BeginWakeUpOutcome {
     Defect,
 }
 
-/// One pending item in `horsies_workflow_run_inbox`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WakeUpInboxItem {
-    pub seq: i64,
-    pub kind: i16,
-    pub step_seq: Option<i32>,
-    pub outcome_kind: Option<i16>,
-    pub signal_seq: Option<i64>,
-    pub command: Option<i16>,
-    pub ending_task_policy: Option<i16>,
-    pub other_run_id: Option<Uuid>,
-    pub fact_kind: Option<i16>,
-}
-
-/// One open wait entry in `horsies_workflow_run_open_waits`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WakeUpOpenWait {
-    pub step_seq: i32,
-    pub kind: i16,
-    pub due_at: Option<DateTime<Utc>>,
-}
-
-/// Loaded workflow run context read from the exact `horsies_workflow_runs` leaf
-/// plus pending inbox, open waits, and ready steps.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WakeUpContext {
-    pub workflow_run_id: Uuid,
-    pub retention_class_id: i16,
-    pub workflow_version_id: i32,
-    pub pending_version_id: Option<i32>,
-    pub state: WorkflowRunState,
-    pub form: WorkflowForm,
-    pub input: Vec<u8>,
-    pub open_steps: i32,
-    pub failed_steps: i32,
-    pub next_ended_rank: i32,
-    pub segment: Option<i32>,
-    pub segment_first_seq: Option<i32>,
-    pub build_stage: Option<i16>,
-    pub shape_id: Option<i32>,
-    pub wake_up_state: i16,
-    pub wake_up_generation: Option<i64>,
-    pub wake_up_began_at: Option<DateTime<Utc>>,
-    pub wake_up_worker_id: Option<i32>,
-    pub wake_up_crash_count: i16,
-    pub wake_up_suspect_count: i16,
-    pub wake_up_placement: i16,
-    pub deadline: Option<DateTime<Utc>>,
-    pub end_window_ends_at: Option<DateTime<Utc>>,
-    pub ended_at: Option<DateTime<Utc>>,
-    pub inbox: Vec<WakeUpInboxItem>,
-    pub open_waits: Vec<WakeUpOpenWait>,
-    pub ready_step_seqs: Vec<i32>,
-}
-
-/// Outcome of [`load_wake_up_context`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WakeUpContextOutcome {
-    Loaded(Box<WakeUpContext>),
-    RunAbsent,
-    MissingLeaf { leaf_name: String },
-}
-
 /// Child-process exit facts attached to seat-end codes that require them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeUpExitFacts {
@@ -453,41 +333,6 @@ impl WakeUpExitFacts {
             exit_kind,
             exit_value,
         })
-    }
-
-    pub const fn os_signal(signal: i32) -> Self {
-        Self {
-            exit_kind: ChildProcessExitKind::OsSignal,
-            exit_value: Some(signal),
-        }
-    }
-
-    pub const fn exit_code(code: i32) -> Self {
-        Self {
-            exit_kind: ChildProcessExitKind::ExitCode,
-            exit_value: Some(code),
-        }
-    }
-
-    pub const fn core_stopped(code: i32) -> Self {
-        Self {
-            exit_kind: ChildProcessExitKind::CoreStopped,
-            exit_value: Some(code),
-        }
-    }
-
-    pub const fn protocol_violation() -> Self {
-        Self {
-            exit_kind: ChildProcessExitKind::ProtocolViolation,
-            exit_value: None,
-        }
-    }
-
-    pub const fn not_seen() -> Self {
-        Self {
-            exit_kind: ChildProcessExitKind::NotSeen,
-            exit_value: None,
-        }
     }
 }
 
@@ -782,52 +627,6 @@ async fn invoke_release_wake_up(
 // Public SQL-backed wake-up operations
 // ---------------------------------------------------------------------------
 
-/// Arms or updates a waiting wake-up queue entry via `horsies_arm_wake_up`.
-#[allow(clippy::too_many_arguments)]
-pub async fn arm_wake_up(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    route_id: i32,
-    priority: i16,
-    due_at: DateTime<Utc>,
-    run_limit: Option<(i32, Uuid)>,
-) -> Result<ArmWakeUpOutcome, BrokerError> {
-    let run_limit_id = run_limit.map(|(id, _)| id);
-    let limit_key_digest = run_limit.map(|(_, digest)| digest);
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &CALL_ARM_WAKE_UP, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let stmt = CALL_ARM_WAKE_UP
-        .bind()
-        .value(&workflow_run_id)
-        .value(&retention_class_id)
-        .value(&route_id)
-        .value(&priority)
-        .value(&due_at)
-        .value(&run_limit_id)
-        .value(&limit_key_digest)
-        .finish();
-    let rows = query_in(&mut tx, log, &stmt, deadline).await?;
-    let row = one_row(rows, &CALL_ARM_WAKE_UP)?;
-    let status: String = column(&row, &CALL_ARM_WAKE_UP, "status")?;
-    tx.commit(deadline).await?;
-
-    match status.as_str() {
-        "ARMED" => Ok(ArmWakeUpOutcome::Armed),
-        "UPDATED" => Ok(ArmWakeUpOutcome::Updated),
-        "ALREADY_ARMED" => Ok(ArmWakeUpOutcome::AlreadyArmed),
-        "ALREADY_CLAIMED" => Ok(ArmWakeUpOutcome::AlreadyClaimed),
-        "PARKED_FOR_LIMIT" => Ok(ArmWakeUpOutcome::ParkedForLimit),
-        other => Err(RowDecodeError::Shape {
-            statement: CALL_ARM_WAKE_UP.name(),
-            reason: format!("unknown horsies_arm_wake_up status {other:?}"),
-        }
-        .into()),
-    }
-}
-
 /// Begins a claimed wake-up in a synchronous transaction via `horsies_begin_wake_up`.
 pub async fn begin_wake_up(
     pool: &CorePool,
@@ -957,209 +756,6 @@ pub async fn begin_wake_up(
         }
         .into()),
     }
-}
-
-/// Loads the leaf-named `horsies_workflow_runs` row (predicating on BOTH
-/// `(id, retention_class_id)`) together with pending inbox items, open waits,
-/// and ready steps. Missing leaves (`42P01`) return [`WakeUpContextOutcome::MissingLeaf`].
-pub async fn load_wake_up_context(
-    pool: &CorePool,
-    log: StatementLog,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-) -> Result<WakeUpContextOutcome, BrokerError> {
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOAD_WORKFLOW_INBOX, deadline).await?;
-    let classes =
-        load_retention_classes_on(&mut conn, log, &[retention_class_id], deadline).await?;
-    let Some(&meta) = classes.get(&retention_class_id) else {
-        return Ok(WakeUpContextOutcome::RunAbsent);
-    };
-    let leaf_name = retention_leaf_name(
-        "horsies_workflow_runs",
-        workflow_run_id,
-        retention_class_id,
-        meta,
-    )?;
-
-    let run_sql = format!(
-        "SELECT \
-             workflow_version_id, \
-             pending_version_id, \
-             state, \
-             form, \
-             input, \
-             open_steps, \
-             failed_steps, \
-             next_ended_rank, \
-             segment, \
-             segment_first_seq, \
-             build_stage, \
-             shape_id, \
-             wake_up_state, \
-             wake_up_generation, \
-             wake_up_began_at, \
-             wake_up_worker_id, \
-             wake_up_crash_count, \
-             wake_up_suspect_count, \
-             wake_up_placement, \
-             deadline, \
-             end_window_ends_at, \
-             ended_at \
-         FROM horsies.{leaf_name} \
-         WHERE id = $1 \
-           AND retention_class_id = $2"
-    );
-    let run_rows = match query_unnamed_on(
-        &mut conn,
-        log,
-        "wake_up_load_run_leaf",
-        &run_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&workflow_run_id, &retention_class_id],
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            return Ok(WakeUpContextOutcome::MissingLeaf { leaf_name });
-        }
-        Err(err) => return Err(BrokerError::Statement(err)),
-    };
-
-    let Some(run_row) = first_row(run_rows) else {
-        return Ok(WakeUpContextOutcome::RunAbsent);
-    };
-
-    let get_col = |name: &'static str| {
-        move |cause: tokio_postgres::Error| {
-            BrokerError::RowDecode(RowDecodeError::Column {
-                statement: "wake_up_load_run_leaf",
-                column: name,
-                cause,
-            })
-        }
-    };
-
-    let state_code: i16 = run_row.try_get("state").map_err(get_col("state"))?;
-    let form_code: i16 = run_row.try_get("form").map_err(get_col("form"))?;
-
-    let inbox_rows = query_on(
-        &mut conn,
-        log,
-        &LOAD_WORKFLOW_INBOX.bind().value(&workflow_run_id).finish(),
-        deadline,
-    )
-    .await?;
-    let mut inbox = Vec::with_capacity(inbox_rows.len());
-    for row in &inbox_rows {
-        inbox.push(WakeUpInboxItem {
-            seq: column(row, &LOAD_WORKFLOW_INBOX, "seq")?,
-            kind: column(row, &LOAD_WORKFLOW_INBOX, "kind")?,
-            step_seq: column(row, &LOAD_WORKFLOW_INBOX, "step_seq")?,
-            outcome_kind: column(row, &LOAD_WORKFLOW_INBOX, "outcome_kind")?,
-            signal_seq: column(row, &LOAD_WORKFLOW_INBOX, "signal_seq")?,
-            command: column(row, &LOAD_WORKFLOW_INBOX, "command")?,
-            ending_task_policy: column(row, &LOAD_WORKFLOW_INBOX, "ending_task_policy")?,
-            other_run_id: column(row, &LOAD_WORKFLOW_INBOX, "other_run_id")?,
-            fact_kind: column(row, &LOAD_WORKFLOW_INBOX, "fact_kind")?,
-        });
-    }
-
-    let wait_rows = query_on(
-        &mut conn,
-        log,
-        &LOAD_WORKFLOW_OPEN_WAITS
-            .bind()
-            .value(&workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let mut open_waits = Vec::with_capacity(wait_rows.len());
-    for row in &wait_rows {
-        open_waits.push(WakeUpOpenWait {
-            step_seq: column(row, &LOAD_WORKFLOW_OPEN_WAITS, "step_seq")?,
-            kind: column(row, &LOAD_WORKFLOW_OPEN_WAITS, "kind")?,
-            due_at: column(row, &LOAD_WORKFLOW_OPEN_WAITS, "due_at")?,
-        });
-    }
-
-    let ready_rows = query_on(
-        &mut conn,
-        log,
-        &LOAD_WORKFLOW_READY_STEPS
-            .bind()
-            .value(&workflow_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let mut ready_step_seqs = Vec::with_capacity(ready_rows.len());
-    for row in &ready_rows {
-        ready_step_seqs.push(column(row, &LOAD_WORKFLOW_READY_STEPS, "step_seq")?);
-    }
-
-    Ok(WakeUpContextOutcome::Loaded(Box::new(WakeUpContext {
-        workflow_run_id,
-        retention_class_id,
-        workflow_version_id: run_row
-            .try_get("workflow_version_id")
-            .map_err(get_col("workflow_version_id"))?,
-        pending_version_id: run_row
-            .try_get("pending_version_id")
-            .map_err(get_col("pending_version_id"))?,
-        state: decode_workflow_run_state("wake_up_load_run_leaf", state_code)?,
-        form: decode_workflow_form("wake_up_load_run_leaf", form_code)?,
-        input: run_row.try_get("input").map_err(get_col("input"))?,
-        open_steps: run_row
-            .try_get("open_steps")
-            .map_err(get_col("open_steps"))?,
-        failed_steps: run_row
-            .try_get("failed_steps")
-            .map_err(get_col("failed_steps"))?,
-        next_ended_rank: run_row
-            .try_get("next_ended_rank")
-            .map_err(get_col("next_ended_rank"))?,
-        segment: run_row.try_get("segment").map_err(get_col("segment"))?,
-        segment_first_seq: run_row
-            .try_get("segment_first_seq")
-            .map_err(get_col("segment_first_seq"))?,
-        build_stage: run_row
-            .try_get("build_stage")
-            .map_err(get_col("build_stage"))?,
-        shape_id: run_row.try_get("shape_id").map_err(get_col("shape_id"))?,
-        wake_up_state: run_row
-            .try_get("wake_up_state")
-            .map_err(get_col("wake_up_state"))?,
-        wake_up_generation: run_row
-            .try_get("wake_up_generation")
-            .map_err(get_col("wake_up_generation"))?,
-        wake_up_began_at: run_row
-            .try_get("wake_up_began_at")
-            .map_err(get_col("wake_up_began_at"))?,
-        wake_up_worker_id: run_row
-            .try_get("wake_up_worker_id")
-            .map_err(get_col("wake_up_worker_id"))?,
-        wake_up_crash_count: run_row
-            .try_get("wake_up_crash_count")
-            .map_err(get_col("wake_up_crash_count"))?,
-        wake_up_suspect_count: run_row
-            .try_get("wake_up_suspect_count")
-            .map_err(get_col("wake_up_suspect_count"))?,
-        wake_up_placement: run_row
-            .try_get("wake_up_placement")
-            .map_err(get_col("wake_up_placement"))?,
-        deadline: run_row.try_get("deadline").map_err(get_col("deadline"))?,
-        end_window_ends_at: run_row
-            .try_get("end_window_ends_at")
-            .map_err(get_col("end_window_ends_at"))?,
-        ended_at: run_row.try_get("ended_at").map_err(get_col("ended_at"))?,
-        inbox,
-        open_waits,
-        ready_step_seqs,
-    })))
 }
 
 /// Cleanly suspends a begun wake-up (`ended_how = 1`).
@@ -2546,20 +2142,12 @@ mod tests {
             .await
             .unwrap();
 
-        let ctx = load_wake_up_context(&fx.pool, StatementLog::Off, run_id, fx.period_class_id)
-            .await
-            .unwrap();
-        match ctx {
-            WakeUpContextOutcome::Loaded(c) => {
-                assert_eq!(c.workflow_run_id, run_id);
-                assert_eq!(c.state, WorkflowRunState::Active);
-                assert_eq!(c.wake_up_state, 2);
-                assert_eq!(c.inbox.len(), 1);
-                assert_eq!(c.inbox[0].kind, 4);
-                assert_eq!(c.inbox[0].command, Some(1));
-            }
-            other => panic!("expected Loaded context, got {other:?}"),
-        }
+        let begun = match &b1 {
+            BeginWakeUpOutcome::Begun(begun) => begun,
+            other => panic!("expected Begun, got {other:?}"),
+        };
+        assert_eq!(begun.workflow_run_id, run_id);
+        assert_eq!(begun.run_state, WorkflowRunState::Active);
 
         // Suspend with pending inbox item MUST immediately re-arm (`Released`, not `Suspended`).
         let susp_inbox = suspend_wake_up(
@@ -2755,17 +2343,6 @@ mod tests {
             .get(0);
         assert_eq!(free_sum, 2);
 
-        // Verify missing leaf (42P01) returns MissingLeaf cleanly.
-        let far_past_id = Uuid::from_bytes([
-            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x01,
-        ]);
-        let missing =
-            load_wake_up_context(&fx.pool, StatementLog::Off, far_past_id, fx.period_class_id)
-                .await
-                .unwrap();
-        assert!(matches!(missing, WakeUpContextOutcome::MissingLeaf { .. }));
-
         fx.pool.close();
         fx.db.drop().await;
     }
@@ -2917,7 +2494,10 @@ mod tests {
                 crash_limit: 2,
                 failure: WakeUpFailureKind::BlamedCrash {
                     ended_how: SeatEndCode::CrashedAloneInFreshChildProcess,
-                    exit: Some(WakeUpExitFacts::os_signal(11)),
+                    exit: Some(
+                        WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(11))
+                            .expect("an OS signal carries its number"),
+                    ),
                     steps_recorded: 0,
                     next_due_at: None,
                     next_route_id: None,
@@ -3216,7 +2796,8 @@ mod tests {
                 retention_class_id: fx.period_class_id,
                 worker_id: fx.worker_a,
                 claim_generation: gen_rolled,
-                exit: WakeUpExitFacts::os_signal(9),
+                exit: WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(9))
+                    .expect("an OS signal carries its number"),
                 steps_recorded: 0,
             },
         )

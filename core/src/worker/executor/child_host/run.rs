@@ -64,13 +64,7 @@ pub(super) struct RunFacts {
     /// The retry budget of the task row.
     pub(super) max_retries: MaxRetries,
     pub(super) worker_id: i32,
-    #[allow(dead_code)]
-    pub(super) claim_generation: i64,
     pub(super) begun_at: DateTime<Utc>,
-    #[allow(dead_code)]
-    pub(super) retention_class_id: i16,
-    #[allow(dead_code)]
-    pub(super) origin: i16,
 }
 
 impl RunFacts {

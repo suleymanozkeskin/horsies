@@ -69,8 +69,7 @@ pub const BATCHES_AT_ONCE_MAXIMUM: i32 = 10_000;
 /// Maximum number of counter stripes in one queue or cluster permit pool.
 pub const MAX_PERMIT_STRIPES: i16 = 64;
 
-/// Maximum UTF-8 byte length of a queue name.
-pub const QUEUE_NAME_MAX_BYTES: usize = 52;
+pub use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
 /// Maximum UTF-8 byte length of general registry names.
 pub const REGISTRY_NAME_MAX_BYTES: usize = 255;

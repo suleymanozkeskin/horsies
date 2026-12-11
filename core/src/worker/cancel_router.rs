@@ -160,6 +160,7 @@ pub trait HeldChildControl: Send + Sync {
     /// Sends SIGKILL (or equivalent) to the child during fail-closed self-stop.
     fn kill_for_self_stop(&self) -> bool;
     /// Optional OS process id of the child hosting this seat occupant.
+    #[cfg(test)]
     fn pid(&self) -> Option<ProcessId> {
         None
     }
@@ -199,8 +200,66 @@ impl std::fmt::Debug for LiveDispatches {
 }
 
 impl LiveDispatches {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the number of currently held dispatches.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Updates the current seat-occupant run lease (forwarded to every held child
+    /// and stamped onto newly sent run frames).
+    #[cfg(test)]
+    pub fn set_run_lease(&self, lease: Option<Duration>) {
+        self.on_lease_updated(lease);
+    }
+
+    /// Enables seat-occupant run lease enforcement with `window` from now.
+    #[cfg(test)]
+    pub fn enforce_run_leases_from_now(&self, window: Duration) {
+        self.set_run_lease(Some(window));
+    }
+
+    /// Returns all currently held task run ids (sorted for deterministic inspection).
+    #[cfg(test)]
+    pub fn held_task_ids(&self) -> Vec<Uuid> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ids: Vec<Uuid> = guard.entries.keys().map(|key| key.task_run_id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Returns the distinct OS process ids of children currently holding dispatches.
+    #[cfg(test)]
+    pub fn held_child_pids(&self) -> Vec<ProcessId> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pids: Vec<ProcessId> = guard
+            .entries
+            .values()
+            .filter_map(|entry| entry.child.as_ref().and_then(|c| c.pid()))
+            .collect();
+        pids.sort();
+        pids.dedup();
+        pids
     }
 
     /// Registers `key` as held on a child seat, returning an RAII [`HeldDispatch`]
@@ -264,66 +323,6 @@ impl LiveDispatches {
             .iter()
             .filter_map(|(&key, entry)| entry.stop.is_none().then_some(key))
             .collect()
-    }
-
-    /// Returns the number of currently held dispatches.
-    pub fn len(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entries
-            .len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Closes the registry fail-closed so no new dispatch can be held.
-    pub fn close(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.closed = true;
-    }
-
-    /// Updates the current seat-occupant run lease (forwarded to every held child
-    /// and stamped onto newly sent run frames).
-    pub fn set_run_lease(&self, lease: Option<Duration>) {
-        self.on_lease_updated(lease);
-    }
-
-    /// Enables seat-occupant run lease enforcement with `window` from now.
-    pub fn enforce_run_leases_from_now(&self, window: Duration) {
-        self.set_run_lease(Some(window));
-    }
-
-    /// Returns all currently held task run ids (sorted for deterministic inspection).
-    pub fn held_task_ids(&self) -> Vec<Uuid> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut ids: Vec<Uuid> = guard.entries.keys().map(|key| key.task_run_id).collect();
-        ids.sort();
-        ids
-    }
-
-    /// Returns the distinct OS process ids of children currently holding dispatches.
-    pub fn held_child_pids(&self) -> Vec<ProcessId> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut pids: Vec<ProcessId> = guard
-            .entries
-            .values()
-            .filter_map(|entry| entry.child.as_ref().and_then(|c| c.pid()))
-            .collect();
-        pids.sort();
-        pids.dedup();
-        pids
     }
 
     /// Reads the current [`RunLease`] to stamp onto a newly dispatched run frame.
@@ -434,10 +433,6 @@ pub struct HeldDispatch {
 }
 
 impl HeldDispatch {
-    pub const fn key(&self) -> AttemptFenceKey {
-        self.key
-    }
-
     /// Takes a newly routed stop cause once (returns [`StopTake::NoRequest`] thereafter).
     pub fn take_stop(&self) -> StopTake {
         self.live.take_stop(self.key)
@@ -923,7 +918,7 @@ struct LiveWakeUpsState {
 ///
 /// Implements [`LeaseSink`] and [`ChildKillHook`] so worker beat liveness leases
 /// and fail-closed self-stop protect wake-up children identically to task children,
-/// and exposes [`LiveWakeUps::held_keys`] for post-reconnect reconciliation.
+/// and holds the begun wake-ups of the children for the lease beats.
 #[derive(Clone, Default)]
 pub struct LiveWakeUps {
     inner: Arc<Mutex<LiveWakeUpsState>>,
@@ -943,10 +938,6 @@ impl std::fmt::Debug for LiveWakeUps {
 }
 
 impl LiveWakeUps {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Registers `key` as held on a child wake-up seat of the budget
     /// `budget`, returning an RAII [`HeldWakeUp`] guard that unregisters on
     /// drop.
@@ -1067,6 +1058,9 @@ impl LiveWakeUps {
 
     /// Returns the set of `(workflow_run_id, claim_generation)` currently hosted
     /// locally, ready to pass to `reconcile_worker_claimed_wake_ups` on reconnect.
+    /// The held `(workflow run, claim generation)` keys: what the tests read
+    /// of the registry.
+    #[cfg(test)]
     pub fn held_keys(&self) -> std::collections::HashSet<(Uuid, i64)> {
         let guard = self
             .inner
@@ -1079,6 +1073,8 @@ impl LiveWakeUps {
             .collect()
     }
 
+    /// The number of held wake-ups: what the tests read of the registry.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.inner
             .lock()
@@ -1087,16 +1083,9 @@ impl LiveWakeUps {
             .len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    pub fn close(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.closed = true;
     }
 
     pub fn current_run_lease(&self) -> RunLease {

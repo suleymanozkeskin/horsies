@@ -275,7 +275,6 @@ async fn read_version_meta_of(
         workflow_id: column(vrow, &LOAD_VERSION_META, "workflow_id")?,
         workflow_version_id: column(vrow, &LOAD_VERSION_META, "workflow_version_id")?,
         workflow_name: column(vrow, &LOAD_VERSION_META, "workflow_name")?,
-        version: column(vrow, &LOAD_VERSION_META, "version")?,
     }))
 }
 
@@ -399,7 +398,6 @@ async fn consume_inbox(
             ending_task_policy: column(row, &LOAD_INBOX_ITEMS, "ending_task_policy")?,
             signal_seq: column(row, &LOAD_INBOX_ITEMS, "signal_seq")?,
             other_run_id: column(row, &LOAD_INBOX_ITEMS, "other_run_id")?,
-            fact_kind: column(row, &LOAD_INBOX_ITEMS, "fact_kind")?,
         };
         wait_items.push(WaitInboxItem::from_row(
             item.kind,

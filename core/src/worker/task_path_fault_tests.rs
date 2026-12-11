@@ -2794,13 +2794,14 @@ fn held_end_coordinator(
             wake_up_policy: None,
             claim_limit: 4,
             claim_lease: Duration::from_secs(60),
+            max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: std::num::NonZeroUsize::MIN,
             end_batch_queue_capacity: 64,
             end_batch_options: crate::broker::terminalization::EndBatchOptions::default(),
             held_ends,
             owner_death_span: Duration::from_secs(30),
             reaper_options: crate::worker::recovery::ReaperPassOptions::default(),
-            live_wake_ups: crate::worker::cancel_router::LiveWakeUps::new(),
+            live_wake_ups: crate::worker::cancel_router::LiveWakeUps::default(),
         },
     )
 }

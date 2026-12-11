@@ -137,11 +137,10 @@ pub struct CustomQueueConfig {
     pub max_concurrency: Option<u32>,
 }
 
-/// Longest allowed queue name in bytes. The insert trigger fires
-/// `pg_notify('task_queue_' || NEW.queue_name, ..)`; Postgres rejects channel
-/// names over 63 bytes, and `"task_queue_"` is 11, leaving 52 for the name. A
-/// longer name makes every INSERT for that queue fail with an opaque trigger
-/// error.
+/// Longest allowed queue name in bytes: the stored bound of
+/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 52 bytes).
+/// A longer name is refused here, before the registry insert would fail that
+/// check.
 pub(crate) const MAX_QUEUE_NAME_BYTES: usize = crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
 /// Validation error for CustomQueueConfig.
@@ -152,8 +151,8 @@ pub enum CustomQueueConfigError {
     #[error("invalid queue name {name:?}: the name has whitespace at the start or the end")]
     EdgeWhitespace { name: String },
     #[error(
-        "queue '{name}' name is {len} bytes; the NOTIFY channel 'task_queue_' + name \
-         must fit Postgres's 63-byte limit, so the name must be at most {max} bytes"
+        "queue '{name}' name is {len} bytes; the stored queue name is at most {max} bytes \
+         (`horsies_queues_name_length`)"
     )]
     NameTooLong {
         name: String,
@@ -171,7 +170,7 @@ impl CustomQueueConfig {
     /// - `name` is not empty
     /// - `name` has no whitespace at the start or the end (Python
     ///   `check_queue_name`: `name != name.strip()`)
-    /// - `name` is at most 52 bytes (the NOTIFY channel-name limit)
+    /// - `name` is at most 52 bytes (the stored bound of the queue name)
     /// - `priority` is between 1 and 100 (matching Python `Field(ge=1, le=100)`)
     pub fn validate(&self) -> Vec<CustomQueueConfigError> {
         let mut errors = Vec::new();
@@ -292,7 +291,7 @@ mod tests {
 
     #[test]
     fn custom_queue_name_at_52_bytes_ok() {
-        // 52 bytes → channel 'task_queue_' + name = 63 bytes, exactly the limit.
+        // 52 bytes is the stored bound of the queue name.
         let config = CustomQueueConfig {
             name: "a".repeat(52),
             priority: 1,
@@ -306,9 +305,8 @@ mod tests {
 
     #[test]
     fn custom_queue_name_over_52_bytes_rejected() {
-        // A 53-byte name overflows the 63-byte NOTIFY channel limit and
-        // would make every INSERT for the queue fail in the trigger. Reject it
-        // at config time instead.
+        // A 53-byte name is over the stored bound of the queue name and would
+        // fail the registry insert. Reject it at config time instead.
         let config = CustomQueueConfig {
             name: "a".repeat(53),
             priority: 1,

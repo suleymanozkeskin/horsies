@@ -34,7 +34,7 @@ use crate::telemetry::labels::{
     ReplaceReason, UnstartedReleased, WriteStage,
 };
 use crate::telemetry::registry::{
-    Counter, Gauge, HandleRefused, Histogram, OptionalCounter, ProcessFacts, Registry,
+    Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
 };
 use crate::worker::executor::protocol::StopReason;
 use crate::TaskAttemptOutcome;
@@ -71,18 +71,6 @@ impl std::fmt::Debug for WorkerTelemetry {
         match self {
             Self::Off => formatter.write_str("WorkerTelemetry::Off"),
             Self::On(_) => formatter.write_str("WorkerTelemetry::On"),
-        }
-    }
-}
-
-impl WorkerTelemetry {
-    /// The counter of the failed steps of the reaper passes
-    /// (`horsies.recovery.pass.failures{step}`): no counter when telemetry
-    /// is off.
-    pub(crate) fn recovery_failures(&self) -> OptionalCounter<(RecoveryStep,)> {
-        match self {
-            Self::Off => OptionalCounter::NotRecorded,
-            Self::On(on) => OptionalCounter::Recording(on.metrics.recovery_failures.clone()),
         }
     }
 }

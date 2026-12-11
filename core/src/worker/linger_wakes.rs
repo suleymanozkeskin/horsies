@@ -206,7 +206,7 @@ mod tests {
     /// another run, or no run, is counted and changes nothing.
     #[test]
     fn a_notice_wakes_the_held_wake_up_of_its_run_only() {
-        let live = LiveWakeUps::new();
+        let live = LiveWakeUps::default();
         let run = Uuid::from_u128(9);
         let held = live
             .hold(
@@ -238,7 +238,7 @@ mod tests {
     /// a payload that is neither a word nor a run id still counts as unreadable.
     #[test]
     fn a_doorbell_word_is_counted_and_a_stray_payload_is_still_unreadable() {
-        let live = LiveWakeUps::new();
+        let live = LiveWakeUps::default();
         let mut routes = LingerWakeRoutes::default();
         route_payload("send", &live, &mut routes);
         route_payload("start", &live, &mut routes);

@@ -22,7 +22,6 @@
 //!    `stopped_before_launch` without running user code).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -38,7 +37,6 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::pools::OpenPools;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
@@ -68,10 +66,6 @@ pub struct RegisteredTaskBodies {
 }
 
 impl RegisteredTaskBodies {
-    pub fn new(by_id: HashMap<i32, ExecutionMode>) -> Self {
-        Self { by_id }
-    }
-
     pub fn from_ids(ids: impl IntoIterator<Item = (i32, ExecutionMode)>) -> Self {
         Self {
             by_id: ids.into_iter().collect(),
@@ -80,10 +74,6 @@ impl RegisteredTaskBodies {
 
     pub fn contains(&self, task_name_id: i32) -> bool {
         self.by_id.contains_key(&task_name_id)
-    }
-
-    pub fn mode_of(&self, task_name_id: i32) -> Option<ExecutionMode> {
-        self.by_id.get(&task_name_id).copied()
     }
 }
 
@@ -678,10 +668,6 @@ pub struct RegisteredWorkflowVersions {
 }
 
 impl RegisteredWorkflowVersions {
-    pub fn new(by_id: HashMap<i32, ExecutionMode>) -> Self {
-        Self { by_id }
-    }
-
     pub fn from_ids(ids: impl IntoIterator<Item = (i32, ExecutionMode)>) -> Self {
         Self {
             by_id: ids.into_iter().collect(),
@@ -690,10 +676,6 @@ impl RegisteredWorkflowVersions {
 
     pub fn contains(&self, workflow_version_id: i32) -> bool {
         self.by_id.contains_key(&workflow_version_id)
-    }
-
-    pub fn mode_of(&self, workflow_version_id: i32) -> Option<ExecutionMode> {
-        self.by_id.get(&workflow_version_id).copied()
     }
 
     pub fn version_ids(&self) -> Vec<i32> {

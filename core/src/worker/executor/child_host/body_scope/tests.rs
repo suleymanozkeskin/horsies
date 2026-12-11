@@ -317,10 +317,7 @@ fn facts(task_id: Uuid) -> RunFacts {
         attempt: third_attempt(),
         max_retries: MaxRetries::SMALLEST,
         worker_id: 7,
-        claim_generation: 1,
         begun_at: Utc::now(),
-        retention_class_id: 1,
-        origin: 1,
     }
 }
 

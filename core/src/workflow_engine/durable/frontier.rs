@@ -37,18 +37,15 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::registries::{RunLimitScope, WorkflowRunDeadline};
-use crate::broker::terminalization::{
-    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
-};
+use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
-    DEFAULT_MAX_STEPS_PER_SEGMENT, DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY,
-    LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
-    WORKFLOW_TREE_DEPTH_MAXIMUM,
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
+    MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
 };
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
@@ -57,8 +54,8 @@ use crate::core::history::identity::keys::{
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, NoValueCodec, ValueCodec,
-    ValueCodecError, RECORDED_VALUE_MAXIMUM,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    RECORDED_VALUE_MAXIMUM,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -186,9 +183,7 @@ static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
     "SELECT \
          wv.workflow_version_id, \
          wf.workflow_id, \
-         wf.name AS workflow_name, \
-         wv.version, \
-         wf.form \
+         wf.name AS workflow_name \
      FROM horsies.horsies_workflow_versions wv \
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
@@ -203,7 +198,7 @@ static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
 
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "durable_frontier_load_inbox",
-    "SELECT seq, kind, step_seq, outcome_kind, signal_seq, command, ending_task_policy, other_run_id, fact_kind \
+    "SELECT seq, kind, step_seq, outcome_kind, signal_seq, command, ending_task_policy, other_run_id \
      FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
      ORDER BY seq ASC",
@@ -719,8 +714,8 @@ impl DurableRunOptions {
     /// defaults and the pools of that database as the notice pump.
     pub(crate) fn for_test_url(url: &str) -> Self {
         Self {
-            max_steps_per_segment: DEFAULT_MAX_STEPS_PER_SEGMENT as i32,
-            codec: Arc::new(NoValueCodec),
+            max_steps_per_segment: crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT as i32,
+            codec: Arc::new(crate::core::value_codec::NoValueCodec),
             wake_up_time_limit: Duration::from_secs(30),
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
@@ -959,7 +954,6 @@ pub(super) struct VersionMeta {
     pub(super) workflow_id: i32,
     pub(super) workflow_version_id: i32,
     pub(super) workflow_name: String,
-    pub(super) version: i16,
 }
 
 #[derive(Debug, Clone)]
@@ -972,7 +966,6 @@ struct InboxItemRow {
     ending_task_policy: Option<i16>,
     signal_seq: Option<i64>,
     other_run_id: Option<Uuid>,
-    fact_kind: Option<i16>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1021,7 +1014,6 @@ pub struct DurableContext {
     pub(super) cancel: CancellationToken,
     pub(super) notice_pump: Arc<OpenPools>,
     pub(super) emitted_notices: bool,
-    pending_child_cascades: Vec<ChildCascadeAction>,
     pub(super) hook_targets: Arc<HookTargetCache>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
@@ -4666,7 +4658,6 @@ where
         cancel: options.cancel.clone(),
         notice_pump: Arc::clone(&options.notice_pump),
         emitted_notices: false,
-        pending_child_cascades: Vec::new(),
         hook_targets: Arc::clone(&options.hook_targets),
         version_move: MoveReplay::of_begun(begun),
         origin,

@@ -504,7 +504,7 @@ mod tests {
     /// seat; a frame of another dispatch is out of turn.
     #[tokio::test]
     async fn a_wake_up_on_a_seat_ends_by_its_own_frame_only() {
-        let live = LiveWakeUps::new();
+        let live = LiveWakeUps::default();
         let mut wake_ups = SeatWakeUps::new();
         let (first, first_end) = queued(7, 4);
         let sent = wake_ups.hold(&live, seat(), first);
@@ -558,7 +558,7 @@ mod tests {
     /// bound is ahead is not.
     #[test]
     fn a_wake_up_past_its_report_bound_is_stuck() {
-        let live = LiveWakeUps::new();
+        let live = LiveWakeUps::default();
         let mut wake_ups = SeatWakeUps::new();
         let (first, _end) = queued(7, 4);
         let runtime = tokio::runtime::Builder::new_current_thread()

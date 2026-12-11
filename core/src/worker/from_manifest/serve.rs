@@ -64,9 +64,7 @@ use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
 use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd};
-use super::wake_ups::{
-    dispatch_wake_up, UnhostedWakeUps, WakeUpDispatch, WakeUpService, WakeUpServiceParts,
-};
+use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
 use super::workflows::modes_of_budget;
 use super::WorkerStopped;
 use crate::worker::cancel_router::LiveWakeUps;
@@ -163,10 +161,11 @@ pub(super) async fn serve_until_stopped(
             }
             serve_stop.cancel();
         };
-        let ((), (), (), (), app_outbox_relays, held_command_relay, (), linger_wakes) = tokio::join!(
+        let ((), (), (), (), (), app_outbox_relays, held_command_relay, (), linger_wakes) = tokio::join!(
             ended,
             claim_loop(&serving, claim_wakes, &serve_stop),
             recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop),
+            renew_claims_loop(&parts.coordinator, &serve_stop),
             run_registry_refresh(&parts.registry_refresh, &serve_stop),
             run_relays(&parts.coordinator, &serve_stop),
             relay_held_commands_at_notices(&parts.coordinator, held_commands, &serve_stop),
@@ -639,6 +638,41 @@ async fn recovery_loop(coordinator: &WorkerCoordinator, every: Duration, stop: &
         }
         if let Err(error) = coordinator.run_recovery_turn(Instant::now()).await {
             tracing::warn!(%error, "a recovery turn of the worker failed ({error}); the next turn runs");
+        }
+    }
+}
+
+/// Renews the leases of the claimed, not begun attempts that the worker
+/// holds (the fresh-process confirmations that wait for their fresh
+/// child), at the renewal interval of the coordinator, until `stop` is
+/// cancelled. A failed renewal is logged; the next turn renews again.
+async fn renew_claims_loop(coordinator: &WorkerCoordinator, stop: &CancellationToken) {
+    let every = coordinator.claim_renewal_interval();
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(every) => {}
+        }
+        match coordinator.renew_held_claims(Instant::now()).await {
+            Ok(report) => {
+                if report.renewed < report.asked {
+                    tracing::info!(
+                        asked = report.asked,
+                        renewed = report.renewed,
+                        "a held claim was not renewed: its claim ended"
+                    );
+                }
+                if report.left_to_expire > 0 {
+                    tracing::warn!(
+                        left_to_expire = report.left_to_expire,
+                        "held claims older than the renewal age bound are left to expire"
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                "the lease renewal of the held claims failed ({error}); the next turn renews again"
+            ),
         }
     }
 }

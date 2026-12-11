@@ -76,34 +76,6 @@ pub enum StopReason {
     OrphanCancelled,
 }
 
-#[allow(dead_code)]
-impl StopReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ClaimLost => "CLAIM_LOST",
-            Self::OwnershipUnconfirmed => "OWNERSHIP_UNCONFIRMED",
-            Self::StartRefused => "START_REFUSED",
-            Self::WorkflowStopped => "WORKFLOW_STOPPED",
-            Self::TaskExpired => "TASK_EXPIRED",
-            Self::NodeNotLinked => "NODE_NOT_LINKED",
-            Self::OrphanCancelled => "ORPHAN_CANCELLED",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "CLAIM_LOST" => Some(Self::ClaimLost),
-            "OWNERSHIP_UNCONFIRMED" => Some(Self::OwnershipUnconfirmed),
-            "START_REFUSED" => Some(Self::StartRefused),
-            "WORKFLOW_STOPPED" => Some(Self::WorkflowStopped),
-            "TASK_EXPIRED" => Some(Self::TaskExpired),
-            "NODE_NOT_LINKED" => Some(Self::NodeNotLinked),
-            "ORPHAN_CANCELLED" => Some(Self::OrphanCancelled),
-            _ => None,
-        }
-    }
-}
-
 /// How an already-begun run ended in its child (Protocol v11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEnd {

@@ -33,9 +33,7 @@ use std::future::Future;
 
 use uuid::Uuid;
 
-use super::{
-    ChildExitInput, ChildExitSettlement, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorError,
-};
+use super::{ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorError};
 use crate::broker::claims::ClaimedWakeUp;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
@@ -44,9 +42,7 @@ use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
-use crate::worker::probation::{
-    WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationVerdict,
-};
+use crate::worker::probation::{WakeUpProbationRouting, WakeUpProbationVerdict};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
     release_unreached_confirmation, release_wake_up_unhosted, yield_wake_up, BeginWakeUpOutcome,

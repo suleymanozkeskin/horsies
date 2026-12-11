@@ -28,9 +28,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{
-    is_undefined_table, load_retention_classes_on, retention_leaf_name, RetentionClassMeta,
-};
+use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
     query_unnamed_in, roll_back, RowDecodeError, StatementLog,
@@ -44,14 +42,12 @@ use crate::broker::terminalization::{
 };
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, EndingTaskPolicy, InvalidCallCode,
-    QuarantineReason, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
+    AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, InvalidCallCode, QuarantineReason,
+    WorkflowOrigin, WorkflowRunState,
 };
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
-    WORKFLOW_TREE_DEPTH_MAXIMUM,
 };
-use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
 };
@@ -61,17 +57,15 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::workflow_engine::args_merge::{
-    assemble_step_input, decode_step_error_envelope, encode_end_join_not_met_envelope,
-    encode_plain_null_bytes, encode_step_error_envelope, is_step_error_envelope,
-    EndJoinNotMetDetail, UpstreamStepOutcome,
+    decode_step_error_envelope, encode_end_join_not_met_envelope, encode_plain_null_bytes,
+    encode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail, UpstreamStepOutcome,
 };
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
 use crate::workflow_engine::graph_runtime::{
-    encode_graph_shape, load_graph_shape_in, mint_child_workflow_run_id, mint_step_task_run_id,
-    persist_and_lock_graph_shape_in, validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape,
-    GraphBlueprint, GraphBuildContext, GraphBuilderRegistry, GraphChildNodeSpec, GraphEdge,
-    GraphJoinRule, GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, ShapePersistOutcome,
-    DEFAULT_SHAPE_TRIES,
+    encode_graph_shape, load_graph_shape_in, persist_and_lock_graph_shape_in,
+    validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape, GraphBlueprint,
+    GraphBuildContext, GraphBuilderRegistry, GraphNodeKind, GraphTaskNodeSpec,
+    GraphValidationProblem, ShapePersistOutcome, DEFAULT_SHAPE_TRIES,
 };
 use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookOwnerRun};
@@ -82,8 +76,7 @@ use crate::workflow_engine::hooks::run_end::{
 };
 use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::hooks::target_ids::{
-    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache,
-    HookTargetMaximumReached, ResolveEndHooksError,
+    resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
 };
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
@@ -94,7 +87,9 @@ use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
-pub(crate) use root_dispatch::{owe_start_notices_on_routes_in, ROOT_ROUTE_NOTICES_OWE};
+pub(crate) use root_dispatch::owe_start_notices_on_routes_in;
+#[cfg(test)]
+pub(crate) use root_dispatch::ROOT_ROUTE_NOTICES_OWE;
 use root_dispatch::{
     prepare_child_root_in, prepare_task_root_in, write_root_starts_in, PendingRootStarts,
     RootStartContext,
@@ -582,7 +577,6 @@ struct WorkflowRunLeafRow {
     failed_steps: i32,
     next_ended_rank: i32,
     state: i16,
-    form: i16,
     depth: i16,
     build_stage: Option<i16>,
     origin: i16,
@@ -641,8 +635,6 @@ struct StepRow {
 
 #[derive(Debug, Clone)]
 struct StepOutcomeRow {
-    outcome_kind: i16,
-    error_code_id: Option<i32>,
     signal_seq: Option<i64>,
     envelope: Option<Vec<u8>>,
 }
@@ -1055,7 +1047,7 @@ pub async fn execute_graph_wake_up(
                 let detail = node_hook_refusal_detail(step_seq, &refusal);
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
-            NodeHooks::MaximumReached { step_seq, .. } => {
+            NodeHooks::MaximumReached { step_seq } => {
                 drop(conn);
                 let detail = QuarantineDetail::StepStartDeploymentProblem {
                     step_seq,
@@ -1819,8 +1811,6 @@ async fn execute_stage1_slice_in(
                     outcomes.insert(
                         seq,
                         StepOutcomeRow {
-                            outcome_kind: 1,
-                            error_code_id: None,
                             signal_seq: None,
                             envelope: Some(envelope),
                         },
@@ -1871,8 +1861,6 @@ async fn execute_stage1_slice_in(
                     outcomes.insert(
                         seq,
                         StepOutcomeRow {
-                            outcome_kind: 2,
-                            error_code_id: Some(err_code_id),
                             signal_seq: None,
                             envelope: Some(envelope),
                         },
@@ -2254,8 +2242,6 @@ async fn execute_stage1_slice_in(
                 outcomes.insert(
                     seq,
                     StepOutcomeRow {
-                        outcome_kind: 1,
-                        error_code_id: None,
                         signal_seq: None,
                         envelope: Some(null_env),
                     },
@@ -2286,8 +2272,6 @@ async fn execute_stage1_slice_in(
                 outcomes.insert(
                     seq,
                     StepOutcomeRow {
-                        outcome_kind: 2,
-                        error_code_id: Some(err_id),
                         signal_seq: None,
                         envelope: Some(env),
                     },
@@ -2405,7 +2389,6 @@ enum NodeHooks {
     /// The node's new targets would pass the maximum of target rows.
     MaximumReached {
         step_seq: i32,
-        reached: HookTargetMaximumReached,
     },
 }
 
@@ -2435,10 +2418,9 @@ async fn resolve_graph_node_hooks_on(
                     refusal,
                 });
             }
-            Err(ResolveEndHooksError::MaximumReached(reached)) => {
+            Err(ResolveEndHooksError::MaximumReached(_)) => {
                 return Ok(NodeHooks::MaximumReached {
                     step_seq: node.step_seq,
-                    reached,
                 });
             }
             Err(ResolveEndHooksError::Database(cause)) => return Err(cause),
@@ -2727,11 +2709,6 @@ async fn advance_graph_state_in(
                                 newly_ended_steps.push_back(seq);
                                 dispatched_any_immediate_end = true;
                             }
-                            DispatchStepResult::SucceededImmediately => {
-                                *steps_recorded += 1;
-                                newly_ended_steps.push_back(seq);
-                                dispatched_any_immediate_end = true;
-                            }
                             DispatchStepResult::Quarantine(detail) => {
                                 write_root_starts_in(
                                     tx,
@@ -2775,8 +2752,6 @@ async fn advance_graph_state_in(
                             outcomes.insert(
                                 seq,
                                 StepOutcomeRow {
-                                    outcome_kind: 1,
-                                    error_code_id: None,
                                     signal_seq: None,
                                     envelope: Some(null_env),
                                 },
@@ -2882,8 +2857,6 @@ async fn advance_graph_state_in(
                             outcomes.insert(
                                 seq,
                                 StepOutcomeRow {
-                                    outcome_kind: 2,
-                                    error_code_id: Some(err_id),
                                     signal_seq: None,
                                     envelope: Some(env),
                                 },
@@ -2946,11 +2919,6 @@ async fn advance_graph_state_in(
                                 *steps_recorded += 1;
                             }
                             DispatchStepResult::FailedImmediately => {
-                                *steps_recorded += 1;
-                                newly_ended_steps.push_back(seq);
-                                dispatched_any_immediate_end = true;
-                            }
-                            DispatchStepResult::SucceededImmediately => {
                                 *steps_recorded += 1;
                                 newly_ended_steps.push_back(seq);
                                 dispatched_any_immediate_end = true;
@@ -3331,8 +3299,6 @@ async fn advance_graph_state_in(
 enum DispatchStepResult {
     Started,
     FailedImmediately,
-    #[allow(dead_code)]
-    SucceededImmediately,
     Quarantine(QuarantineDetail),
 }
 
@@ -3898,7 +3864,6 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
             .try_get("next_ended_rank")
             .map_err(col("next_ended_rank"))?,
         state: row.try_get("state").map_err(col("state"))?,
-        form: row.try_get("form").map_err(col("form"))?,
         depth: row.try_get("depth").map_err(col("depth"))?,
         build_stage: row.try_get("build_stage").map_err(col("build_stage"))?,
         origin: row.try_get("origin").map_err(col("origin"))?,
@@ -4331,7 +4296,7 @@ async fn load_all_outcomes_in(
     deadline: WorkDeadline,
 ) -> Result<HashMap<i32, StepOutcomeRow>, BrokerError> {
     let sql = format!(
-        "SELECT step_seq, outcome_kind, error_code_id, signal_seq, envelope \
+        "SELECT step_seq, signal_seq, envelope \
          FROM horsies.{outcomes_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2"
     );
@@ -4361,8 +4326,6 @@ async fn load_all_outcomes_in(
         map.insert(
             step_seq,
             StepOutcomeRow {
-                outcome_kind: row.try_get("outcome_kind").map_err(col("outcome_kind"))?,
-                error_code_id: row.try_get("error_code_id").map_err(col("error_code_id"))?,
                 signal_seq: row.try_get("signal_seq").map_err(col("signal_seq"))?,
                 envelope: row.try_get("envelope").map_err(col("envelope"))?,
             },
@@ -4691,8 +4654,6 @@ async fn record_immediate_step_failure_in(
     outcomes.insert(
         step_seq,
         StepOutcomeRow {
-            outcome_kind: 2,
-            error_code_id: Some(err_id),
             signal_seq: None,
             envelope: Some(env),
         },
@@ -5317,8 +5278,6 @@ async fn try_match_graph_signal_in(
     outcomes.insert(
         step_seq,
         StepOutcomeRow {
-            outcome_kind: 1,
-            error_code_id: None,
             signal_seq: Some(signal_seq),
             envelope: None,
         },
@@ -5511,8 +5470,6 @@ async fn try_consume_buffered_signal_in(
     outcomes.insert(
         step_seq,
         StepOutcomeRow {
-            outcome_kind: 1,
-            error_code_id: None,
             signal_seq: Some(signal_seq),
             envelope: None,
         },

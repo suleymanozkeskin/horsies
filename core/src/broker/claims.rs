@@ -27,7 +27,6 @@
 //!   `horsies_end_task_run`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -58,9 +57,7 @@ mod tests;
 
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
-pub use replaced_wake_ups::{
-    read_replaced_wake_ups, ReplacedWakeUp, ReplacedWakeUpKey, ReplacedWakeUpRead,
-};
+pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;
@@ -1031,6 +1028,7 @@ pub struct SkippedTaskNameIds {
 
 impl SkippedTaskNameIds {
     /// Empty skip list.
+    #[cfg(test)]
     pub fn none() -> Self {
         Self { ids: Vec::new() }
     }
@@ -1055,10 +1053,12 @@ impl SkippedTaskNameIds {
         &self.ids
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.ids.len()
     }
@@ -1160,14 +1160,6 @@ impl SkippedWorkflowRunIds {
 
     pub fn as_slice(&self) -> &[Uuid] {
         &self.ids
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.len()
     }
 }
 
@@ -1657,7 +1649,6 @@ async fn commit_or_error(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<
 // ---------------------------------------------------------------------------
 
 struct LockedPoolStripes {
-    pool_id: i16,
     stripes: Vec<(i16, i32)>,
     total_free: usize,
 }
@@ -1676,7 +1667,6 @@ async fn lock_pool_stripes_ascending(
     let first_rows = query_in(tx, log, &first_stmt, deadline).await?;
     let Some(first_row) = first_row(first_rows) else {
         return Ok(LockedPoolStripes {
-            pool_id,
             stripes,
             total_free: 0,
         });
@@ -1717,7 +1707,6 @@ async fn lock_pool_stripes_ascending(
     }
 
     Ok(LockedPoolStripes {
-        pool_id,
         stripes,
         total_free,
     })

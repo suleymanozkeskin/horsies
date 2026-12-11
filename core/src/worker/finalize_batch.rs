@@ -46,7 +46,6 @@ use crate::failure_cause::FailureCause;
 use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
 
 pub mod statement;
-pub mod stop;
 #[cfg(test)]
 mod tests;
 

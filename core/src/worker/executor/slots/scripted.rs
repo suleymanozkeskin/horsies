@@ -797,6 +797,26 @@ pub(crate) fn isolated_child_dying_at_its_run_or_never_ready(
     ))
 }
 
+/// As [`isolated_child_dying_at_its_run`], and each child from the
+/// `slow_from`-th on (counted by the tickets of `tickets`) waits `ready_after`
+/// before it boots: it becomes ready late, then serves as any child of the
+/// command. `ready_after` counts whole seconds.
+pub(crate) fn isolated_child_dying_at_its_run_or_slow_to_ready(
+    pid_file: &Path,
+    dying_run: usize,
+    tickets: &TestDir,
+    slow_from: usize,
+    ready_after: Duration,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {ticket}if [ \"$n\" -ge {slow_from} ]; then sleep {secs}; fi; {serve}",
+        pid = pid_file.display(),
+        ticket = ticket(tickets),
+        secs = ready_after.as_secs(),
+        serve = dying_at_run_steps(pid_file, dying_run),
+    ))
+}
+
 /// The steps of a child of [`isolated_child_dying_at_its_run`] after it
 /// recorded its pid: the boot, then the runs.
 fn dying_at_run_steps(pid_file: &Path, dying_run: usize) -> String {

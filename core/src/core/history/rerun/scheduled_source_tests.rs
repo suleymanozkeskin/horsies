@@ -20,13 +20,13 @@ use super::{rerun_task, TaskRerunAnswer, TaskRerunRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::history_reads::read_task_run_input;
-use crate::broker::lifecycle_operations::{cancel_task_run, CancelTaskRunCause};
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, ScheduleTarget,
 };
 use crate::broker::task_run_cancel::test_cancels::cancel_of;
 use crate::broker::task_run_cancel::CancelScope;
+use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause};
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::identity::fingerprint::schedule_codec_root;

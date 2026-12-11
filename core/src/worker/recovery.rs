@@ -49,8 +49,6 @@ use crate::worker::retry::{
 };
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
-pub(crate) mod early_coverage;
-pub(crate) mod failure_log;
 pub(crate) mod fence;
 pub(crate) mod gate;
 pub(crate) mod maintenance_due;
@@ -59,7 +57,7 @@ pub mod owner_gone;
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
     DeadWorkerDeclared, DeadWorkerEntryReleaser, OwnerDeathTracker, ReapWorkersOptions,
-    ReapWorkersReport, WorkerReapOutcome, DEFAULT_REAP_ENTRIES_PER_STEP, DEFAULT_REAP_WORKERS,
+    ReapWorkersReport,
 };
 
 /// Default maximum rows deleted per operational table per sweep call.

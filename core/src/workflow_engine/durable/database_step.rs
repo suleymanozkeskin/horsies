@@ -108,12 +108,6 @@ static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
-static READ_DB_NOW: TypedStatement = TypedStatement::new(
-    "durable_db_step_read_db_now",
-    "SELECT horsies.horsies_now() AS db_now",
-    &[],
-);
-
 static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
     "durable_db_step_lookup_task_name",
     "SELECT task_name_id, options_id \

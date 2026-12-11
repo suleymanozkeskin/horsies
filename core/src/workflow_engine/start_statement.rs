@@ -30,7 +30,6 @@
 //!    synchronously, and drain the owed notices as the caller's [`NoticeDrain`] says.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;

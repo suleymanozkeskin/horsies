@@ -19,7 +19,6 @@ use crate::db::{
     CorePool, IsolationLevel, NotSentCause, RefusalCause, StatementFailure, Transience,
     WorkDeadline,
 };
-use crate::failure_cause::FailureCause;
 
 use super::{EndBatch, EndBatchWriteError, EndBatchWriter};
 

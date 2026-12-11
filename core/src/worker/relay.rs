@@ -62,7 +62,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
-    checkout_batch, column, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_batch, column, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_on_tx, RerunLineage, SendMode, SendTaskError,
@@ -76,14 +76,15 @@ use crate::broker::outbox::{
     CallerCommandKind, DecodedCallerCommand, HeldSignalKind, HeldWorkflowKind, OutboxError,
     TaskRerunCommandPayload,
 };
+#[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
 use crate::core::value_codec::ValueCodec;
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline,
-};
+#[cfg(test)]
+use crate::db::IsolationLevel;
+use crate::db::{CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline};
 
 mod app_databases;
 mod pass;
@@ -98,14 +99,12 @@ mod worker_pass_tests;
 mod workflow_apply;
 
 pub(crate) use app_databases::{log_relay_failures, RelayLoopInputs, RelaySource};
-pub use app_databases::{
-    AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxListenStopped, AppOutboxRelayRefused,
-    AppOutboxRelays,
-};
-pub(crate) use pass::{
-    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
-    OutboxPage, PassPosition,
-};
+#[cfg(test)]
+pub(crate) use app_databases::{AppDatabaseRelayOutcome, AppDatabaseRelayReport};
+pub use app_databases::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays};
+#[cfg(test)]
+pub(crate) use pass::{apply_outbox_row_to_horsies, fetch_app_outbox_page, PassPosition};
+pub(crate) use pass::{relay_app_outbox, relay_same_db_commands};
 pub use pass::{RelayFailedStep, RelayFailure};
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 

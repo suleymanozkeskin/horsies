@@ -27,9 +27,6 @@ use crate::broker::expiry_and_orphans::{
 use crate::broker::history_reads::{
     read_task_run_detail, read_task_run_end, read_task_run_for_key, KeyedTaskRunRead,
 };
-use crate::broker::lifecycle_operations::{
-    cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome,
-};
 use crate::broker::output_chunks::{
     append_output_chunk, append_output_end_marker, AppendOutputChunkRequest,
     AppendOutputEndRequest, OutputChunkData, ReadOutputChunksRequest,
@@ -48,6 +45,7 @@ use crate::broker::schedules::{
     CodeScheduleInput, CreateDataScheduleRequest, FireScheduleSlotOutcome, PauseScheduleRequest,
     ScheduleError, ScheduleFiringState, ScheduleTarget,
 };
+use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
 use crate::broker::task_waits::{
     wait_task_run_end, wait_task_run_output, wait_task_run_published, TaskOutputWaitOutcome,
     TaskPublishedWaitOutcome, TaskWaitOptions, TaskWaitOutcome,

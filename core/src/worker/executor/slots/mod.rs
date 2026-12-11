@@ -129,25 +129,29 @@ pub use attempt_begin::{
 };
 #[cfg(test)]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
-pub use board::{
-    ChildLayout, ChildRss, DownState, DrainingChild, PoolBoard, PoolFailure, SharedSlotChildren,
-    SlotPhase,
-};
+pub use board::{ChildLayout, ChildRss, DownState, PoolBoard, SlotPhase};
+#[cfg(test)]
+pub use board::{DrainingChild, PoolFailure, SharedSlotChildren};
 pub(crate) use budgets::PoolTaken;
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
-pub use budgets::{ClaimClasses, DrainingSeats, FreeCapacity, PoolService, SharedSlotService};
+#[cfg(test)]
+pub use budgets::{ClaimClasses, DrainingSeats};
+pub use budgets::{FreeCapacity, PoolService, SharedSlotService};
 pub use child_exit::{
     ChildExitReport, ChildExitShare, SettledChildExit, SlotOccupant, WakeUpExitShare,
     WakeUpSettlement, WakeUpSlotOccupant,
 };
 pub use dispatch::{
-    AttemptEnd, AttemptLog, CancelledEnd, Claimed, ClaimedTask, ExecutionClass, NotRunCause,
-    ReportedEnd, RetryFacts, RetryPlacement, Settlement, TaskOrigin, TerminalState, TimeoutSeen,
-    WrittenEnd,
+    AttemptEnd, AttemptLog, Claimed, ClaimedTask, ExecutionClass, NotRunCause, RetryFacts,
+    Settlement, TaskOrigin,
 };
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};
+#[cfg(test)]
+pub use dispatch::{
+    CancelledEnd, ReportedEnd, RetryPlacement, TerminalState, TimeoutSeen, WrittenEnd,
+};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
 pub(crate) use pool::watched_placement;
 pub use pool::{

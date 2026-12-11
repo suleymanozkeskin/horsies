@@ -101,6 +101,7 @@ impl HeldChildControl for SlotHeldChild {
         self.spawner.request_kill(self.id).is_ok()
     }
 
+    #[cfg(test)]
     fn pid(&self) -> Option<ProcessId> {
         Some(self.pid)
     }
@@ -902,7 +903,7 @@ impl IsolatedPool {
         live: LiveDispatches,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
-        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::default())
     }
 
     /// As [`IsolatedPool::start`], whose children run the wake-ups that the
@@ -929,7 +930,7 @@ impl IsolatedPool {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Self {
-        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::default())
     }
 
     fn start_with(

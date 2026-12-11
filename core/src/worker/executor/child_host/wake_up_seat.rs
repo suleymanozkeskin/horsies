@@ -60,7 +60,7 @@ use super::workflows::{ChildWorkflows, DurableBody, WorkflowCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::broker::registries::{SegmentStepLimit, WorkflowForm};
+use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, KeptOpen, LoopWork};
@@ -845,6 +845,7 @@ fn not_written(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::registries::WorkflowForm;
     use crate::catalog::WorkflowRunState;
     use crate::worker::executor::protocol::WakeUpCancelCause;
 

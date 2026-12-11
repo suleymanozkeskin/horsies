@@ -301,16 +301,6 @@ enum GenerationRole {
     Draining,
 }
 
-impl GenerationRole {
-    /// The loads that the generation writes in placement.
-    fn slot_role(&self) -> SlotRole {
-        match self {
-            Self::Serving(_) => SlotRole::Serving,
-            Self::Draining => SlotRole::Draining,
-        }
-    }
-}
-
 /// How the slot task's serve of one generation ended.
 enum SharedServed {
     /// The pools stop or failed during the boot.

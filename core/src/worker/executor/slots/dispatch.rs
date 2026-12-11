@@ -164,9 +164,6 @@ pub enum NotRunCause {
     NoChildOfItsKind,
     /// The runner heartbeats failed closed: no beat would cover the task.
     RunnerBeatsFailedClosed,
-    /// The worker stopped while the row waited for its queue cap (soft-cap
-    /// mode; `worker::queue_cap_hold`).
-    HeldForQueueCap,
 }
 
 impl fmt::Display for NotRunCause {
@@ -177,7 +174,6 @@ impl fmt::Display for NotRunCause {
             Self::QueueFull => "too many tasks wait for a slot",
             Self::NoChildOfItsKind => "this worker runs no child of the task's kind",
             Self::RunnerBeatsFailedClosed => "the runner heartbeats of the worker failed closed",
-            Self::HeldForQueueCap => "the worker stopped while the row waited for its queue cap",
         };
         f.write_str(text)
     }
@@ -198,17 +194,6 @@ pub enum CancelEnd {
     /// The run ended when the worker killed its child, before the child
     /// reported its end.
     KilledWithChild,
-}
-
-impl CancelEnd {
-    /// The stored value.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ReturnedAfterSignal => "RETURNED_AFTER_SIGNAL",
-            Self::DroppedAfterGrace => "DROPPED_AFTER_GRACE",
-            Self::KilledWithChild => "KILLED_WITH_CHILD",
-        }
-    }
 }
 
 /// What the attempt of a run that passed its deadline records about the

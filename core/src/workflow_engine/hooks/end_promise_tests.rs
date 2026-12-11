@@ -29,9 +29,7 @@ use super::EndHooksRead;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendMode;
-use crate::broker::lifecycle_operations::{
-    cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome,
-};
+use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
 use crate::catalog::EndingTaskPolicy;
 use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::rerun::{rerun_task, TaskRerunAnswer, TaskRerunRequest};

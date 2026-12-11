@@ -207,7 +207,7 @@ fn live_wake_ups_routes_signals_forwards_leases_and_tracks_held_keys() {
         }
     }
 
-    let live = LiveWakeUps::new();
+    let live = LiveWakeUps::default();
     let ctrl = Arc::new(MockControl {
         lease_updates: AtomicUsize::new(0),
         killed: AtomicBool::new(false),

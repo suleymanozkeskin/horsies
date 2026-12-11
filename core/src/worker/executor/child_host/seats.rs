@@ -471,10 +471,10 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
-        claim_generation,
+        claim_generation: _,
         begun_at,
-        retention_class_id,
-        origin,
+        retention_class_id: _,
+        origin: _,
         work,
         trace,
         input,
@@ -486,10 +486,7 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
-        claim_generation,
         begun_at,
-        retention_class_id,
-        origin,
     };
     let started_at = facts.begun_at;
     if let RunAfter::EndsItself(end) = before_start(context, task_id) {
@@ -747,10 +744,7 @@ fn facts_of(run: &SharedRunFrame) -> RunFacts {
         attempt: run.attempt,
         max_retries: run.max_retries,
         worker_id: run.worker_id,
-        claim_generation: run.claim_generation,
         begun_at: run.begun_at,
-        retention_class_id: run.retention_class_id,
-        origin: run.origin,
     }
 }
 

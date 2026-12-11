@@ -345,7 +345,7 @@ impl SharedPoolShared {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Arc<Self> {
-        Self::build_with_wake_ups(config, board, spawner, source, live, LiveWakeUps::new())
+        Self::build_with_wake_ups(config, board, spawner, source, live, LiveWakeUps::default())
     }
 
     /// As [`SharedPoolShared::build`], whose children hold the wake-ups that
@@ -627,7 +627,7 @@ impl SharedPool {
         live: LiveDispatches,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
-        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::default())
     }
 
     /// As `SharedPool::start`, whose children run the wake-ups that the
@@ -655,7 +655,7 @@ impl SharedPool {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Self {
-        Self::start_with(config, board, spawner, source, live, LiveWakeUps::new())
+        Self::start_with(config, board, spawner, source, live, LiveWakeUps::default())
     }
 
     fn start_with(

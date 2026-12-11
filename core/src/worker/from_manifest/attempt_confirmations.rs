@@ -92,6 +92,9 @@ pub(super) fn dispatch_attempt_confirmation(
         input: TaskInputText::new(confirmation.input.clone()),
         begin: begin_on_ready(paths.clone(), confirmation.clone(), Arc::clone(&cell)),
     };
+    serving
+        .coordinator
+        .hold_claim(run.task_id, run.claim_generation);
     let (watch, receipt) = watched_placement(serving.held_ends);
     let submitted = serving.children.submit_confirmation_watched(run, watch);
     let _task = serving.attempts.spawn(settle_confirmation(
@@ -130,6 +133,7 @@ fn begin_on_ready(
     let begin = move || -> AttemptBeginFuture {
         Box::pin(async move {
             let id = confirmation.read.claimed.task_run_id;
+            paths.coordinator.release_held_claim(id);
             match paths
                 .coordinator
                 .begin_attempt_confirmation(&confirmation)
@@ -144,7 +148,7 @@ fn begin_on_ready(
                     *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.clone());
                     AttemptBegin::Begun(Box::new(task))
                 }
-                Ok(AttemptConfirmationBegin::StoppedBeforeLaunch { write, .. }) => {
+                Ok(AttemptConfirmationBegin::StoppedBeforeLaunch { write }) => {
                     tracing::info!(
                         task_run_id = %id,
                         write = ?write,
@@ -230,6 +234,7 @@ async fn settle_confirmation(
         ),
     }
     drop(placement);
+    paths.coordinator.release_held_claim(id);
     paths.dispatched.attempts.forget(id);
 }
 

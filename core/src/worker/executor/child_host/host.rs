@@ -1403,22 +1403,43 @@ mod tests {
         assert_eq!(shared_thread_send_pool.get(), 3);
     }
 
+    /// The longest that a seat job waits for the other seats, and that the
+    /// test waits for the report of a seat. A child with fewer seat threads
+    /// than seats fails the test within it, and does not hang it.
+    const SEAT_MEETING_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
     /// A thread child starts one thread per seat: as many jobs as seats run
-    /// at once.
+    /// at once. Each job counts itself running and waits, within
+    /// [`SEAT_MEETING_BOUND`], until every seat runs a job.
     #[test]
     fn a_thread_child_starts_the_seat_threads_of_its_seats_at_boot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let seats = 3;
         let threads = start_seat_threads(seats).expect("the seat threads start");
-        let meeting = Arc::new(std::sync::Barrier::new(seats + 1));
+        let running = Arc::new(AtomicUsize::new(0));
+        let (report, reports) = std::sync::mpsc::channel();
         for _ in 0..seats {
-            let at = Arc::clone(&meeting);
+            let running = Arc::clone(&running);
+            let report = report.clone();
             threads
                 .run(Box::new(move || {
-                    let _leader = at.wait();
+                    running.fetch_add(1, Ordering::SeqCst);
+                    let until = std::time::Instant::now() + SEAT_MEETING_BOUND;
+                    while running.load(Ordering::SeqCst) < seats
+                        && std::time::Instant::now() < until
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    let _sent = report.send(running.load(Ordering::SeqCst) >= seats);
                 }))
                 .expect("a seat takes the job");
         }
-        let _leader = meeting.wait();
+        for _ in 0..seats {
+            let met = reports
+                .recv_timeout(SEAT_MEETING_BOUND * 2)
+                .expect("every seat job reports within the bound");
+            assert!(met, "every seat runs its job at the same time");
+        }
     }
 
     /// An OS refusal of a seat thread is a named boot failure: a clearable

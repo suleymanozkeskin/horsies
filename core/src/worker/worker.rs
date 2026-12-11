@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp,
-    SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+    renew_attempt_leases, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
+    ClaimedWakeUp, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -25,7 +25,9 @@ use crate::broker::terminalization::{
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::lifecycle::{AttemptFence, ExitFacts};
+use crate::core::lifecycle::AttemptFence;
+#[cfg(test)]
+use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
 use crate::events::SpanEndState;
@@ -42,12 +44,13 @@ use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
     FINALIZE_BATCH_CLOSE_TIMEOUT,
 };
+use crate::worker::held_claims::HeldClaims;
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
     ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationVerdict,
-    RecordedIncident, WakeUpOccupantFacts, WakeUpProbationRouting,
+    RecordedIncident, WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
@@ -58,11 +61,23 @@ use crate::worker::relay::{
     RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
 use crate::workflow_engine::wake_up::{
-    keep_wake_up_for_fresh_confirmation, reconcile_worker_claimed_wake_ups,
-    record_wake_up_crash_or_quarantine, release_wake_up_unhosted, FreshConfirmationOutcome,
-    FreshConfirmationRequest, ReconciledWorkerWakeUps, WakeUpCrashRecordRequest, WakeUpExitFacts,
-    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
+    reconcile_worker_claimed_wake_ups, release_wake_up_unhosted, ReconciledWorkerWakeUps,
+    WakeUpPolicy, WakeUpReleaseOutcome,
 };
+
+/// How many renewals of a held claim fit in its claim lease.
+const CLAIM_RENEWALS_PER_LEASE: u32 = 3;
+
+/// What one renewal turn of the held claims did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimRenewalReport {
+    /// The held claims that the turn asked to renew.
+    pub asked: usize,
+    /// The claims that the statement renewed.
+    pub renewed: usize,
+    /// The held claims past the renewal age bound, left to expire.
+    pub left_to_expire: usize,
+}
 
 /// Configuration for constructing a [`WorkerCoordinator`].
 #[derive(Debug, Clone)]
@@ -82,6 +97,8 @@ pub struct WorkerCoordinatorConfig {
     pub wake_up_policy: Option<WakeUpPolicy>,
     pub claim_limit: usize,
     pub claim_lease: Duration,
+    /// The oldest claimed, not begun attempt whose lease the worker renews.
+    pub max_claim_renew_age: Duration,
     pub end_batch_flushers: NonZeroUsize,
     pub end_batch_queue_capacity: usize,
     pub end_batch_options: EndBatchOptions,
@@ -319,6 +336,10 @@ pub struct WorkerCoordinator {
     wake_up_policy: Option<WakeUpPolicy>,
     claim_limit: usize,
     claim_lease: Duration,
+    max_claim_renew_age: Duration,
+    /// The claimed attempts that wait for a begin, whose leases the worker
+    /// renews.
+    held_claims: HeldClaims,
     held_ends: HeldEnds,
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
@@ -377,6 +398,8 @@ impl WorkerCoordinator {
             wake_up_policy: config.wake_up_policy,
             claim_limit: config.claim_limit.max(1),
             claim_lease: config.claim_lease,
+            max_claim_renew_age: config.max_claim_renew_age,
+            held_claims: HeldClaims::default(),
             held_ends: config.held_ends,
             batcher,
             releaser,
@@ -387,18 +410,56 @@ impl WorkerCoordinator {
         }
     }
 
-    pub const fn worker_id(&self) -> i32 {
-        self.worker_id
-    }
-
     pub fn batcher(&self) -> &FinalizeBatcher<CoreEndBatchWriter> {
         &self.batcher
     }
 
-    /// Live held workflow wake-ups registry (for lease updates, linger/cancel
-    /// routing, and post-reconnect reconciliation).
-    pub fn live_wake_ups(&self) -> &LiveWakeUps {
-        &self.live_wake_ups
+    /// Notes the claimed, not begun attempt `task_run_id` of
+    /// `claim_generation`: its lease is renewed until it is released
+    /// ([`WorkerCoordinator::release_held_claim`]).
+    pub fn hold_claim(&self, task_run_id: Uuid, claim_generation: i64) {
+        self.held_claims
+            .hold(task_run_id, claim_generation, StdInstant::now());
+    }
+
+    /// Forgets the held claim `task_run_id`: its begin starts, or its claim
+    /// ended.
+    pub fn release_held_claim(&self, task_run_id: Uuid) {
+        self.held_claims.release(task_run_id);
+    }
+
+    /// The interval of the lease renewals of the held claims: a third of
+    /// the claim lease, so two renewals can fail before a lease ends.
+    pub fn claim_renewal_interval(&self) -> Duration {
+        self.claim_lease / CLAIM_RENEWALS_PER_LEASE
+    }
+
+    /// Renews the lease of every held claim that is not older than the
+    /// renewal age bound, in one statement. A claim that the statement did
+    /// not renew has ended (its lease passed, or its entry left the
+    /// worker); the begin of that attempt refuses it.
+    ///
+    /// Errors: [`WorkerCoordinatorError::Broker`] when the statement
+    /// failed; no lease changed that the error does not name, and the next
+    /// turn renews again.
+    pub async fn renew_held_claims(
+        &self,
+        now: StdInstant,
+    ) -> Result<ClaimRenewalReport, WorkerCoordinatorError> {
+        let set = self.held_claims.renewal_set(now, self.max_claim_renew_age);
+        let renewed = renew_attempt_leases(
+            &self.main_pool,
+            self.log,
+            self.worker_id,
+            &set.renew,
+            self.claim_lease,
+        )
+        .await?;
+        Ok(ClaimRenewalReport {
+            asked: set.renew.len(),
+            renewed,
+            left_to_expire: set.left_to_expire,
+        })
     }
 
     /// Whether a claim turn may claim now: closed while the liveness gate
@@ -407,11 +468,6 @@ impl WorkerCoordinator {
     /// turn. Never waits.
     pub fn claim_gate(&self) -> ClaimGate {
         self.held_ends.claim_gate()
-    }
-
-    /// The held end store of the worker.
-    pub fn held_ends(&self) -> &HeldEnds {
-        &self.held_ends
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
@@ -1122,13 +1178,14 @@ mod tests {
                 wake_up_policy: None,
                 claim_limit: 16,
                 claim_lease: Duration::from_secs(60),
+                max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(2).unwrap(),
                 end_batch_queue_capacity: 128,
                 end_batch_options: EndBatchOptions::default(),
                 held_ends: crate::worker::held_ends::test_held_ends(),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
-                live_wake_ups: LiveWakeUps::new(),
+                live_wake_ups: LiveWakeUps::default(),
             },
         );
 
@@ -1214,7 +1271,7 @@ mod tests {
             Some(b"\"final\"".to_vec()),
         )
         .with_codec_root(a0.rerun_root_task_run_id);
-        let ok0 = write_held_end(coord.batcher(), coord.held_ends(), completed).await;
+        let ok0 = write_held_end(coord.batcher(), &coord.held_ends, completed).await;
         assert!(matches!(
             ok0,
             HeldEndWrite::Written(EndTaskRunItemOutcome::Applied {
@@ -1541,13 +1598,14 @@ mod tests {
                 wake_up_policy: Some(WakeUpPolicy::with_crash_limit(3).unwrap()),
                 claim_limit: 8,
                 claim_lease: Duration::from_secs(60),
+                max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
                 end_batch_queue_capacity: 64,
                 end_batch_options: EndBatchOptions::default(),
                 held_ends: crate::worker::held_ends::test_held_ends(),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
-                live_wake_ups: LiveWakeUps::new(),
+                live_wake_ups: LiveWakeUps::default(),
             },
         );
 
@@ -1591,7 +1649,7 @@ mod tests {
             .map(|wake_up| (wake_up.workflow_run_id, wake_up))
             .collect();
         let held_0 = coord
-            .live_wake_ups()
+            .live_wake_ups
             .hold(
                 crate::worker::executor::slots::ExecutionClass::Isolated,
                 WakeUpFenceKey::new(run_ids[0], by_id[&run_ids[0]].claim_generation),
@@ -1674,21 +1732,19 @@ mod tests {
             assert_eq!(suspect_now, 1);
         }
 
-        // Reconnect reconciliation keeps run 0 (hosted in LiveWakeUps) and releases nothing else.
-        let held_runs = |live: &LiveWakeUps| -> HashSet<Uuid> {
-            live.held_keys().into_iter().map(|(run, _)| run).collect()
-        };
+        // Reconnect reconciliation keeps run 0 (named held, as the serve loop names the runs
+        // of its dispatched wake-ups) and releases nothing else.
         let recon = coord
-            .reconcile_wake_ups_after_reconnect(&held_runs(coord.live_wake_ups()))
+            .reconcile_wake_ups_after_reconnect(&HashSet::from([run_ids[0]]))
             .await
             .unwrap();
         assert_eq!(recon.kept_hosted, 1);
         assert_eq!(recon.released_unhosted, 0);
 
-        // Drop local guard for run 0 -> reconnect reconciliation now releases run 0!
+        // Run 0 is no longer held -> reconnect reconciliation now releases run 0!
         drop(held_0);
         let recon2 = coord
-            .reconcile_wake_ups_after_reconnect(&held_runs(coord.live_wake_ups()))
+            .reconcile_wake_ups_after_reconnect(&HashSet::new())
             .await
             .unwrap();
         assert_eq!(recon2.kept_hosted, 0);
@@ -1728,6 +1784,7 @@ mod tests {
                 wake_up_policy: None,
                 claim_limit: 1,
                 claim_lease: Duration::from_secs(60),
+                max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
                 end_batch_queue_capacity: 8,
                 end_batch_options: EndBatchOptions::default(),
@@ -1737,7 +1794,7 @@ mod tests {
                 ),
                 owner_death_span: Duration::from_secs(30),
                 reaper_options: ReaperPassOptions::default(),
-                live_wake_ups: LiveWakeUps::new(),
+                live_wake_ups: LiveWakeUps::default(),
             },
         )
     }
@@ -1748,7 +1805,7 @@ mod tests {
     async fn the_graceful_stop_waits_for_the_ends_in_flight_before_the_batcher_closes() {
         let coordinator = unreached_coordinator(Duration::from_secs(60));
         let held = coordinator
-            .held_ends()
+            .held_ends
             .hold(
                 crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
                 crate::core::config::ByteSize::from_bytes(16),
@@ -1767,7 +1824,7 @@ mod tests {
             released.is_finished(),
             "the stop ended after the write ended"
         );
-        assert_eq!(coordinator.held_ends().ends_in_flight(), 0);
+        assert_eq!(coordinator.held_ends.ends_in_flight(), 0);
     }
 
     /// An end still in flight at `T_self` after the stop began does not hold
@@ -1776,7 +1833,7 @@ mod tests {
     async fn the_graceful_stop_closes_the_batcher_at_t_self_with_the_ends_still_in_flight() {
         let coordinator = unreached_coordinator(Duration::from_millis(200));
         let _held = coordinator
-            .held_ends()
+            .held_ends
             .hold(
                 crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
                 crate::core::config::ByteSize::from_bytes(16),

@@ -43,8 +43,7 @@ use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::db::{CorePool, StatementFailure};
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, DispatchNumber, RssReading, StuckWork, WakeUpCancelCause, WakeUpEndedFrame,
-    WakeUpPhase, WakeUpStuckFrame,
+    DispatchNumber, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 use crate::workflow_engine::durable::{LingerWait, LingerWindow};
 use crate::workflow_engine::wake_up::{
@@ -59,11 +58,10 @@ mod body_task;
 mod turn;
 
 pub use body_hosting::{
-    os_thread_starter, BodyFuture, BodyHosting, SeatJob, SeatJobRefused, SeatThreadRefused,
-    SeatThreads, ThreadStarter, TimedBodies,
+    BodyFuture, BodyHosting, SeatJob, SeatThreadRefused, SeatThreads, TimedBodies,
 };
+use body_task::BodyTask;
 pub use body_task::WakeUpBodyPlace;
-use body_task::{BodyEnd, BodyTask};
 
 // ---------------------------------------------------------------------------
 // Seat kind & phase tracking

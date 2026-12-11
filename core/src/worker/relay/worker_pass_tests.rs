@@ -234,13 +234,14 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         wake_up_policy: None,
         claim_limit: 1,
         claim_lease: Duration::from_secs(60),
+        max_claim_renew_age: Duration::from_secs(180),
         end_batch_flushers: NonZeroUsize::MIN,
         end_batch_queue_capacity: 16,
         end_batch_options: EndBatchOptions::default(),
         held_ends: crate::worker::held_ends::test_held_ends(),
         owner_death_span: Duration::from_secs(30),
         reaper_options: ReaperPassOptions::default(),
-        live_wake_ups: crate::worker::cancel_router::LiveWakeUps::new(),
+        live_wake_ups: crate::worker::cancel_router::LiveWakeUps::default(),
     }
 }
 

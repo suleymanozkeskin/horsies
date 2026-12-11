@@ -386,7 +386,10 @@ mod tests {
             let family: String = row.get(0);
             let version: i64 = row.get(1);
             assert_eq!(family, "RUST");
-            assert_eq!(version, crate::broker::expected_schema_version());
+            assert_eq!(
+                version,
+                crate::broker::migrations::expected_schema_version()
+            );
             assert!(database.name().starts_with(&database_name_prefix()));
             database.name().to_owned()
         });

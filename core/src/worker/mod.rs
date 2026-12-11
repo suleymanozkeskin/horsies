@@ -17,6 +17,7 @@ pub mod error;
 pub mod executor;
 pub mod finalize_batch;
 pub mod from_manifest;
+pub mod held_claims;
 pub mod held_ends;
 pub mod linger_wakes;
 pub mod liveness;
@@ -38,8 +39,6 @@ pub mod retry;
 pub mod run_end;
 pub mod runner_beats;
 pub mod scheduler;
-pub(crate) mod stop_bounds;
-mod supervision;
 #[cfg(test)]
 pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;

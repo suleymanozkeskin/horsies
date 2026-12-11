@@ -53,7 +53,7 @@ static VERSION_MOVE_CHECKOUT: TypedStatement =
 
 static READ_VERSION_META: TypedStatement = TypedStatement::new(
     "version_move_read_version_meta",
-    "SELECT wf.workflow_id, wf.name AS workflow_name, wv.version \
+    "SELECT wf.workflow_id, wf.name AS workflow_name \
      FROM horsies.horsies_workflow_versions wv \
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
@@ -412,7 +412,6 @@ async fn read_version_meta_in(
         workflow_id: column(&row, &READ_VERSION_META, "workflow_id")?,
         workflow_version_id,
         workflow_name: column(&row, &READ_VERSION_META, "workflow_name")?,
-        version: column(&row, &READ_VERSION_META, "version")?,
     })
 }
 

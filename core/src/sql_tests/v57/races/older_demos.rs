@@ -256,7 +256,9 @@ async fn two_slices_that_start_limited_steps_in_opposite_order_take_the_keys_in_
 const STALL_LOCK_NAMESPACE: i32 = 7;
 const STALL_LOCK_KEY: i32 = 7;
 
-/// Replaces `horsies_now()` with a clock that waits for a shared advisory
+/// Replaces `horsies_now()` with a volatile clock (the planner then does not
+/// call it while it plans, so the stall is at the execution of the statement)
+/// that waits for a shared advisory
 /// lock at its one armed call (the call whose sequence value equals the
 /// target), so a statement stops after it took its snapshot and before it
 /// reaches the rows that it claims. Installed after the test clock.
@@ -264,16 +266,21 @@ const INSTALL_STALLING_CLOCK_SQL: &str = "\
 CREATE SEQUENCE horsies.horsies_test_stall_calls; \
 CREATE TABLE horsies.horsies_test_stall_target (target bigint NOT NULL); \
 INSERT INTO horsies.horsies_test_stall_target VALUES (0); \
-CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$ \
+CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE plpgsql VOLATILE AS $$ \
 BEGIN \
-    IF nextval('horsies.horsies_test_stall_calls') = (SELECT target FROM horsies.horsies_test_stall_target) THEN \
-        PERFORM pg_advisory_lock_shared(7, 7); \
-        PERFORM pg_advisory_unlock_shared(7, 7); \
+    IF current_query() LIKE '%horsies_claim_generation%' THEN \
+        IF nextval('horsies.horsies_test_stall_calls') = (SELECT target FROM horsies.horsies_test_stall_target) THEN \
+            PERFORM pg_advisory_lock_shared(7, 7); \
+            PERFORM pg_advisory_unlock_shared(7, 7); \
+        END IF; \
     END IF; \
     RETURN now() + (SELECT offset_by FROM horsies.horsies_test_clock); \
 END $$;";
 
-/// Arms the clock: the next call of `horsies_now()` stalls.
+/// Arms the clock: the next call of `horsies_now()` inside a wake-up claim
+/// statement stalls. The claim statement reads the clock for the entries that
+/// are due before it locks a row, and takes the generation after that lock:
+/// the stall holds the statement before both.
 const ARM_STALLING_CLOCK_SQL: &str = "\
 SELECT setval('horsies.horsies_test_stall_calls', 1000); \
 UPDATE horsies.horsies_test_stall_target SET target = 1001";
@@ -415,10 +422,12 @@ async fn a_claim_that_re_reads_an_entry_a_newer_claim_took_and_released_takes_a_
 // ---------------------------------------------------------------------------
 
 /// A run that reached its crash limit has the placement of a blamed run (its
-/// wake-ups claim on the isolated route). An unblock writes its wake-up entry
-/// on the isolated route again: the placement and the suspect count stay.
+/// wake-ups claim on the isolated route). The unblock arms its wake-up
+/// through `ARM_RUN_WAKE`, which picks the route by the stored placement: the
+/// entry is on the isolated route again, and the placement and the suspect
+/// count stay.
 #[tokio::test]
-async fn an_unblock_of_a_run_at_its_crash_limit_keeps_its_wake_up_on_the_isolated_route() {
+async fn an_unblock_arms_the_wake_up_of_a_blamed_run_on_the_isolated_route_of_its_placement() {
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use crate::workflow_engine::quarantine::QuarantineId;
     const CRASH_LIMIT: i16 = 3;

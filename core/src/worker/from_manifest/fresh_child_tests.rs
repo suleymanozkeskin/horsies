@@ -16,14 +16,16 @@
 )]
 
 use std::path::Path;
+use std::time::Duration;
 
+use serde_json::json;
 use uuid::Uuid;
 
 use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 use super::serve_tests::RunningWorker;
 use super::tests::{
-    definitions, ended_run, registered_class, send_when_open, until, worker_manifest_on, END_WAIT,
-    TASK_NAME,
+    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
+    worker_manifest_on, END_WAIT, TASK_NAME,
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -32,7 +34,8 @@ use crate::catalog::RunEndKind;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX;
 use crate::worker::executor::slots::scripted::{
-    isolated_child_dying_at_its_run, process_ended, runs_by_child_log, TestDir,
+    isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_slow_to_ready,
+    process_ended, runs_by_child_log, TestDir,
 };
 
 /// The stored options of an isolated task whose retry policy retries the
@@ -232,4 +235,160 @@ fn assert_fresh_child_of_the_retry(pid_file: &Path, lost: Uuid, other: Uuid) {
         0,
         "the retry ran in a fresh child: {runs:?}"
     );
+}
+
+/// The claim lease of the worker of
+/// [`a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the_worker_lives`].
+const SHORT_CLAIM_LEASE_MS: u64 = 2_000;
+
+/// How long the fresh child of that test takes to become ready: about three
+/// claim leases.
+const FRESH_CHILD_READY_AFTER: Duration = Duration::from_secs(6);
+
+/// The claim of the run `$1` at attempt 2: its generation, its lease end,
+/// and the database clock.
+const CLAIM_OF_THE_RETRY: &str = "SELECT claim_generation, lease_until, \
+    horsies.horsies_now() \
+    FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND state = 2";
+
+/// A retry of a run lost in a reused child is claimed by the worker while
+/// the child of its seat is a reused one, and waits for its fresh child,
+/// the third child of the command, which becomes ready only after about
+/// three claim leases.
+/// While the worker lives, the claim stays its own: its state stays claimed
+/// with the same generation, its lease end moves past the end of the first
+/// lease (the renewal of the worker), the database clock passes the first
+/// lease end, and the retry runs alone at attempt 2 when its child is
+/// ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the_worker_lives() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let tickets = TestDir::new();
+    let pid_file = dir.file("children.pids");
+    let command = isolated_child_dying_at_its_run_or_slow_to_ready(
+        Path::new(&pid_file),
+        2,
+        &tickets,
+        3,
+        FRESH_CHILD_READY_AFTER,
+    );
+    let mut document = worker_document_on(database.url(), &command);
+    document["claim"]["claim_lease"] = json!({"kind": "MILLISECONDS", "ms": SHORT_CLAIM_LEASE_MS});
+    let worker = RunningWorker::start(
+        parsed(&document),
+        definitions_retrying_a_reused_child_loss(),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let warm = sent_and_ended(&pool, class, 1).await;
+    assert_eq!(warm.outcome, RunEndKind::Completed);
+    let lost = send_tasks(&pool, class, 1, 3).await;
+    until_count(
+        &database,
+        "the run lost in a reused child waits for its retry",
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
+         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+         WHERE s.task_run_id = ANY($1) AND s.attempt = 1 AND s.ended_how = 16 \
+           AND q.attempt = 2 AND q.state = 1",
+        &lost,
+        1,
+    )
+    .await;
+    let other = sent_and_ended(&pool, class, 1).await;
+    assert_eq!(other.outcome, RunEndKind::Completed);
+    let moved = database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+             WHERE task_run_id = $1 AND state = 1",
+            &[&lost[0]],
+        )
+        .await
+        .expect("make the retry due");
+    assert_eq!(moved, 1, "the retry waits");
+
+    let (generation, first_lease_end) = claim_of_the_retry_when_claimed(&database, lost[0]).await;
+    let past_first_lease_end =
+        wait_past_the_lease_end(&database, lost[0], generation, first_lease_end).await;
+    assert!(
+        past_first_lease_end > first_lease_end,
+        "the renewal moved the lease end of the waiting claim: {past_first_lease_end:?} after \
+         {first_lease_end:?}"
+    );
+
+    let retried = ended_run(&pool, lost[0]).await;
+    pool.close();
+    assert_eq!(retried.outcome, RunEndKind::Completed);
+    assert_eq!(retried.final_attempt, Some(2), "the retry ran once, alone");
+    let _stopped = worker.stop().await;
+    every_child_ended(Path::new(&pid_file));
+    database.drop().await;
+}
+
+/// The generation and the first lease end of the claim of the retry of
+/// `task_run_id`, once the worker claimed it.
+async fn claim_of_the_retry_when_claimed(
+    database: &TestDatabase,
+    task_run_id: Uuid,
+) -> (i64, chrono::DateTime<chrono::Utc>) {
+    let claim = std::sync::Mutex::new(None);
+    let slot = &claim;
+    until(
+        "the worker claims the retry",
+        END_WAIT,
+        move || async move {
+            let row = database
+                .client()
+                .query_opt(CLAIM_OF_THE_RETRY, &[&task_run_id])
+                .await
+                .expect("read the claim");
+            let found = row.map(|row| {
+                (
+                    row.get::<_, i64>(0),
+                    row.get::<_, chrono::DateTime<chrono::Utc>>(1),
+                )
+            });
+            let claimed = found.is_some();
+            *slot.lock().expect("the slot is not poisoned") = found;
+            claimed
+        },
+    )
+    .await;
+    let claimed = claim.lock().expect("the slot is not poisoned").take();
+    claimed.expect("the claim was read")
+}
+
+/// Polls the claim of the retry until the database clock passes
+/// `first_lease_end`, and fails when the claim is not the same claim of the
+/// worker at any poll. Answers the lease end that the claim holds then.
+async fn wait_past_the_lease_end(
+    database: &TestDatabase,
+    task_run_id: Uuid,
+    generation: i64,
+    first_lease_end: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    let lease_end = std::sync::Mutex::new(None);
+    let slot = &lease_end;
+    until(
+        "the clock passes the first lease end",
+        END_WAIT,
+        move || async move {
+            let row = database
+                .client()
+                .query_opt(CLAIM_OF_THE_RETRY, &[&task_run_id])
+                .await
+                .expect("read the claim");
+            let Some(row) = row else {
+                panic!("the claim of the retry was released or ended before the first lease end");
+            };
+            assert_eq!(row.get::<_, i64>(0), generation, "the same claim");
+            *slot.lock().expect("the slot is not poisoned") =
+                Some(row.get::<_, chrono::DateTime<chrono::Utc>>(1));
+            row.get::<_, chrono::DateTime<chrono::Utc>>(2) > first_lease_end
+        },
+    )
+    .await;
+    let read = lease_end.lock().expect("the slot is not poisoned").take();
+    read.expect("the lease end was read")
 }

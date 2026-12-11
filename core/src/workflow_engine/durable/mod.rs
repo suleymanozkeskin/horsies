@@ -41,6 +41,8 @@ mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 mod step_retry;
+#[cfg(test)]
+pub use step_retry::{StepRetry, StepRetryPolicy};
 pub mod version_move;
 pub mod waits;
 
@@ -84,14 +86,13 @@ pub use origin::{HookSubject, WorkflowRunOrigin};
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
-    DurableReplayOp, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision, ReplayMismatch, PATCH_MARKER_PAYLOAD,
+    DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision,
+    ReplayMismatch,
 };
 pub(crate) use segments::commit_new_segment;
 pub use segments::{
     check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
-pub use step_retry::{StepRetry, StepRetryPolicy};
 pub use version_move::MoveDifference;
 
 /// Magic prefix for engine-encoded durable step metadata stored in
