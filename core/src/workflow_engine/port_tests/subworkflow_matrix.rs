@@ -184,7 +184,7 @@ async fn child_failure_propagates_direct_error_without_wrapper_and_fails_require
 }
 
 #[tokio::test]
-async fn any_of_and_quorum_of_joins_work_over_child_workflow_nodes() {
+async fn a_quorum_of_join_over_child_workflow_nodes_runs_at_its_second_success() {
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("child_ok")));
     h.on_task("t.fail", |_| {
