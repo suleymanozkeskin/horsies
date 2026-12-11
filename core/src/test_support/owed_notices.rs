@@ -1,4 +1,4 @@
-//! The owed notices in tests (migration 1034): a write owes its notices in
+//! The owed notices in tests: a write owes its notices in
 //! `horsies_notice_outbox`, and a drain sends them after the commit. A test
 //! that listens for the notices of a write drains on its own database
 //! before it reads them, and before it listens, so that it reads only the

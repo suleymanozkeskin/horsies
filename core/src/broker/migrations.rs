@@ -1,29 +1,30 @@
-//! The 0.9.0 baseline schema install: embedded baseline SQL, migration
-//! bookkeeping in [`MIGRATIONS_TABLE`], the install advisory lock, and
-//! release-line / client-family settlement on the statement layer
-//! ([`crate::db`]).
+//! The 0.9.0 schema install: the embedded migration chain, its bookkeeping
+//! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
+//! record, on the statement layer ([`crate::db`]).
 //!
-//! Version [`BASELINE_MIGRATION_VERSION`] (`1000`) is the single baseline
-//! migration. The default install applies [`BaselineForm::Compact`] (the
-//! bookkeeping tables, the readable baseline schema, the generated compact
-//! CHECK layer, and the bookkeeping helpers) in one `READ COMMITTED`
-//! transaction with one SHA-384 checksum over the concatenated UTF-8 bytes.
+//! The chain of this build is one migration: the baseline, version
+//! [`BASELINE_MIGRATION_VERSION`] (`1`). The default install applies
+//! [`BaselineForm::Compact`] (the bookkeeping tables, the readable baseline
+//! schema, the generated compact CHECK layer, the bookkeeping helpers and
+//! the task and workflow functions) in one `READ COMMITTED` transaction with
+//! one SHA-384 checksum over the concatenated UTF-8 bytes.
 //! [`BaselineForm::Readable`] omits the compact CHECK layer for dual-form
 //! verification tests.
 //!
 //! Install flow ([`install_schema_on`]):
-//! 1. Read catalog and bookkeeping state with no lock. A database that already
-//!    holds this build's baseline (matching checksum and client family, or
-//!    later migrations admitted under this build's release line) takes no
-//!    install lock, confirms synchronous replication
+//! 1. Read the catalog and the bookkeeping with no lock. A database that
+//!    holds this build's chain (each row a version and checksum of this
+//!    build, and the client family of this build) takes no install lock,
+//!    confirms synchronous replication
 //!    (`horsies_commit_waits_for_replication()`), and returns
-//!    [`InstallRan::NoMigration`]. Incompatible databases and other client
-//!    families are refused without taking the lock or writing anything.
-//! 2. Otherwise acquire the exclusive session install advisory lock
-//!    ([`InstallLockPlan`]), re-check the release line and schema state under
-//!    the lock, apply the baseline in one `READ COMMITTED` transaction
-//!    (schema DDL, bookkeeping row `1000`, client family row, and
-//!    `horsies_settle_first_line(RELEASE_LINE)`), and release the lock.
+//!    [`InstallRan::NoMigration`]. A refused database ([`SchemaRefusal`])
+//!    and another client family are refused without the lock and without a
+//!    write.
+//! 2. Otherwise take the exclusive session install advisory lock
+//!    ([`InstallLockPlan`]), read the state again under the lock, apply the
+//!    baseline in one `READ COMMITTED` transaction (the schema DDL, the
+//!    bookkeeping row of version `1` and the client family row), and release
+//!    the lock.
 //! 3. A deadlock (`40P01`) or lock timeout (`55P03`) retries up to
 //!    [`INSTALL_MAX_ATTEMPTS`] times with jittered backoff.
 
@@ -42,15 +43,9 @@ use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
-use crate::broker::release_line::{
-    line_verdict_under_install_lock, read_line_in, read_line_on, LineReadError, LineReading,
-    LineRole, LineStage, LineVerdict, LockedLineReadError, ReleaseLine, ReleaseLineRefusal,
-    RELEASE_LINE,
-};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
-    RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline,
+    RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, TypedStatement, WorkDeadline,
 };
 
 pub(crate) mod proof;
@@ -62,14 +57,14 @@ pub use schema_refusal::SchemaRefusal;
 /// Name of the horsies-owned migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "horsies_migrations";
 
-/// Version of the baseline schema migration.
-pub const BASELINE_MIGRATION_VERSION: i64 = 1000;
+/// Version of the baseline migration: the first version of the chain.
+pub const BASELINE_MIGRATION_VERSION: i64 = 1;
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the compact baseline install.
-const COMPACT_BASELINE_DESCRIPTION: &str = "horsies 0.9.0 baseline schema";
+const COMPACT_BASELINE_DESCRIPTION: &str = "baseline schema";
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the readable baseline install.
-const READABLE_BASELINE_DESCRIPTION: &str = "horsies 0.9.0 baseline schema (readable)";
+const READABLE_BASELINE_DESCRIPTION: &str = "baseline schema (readable CHECK form)";
 
 /// Declares the default (compact) baseline SQL files once so file names,
 /// `(name, text)` pairs, and concatenated migration text cannot diverge.
@@ -79,13 +74,14 @@ macro_rules! baseline_sql_files {
         #[cfg(test)]
         pub(crate) const BASELINE_SQL_FILES: &[&str] = &[$($file),+];
 
-        /// The files of migration 1000 (compact form) as `(file name, text)`
-        /// pairs, in apply order.
+        /// The files of the baseline migration (compact form) as
+        /// `(file name, text)` pairs, in apply order.
         pub const BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
             $(($file, include_str!(concat!("../../baseline/", $file)))),+
         ];
 
-        /// Migration 1000 (compact form): all files concatenated with no separator.
+        /// The baseline migration (compact form): all files concatenated with
+        /// no separator.
         const BASELINE_SQL: &str = concat!(
             $(include_str!(concat!("../../baseline/", $file))),+
         );
@@ -101,7 +97,7 @@ baseline_sql_files!(
     "0005_workflow_functions.sql",
 );
 
-/// The files of migration 1000 in readable CHECK form (without
+/// The files of the baseline migration in readable CHECK form (without
 /// `0002_compact_checks.sql`), as `(file name, text)` pairs in apply order.
 pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
     (
@@ -126,8 +122,8 @@ pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Migration 1000 (readable form): bookkeeping, readable schema, and helpers
-/// concatenated with no separator.
+/// The baseline migration (readable form): bookkeeping, readable schema,
+/// helpers and functions concatenated with no separator.
 const READABLE_BASELINE_SQL: &str = concat!(
     include_str!("../../baseline/0000_bookkeeping.sql"),
     include_str!("../../baseline/0001_schema.sql"),
@@ -161,12 +157,12 @@ impl EmbeddedBaseline {
     fn build(form: BaselineForm) -> EmbeddedBaseline {
         let (name, description, sql) = match form {
             BaselineForm::Compact => (
-                "migration_1000_baseline_compact",
+                "migration_1_baseline_compact",
                 COMPACT_BASELINE_DESCRIPTION,
                 BASELINE_SQL,
             ),
             BaselineForm::Readable => (
-                "migration_1000_baseline_readable",
+                "migration_1_baseline_readable",
                 READABLE_BASELINE_DESCRIPTION,
                 READABLE_BASELINE_SQL,
             ),
@@ -204,15 +200,9 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
         .collect()
 }
 
-/// Highest embedded migration version expected by this binary (`1000`).
+/// Highest embedded migration version of this build (`1`).
 pub fn expected_schema_version() -> i64 {
     BASELINE_MIGRATION_VERSION
-}
-
-/// Versions of migrations that run only inside a release-line advance.
-/// Empty for the clean 0.9.0 baseline.
-pub fn advance_migration_versions() -> Vec<i64> {
-    Vec::new()
 }
 
 /// Most catalog/bookkeeping rows returned by one state read.
@@ -261,12 +251,6 @@ pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs(300);
 /// Pause between non-blocking `pg_try_advisory_lock` attempts by an installer.
 const INSTALL_LOCK_POLL: Duration = Duration::from_millis(25);
 
-/// Shortest pause between shared install lock tries ([`read_line_under_install_lock`]).
-const SHARED_TRY_SHORTEST_PAUSE: Duration = Duration::from_millis(25);
-
-/// Longest pause between shared install lock tries ([`read_line_under_install_lock`]).
-const SHARED_TRY_LONGEST_PAUSE: Duration = Duration::from_millis(250);
-
 /// Maximum full install attempts when retrying deadlocks (`40P01`) or lock timeouts (`55P03`).
 pub const INSTALL_MAX_ATTEMPTS: u32 = 5;
 
@@ -296,21 +280,13 @@ impl InstallLockPlan {
     }
 
     /// Same lock key with a custom wait bound.
+    #[cfg(test)]
     pub(crate) fn waited_for(self, wait: Duration) -> InstallLockPlan {
         InstallLockPlan {
             key: self.key,
             wait,
         }
     }
-}
-
-/// Release-line admission rule applied under the install lock: the first
-/// operation of a process in its role ([`line_verdict_under_install_lock`]).
-/// No code of this build requests or settles a line advance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InstallLineRule {
-    /// First operation of a process in this role.
-    FirstOperation(LineRole),
 }
 
 /// Whether an install applied the baseline migration or found the database ready.
@@ -334,19 +310,8 @@ static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
     "read_schema_catalog",
     "SELECT
          to_regclass('horsies_migrations') IS NOT NULL AS migrations_table,
-         to_regclass('horsies_schema_version') IS NOT NULL AS schema_version_table,
-         to_regclass('horsies_client_family') IS NOT NULL AS family_table,
-         ARRAY(
-             SELECT c.relname::text
-             FROM pg_class c
-             JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = current_schema()
-               AND c.relkind IN ('r', 'p')
-               AND c.relname LIKE 'horsies\\_%'
-             ORDER BY 1
-             LIMIT $1
-         ) AS horsies_tables",
-    &[ParameterType::Int8],
+         to_regclass('horsies_client_family') IS NOT NULL AS family_table",
+    &[],
 );
 
 static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
@@ -368,16 +333,6 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-pub(crate) static READ_CHAIN_ROWS_AND_LATER_FAILURES: TypedStatement = TypedStatement::new(
-    "read_chain_rows_and_later_failures",
-    "SELECT m.version, m.success, m.checksum
-     FROM horsies_migrations m
-     WHERE m.version <= $1 OR NOT m.success
-     ORDER BY m.version
-     LIMIT $2",
-    &[ParameterType::Int8, ParameterType::Int8],
-);
-
 static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
     "record_migration",
     "INSERT INTO horsies_migrations
@@ -391,12 +346,6 @@ static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
     ],
 );
 
-static SETTLE_FIRST_LINE: TypedStatement = TypedStatement::new(
-    "settle_first_line",
-    "SELECT horsies_settle_first_line($1) AS outcome",
-    &[ParameterType::Int4],
-);
-
 static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "try_install_lock",
     "SELECT pg_try_advisory_lock($1) AS acquired",
@@ -406,12 +355,6 @@ static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
 static RELEASE_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "release_install_lock",
     "SELECT pg_advisory_unlock($1) AS released",
-    &[ParameterType::Int8],
-);
-
-static TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION: TypedStatement = TypedStatement::new(
-    "try_install_lock_shared_in_transaction",
-    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",
     &[ParameterType::Int8],
 );
 
@@ -442,58 +385,23 @@ struct Bookkeeping {
     family: RecordedFamily,
 }
 
+/// Which bookkeeping tables the database has.
 struct CatalogRow {
     migrations_table: bool,
-    schema_version_table: bool,
     family_table: bool,
-    horsies_tables: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SchemaFacts {
-    NoLedger {
-        schema_version_table: bool,
-        horsies_tables: Vec<String>,
-    },
-    Ledger(Bookkeeping),
-}
-
-/// Whether bookkeeping records versions above this build's baseline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LaterMigrations {
-    NotRecorded,
-    OfOwnLine { newest: i64 },
-}
-
-/// Whether the stored release line admits migrations above this build's chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LaterMigrationsAdmission {
-    OwnLine,
-    NotAdmitted,
-}
-
-/// Result of checking baseline rows and any failed later rows when stored
-/// versions extend past this build's newest migration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChainBesideLaterRows {
-    ChainWithNoFailedLater,
-    NotTheChain,
-    LaterMigrationFailed { version: i64 },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Classification {
-    Settled(DatabaseState),
-    AboveChain { stored: i64, family: RecordedFamily },
-}
-
+/// The state of a database for this build's chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DatabaseState {
-    Empty,
-    Current {
-        family: RecordedFamily,
-        later: LaterMigrations,
-    },
+    /// No `horsies_migrations` table: the install applies the chain. An
+    /// object of the same name as a baseline object makes the install
+    /// transaction fail, and it writes nothing.
+    NoChain,
+    /// The bookkeeping is this build's chain; `family` is the recorded
+    /// client family.
+    Current { family: RecordedFamily },
+    /// The bookkeeping is refused for the cause of the refusal.
     Unsupported(SchemaRefusal),
 }
 
@@ -545,19 +453,15 @@ pub enum SchemaInstallError {
         lock_wait: Duration,
         failure: StatementFailure,
     },
-    /// The stored release line read under the install lock refused this build.
-    #[error("schema install refused: {0}")]
-    ReleaseLine(ReleaseLineRefusal),
 }
 
 impl SchemaInstallError {
     /// Whether a later install can succeed with the same build and
     /// settings: the rule of its broker error
-    /// ([`BrokerError::is_retryable`]). A refusal of the database, of its
-    /// family or of its stored line as newer or superseded does not clear;
-    /// a held or lost install lock, a line that is not admitted yet and a
-    /// line that changed do; a failed statement by its cause (a lock wait met
-    /// on every run of the install is SQLSTATE `55P03`, transient).
+    /// ([`BrokerError::is_retryable`]). A refusal of the database or of its
+    /// family does not clear; a held or lost install lock does; a failed
+    /// statement by its cause (a lock wait met on every run of the install
+    /// is SQLSTATE `55P03`, transient).
     pub(crate) fn is_retryable(&self) -> bool {
         match self {
             SchemaInstallError::Refused(_)
@@ -570,10 +474,6 @@ impl SchemaInstallError {
             | SchemaInstallError::LockWaitExhausted { failure, .. } => {
                 crate::broker::error::is_retryable_statement_failure(failure)
             }
-            SchemaInstallError::ReleaseLine(refusal) => match refusal {
-                ReleaseLineRefusal::NotYetAdvanced { .. } => true,
-                ReleaseLineRefusal::Newer { .. } | ReleaseLineRefusal::Superseded { .. } => false,
-            },
         }
     }
 
@@ -598,8 +498,7 @@ impl SchemaInstallError {
             | SchemaInstallError::UnknownStoredFamily(_)
             | SchemaInstallError::Lock(_)
             | SchemaInstallError::RowDecode(_)
-            | SchemaInstallError::LockWaitExhausted { .. }
-            | SchemaInstallError::ReleaseLine(_) => false,
+            | SchemaInstallError::LockWaitExhausted { .. } => false,
         }
     }
 }
@@ -611,15 +510,6 @@ pub(crate) fn is_lock_wait_cause(cause: &RefusalCause) -> bool {
 
 fn is_deadlock_cause(cause: &RefusalCause) -> bool {
     *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED
-}
-
-impl From<LineReadError> for SchemaInstallError {
-    fn from(error: LineReadError) -> Self {
-        match error {
-            LineReadError::Statement(failure) => SchemaInstallError::Statement(failure),
-            LineReadError::RowDecode(error) => SchemaInstallError::RowDecode(error),
-        }
-    }
 }
 
 impl From<SchemaInstallError> for BrokerError {
@@ -658,139 +548,54 @@ impl From<SchemaInstallError> for BrokerError {
                 );
                 BrokerError::Statement(failure)
             }
-            SchemaInstallError::ReleaseLine(refusal) => BrokerError::ReleaseLine(refusal),
         }
     }
 }
 
 // ---- Pure classification ----
 
-fn classify(facts: SchemaFacts, baseline: &EmbeddedBaseline) -> Classification {
-    match facts {
-        SchemaFacts::NoLedger { horsies_tables, .. } if horsies_tables.is_empty() => {
-            Classification::Settled(DatabaseState::Empty)
-        }
-        SchemaFacts::NoLedger {
-            schema_version_table: true,
-            horsies_tables,
-        } => Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::ZeroXPython {
-            tables: horsies_tables,
-        })),
-        SchemaFacts::NoLedger {
-            schema_version_table: false,
-            horsies_tables,
-        } => Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::UnknownHorsiesObjects {
-                tables: horsies_tables,
-            },
-        )),
-        SchemaFacts::Ledger(bookkeeping) => classify_bookkeeping(bookkeeping, baseline),
-    }
-}
-
-fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -> Classification {
+/// The state of a database whose `horsies_migrations` table holds
+/// `bookkeeping`, for `baseline`. Pure.
+///
+/// - a version above this build's newest: [`SchemaRefusal::SchemaNewer`];
+/// - versions that are not the chain of this build (no baseline row, or a
+///   version below the newest that this build does not ship):
+///   [`SchemaRefusal::ForeignMigrations`];
+/// - the baseline row recorded as failed:
+///   [`SchemaRefusal::MigrationIncomplete`];
+/// - the baseline row of another checksum:
+///   [`SchemaRefusal::MigrationEdited`];
+/// - otherwise [`DatabaseState::Current`] with the recorded family.
+fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -> DatabaseState {
     let Bookkeeping { applied, family } = bookkeeping;
     let own = baseline.version;
     let versions: Vec<i64> = applied.iter().map(|row| row.version).collect();
     if let Some(&stored) = versions.last().filter(|stored| **stored > own) {
-        return Classification::AboveChain { stored, family };
+        return DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own });
     }
-    if versions.as_slice() != [own] {
-        return Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::ForeignMigrations { versions },
-        ));
-    }
-    let Some(row) = applied.first() else {
-        return Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::ForeignMigrations { versions },
-        ));
+    let [row] = applied.as_slice() else {
+        return DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations { versions });
     };
+    if row.version != own {
+        return DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations { versions });
+    }
     match (
         row.run,
         row.checksum.as_slice() == baseline.checksum.as_slice(),
     ) {
-        (RecordedRun::Failed, _) => Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::MigrationIncomplete {
+        (RecordedRun::Failed, _) => {
+            DatabaseState::Unsupported(SchemaRefusal::MigrationIncomplete {
                 version: row.version,
-            },
-        )),
+            })
+        }
         (RecordedRun::Succeeded, false) => {
-            Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
+            DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
                 version: row.version,
                 stored_checksum: row.checksum.clone(),
                 own_checksum: baseline.checksum.to_vec(),
-            }))
+            })
         }
-        (RecordedRun::Succeeded, true) => Classification::Settled(DatabaseState::Current {
-            family,
-            later: LaterMigrations::NotRecorded,
-        }),
-    }
-}
-
-fn chain_beside_later_rows(
-    applied: &[AppliedMigration],
-    baseline: &EmbeddedBaseline,
-) -> ChainBesideLaterRows {
-    let own = baseline.version;
-    let (own_rows, later_rows): (Vec<&AppliedMigration>, Vec<&AppliedMigration>) =
-        applied.iter().partition(|row| row.version <= own);
-    let matches_baseline = match own_rows.as_slice() {
-        [row] => {
-            row.version == own
-                && row.run == RecordedRun::Succeeded
-                && row.checksum.as_slice() == baseline.checksum.as_slice()
-        }
-        _ => false,
-    };
-    if !matches_baseline {
-        return ChainBesideLaterRows::NotTheChain;
-    }
-    match later_rows.iter().find(|row| row.run == RecordedRun::Failed) {
-        Some(failed) => ChainBesideLaterRows::LaterMigrationFailed {
-            version: failed.version,
-        },
-        None => ChainBesideLaterRows::ChainWithNoFailedLater,
-    }
-}
-
-/// Evaluates rows returned by [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] against
-/// the default compact baseline.
-#[cfg(feature = "web")]
-pub(crate) fn rows_beside_the_embedded_chain(
-    rows: &[Row],
-) -> Result<ChainBesideLaterRows, RowDecodeError> {
-    let applied = applied_migrations_of_chain_read(rows)?;
-    Ok(chain_beside_later_rows(
-        &applied,
-        embedded_baseline(BaselineForm::Compact),
-    ))
-}
-
-fn applied_migrations_of_chain_read(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
-    rows.iter()
-        .map(|row| applied_migration(row, &READ_CHAIN_ROWS_AND_LATER_FAILURES))
-        .collect()
-}
-
-/// Whether `reading` admits migrations recorded above this build's baseline.
-pub(crate) fn later_migrations_admission(
-    reading: LineReading,
-    own: ReleaseLine,
-) -> LaterMigrationsAdmission {
-    match reading {
-        LineReading::Stored {
-            stage: LineStage::Settled { line },
-            ..
-        } if line == own => LaterMigrationsAdmission::OwnLine,
-        LineReading::Stored {
-            stage: LineStage::AdvanceRequested { from, .. },
-            ..
-        } if from == own => LaterMigrationsAdmission::OwnLine,
-        LineReading::NoSchema
-        | LineReading::SchemaBeforeLine
-        | LineReading::NotSettled
-        | LineReading::Stored { .. } => LaterMigrationsAdmission::NotAdmitted,
+        (RecordedRun::Succeeded, true) => DatabaseState::Current { family },
     }
 }
 
@@ -817,20 +622,11 @@ async fn read_catalog(
     deadline: WorkDeadline,
 ) -> Result<CatalogRow, SchemaInstallError> {
     let statement = &READ_SCHEMA_CATALOG;
-    let limit = CATALOG_ROW_LIMIT;
-    let rows = query_on(
-        connection,
-        log,
-        &statement.bind().value(&limit).finish(),
-        deadline,
-    )
-    .await?;
+    let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     Ok(CatalogRow {
         migrations_table: column(&row, statement, "migrations_table")?,
-        schema_version_table: column(&row, statement, "schema_version_table")?,
         family_table: column(&row, statement, "family_table")?,
-        horsies_tables: column(&row, statement, "horsies_tables")?,
     })
 }
 
@@ -889,65 +685,12 @@ async fn read_state_on(
     deadline: WorkDeadline,
 ) -> Result<DatabaseState, SchemaInstallError> {
     let catalog = read_catalog(connection, log, deadline).await?;
-    let facts = match catalog.migrations_table {
-        false => SchemaFacts::NoLedger {
-            schema_version_table: catalog.schema_version_table,
-            horsies_tables: catalog.horsies_tables,
-        },
-        true => SchemaFacts::Ledger(
-            read_bookkeeping(connection, catalog.family_table, log, deadline).await?,
-        ),
-    };
-    match classify(facts, baseline) {
-        Classification::Settled(state) => Ok(state),
-        Classification::AboveChain { stored, family } => {
-            state_above_chain(connection, baseline, stored, family, log, deadline).await
-        }
-    }
-}
-
-async fn state_above_chain(
-    connection: &mut PooledConnection,
-    baseline: &EmbeddedBaseline,
-    stored: i64,
-    family: RecordedFamily,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<DatabaseState, SchemaInstallError> {
-    let reading = read_line_on(connection, log, deadline).await?;
-    if later_migrations_admission(reading, RELEASE_LINE) == LaterMigrationsAdmission::NotAdmitted {
-        return Ok(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored,
-            own: baseline.version,
-        }));
-    }
-    let own = baseline.version;
-    let limit = CATALOG_ROW_LIMIT;
-    let rows = query_on(
-        connection,
-        log,
-        &READ_CHAIN_ROWS_AND_LATER_FAILURES
-            .bind()
-            .value(&own)
-            .value(&limit)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let applied = applied_migrations_of_chain_read(&rows)?;
-    match chain_beside_later_rows(&applied, baseline) {
-        ChainBesideLaterRows::ChainWithNoFailedLater => Ok(DatabaseState::Current {
-            family,
-            later: LaterMigrations::OfOwnLine { newest: stored },
-        }),
-        ChainBesideLaterRows::LaterMigrationFailed { version } => Ok(DatabaseState::Unsupported(
-            SchemaRefusal::MigrationIncomplete { version },
-        )),
-        ChainBesideLaterRows::NotTheChain => {
-            Ok(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-                stored,
-                own,
-            }))
+    match catalog.migrations_table {
+        false => Ok(DatabaseState::NoChain),
+        true => {
+            let bookkeeping =
+                read_bookkeeping(connection, catalog.family_table, log, deadline).await?;
+            Ok(classify_bookkeeping(bookkeeping, baseline))
         }
     }
 }
@@ -975,21 +718,14 @@ impl From<StatementFailure> for RunFailure {
     }
 }
 
-impl From<LineReadError> for RunFailure {
-    fn from(error: LineReadError) -> Self {
-        RunFailure::Install(SchemaInstallError::from(error))
-    }
-}
-
 /// Installs the 0.9.0 compact baseline schema on `pool` for client family `own`.
 pub(crate) async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
-    rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
-    install_schema_with_form_on(pool, own, BaselineForm::Compact, rule, lock, log).await
+    install_schema_with_form_on(pool, own, BaselineForm::Compact, lock, log).await
 }
 
 /// Installs the 0.9.0 baseline schema in `form` ([`BaselineForm::Compact`] or
@@ -998,13 +734,12 @@ pub(crate) async fn install_schema_with_form_on(
     pool: &CorePool,
     own: ClientFamily,
     form: BaselineForm,
-    rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
     let baseline = embedded_baseline(form);
     for attempt in 1..=INSTALL_MAX_ATTEMPTS {
-        match run_install_once(pool, baseline, own, rule, lock, log).await {
+        match run_install_once(pool, baseline, own, lock, log).await {
             Ok(ran) => return Ok(ran),
             Err(RunFailure::LockWaitMet {
                 version,
@@ -1054,7 +789,6 @@ async fn run_install_once(
     pool: &CorePool,
     baseline: &EmbeddedBaseline,
     own: ClientFamily,
-    rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, RunFailure> {
@@ -1065,14 +799,12 @@ async fn run_install_once(
     match state {
         DatabaseState::Current {
             family: RecordedFamily::Recorded(stored),
-            ..
         } if stored == own => {
             confirm_ready_install(&mut connection, log, deadline).await?;
             return Ok(InstallRan::NoMigration);
         }
         DatabaseState::Current {
             family: RecordedFamily::Recorded(stored),
-            ..
         } => {
             return Err(RunFailure::Install(SchemaInstallError::OtherFamily {
                 stored,
@@ -1082,10 +814,9 @@ async fn run_install_once(
         DatabaseState::Unsupported(refusal) => {
             return Err(RunFailure::Install(SchemaInstallError::Refused(refusal)));
         }
-        DatabaseState::Empty
+        DatabaseState::NoChain
         | DatabaseState::Current {
             family: RecordedFamily::NotRecorded,
-            ..
         } => {
             drop(connection);
         }
@@ -1093,7 +824,7 @@ async fn run_install_once(
 
     // Slow path: serialize under the exclusive install advisory lock.
     let mut session = LockSession::acquire(pool, lock, log).await?;
-    let outcome = install_under_lock(&mut session, baseline, own, rule, log).await;
+    let outcome = install_under_lock(&mut session, baseline, own, log).await;
     let released = session.release(lock.key, log).await;
     match (outcome, released) {
         (Ok(ran), Ok(())) => Ok(ran),
@@ -1113,16 +844,12 @@ async fn install_under_lock(
     session: &mut LockSession,
     baseline: &EmbeddedBaseline,
     own: ClientFamily,
-    rule: InstallLineRule,
     log: StatementLog,
 ) -> Result<InstallRan, RunFailure> {
     let deadline = session.held.step_deadline();
-    let reading = read_line_on(&mut session.attempt.connection, log, deadline).await?;
-    check_line_under_lock(reading, rule)?;
-
     let state = read_state_on(&mut session.attempt.connection, baseline, log, deadline).await?;
     match state {
-        DatabaseState::Empty => {
+        DatabaseState::NoChain => {
             apply_baseline_transaction(
                 &mut session.attempt.connection,
                 &session.held,
@@ -1135,73 +862,36 @@ async fn install_under_lock(
         }
         DatabaseState::Current {
             family: RecordedFamily::Recorded(stored),
-            ..
         } if stored == own => {
-            if reading == LineReading::NotSettled {
-                settle_first_line_autocommit(
-                    &mut session.attempt.connection,
-                    RELEASE_LINE,
-                    log,
-                    session.held.step_deadline(),
-                )
-                .await?;
-            } else {
-                confirm_ready_install(
-                    &mut session.attempt.connection,
-                    log,
-                    session.held.step_deadline(),
-                )
-                .await?;
-            }
+            confirm_ready_install(
+                &mut session.attempt.connection,
+                log,
+                session.held.step_deadline(),
+            )
+            .await?;
             Ok(InstallRan::NoMigration)
         }
         DatabaseState::Current {
             family: RecordedFamily::NotRecorded,
-            ..
         } => {
             let step_deadline = session.held.step_deadline();
             record_family(&mut session.attempt.connection, own, log, step_deadline).await?;
-            if reading == LineReading::NotSettled {
-                settle_first_line_autocommit(
-                    &mut session.attempt.connection,
-                    RELEASE_LINE,
-                    log,
-                    session.held.step_deadline(),
-                )
-                .await?;
-            } else {
-                confirm_ready_install(
-                    &mut session.attempt.connection,
-                    log,
-                    session.held.step_deadline(),
-                )
-                .await?;
-            }
+            confirm_ready_install(
+                &mut session.attempt.connection,
+                log,
+                session.held.step_deadline(),
+            )
+            .await?;
             Ok(InstallRan::NoMigration)
         }
         DatabaseState::Current {
             family: RecordedFamily::Recorded(stored),
-            ..
         } => Err(RunFailure::Install(SchemaInstallError::OtherFamily {
             stored,
             own,
         })),
         DatabaseState::Unsupported(refusal) => {
             Err(RunFailure::Install(SchemaInstallError::Refused(refusal)))
-        }
-    }
-}
-
-fn check_line_under_lock(
-    reading: LineReading,
-    rule: InstallLineRule,
-) -> Result<(), SchemaInstallError> {
-    match rule {
-        InstallLineRule::FirstOperation(role) => {
-            match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
-                LineVerdict::Current => Ok(()),
-                LineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
-            }
         }
     }
 }
@@ -1279,18 +969,6 @@ async fn apply_baseline_transaction(
         return Err(migration_failure(baseline.version, lock_wait, failure));
     }
 
-    if let Err(error) =
-        settle_first_line_in(&mut transaction, RELEASE_LINE, log, post_ddl_deadline).await
-    {
-        let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
-        return Err(match error {
-            SchemaInstallError::Statement(failure) => {
-                migration_failure(baseline.version, lock_wait, failure)
-            }
-            other => RunFailure::Install(other),
-        });
-    }
-
     transaction
         .commit(held.step_deadline())
         .await
@@ -1316,56 +994,6 @@ fn migration_failure(
         | StatementFailure::OutcomeUnknown { .. } => {
             RunFailure::Install(SchemaInstallError::InMigration { version, failure })
         }
-    }
-}
-
-async fn settle_first_line_in(
-    transaction: &mut Transaction<'_>,
-    own: ReleaseLine,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<(), SchemaInstallError> {
-    let statement = &SETTLE_FIRST_LINE;
-    let line = own.as_sql();
-    let rows = query_in(
-        transaction,
-        log,
-        &statement.bind().value(&line).finish(),
-        deadline,
-    )
-    .await?;
-    decode_settle_first_line(rows, statement)
-}
-
-async fn settle_first_line_autocommit(
-    connection: &mut PooledConnection,
-    own: ReleaseLine,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<(), SchemaInstallError> {
-    let statement = &SETTLE_FIRST_LINE;
-    let line = own.as_sql();
-    let rows = query_on(
-        connection,
-        log,
-        &statement.bind().value(&line).finish(),
-        deadline,
-    )
-    .await?;
-    decode_settle_first_line(rows, statement)
-}
-
-fn decode_settle_first_line(
-    rows: Vec<Row>,
-    statement: &TypedStatement,
-) -> Result<(), SchemaInstallError> {
-    let outcome: String = column(&one_row(rows, statement)?, statement, "outcome")?;
-    match outcome.as_str() {
-        "SETTLED" | "LINE_RECORDED" => Ok(()),
-        other => Err(SchemaInstallError::RowDecode(RowDecodeError::Shape {
-            statement: statement.name(),
-            reason: format!("unknown first line outcome {other:?}"),
-        })),
     }
 }
 
@@ -1514,141 +1142,6 @@ async fn release_lock(
         "released",
     )
     .map_err(SchemaInstallError::from)
-}
-
-// ---- Shared install lock read of release line ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SharedTry {
-    Read(LineReading),
-    InstallHeld,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct JitterShare(u16);
-
-impl JitterShare {
-    const WHOLE: u16 = 1000;
-
-    fn of(self, span: Duration) -> Duration {
-        span.saturating_mul(u32::from(self.0)) / u32::from(Self::WHOLE)
-    }
-}
-
-trait PauseJitter {
-    fn next_share(&mut self) -> JitterShare;
-}
-
-struct RandomPauseJitter;
-
-impl PauseJitter for RandomPauseJitter {
-    fn next_share(&mut self) -> JitterShare {
-        JitterShare(rand::rng().random_range(0..=JitterShare::WHOLE))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SharedTryPauses {
-    ceiling: Duration,
-}
-
-impl SharedTryPauses {
-    fn new() -> SharedTryPauses {
-        SharedTryPauses {
-            ceiling: SHARED_TRY_SHORTEST_PAUSE,
-        }
-    }
-
-    fn next(&mut self, share: JitterShare) -> Duration {
-        let floor = (self.ceiling / 2).max(SHARED_TRY_SHORTEST_PAUSE);
-        let pause = floor + share.of(self.ceiling.saturating_sub(floor));
-        self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);
-        pause
-    }
-}
-
-/// Reads the stored release line once under the install advisory lock in
-/// transaction-scoped share mode (`pg_try_advisory_xact_lock_shared`), retrying
-/// with jittered backoff up to `lock.wait` while an exclusive installer holds it.
-pub(crate) async fn read_line_under_install_lock(
-    pool: &CorePool,
-    lock: InstallLockPlan,
-    log: StatementLog,
-) -> Result<LineReading, LockedLineReadError> {
-    read_line_under_install_lock_with(pool, lock, log, &mut RandomPauseJitter).await
-}
-
-async fn read_line_under_install_lock_with<J: PauseJitter>(
-    pool: &CorePool,
-    lock: InstallLockPlan,
-    log: StatementLog,
-    jitter: &mut J,
-) -> Result<LineReading, LockedLineReadError> {
-    let started = Instant::now();
-    let mut deadline = pool.caller_work_deadline();
-    let mut connection = pool
-        .checkout_before(CheckoutClass::Batch, deadline)
-        .await
-        .map_err(|cause| {
-            LockedLineReadError::Read(LineReadError::Statement(StatementFailure::NotSent {
-                statement: TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION.name(),
-                cause: NotSentCause::Checkout(cause),
-            }))
-        })?;
-    let mut pauses = SharedTryPauses::new();
-    loop {
-        let tried = shared_try(&mut connection, lock, log, deadline)
-            .await
-            .map_err(LockedLineReadError::Read)?;
-        let waited = started.elapsed();
-        match (tried, waited >= lock.wait) {
-            (SharedTry::Read(reading), _) => return Ok(reading),
-            (SharedTry::InstallHeld, true) => {
-                return Err(LockedLineReadError::InstallLock { waited: lock.wait });
-            }
-            (SharedTry::InstallHeld, false) => {
-                let pause = pauses.next(jitter.next_share());
-                sleep(pause.min(lock.wait.saturating_sub(waited))).await;
-                deadline = pool.caller_work_deadline();
-            }
-        }
-    }
-}
-
-async fn shared_try(
-    connection: &mut PooledConnection,
-    lock: InstallLockPlan,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<SharedTry, LineReadError> {
-    let statement = &TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION;
-    let mut transaction = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(LineReadError::Statement)?;
-    let rows = query_in(
-        &mut transaction,
-        log,
-        &statement.bind().value(&lock.key).finish(),
-        deadline,
-    )
-    .await
-    .map_err(LineReadError::Statement)?;
-    let row = one_row(rows, statement).map_err(LineReadError::RowDecode)?;
-    let acquired: bool = column(&row, statement, "acquired").map_err(LineReadError::RowDecode)?;
-    let tried = match acquired {
-        true => SharedTry::Read(read_line_in(&mut transaction, log, deadline).await?),
-        false => SharedTry::InstallHeld,
-    };
-    match transaction.rollback(deadline).await {
-        RollbackOutcome::RolledBack => {}
-        RollbackOutcome::ConnectionDiscarded(reason) => tracing::warn!(
-            reason = ?reason,
-            "the read transaction under the schema install lock did not roll back; the \
-             connection is discarded, and the server ends the transaction and its lock",
-        ),
-    }
-    Ok(tried)
 }
 
 #[cfg(test)]

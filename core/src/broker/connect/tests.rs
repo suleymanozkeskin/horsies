@@ -5,11 +5,12 @@
 use std::time::Duration;
 
 use super::*;
+use crate::broker::client_family::FamilyCheckFailure;
 use crate::broker::client_family::RecordedFamily;
 use crate::broker::error::InstallLockFailure;
+use crate::broker::migrations::{SchemaRefusal, BASELINE_MIGRATION_VERSION};
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
-use crate::broker::release_line::{LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine};
-use crate::db::PayloadFilter;
+use crate::db::{PayloadFilter, StatementFailure};
 use crate::test_support::TestDatabase;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -66,9 +67,9 @@ async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono
     let row = database
         .client()
         .query_one(
-            "SELECT count(*), max(installed_on) FILTER (WHERE version = 1000) \
+            "SELECT count(*), max(installed_on) FILTER (WHERE version = $1) \
              FROM horsies_migrations",
-            &[],
+            &[&BASELINE_MIGRATION_VERSION],
         )
         .await
         .expect("read the bookkeeping");
@@ -85,20 +86,15 @@ async fn holds_the_bookkeeping(database: &TestDatabase) -> bool {
         .get(0)
 }
 
-fn next_line() -> ReleaseLine {
-    ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the line after this build's")
-}
-
 // ---------------------------------------------------------------------------
 // Pure
 // ---------------------------------------------------------------------------
 
-/// A worker gets the worker pools with its loops, the worker's line rule,
-/// the install and a checked listener; an app handle gets producer pools
-/// with no loops, the line rule of other processes, and the install and the
-/// listener of its schema mode.
+/// A worker gets the worker pools with its loops, the install and a checked
+/// listener; an app handle gets producer pools with no loops, and the
+/// install and the listener of its schema mode.
 #[test]
-fn each_process_kind_plans_its_pools_line_rule_schema_step_and_listener() {
+fn each_process_kind_plans_its_pools_schema_step_and_listener() {
     assert_eq!(
         ProcessPlan::of(ConnectingProcess::Worker {
             loops: WORKER_LOOPS
@@ -106,25 +102,24 @@ fn each_process_kind_plans_its_pools_line_rule_schema_step_and_listener() {
         ProcessPlan {
             profile: PoolProfile::Worker,
             loops: WORKER_LOOPS,
-            role: LineRole::Worker,
-            schema: LineCheckMode::Install,
+            schema: SchemaStep::Install,
             session: SessionUse::CheckedListener,
         }
     );
     for (mode, schema, session) in [
         (
             SchemaMode::MigrateAndValidate,
-            LineCheckMode::Install,
+            SchemaStep::Install,
             SessionUse::Listener,
         ),
         (
             SchemaMode::ObserveOnly,
-            LineCheckMode::NoInstall,
+            SchemaStep::NoInstall,
             SessionUse::Listener,
         ),
         (
             SchemaMode::AssumeInitialized,
-            LineCheckMode::NoInstall,
+            SchemaStep::NoInstall,
             SessionUse::NoListener,
         ),
     ] {
@@ -133,7 +128,6 @@ fn each_process_kind_plans_its_pools_line_rule_schema_step_and_listener() {
             ProcessPlan {
                 profile: PoolProfile::Producer,
                 loops: LoopWork::NoLoops,
-                role: LineRole::Other,
                 schema,
                 session,
             },
@@ -143,19 +137,11 @@ fn each_process_kind_plans_its_pools_line_rule_schema_step_and_listener() {
 }
 
 /// Each step error keeps the retry rule of its cause: settings, a family
-/// refusal and a missing installation never clear; a line not admitted yet,
-/// a held install lock and an interrupted check do; a newer line and
-/// another family at the install do not.
+/// refusal and a missing installation never clear; a held install lock and
+/// an interrupted check do; a newer chain and another family at the install
+/// do not.
 #[test]
 fn each_step_error_keeps_the_retry_rule_of_its_cause() {
-    let newer = ReleaseLineRefusal::Newer {
-        stored: LineStage::Settled { line: next_line() },
-        own_line: RELEASE_LINE,
-    };
-    let not_yet = ReleaseLineRefusal::NotYetAdvanced {
-        stored: StoredLine::NoSchema,
-        own_line: RELEASE_LINE,
-    };
     let cases = [
         (
             ProcessConnectError::SettingsRefused(PostgresConfigError::InvalidUrlScheme(
@@ -164,18 +150,13 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
             false,
         ),
         (
-            ProcessConnectError::LineCheck(LineCheckError::Refused(newer)),
+            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+                SchemaRefusal::SchemaNewer {
+                    stored: BASELINE_MIGRATION_VERSION + 1,
+                    own: BASELINE_MIGRATION_VERSION,
+                },
+            )),
             false,
-        ),
-        (
-            ProcessConnectError::LineCheck(LineCheckError::Refused(not_yet)),
-            true,
-        ),
-        (
-            ProcessConnectError::LineCheck(LineCheckError::InstallLock {
-                waited: Duration::from_secs(1),
-            }),
-            true,
         ),
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
@@ -241,16 +222,6 @@ async fn a_worker_connect_on_a_fresh_database_installs_admits_the_family_reads_t
         .expect("read the family row")
         .get(0);
     assert_eq!(family, "RUST");
-    let stage = database
-        .client()
-        .query_one(
-            "SELECT state, settled_line FROM horsies_release_line_stage()",
-            &[],
-        )
-        .await
-        .expect("read the stored line");
-    assert_eq!(stage.get::<_, String>(0), "SETTLED");
-    assert_eq!(stage.get::<_, i32>(1), RELEASE_LINE.as_sql());
     assert_eq!(baseline_rows(&database).await.0, 1);
     let _closed = connection.close().await;
     database.drop().await;
@@ -279,34 +250,36 @@ async fn a_second_worker_connect_finds_the_schema_installed_and_installs_nothing
     database.drop().await;
 }
 
-/// A database at a line above this build's line refuses the connect at the
-/// line check, before any install, as newer and not retryable; nothing is
-/// written.
+/// A database whose chain holds a version above this build's newest
+/// refuses the connect at the install as newer and not retryable; nothing
+/// is written.
 #[tokio::test]
-async fn a_database_at_a_newer_release_line_refuses_the_connect_before_any_install() {
+async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
     let database = TestDatabase::create().await;
+    let newer = BASELINE_MIGRATION_VERSION + 1;
     database
         .client()
         .execute(
-            "UPDATE horsies_release_line SET settled_line = $1",
-            &[&next_line().as_sql()],
+            "INSERT INTO horsies_migrations \
+                 (version, description, installed_on, success, checksum, execution_time) \
+             VALUES ($1, 'a later version', now(), true, '\\x00'::bytea, 0)",
+            &[&newer],
         )
         .await
-        .expect("move the stored line past this build's line");
+        .expect("record a later version of the chain");
     let before = baseline_rows(&database).await;
 
     let refused = connect_worker(database.url())
         .await
         .err()
-        .expect("a newer line refuses the worker");
+        .expect("a newer chain refuses the worker");
 
     assert!(
         matches!(
             &refused,
-            ProcessConnectError::LineCheck(LineCheckError::Refused(ReleaseLineRefusal::Newer {
-                stored: LineStage::Settled { line },
-                own_line,
-            })) if *line == next_line() && *own_line == RELEASE_LINE
+            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+                SchemaRefusal::SchemaNewer { stored, own }
+            )) if *stored == newer && *own == BASELINE_MIGRATION_VERSION
         ),
         "{refused:?}"
     );
@@ -367,9 +340,9 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
     database.drop().await;
 }
 
-/// An app handle that does not install is refused on an empty database as
-/// not yet advanced (after its read under the install lock), retryable, and
-/// creates nothing.
+/// An app handle that does not install is refused on an empty database at
+/// its family read, by the server's refusal of the missing family table
+/// (SQLSTATE `42P01`), not retryable, and creates nothing.
 #[tokio::test]
 async fn an_app_that_does_not_install_is_refused_on_an_empty_database_and_creates_nothing() {
     let database = TestDatabase::create_empty().await;
@@ -382,16 +355,13 @@ async fn an_app_that_does_not_install_is_refused_on_an_empty_database_and_create
     assert!(
         matches!(
             &refused,
-            ProcessConnectError::LineCheck(LineCheckError::Refused(
-                ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::NoSchema,
-                    ..
-                }
-            ))
+            ProcessConnectError::FamilyReadFailed(FamilyCheckFailure::Statement(
+                StatementFailure::StatementRefused { cause, .. }
+            )) if cause.server_error().code().code() == "42P01"
         ),
         "{refused:?}"
     );
-    assert!(refused.is_retryable());
+    assert!(!refused.is_retryable());
     assert!(!holds_the_bookkeeping(&database).await);
     database.drop().await;
 }

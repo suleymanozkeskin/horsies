@@ -538,7 +538,7 @@ CREATE TABLE horsies_graph_shapes (
                                           -- match key digest of a signal-wait node,...
     edges bytea NOT NULL,                 -- successors per node with the edge tolerance
     policy bytea NOT NULL,                -- the end join (members: node indexes, plain or outcome; the join kind; the
-                                          -- quorum count) and the output node. No on_error
+                                          -- quorum count) and the output node
     CONSTRAINT horsies_graph_shapes_pkey PRIMARY KEY (shape_id),
     CONSTRAINT horsies_graph_shapes_digest_key UNIQUE (shape_digest),
     CONSTRAINT horsies_graph_shapes_node_count_range CHECK (node_count BETWEEN 1 AND 10000)
@@ -1592,7 +1592,7 @@ CREATE TABLE horsies_workflow_runs (
                                           -- placement rule)
     build_stage smallint NULL,            -- graph: 1 built (shape_id set), 2 awaiting build (no shape, no step):
                                           -- every graph run starts in stage 2; the first wake-up of an active run in
-                                          -- stage 2 builds it. No on_error column
+                                          -- stage 2 builds it
     origin smallint NOT NULL,             -- how the run started: 1 a caller's start, 2 a schedule fire (its fixed
                                           -- fire id; no key), 3 a child start; 4 a rerun, 5 a start by a durable
                                           -- function, 6 an end hook
@@ -1667,7 +1667,6 @@ CREATE TABLE horsies_workflow_runs (
         AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2
              AND quarantine_reason IS DISTINCT FROM 4))
     ),
-    -- No on_error
     CONSTRAINT horsies_workflow_runs_graph_facts_by_form CHECK (
         (form = 1 AND build_stage IS NOT NULL AND build_stage IN (1, 2)
             AND (build_stage = 1) = (shape_id IS NOT NULL)

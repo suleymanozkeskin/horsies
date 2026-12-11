@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::time_text;
 use super::timing_models::{AttemptPhasesInfo, NodeTimingInfo, RunTimingInfo};
-use crate::broker::{SlotHealth, SnapshotProfile, WorkerPong};
+use crate::broker::{SlotHealth, SnapshotProfile};
 use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::task::Execution;
 use crate::worker::executor::protocol::TaskOrigin;
@@ -389,28 +389,6 @@ pub struct WorkerStateInfo {
     pub cpu_percent: Option<f64>,
     pub slot_health: SlotHealth,
     pub profile: SnapshotProfile,
-}
-
-/// The database part of a liveness report, tagged by `kind`: `ping` with
-/// the latency of a `SELECT 1` round trip in milliseconds (Python
-/// `DatabasePing`), or `unreachable` when the ping failed (Python
-/// `DatabaseUnreachable`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DatabaseLiveness {
-    /// The database answered the ping.
-    Ping { latency_ms: f64 },
-    /// The ping failed: the database was not reachable.
-    Unreachable,
-}
-
-/// Database reachability plus the workers that answered an active ping.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct LivenessReport {
-    pub database: DatabaseLiveness,
-    pub workers: Vec<WorkerPong>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

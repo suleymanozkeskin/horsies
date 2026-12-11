@@ -346,7 +346,7 @@ impl Drop for WriteInFlight {
 }
 
 /// A statement in flight on an open handle that only sends notifications
-/// with `pg_notify` at its own commit (a queue wake, a worker pong): it owes
+/// with `pg_notify` at its own commit (a queue wake): it owes
 /// no notice. [`CoreHandle::close`] waits for it as for a write, up to
 /// [`CLOSE_WRITE_BOUND`]. Dropping it ends the statement and pokes nothing.
 pub(crate) struct NoticeInFlight {

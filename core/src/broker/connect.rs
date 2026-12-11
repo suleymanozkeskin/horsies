@@ -5,20 +5,15 @@
 //!
 //! 1. the config check and the core pools ([`CoreHandle`]): no connection
 //!    opens;
-//! 2. the release line check at the first operation
-//!    ([`check_line_at_first_operation`]): reads only; a process that
-//!    installs reads on the session-work pool, any other on the main pool;
-//! 3. the schema step ([`LineCheckMode`] of the process): the install of the
-//!    baseline on the session-work pool ([`install_schema_on`]), which reads
-//!    the line again under the install lock, settles this build's line in a
-//!    new database, records the client family there and refuses a database
-//!    of another family; or, for a process that does not install, no schema
-//!    statement;
-//! 4. the family admission of a process that does not install: one read of
+//! 2. the schema step ([`SchemaStep`] of the process): the install of the
+//!    chain on the session-work pool ([`install_schema_on`]), which records
+//!    the client family in a new database and refuses a database of another
+//!    family; or, for a process that does not install, no schema statement;
+//! 3. the family admission of a process that does not install: one read of
 //!    the family row on the main pool ([`admit_family_on`]); an install has
-//!    admitted the family in step 3;
-//! 5. the installation id: one read on the main pool;
-//! 6. the session check of a worker ([`check_worker_session`]): `SELECT 1`
+//!    admitted the family in step 2;
+//! 4. the installation id: one read on the main pool;
+//! 5. the session check of a worker ([`check_worker_session`]): `SELECT 1`
 //!    on a separate session pool, then the LISTEN probe of the session URL
 //!    ([`probe_session_listen_capability`]).
 //!
@@ -46,7 +41,7 @@ use crate::broker::installation::{
     READ_INSTALLATION,
 };
 use crate::broker::migrations::{
-    install_schema_on, InstallLineRule, InstallLockPlan, InstallRan, SchemaInstallError,
+    install_schema_on, InstallLockPlan, InstallRan, SchemaInstallError,
 };
 use crate::broker::pools::{
     CloseOutcome, CoreHandle, OpenPools, PoolProfile, PoolSettingsError, SessionPool,
@@ -54,9 +49,6 @@ use crate::broker::pools::{
 use crate::broker::process_listener::{
     probe_session_listen_capability, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
-};
-use crate::broker::release_line::{
-    check_line_at_first_operation, LineCheckError, LineCheckMode, LineRole, RELEASE_LINE,
 };
 use crate::core::{PostgresConfig, PostgresConfigError};
 use crate::db::{CheckoutClass, LoopWork, Transience, TypedStatement};
@@ -74,14 +66,23 @@ static SESSION_POOL_CHECK: TypedStatement =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConnectingProcess {
     /// A worker parent, whose pools carry `loops`: the worker profile pools,
-    /// the line rule of a worker, the install of the schema, a listener on
-    /// the session URL and the session check.
-    Worker { loops: LoopWork },
-    /// An app handle of schema mode `schema`: producer pools, the line rule
-    /// of every other process, the install only in `MigrateAndValidate`, a
-    /// listener on the session URL except in `AssumeInitialized`, and no
+    /// the install of the schema, a listener on the session URL and the
     /// session check.
+    Worker { loops: LoopWork },
+    /// An app handle of schema mode `schema`: producer pools, the install
+    /// only in `MigrateAndValidate`, a listener on the session URL except in
+    /// `AssumeInitialized`, and no session check.
     App { schema: SchemaMode },
+}
+
+/// The schema step of a connecting process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SchemaStep {
+    /// The process installs the chain ([`install_schema_on`]).
+    Install,
+    /// The process runs no schema statement; it admits the family of the
+    /// database ([`admit_family_on`]).
+    NoInstall,
 }
 
 /// The listener of a process, and whether the connect checks it.
@@ -103,8 +104,7 @@ enum SessionUse {
 struct ProcessPlan {
     profile: PoolProfile,
     loops: LoopWork,
-    role: LineRole,
-    schema: LineCheckMode,
+    schema: SchemaStep,
     session: SessionUse,
 }
 
@@ -115,14 +115,12 @@ impl ProcessPlan {
             ConnectingProcess::Worker { loops } => ProcessPlan {
                 profile: PoolProfile::Worker,
                 loops,
-                role: LineRole::Worker,
-                schema: LineCheckMode::Install,
+                schema: SchemaStep::Install,
                 session: SessionUse::CheckedListener,
             },
             ConnectingProcess::App { schema } => ProcessPlan {
                 profile: PoolProfile::Producer,
                 loops: LoopWork::NoLoops,
-                role: LineRole::Other,
                 schema: schema_step_of(schema),
                 session: session_use_of(schema),
             },
@@ -132,10 +130,10 @@ impl ProcessPlan {
 
 /// The schema step of an app handle of schema mode `mode`: only
 /// `MigrateAndValidate` installs. Pure.
-pub(crate) const fn schema_step_of(mode: SchemaMode) -> LineCheckMode {
+pub(crate) const fn schema_step_of(mode: SchemaMode) -> SchemaStep {
     match mode {
-        SchemaMode::MigrateAndValidate => LineCheckMode::Install,
-        SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized => LineCheckMode::NoInstall,
+        SchemaMode::MigrateAndValidate => SchemaStep::Install,
+        SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized => SchemaStep::NoInstall,
     }
 }
 
@@ -154,9 +152,8 @@ pub(crate) enum SchemaStepOutcome {
     /// This connect applied the baseline migration to a database with no
     /// horsies schema.
     Installed,
-    /// The database held this build's baseline: nothing was migrated (a
-    /// missing family row was recorded, a line that no install settled was
-    /// settled, and nothing else was written).
+    /// The database held this build's chain: nothing was migrated (a
+    /// missing family row was recorded, and nothing else was written).
     FoundInstalled,
     /// The process does not install: no schema statement ran.
     NotRun,
@@ -219,13 +216,9 @@ pub enum ProcessConnectError {
     /// URL, a TLS file, `~/.pgpass`, a pool size). Not retryable.
     #[error("the core pools could not be built: {0}")]
     PoolSettings(PoolSettingsError),
-    /// The release line check before any install refused the process or
-    /// could not read the line. Retry rule: [`LineCheckError::is_retryable`].
-    #[error("{0}")]
-    LineCheck(LineCheckError),
-    /// The install of the schema failed: the database, its family or the
-    /// line read under the install lock refused it, or a statement failed.
-    /// Retry rule: [`SchemaInstallError::is_retryable`].
+    /// The install of the schema failed: the database or its family refused
+    /// it, or a statement failed. Retry rule:
+    /// [`SchemaInstallError::is_retryable`].
     #[error("{0}")]
     SchemaInstall(SchemaInstallError),
     /// A process that does not install met a database of another family,
@@ -255,8 +248,8 @@ pub enum ProcessConnectError {
     )]
     InstallationNotRecorded,
     /// The main URL reaches no `horsies_installation`: it names another
-    /// database than the session URL, which the line check and the install
-    /// read. Not retryable.
+    /// database than the session URL, on which the install runs, or a
+    /// database with no horsies schema. Not retryable.
     #[error(
         "the database of database_url has no horsies_installation table: database_url names \
          another database than the session URL, or that database holds no horsies schema"
@@ -278,7 +271,6 @@ impl ProcessConnectError {
             | Self::UnknownStoredFamily(_)
             | Self::InstallationNotRecorded
             | Self::NoInstallationTable => false,
-            Self::LineCheck(error) => error.is_retryable(),
             Self::SchemaInstall(error) => error.is_retryable(),
             Self::FamilyReadFailed(failure) => is_transient(failure.transience()),
             Self::InstallationReadFailed(failure) => is_transient(failure.transience()),
@@ -307,10 +299,9 @@ fn family_error(error: FamilyCheckError) -> ProcessConnectError {
 }
 
 /// Connects the process `process` of client family `family` with `config`:
-/// the six steps of the module, in order. Writes only through the install
-/// of an installing process (the baseline, its bookkeeping, the family row
-/// and the settled line, under the install lock), and the probe's one
-/// NOTIFY. Bounded: each statement by the caller work bound of its pool
+/// the five steps of the module, in order. Writes only through the install
+/// of an installing process (the baseline, its bookkeeping and the family
+/// row, under the install lock), and the probe's one NOTIFY. Bounded: each statement by the caller work bound of its pool
 /// (`pool_timeout_seconds`), the install lock wait by
 /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the probe by
 /// [`SESSION_CAPABILITY_TIMEOUT`].
@@ -362,7 +353,7 @@ fn listener_of(config: &PostgresConfig, plan: ProcessPlan) -> ProcessListener {
     }
 }
 
-/// Steps 2 to 6 of the connect on the pools of `core`.
+/// Steps 2 to 5 of the connect on the pools of `core`.
 ///
 /// Errors: the first [`ProcessConnectError`] of a step.
 async fn run_connect_steps(
@@ -373,7 +364,6 @@ async fn run_connect_steps(
     log: StatementLog,
 ) -> Result<(InstallationId, SchemaStepOutcome), ProcessConnectError> {
     let open = core.pools().map_err(ProcessConnectError::PoolSettings)?;
-    check_line(&open, plan, log).await?;
     let schema = run_schema_step(&open, family, plan, log).await?;
     let installation = read_installation(&open, log).await?;
     match plan.session {
@@ -385,32 +375,7 @@ async fn run_connect_steps(
     Ok((installation, schema))
 }
 
-/// Step 2: the release line check of `plan` on the session-work pool of a
-/// process that installs, on the main pool of any other. Reads only.
-///
-/// Errors: [`ProcessConnectError::LineCheck`].
-async fn check_line(
-    open: &OpenPools,
-    plan: ProcessPlan,
-    log: StatementLog,
-) -> Result<(), ProcessConnectError> {
-    let pool = match plan.schema {
-        LineCheckMode::Install => open.pools().session_work(),
-        LineCheckMode::NoInstall => open.main(),
-    };
-    check_line_at_first_operation(
-        pool,
-        RELEASE_LINE,
-        plan.role,
-        plan.schema,
-        InstallLockPlan::fleet(),
-        log,
-    )
-    .await
-    .map_err(ProcessConnectError::LineCheck)
-}
-
-/// Steps 3 and 4: the install of a process that installs, on the
+/// Steps 2 and 3: the install of a process that installs, on the
 /// session-work pool under the fleet install lock (it admits the family);
 /// the family admission of any other, on the main pool.
 ///
@@ -425,11 +390,10 @@ async fn run_schema_step(
     log: StatementLog,
 ) -> Result<SchemaStepOutcome, ProcessConnectError> {
     match plan.schema {
-        LineCheckMode::Install => {
+        SchemaStep::Install => {
             let ran = install_schema_on(
                 open.pools().session_work(),
                 family,
-                InstallLineRule::FirstOperation(plan.role),
                 InstallLockPlan::fleet(),
                 log,
             )
@@ -440,7 +404,7 @@ async fn run_schema_step(
                 InstallRan::NoMigration => SchemaStepOutcome::FoundInstalled,
             })
         }
-        LineCheckMode::NoInstall => {
+        SchemaStep::NoInstall => {
             admit_family_on(open.main(), family, log)
                 .await
                 .map_err(family_error)?;
@@ -449,7 +413,7 @@ async fn run_schema_step(
     }
 }
 
-/// Step 5: the installation id, read once on the main pool.
+/// Step 4: the installation id, read once on the main pool.
 ///
 /// Errors: [`ProcessConnectError::InstallationReadFailed`],
 /// [`ProcessConnectError::InstallationNotRecorded`],
@@ -469,7 +433,7 @@ async fn read_installation(
     }
 }
 
-/// Step 6, the session check of a worker on `open` and `listener`:
+/// Step 5, the session check of a worker on `open` and `listener`:
 ///
 /// 1. `SELECT 1` on the session pool when the session URL differs from the
 ///    main URL (the main pool's first statement ran in an earlier step);

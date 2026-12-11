@@ -1,4 +1,4 @@
-//! The drain of the owed notices (migration 1034) and the watch of the
+//! The drain of the owed notices (`horsies_send_owed_notices`) and the watch of the
 //! commits of the caller's transactions.
 //!
 //! A write owes its notices in `horsies_notice_outbox` (`horsies_owe_notice`)

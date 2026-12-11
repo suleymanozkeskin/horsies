@@ -9,10 +9,6 @@ use super::*;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::test_support::TestDatabase;
 
-fn rule_other() -> InstallLineRule {
-    InstallLineRule::FirstOperation(LineRole::Other)
-}
-
 fn baseline_checksum(form: BaselineForm) -> Vec<u8> {
     embedded_baseline(form).checksum.to_vec()
 }
@@ -22,10 +18,9 @@ fn baseline_checksum(form: BaselineForm) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn expected_schema_version_is_the_single_baseline_1000() {
-    assert_eq!(BASELINE_MIGRATION_VERSION, 1000);
-    assert_eq!(expected_schema_version(), 1000);
-    assert!(advance_migration_versions().is_empty());
+fn the_chain_of_this_build_is_the_baseline_at_version_1() {
+    assert_eq!(BASELINE_MIGRATION_VERSION, 1);
+    assert_eq!(expected_schema_version(), 1);
 }
 
 #[test]
@@ -113,268 +108,91 @@ fn migration_lock_wait_clamps_to_server_bounds() {
     );
 }
 
-#[test]
-fn classify_handles_empty_legacy_unknown_foreign_incomplete_edited_current_and_above_chain() {
-    let baseline = embedded_baseline(BaselineForm::Compact);
-    let own_checksum = baseline.checksum.to_vec();
-
-    assert_eq!(
-        classify(
-            SchemaFacts::NoLedger {
-                schema_version_table: false,
-                horsies_tables: vec![],
-            },
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Empty)
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::NoLedger {
-                schema_version_table: true,
-                horsies_tables: vec![
-                    "horsies_schema_version".to_owned(),
-                    "horsies_tasks".to_owned(),
-                ],
-            },
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::ZeroXPython {
-            tables: vec![
-                "horsies_schema_version".to_owned(),
-                "horsies_tasks".to_owned(),
-            ],
-        }))
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::NoLedger {
-                schema_version_table: false,
-                horsies_tables: vec!["horsies_tasks".to_owned()],
-            },
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::UnknownHorsiesObjects {
-                tables: vec!["horsies_tasks".to_owned()],
-            }
-        ))
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::Ledger(Bookkeeping {
-                applied: vec![],
-                family: RecordedFamily::NotRecorded,
-            }),
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::ForeignMigrations { versions: vec![] }
-        ))
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::Ledger(Bookkeeping {
-                applied: vec![AppliedMigration {
-                    version: 999,
-                    run: RecordedRun::Succeeded,
-                    checksum: own_checksum.clone(),
-                }],
-                family: RecordedFamily::Recorded(ClientFamily::Rust),
-            }),
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::ForeignMigrations {
-                versions: vec![999],
-            }
-        ))
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::Ledger(Bookkeeping {
-                applied: vec![AppliedMigration {
-                    version: 1000,
-                    run: RecordedRun::Failed,
-                    checksum: own_checksum.clone(),
-                }],
-                family: RecordedFamily::Recorded(ClientFamily::Rust),
-            }),
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::MigrationIncomplete { version: 1000 }
-        ))
-    );
-
-    let altered_checksum = vec![0xAA_u8; CHECKSUM_BYTES];
-    assert_eq!(
-        classify(
-            SchemaFacts::Ledger(Bookkeeping {
-                applied: vec![AppliedMigration {
-                    version: 1000,
-                    run: RecordedRun::Succeeded,
-                    checksum: altered_checksum.clone(),
-                }],
-                family: RecordedFamily::Recorded(ClientFamily::Rust),
-            }),
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
-            version: 1000,
-            stored_checksum: altered_checksum,
-            own_checksum: own_checksum.clone(),
-        }))
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::Ledger(Bookkeeping {
-                applied: vec![AppliedMigration {
-                    version: 1000,
-                    run: RecordedRun::Succeeded,
-                    checksum: own_checksum.clone(),
-                }],
-                family: RecordedFamily::Recorded(ClientFamily::Rust),
-            }),
-            baseline,
-        ),
-        Classification::Settled(DatabaseState::Current {
-            family: RecordedFamily::Recorded(ClientFamily::Rust),
-            later: LaterMigrations::NotRecorded,
-        })
-    );
-
-    assert_eq!(
-        classify(
-            SchemaFacts::Ledger(Bookkeeping {
-                applied: vec![
-                    AppliedMigration {
-                        version: 1000,
-                        run: RecordedRun::Succeeded,
-                        checksum: own_checksum.clone(),
-                    },
-                    AppliedMigration {
-                        version: 1001,
-                        run: RecordedRun::Succeeded,
-                        checksum: vec![0x01_u8; CHECKSUM_BYTES],
-                    },
-                ],
-                family: RecordedFamily::Recorded(ClientFamily::Rust),
-            }),
-            baseline,
-        ),
-        Classification::AboveChain {
-            stored: 1001,
-            family: RecordedFamily::Recorded(ClientFamily::Rust),
-        }
-    );
+/// The bookkeeping of `rows`, recorded by `family`.
+fn bookkeeping(rows: Vec<AppliedMigration>, family: RecordedFamily) -> Bookkeeping {
+    Bookkeeping {
+        applied: rows,
+        family,
+    }
 }
 
+/// A bookkeeping row of `version`, `run` and `checksum`.
+fn row(version: i64, run: RecordedRun, checksum: &[u8]) -> AppliedMigration {
+    AppliedMigration {
+        version,
+        run,
+        checksum: checksum.to_vec(),
+    }
+}
+
+/// Each bookkeeping state gives its own outcome: a version above the
+/// newest of this build is newer; a ledger with no baseline row or with a
+/// version this build does not ship is foreign; a failed baseline row is
+/// incomplete; a baseline row of another checksum is edited; the baseline
+/// row of this build is current with its recorded family.
 #[test]
-fn later_migrations_admission_and_chain_beside_later_rows() {
-    let own = RELEASE_LINE;
-    let next = ReleaseLine::from_stored(own.as_sql() + 1).expect("next release line");
-
-    assert_eq!(
-        later_migrations_admission(
-            LineReading::Stored {
-                stage: LineStage::Settled { line: own },
-            },
-            own,
-        ),
-        LaterMigrationsAdmission::OwnLine
-    );
-    assert_eq!(
-        later_migrations_admission(
-            LineReading::Stored {
-                stage: LineStage::AdvanceRequested {
-                    from: own,
-                    to: next
-                },
-            },
-            own,
-        ),
-        LaterMigrationsAdmission::OwnLine
-    );
-    assert_eq!(
-        later_migrations_admission(
-            LineReading::Stored {
-                stage: LineStage::Migrating {
-                    from: own,
-                    to: next
-                },
-            },
-            own,
-        ),
-        LaterMigrationsAdmission::NotAdmitted
-    );
-    assert_eq!(
-        later_migrations_admission(LineReading::NotSettled, own),
-        LaterMigrationsAdmission::NotAdmitted
-    );
-
+fn each_bookkeeping_state_is_classified_by_its_own_cause() {
     let baseline = embedded_baseline(BaselineForm::Compact);
+    let own = baseline.version;
     let own_checksum = baseline.checksum.to_vec();
-
-    assert_eq!(
-        chain_beside_later_rows(
-            &[
-                AppliedMigration {
-                    version: 1000,
-                    run: RecordedRun::Succeeded,
-                    checksum: own_checksum.clone(),
-                },
-                AppliedMigration {
-                    version: 1001,
-                    run: RecordedRun::Succeeded,
-                    checksum: vec![1_u8; CHECKSUM_BYTES],
-                },
-            ],
-            baseline,
+    let altered = vec![0xAA_u8; CHECKSUM_BYTES];
+    let rust = RecordedFamily::Recorded(ClientFamily::Rust);
+    let cases = [
+        (
+            bookkeeping(vec![], RecordedFamily::NotRecorded),
+            DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations { versions: vec![] }),
         ),
-        ChainBesideLaterRows::ChainWithNoFailedLater
-    );
-    assert_eq!(
-        chain_beside_later_rows(
-            &[
-                AppliedMigration {
-                    version: 1000,
-                    run: RecordedRun::Succeeded,
-                    checksum: own_checksum,
-                },
-                AppliedMigration {
-                    version: 1002,
-                    run: RecordedRun::Failed,
-                    checksum: vec![2_u8; CHECKSUM_BYTES],
-                },
-            ],
-            baseline,
+        (
+            bookkeeping(
+                vec![row(own - 1, RecordedRun::Succeeded, &own_checksum)],
+                rust,
+            ),
+            DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations {
+                versions: vec![own - 1],
+            }),
         ),
-        ChainBesideLaterRows::LaterMigrationFailed { version: 1002 }
-    );
-    assert_eq!(
-        chain_beside_later_rows(
-            &[AppliedMigration {
-                version: 1000,
-                run: RecordedRun::Succeeded,
-                checksum: vec![0_u8; CHECKSUM_BYTES],
-            }],
-            baseline,
+        (
+            bookkeeping(vec![row(own, RecordedRun::Failed, &own_checksum)], rust),
+            DatabaseState::Unsupported(SchemaRefusal::MigrationIncomplete { version: own }),
         ),
-        ChainBesideLaterRows::NotTheChain
-    );
+        (
+            bookkeeping(vec![row(own, RecordedRun::Succeeded, &altered)], rust),
+            DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
+                version: own,
+                stored_checksum: altered.clone(),
+                own_checksum: own_checksum.clone(),
+            }),
+        ),
+        (
+            bookkeeping(vec![row(own, RecordedRun::Succeeded, &own_checksum)], rust),
+            DatabaseState::Current { family: rust },
+        ),
+        (
+            bookkeeping(
+                vec![
+                    row(own, RecordedRun::Succeeded, &own_checksum),
+                    row(own + 1, RecordedRun::Succeeded, &altered),
+                ],
+                rust,
+            ),
+            DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+                stored: own + 1,
+                own,
+            }),
+        ),
+    ];
+    for (stored, state) in cases {
+        let text = format!("{stored:?}");
+        assert_eq!(classify_bookkeeping(stored, baseline), state, "{text}");
+    }
 }
 
 #[test]
 fn schema_install_errors_map_cleanly_to_broker_errors() {
     let refused = BrokerError::from(SchemaInstallError::Refused(
-        SchemaRefusal::MigrationIncomplete { version: 1000 },
+        SchemaRefusal::MigrationIncomplete {
+            version: BASELINE_MIGRATION_VERSION,
+        },
     ));
     assert!(!refused.is_retryable());
 
@@ -406,7 +224,6 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     let ran = install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -431,15 +248,6 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     );
     assert!(row.get::<_, i64>(3) >= 0);
 
-    // Schema version guard row.
-    let guard_version: i32 = database
-        .client()
-        .query_one("SELECT version FROM horsies_schema_version", &[])
-        .await
-        .expect("read horsies_schema_version")
-        .get(0);
-    assert_eq!(guard_version, 1000);
-
     // Client family row.
     let family: String = database
         .client()
@@ -458,29 +266,31 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
         .get(0);
     assert_eq!(installation_id.get_version_num(), 4);
 
-    // Release line settled at RELEASE_LINE and write fence admits it.
-    let stage = database
+    // The bookkeeping is the chain, the family and the installation id only.
+    let bookkeeping: Vec<String> = database
         .client()
-        .query_one(
-            "SELECT state, settled_line, target_line FROM horsies_release_line_stage()",
+        .query(
+            "SELECT c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relkind = 'r' \
+               AND c.relname IN ('horsies_migrations', 'horsies_client_family', \
+                   'horsies_installation', 'horsies_schema_version', 'horsies_release_line') \
+             ORDER BY 1",
             &[],
         )
         .await
-        .expect("read release line stage");
-    assert_eq!(stage.get::<_, String>(0), "SETTLED");
-    assert_eq!(stage.get::<_, i32>(1), RELEASE_LINE.as_sql());
-    assert_eq!(stage.get::<_, Option<i32>>(2), None);
-
-    let fence: String = database
-        .client()
-        .query_one(
-            "SELECT horsies_release_line_fence($1)",
-            &[&RELEASE_LINE.as_sql()],
-        )
-        .await
-        .expect("check write fence")
-        .get(0);
-    assert_eq!(fence, "ADMITTED");
+        .expect("read the bookkeeping tables")
+        .into_iter()
+        .map(|table| table.get(0))
+        .collect();
+    assert_eq!(
+        bookkeeping,
+        [
+            "horsies_client_family",
+            "horsies_installation",
+            "horsies_migrations"
+        ]
+    );
 
     // Compact CHECK form applied and preserves readable comment in pg_description.
     let check_row = database
@@ -517,7 +327,6 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
         &pool,
         ClientFamily::Rust,
         BaselineForm::Readable,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -528,8 +337,8 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
     let checksum: Vec<u8> = database
         .client()
         .query_one(
-            "SELECT checksum FROM horsies_migrations WHERE version = 1000",
-            &[],
+            "SELECT checksum FROM horsies_migrations WHERE version = $1",
+            &[&BASELINE_MIGRATION_VERSION],
         )
         .await
         .expect("read stored checksum")
@@ -559,7 +368,6 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
         &pool,
         ClientFamily::Rust,
         BaselineForm::Readable,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -571,7 +379,6 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
     let refused = install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -580,7 +387,10 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
     assert!(
         matches!(
             refused,
-            SchemaInstallError::Refused(SchemaRefusal::MigrationEdited { version: 1000, .. })
+            SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
+                version: BASELINE_MIGRATION_VERSION,
+                ..
+            })
         ),
         "unexpected refusal: {refused:?}"
     );
@@ -597,7 +407,6 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
     let first = install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -609,9 +418,9 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
         let row = database
             .client()
             .query_one(
-                "SELECT (SELECT installed_on FROM horsies_migrations WHERE version = 1000),
+                "SELECT (SELECT installed_on FROM horsies_migrations WHERE version = $1),
                         (SELECT installation_id FROM horsies_installation)",
-                &[],
+                &[&BASELINE_MIGRATION_VERSION],
             )
             .await
             .expect("read before second install");
@@ -621,7 +430,6 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
     let second = install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -633,9 +441,9 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
         let row = database
             .client()
             .query_one(
-                "SELECT (SELECT installed_on FROM horsies_migrations WHERE version = 1000),
+                "SELECT (SELECT installed_on FROM horsies_migrations WHERE version = $1),
                         (SELECT installation_id FROM horsies_installation)",
-                &[],
+                &[&BASELINE_MIGRATION_VERSION],
             )
             .await
             .expect("read after second install");
@@ -655,7 +463,6 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -666,8 +473,8 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     database
         .client()
         .execute(
-            "UPDATE horsies_migrations SET checksum = $1 WHERE version = 1000",
-            &[&mutated],
+            "UPDATE horsies_migrations SET checksum = $1 WHERE version = $2",
+            &[&mutated, &BASELINE_MIGRATION_VERSION],
         )
         .await
         .expect("mutate stored checksum");
@@ -675,7 +482,6 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     let error = install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -688,7 +494,7 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
             stored_checksum,
             own_checksum,
         }) => {
-            assert_eq!(version, 1000);
+            assert_eq!(version, BASELINE_MIGRATION_VERSION);
             assert_eq!(stored_checksum, mutated);
             assert_eq!(own_checksum, baseline_checksum(BaselineForm::Compact));
         }
@@ -698,13 +504,115 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     let still_mutated: Vec<u8> = database
         .client()
         .query_one(
-            "SELECT checksum FROM horsies_migrations WHERE version = 1000",
-            &[],
+            "SELECT checksum FROM horsies_migrations WHERE version = $1",
+            &[&BASELINE_MIGRATION_VERSION],
         )
         .await
         .expect("read stored checksum")
         .get(0);
     assert_eq!(still_mutated, mutated);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A database whose chain holds a version above this build's newest is
+/// refused as newer, before the install lock, and the install writes
+/// nothing.
+#[tokio::test]
+async fn a_newer_chain_is_refused_without_modifying_database() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("initial install");
+    let newer = BASELINE_MIGRATION_VERSION + 1;
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies_migrations \
+                 (version, description, installed_on, success, checksum, execution_time) \
+             VALUES ($1, 'a later version', now(), true, '\\x00'::bytea, 0)",
+            &[&newer],
+        )
+        .await
+        .expect("record a later version of the chain");
+
+    let error = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("a newer chain must be refused");
+
+    assert!(
+        matches!(
+            error,
+            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored, own })
+                if stored == newer && own == BASELINE_MIGRATION_VERSION
+        ),
+        "expected SchemaNewer, got {error:?}"
+    );
+    assert!(!error.is_retryable());
+    let rows: i64 = database
+        .client()
+        .query_one("SELECT count(*) FROM horsies_migrations", &[])
+        .await
+        .expect("read the bookkeeping")
+        .get(0);
+    assert_eq!(rows, 2);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A database with no migration chain that holds an object of the name of
+/// a baseline object is a target of the install, whose transaction fails on
+/// that name (SQLSTATE `42P07`) and writes nothing.
+#[tokio::test]
+async fn an_object_of_a_baseline_name_with_no_chain_fails_the_install_and_writes_nothing() {
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute("CREATE TABLE horsies_client_family (only_row boolean)")
+        .await
+        .expect("create a table of a baseline name");
+    let pool = core_pool_for_test_url(database.url());
+
+    let error = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("a held baseline name must fail the install");
+
+    assert!(
+        matches!(
+            &error,
+            SchemaInstallError::InMigration {
+                version,
+                failure: StatementFailure::StatementRefused { cause, .. },
+            } if *version == BASELINE_MIGRATION_VERSION
+                && cause.server_error().code().code() == "42P07"
+        ),
+        "expected the refused baseline transaction, got {error:?}"
+    );
+    let chain: bool = database
+        .client()
+        .query_one("SELECT to_regclass('horsies_migrations') IS NOT NULL", &[])
+        .await
+        .expect("read the catalog")
+        .get(0);
+    assert!(!chain);
 
     pool.close();
     database.drop().await;
@@ -719,7 +627,6 @@ async fn other_client_family_is_refused_without_modifying_database() {
         let installed = install_schema_on(
             &pool,
             stored_family,
-            rule_other(),
             InstallLockPlan::fleet(),
             StatementLog::Off,
         )
@@ -730,7 +637,6 @@ async fn other_client_family_is_refused_without_modifying_database() {
         let error = install_schema_on(
             &pool,
             ClientFamily::Rust,
-            rule_other(),
             InstallLockPlan::fleet(),
             StatementLog::Off,
         )
@@ -771,14 +677,12 @@ async fn concurrent_install_serializes_under_install_lock() {
         install_schema_on(
             &pool_a,
             ClientFamily::Rust,
-            rule_other(),
             InstallLockPlan::fleet(),
             StatementLog::Off,
         ),
         install_schema_on(
             &pool_b,
             ClientFamily::Rust,
-            rule_other(),
             InstallLockPlan::fleet(),
             StatementLog::Off,
         ),
@@ -813,29 +717,15 @@ async fn install_waits_for_held_lock_and_respects_wait_bound() {
     let pool = core_pool_for_test_url(database.url());
     let short_lock = InstallLockPlan::fleet().waited_for(Duration::from_millis(120));
 
-    let error = install_schema_on(
-        &pool,
-        ClientFamily::Rust,
-        rule_other(),
-        short_lock,
-        StatementLog::Off,
-    )
-    .await
-    .expect_err("install must fail when lock is held past wait bound");
+    let error = install_schema_on(&pool, ClientFamily::Rust, short_lock, StatementLog::Off)
+        .await
+        .expect_err("install must fail when lock is held past wait bound");
     assert!(
         matches!(
             error,
             SchemaInstallError::Lock(InstallLockFailure::WaitBoundReached { .. })
         ),
         "expected WaitBoundReached, got {error:?}"
-    );
-
-    let read_error = read_line_under_install_lock(&pool, short_lock, StatementLog::Off)
-        .await
-        .expect_err("shared lock read must also wait and time out while exclusive lock is held");
-    assert!(
-        matches!(read_error, LockedLineReadError::InstallLock { .. }),
-        "expected LockedLineReadError::InstallLock, got {read_error:?}"
     );
 
     let unlocked: bool = holder
@@ -848,23 +738,12 @@ async fn install_waits_for_held_lock_and_respects_wait_bound() {
     let installed = install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
     .await
     .expect("install succeeds once lock is released");
     assert_eq!(installed, InstallRan::Migrations);
-
-    let reading = read_line_under_install_lock(&pool, InstallLockPlan::fleet(), StatementLog::Off)
-        .await
-        .expect("shared lock read succeeds after install");
-    assert_eq!(
-        reading,
-        LineReading::Stored {
-            stage: LineStage::Settled { line: RELEASE_LINE },
-        }
-    );
 
     pool.close();
     drop(holder);
@@ -879,7 +758,6 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
     install_schema_on(
         &pool,
         ClientFamily::Rust,
-        rule_other(),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
@@ -965,7 +843,6 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
             &pool,
             ClientFamily::Rust,
             form,
-            rule_other(),
             InstallLockPlan::fleet(),
             StatementLog::Off,
         )

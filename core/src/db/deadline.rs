@@ -57,8 +57,7 @@ pub(crate) enum DeadlineClass {
     /// declared `pool_timeout_seconds` over the whole unit.
     CallerWork,
     /// Work for a caller whose statement waits for a lock under a server
-    /// `lock_timeout` (a transition of `horsies upgrade` that writes the
-    /// release line): that lock wait, then the declared
+    /// `lock_timeout`: that lock wait, then the declared
     /// `pool_timeout_seconds` for the rest of the unit (`BEGIN`, the work
     /// after the lock, `COMMIT` or `ROLLBACK`). The server ends the lock
     /// wait (55P03) one `pool_timeout_seconds` before the client deadline,

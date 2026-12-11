@@ -1,37 +1,24 @@
 //! Schema refusal reasons returned when a database is incompatible with this build.
 
+use super::BASELINE_MIGRATION_VERSION;
+
+/// The versions of this build's chain, in order.
 fn shipped_versions() -> Vec<i64> {
-    vec![1000]
+    vec![BASELINE_MIGRATION_VERSION]
 }
 
-/// A database that this build does not install into. The install changes
-/// nothing, except before `IndexNameHeldElsewhere`: the migrations before
-/// the refused one stay committed. Not retryable: the same database is
-/// refused again.
+/// A database whose bookkeeping this build does not install into. The
+/// install changes nothing. Not retryable: the same database is refused
+/// again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SchemaRefusal {
-    /// `horsies_schema_version` without `horsies_migrations`: a horsies 0.x
-    /// Python schema.
-    #[error(
-        "the database holds a horsies 0.x schema (horsies_schema_version without \
-         horsies_migrations; tables: {}); this build does not upgrade a 0.x database: drain it \
-         and point the fleet at a new database",
-        joined(.tables)
-    )]
-    ZeroXPython { tables: Vec<String> },
-    /// `horsies_` tables with neither bookkeeping table.
-    #[error(
-        "the database holds horsies tables with no schema bookkeeping (tables: {})",
-        joined(.tables)
-    )]
-    UnknownHorsiesObjects { tables: Vec<String> },
-    /// The bookkeeping holds a version above the newest of this build, and
-    /// the database is not this build's chain with later migrations of its
-    /// own release line.
+    /// The bookkeeping holds a version above the newest of this build: a
+    /// later build applied a later version of the chain.
     #[error("database schema version {stored} is newer than this build supports ({own})")]
     SchemaNewer { stored: i64, own: i64 },
-    /// The bookkeeping is not a start of this build's chain: it has no
-    /// baseline row, a gap, or a version this build does not ship.
+    /// The bookkeeping is not this build's chain: it has no baseline row, a
+    /// gap, or a version below this build's newest that this build does not
+    /// ship.
     #[error(
         "the schema bookkeeping holds migration versions this build does not ship (found: {}; \
          this build ships {})",
@@ -42,17 +29,6 @@ pub enum SchemaRefusal {
     /// A bookkeeping row is recorded as failed.
     #[error("schema migration {version} is recorded as failed")]
     MigrationIncomplete { version: i64 },
-    /// The name of an index that migration `version` declares is held by a
-    /// relation other than an index of its table.
-    #[error(
-        "index {index} of schema migration {version} is held by a relation other than an index \
-         of {table}"
-    )]
-    IndexNameHeldElsewhere {
-        version: i64,
-        index: &'static str,
-        table: &'static str,
-    },
     /// A bookkeeping row's checksum differs from this build's text.
     #[error(
         "schema migration {version} was applied from another text (stored checksum {}, this \
@@ -65,10 +41,6 @@ pub enum SchemaRefusal {
         stored_checksum: Vec<u8>,
         own_checksum: Vec<u8>,
     },
-}
-
-fn joined(names: &[String]) -> String {
-    names.join(", ")
 }
 
 fn listed(versions: &[i64]) -> String {

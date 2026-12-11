@@ -302,7 +302,6 @@ async fn every_declared_api_route_is_view_authorized() {
         "/api/workflows",
         "/api/workflows/00000000-0000-4000-8000-000000000002",
         "/api/workflows/00000000-0000-4000-8000-000000000002/tasks/0",
-        "/api/workers/ping",
         "/api/workers/schedules",
         "/api/workers/classes",
         "/api/workers",
@@ -2072,7 +2071,6 @@ async fn clean_w4(pool: &TestPool, prefix: &str) {
 async fn migrated_state() -> WebState {
     let pool = migrated_pool().await;
     let database_url = migrated_database_url().await;
-    // The worker ping route needs the broker's listener.
     let broker = Arc::new(PostgresBroker::from_test_url_and_session_url(
         pool.url(),
         &database_url,
@@ -2177,7 +2175,6 @@ async fn all_http_surfaces_route_to_the_monitoring_and_action_layers() {
         "/api/tasks?status=PENDING&status=RUNNING&retried_only=true",
         "/api/workflows/names",
         "/api/workflows",
-        "/api/workers/ping?timeout_seconds=0.1",
         "/api/workers/schedules",
         "/api/workers/classes",
         "/api/workers",
@@ -2762,17 +2759,6 @@ async fn a_database_failure_that_stays_is_500_on_every_route_kind() {
     let router = build_router(state);
 
     assert_failures_answer(&router, StatusCode::INTERNAL_SERVER_ERROR).await;
-    // The test broker has no listener, so a worker ping cannot run: that
-    // stays too.
-    let ping = router
-        .clone()
-        .oneshot(request(
-            Method::GET,
-            "/api/workers/ping?timeout_seconds=0.1",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(ping.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
     drop(router);
     broker.close().await;
@@ -3534,11 +3520,6 @@ async fn the_handler_asks_the_verdicts_of_the_python_routes() {
         (Method::GET, "/api/workers".to_owned(), AccessNeed::View),
         (
             Method::GET,
-            "/api/workers/ping".to_owned(),
-            AccessNeed::View,
-        ),
-        (
-            Method::GET,
             "/api/workers/schedules".to_owned(),
             AccessNeed::View,
         ),
@@ -3985,9 +3966,8 @@ fn unknown_parameter_refusal(name: &str, input: &str, known: &[&str]) -> serde_j
 /// A route that reads a query refuses a parameter that it does not declare
 /// with 422 `extra_forbidden` naming the parameter and the known ones, and
 /// still accepts every known parameter: the answer then comes from the
-/// first statement (`accepted_status`: 503, the pool is lazy and unreachable;
-/// 500 for the worker ping, whose test broker has no listener), not from the
-/// validation. `query` holds one value for each known parameter.
+/// first statement (`accepted_status`: 503, the pool is lazy and unreachable),
+/// not from the validation. `query` holds one value for each known parameter.
 async fn assert_unknown_parameter_refused_and_known_accepted(
     path: &str,
     known: &[&str],
@@ -4108,17 +4088,6 @@ async fn the_workflow_list_route_refuses_an_unknown_query_parameter() {
         &["workflow_name", "status", "limit"],
         "workflow_name=a&status=ACTIVE&limit=10",
         StatusCode::SERVICE_UNAVAILABLE,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn the_worker_ping_route_refuses_an_unknown_query_parameter() {
-    assert_unknown_parameter_refused_and_known_accepted(
-        "/api/workers/ping",
-        &["timeout_seconds"],
-        "timeout_seconds=1.5",
-        StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
 }

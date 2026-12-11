@@ -573,7 +573,6 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(move |lease| {
                 leases_clone.lock().expect("leases lock").push(lease);
             })),
@@ -829,7 +828,6 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 move |_reason: &SelfStopReason, _wait: Duration| {
@@ -1079,7 +1077,6 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
@@ -1212,7 +1209,6 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 move |_reason: &SelfStopReason, _wait: Duration| {
@@ -1407,7 +1403,6 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 move |_reason: &SelfStopReason, _wait: Duration| {
@@ -1487,7 +1482,6 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
         LivenessState::new(CancellationToken::new()),
         WorkerBeatRuntimeConfig {
             watch_interval: Duration::from_millis(25),
-            watch_release_line: false,
             self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
             regains: regains.clone(),
             ..WorkerBeatRuntimeConfig::production(
@@ -1594,7 +1588,6 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {

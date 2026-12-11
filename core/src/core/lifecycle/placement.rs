@@ -1,6 +1,5 @@
 //! The placement of an attempt on a child of the worker, as the attempt
-//! writers record it: `placed_at` of the phase record of an attempt row
-//! (migration 1001).
+//! writers record it: `placed_at` of the phase record of an attempt row.
 //!
 //! The worker measures the slot wait on its monotonic clock, from the read of
 //! the claim result to the instant a child took the task. The writer

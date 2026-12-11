@@ -296,7 +296,7 @@ impl ExceptionCause for BrokerOperationSource {
     fn exception_value(&self) -> ExceptionValue {
         match self {
             Self::Broker(error) => error.exception_value(),
-            Self::Listen(_) | Self::TaskInfoMoved { .. } | Self::ArgumentUnreadable(_) => {
+            Self::TaskInfoMoved { .. } | Self::ArgumentUnreadable(_) => {
                 ExceptionValue::CoreFailure {
                     text: self.to_string(),
                     retryable: self.is_retryable(),
@@ -650,23 +650,13 @@ pub const ERROR_UNIONS: &[ErrorUnion] = &[
             "DatabaseIdempotencyKeyConflict",
             "DatabaseInvalidTaskOptions",
             "DatabaseInvalidInput",
-            "DatabaseReleaseLineNewer",
-            "DatabaseReleaseLineSuperseded",
-            "DatabaseReleaseLineNotYetAdvanced",
-            "DatabaseReleaseLineMigrationFailed",
         ],
     },
     ErrorUnion {
         module: <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG.module,
         name: "DatabaseCoreSchemaInstallError",
         doc: "Every failure of a schema install that the core gives.",
-        members: &[
-            "DatabaseOperationFailed",
-            "DatabaseReleaseLineNewer",
-            "DatabaseReleaseLineNotYetAdvanced",
-            "DatabaseReleaseLineSuperseded",
-            "DatabaseReleaseLineMigrationFailed",
-        ],
+        members: &["DatabaseOperationFailed"],
     },
 ];
 
@@ -786,7 +776,6 @@ mod tests {
                 "TASK_INFO_QUERY_FAILED",
                 "MONITORING_QUERY_FAILED",
                 "DATABASE_PING_FAILED",
-                "WORKER_PING_FAILED",
                 "CLEANUP_FAILED",
                 "CLOSE_FAILED",
                 "LISTENER_START_FAILED",
@@ -946,10 +935,6 @@ mod tests {
                 "TaskSendPayloadMismatch",
                 "TaskSendPayloadTooLarge",
                 "TaskSendIdempotencyKeyConflict",
-                "TaskSendReleaseLineNewer",
-                "TaskSendReleaseLineSuperseded",
-                "TaskSendReleaseLineNotYetAdvanced",
-                "TaskSendReleaseLineMigrationFailed",
             ]
         );
     }
@@ -1205,36 +1190,6 @@ mod tests {
     // Deferred to workflow-engine and observability phases:
     // tests for TaskActionError, MonitoringQueryError, WorkflowHandleError, WorkflowError.
 
-    /// A stored line above this build's line: the database admits a newer
-    /// line.
-    /// A recorded failure of migration 1031 of the advance from the line
-    /// before this build's line to this build's line.
-    fn migration_failure() -> crate::broker::release_line::ReleaseLineMigrationFailed {
-        crate::broker::release_line::ReleaseLineMigrationFailed {
-            from: crate::broker::release_line::ReleaseLine::from_stored(
-                crate::RELEASE_LINE.as_sql() - 1,
-            )
-            .expect("the line before this build's line is a release line"),
-            to: crate::RELEASE_LINE,
-            own_line: crate::RELEASE_LINE,
-            version: 1031,
-            sqlstate: crate::SqlStateCode::parse("23505").expect("a SQLSTATE"),
-            failure: "duplicate key value".to_owned(),
-            failed_at: chrono::DateTime::UNIX_EPOCH,
-        }
-    }
-
-    fn newer_stored_line() -> crate::broker::release_line::StoredLine {
-        crate::broker::release_line::StoredLine::Stage(
-            crate::broker::release_line::LineStage::Settled {
-                line: crate::broker::release_line::ReleaseLine::from_stored(
-                    crate::RELEASE_LINE.as_sql() + 1,
-                )
-                .expect("the next line is a release line"),
-            },
-        )
-    }
-
     /// One value of each variant of the broker catalog, each built by the
     /// constructor of its code where it has one.
     fn every_broker_error() -> Vec<DatabaseOperationError> {
@@ -1272,37 +1227,6 @@ mod tests {
             },
             DatabaseOperationError::WaitInsideTask {
                 message: "wait inside a task".to_owned(),
-            },
-            DatabaseOperationError::ReleaseLineNotYetAdvanced {
-                message: "the database does not admit this line yet".to_owned(),
-                stored: crate::broker::release_line::StoredLine::NoSchema,
-                own_line: crate::RELEASE_LINE,
-            },
-            DatabaseOperationError::ReleaseLineNewer {
-                message: "the database is at a newer line".to_owned(),
-                stored: newer_stored_line(),
-                own_line: crate::RELEASE_LINE,
-            },
-            DatabaseOperationError::ReleaseLineSuperseded {
-                message: "an advance away from this line runs".to_owned(),
-                own_line: crate::RELEASE_LINE,
-                to_line: crate::broker::release_line::ReleaseLine::from_stored(
-                    crate::RELEASE_LINE.as_sql() + 1,
-                )
-                .expect("the next line is a release line"),
-            },
-            {
-                let failed = migration_failure();
-                DatabaseOperationError::ReleaseLineMigrationFailed {
-                    message: failed.to_string(),
-                    from_line: failed.from,
-                    to_line: failed.to,
-                    own_line: failed.own_line,
-                    version: failed.version,
-                    sqlstate: failed.sqlstate,
-                    failure: failed.failure,
-                    failed_at: failed.failed_at,
-                }
             },
         ]
     }
@@ -1808,45 +1732,6 @@ mod tests {
                 message: "the key is held".to_owned(),
                 owner_task_id: TASK,
             },
-            TaskSendError::ReleaseLineNewer {
-                task_id: TASK,
-                payload: payload(),
-                message: "the database admits a newer line".to_owned(),
-                stored: newer_stored_line(),
-                own_line: crate::RELEASE_LINE,
-            },
-            TaskSendError::ReleaseLineSuperseded {
-                task_id: TASK,
-                payload: payload(),
-                message: "an advance away from this line runs".to_owned(),
-                own_line: crate::RELEASE_LINE,
-                to_line: crate::broker::release_line::ReleaseLine::from_stored(
-                    crate::RELEASE_LINE.as_sql() + 1,
-                )
-                .expect("the next line is a release line"),
-            },
-            TaskSendError::ReleaseLineNotYetAdvanced {
-                task_id: TASK,
-                payload: payload(),
-                message: "the database does not admit this line yet".to_owned(),
-                stored: crate::broker::release_line::StoredLine::NoSchema,
-                own_line: crate::RELEASE_LINE,
-            },
-            {
-                let failed = migration_failure();
-                TaskSendError::ReleaseLineMigrationFailed {
-                    task_id: TASK,
-                    payload: payload(),
-                    message: failed.to_string(),
-                    from_line: failed.from,
-                    to_line: failed.to,
-                    own_line: failed.own_line,
-                    version: failed.version,
-                    sqlstate: failed.sqlstate,
-                    failure: failed.failure,
-                    failed_at: failed.failed_at,
-                }
-            },
         ]
     }
 
@@ -1895,6 +1780,6 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 18);
+        assert_eq!(checked, 10);
     }
 }

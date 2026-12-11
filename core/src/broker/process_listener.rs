@@ -47,10 +47,6 @@ pub const TASK_DONE_CHANNEL: &str = "task_done";
 /// notice); the payload is the run id.
 pub const RUN_DONE_CHANNEL: &str = "run_done";
 
-/// The prefix of a worker ping's reply channel; a 32-digit hex correlation id
-/// follows it.
-pub const WORKER_PONG_CHANNEL_PREFIX: &str = "horsies_worker_pong_";
-
 /// The prefix of the worker boot's session check channel; a 32-digit hex id
 /// follows it.
 pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "horsies_check_";
@@ -919,10 +915,11 @@ mod tests {
         for name in [TASK_DONE_CHANNEL, RUN_DONE_CHANNEL] {
             assert_eq!(fixed_channel(name).as_str(), name);
         }
-        for prefix in [WORKER_PONG_CHANNEL_PREFIX, SESSION_CHECK_CHANNEL_PREFIX] {
-            let generated = format!("{prefix}{}", uuid::Uuid::new_v4().simple());
-            assert_eq!(fixed_channel(&generated).as_str(), generated);
-        }
+        let generated = format!(
+            "{SESSION_CHECK_CHANNEL_PREFIX}{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        assert_eq!(fixed_channel(&generated).as_str(), generated);
     }
 
     /// A URL that drops notifications is refused for good, with the masked

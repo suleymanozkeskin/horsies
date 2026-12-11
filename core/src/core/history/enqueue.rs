@@ -696,7 +696,7 @@ pub fn prepare_task_send_batch(
 }
 
 // ---------------------------------------------------------------------------
-// Compatibility helpers for active legacy workflow-engine / broker error types
+// Enqueue preparation: the checked facts of a send and their bounds
 // ---------------------------------------------------------------------------
 
 /// The smallest integer that task options may hold (`i64::MIN`).

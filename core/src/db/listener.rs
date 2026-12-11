@@ -50,8 +50,8 @@ use crate::process_runtime::spawn_on_process_runtime;
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
 pub const MAX_CHANNEL_NAME_BYTES: usize = 63;
 
-/// The payload of the gap notice (`horsies_send_owed_notices`, migration
-/// 1034): notices of the channel were not sent because the outbox of owed
+/// The payload of the gap notice (`horsies_send_owed_notices`): notices of
+/// the channel were not sent because the outbox of owed
 /// notices was at its bound. No owed notice has this payload
 /// (`horsies_owe_notice` refuses it), and no notice that the core sends
 /// itself has it.

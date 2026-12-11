@@ -1565,11 +1565,6 @@ fn exit_codes_are_distinct_and_leave_the_worker_code_free() {
     codes.dedup();
     assert_eq!(codes.len(), ChildExitCode::ALL.len());
     assert!(!codes.contains(&crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE));
-    assert!(!codes.contains(&crate::worker::liveness::RELEASE_LINE_SUPERSEDED_EXIT_CODE));
-    assert_ne!(
-        crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
-        crate::worker::liveness::RELEASE_LINE_SUPERSEDED_EXIT_CODE
-    );
     for code in ChildExitCode::ALL {
         assert_eq!(ChildExitCode::from_code(code.code()), Some(code));
     }
@@ -1578,14 +1573,10 @@ fn exit_codes_are_distinct_and_leave_the_worker_code_free() {
 }
 
 #[test]
-fn the_fail_closed_codes_of_the_worker_process_are_not_command_codes() {
+fn the_fail_closed_code_of_the_worker_process_is_not_a_command_code() {
     const COMMAND_CODES: [i32; 3] = [0, 1, 2];
-    for code in [
-        crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
-        crate::worker::liveness::RELEASE_LINE_SUPERSEDED_EXIT_CODE,
-    ] {
-        assert!(!COMMAND_CODES.contains(&code), "{code}");
-    }
+    let code = crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
+    assert!(!COMMAND_CODES.contains(&code), "{code}");
 }
 
 /// The code of a child whose core stopped is a code of the protocol, apart

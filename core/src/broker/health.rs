@@ -3,8 +3,8 @@
 //! Mirrors Python's `clients/python/horsies/core/models/health.py`. These carry no behaviour,
 //! only observed data returned to callers from the broker's health methods,
 //! and the reading of a stored worker state row into a snapshot. A
-//! [`WorkerPong`] and a [`SnapshotProfile`] are also the JSON of the
-//! monitoring routes (`Serialize`).
+//! [`SnapshotProfile`] is also the JSON of the monitoring routes
+//! (`Serialize`).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -19,52 +19,11 @@ use crate::broker::slot_health::{parse_slot_health, SlotHealth};
 use crate::core::config::worker_profile::input::{ClaimLimits, TaskLimitSetting};
 use crate::core::config::ClusterCapSetting;
 
-/// Shared inbound channel every worker subscribes to. A ping NOTIFY carries a
-/// [`WorkerPingRequest`]; each worker replies on the request's `reply_channel`.
-pub const WORKER_PING_CHANNEL: &str = "horsies_worker_ping";
-
 /// Result of a `SELECT 1` round-trip through the live broker pool.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DatabasePing {
     /// Measured round-trip latency in milliseconds.
     pub latency_ms: f64,
-}
-
-/// Request payload broadcast on [`WORKER_PING_CHANNEL`].
-///
-/// `target_worker_id` of `None` is a broadcast (every worker replies);
-/// otherwise only the worker whose instance id matches replies. `deny_unknown_fields`
-/// mirrors Python's `extra='forbid'` so the wire contract is validated on decode.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkerPingRequest {
-    pub correlation_id: String,
-    pub reply_channel: String,
-    #[serde(default)]
-    pub target_worker_id: Option<String>,
-}
-
-/// Reply payload a worker sends on the request's `reply_channel`.
-///
-/// Carries only identity. A pong proves the worker's event loop is responsive
-/// and that it can reach Postgres (the reply travels through the worker's pool).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkerPongPayload {
-    pub correlation_id: String,
-    pub worker_id: String,
-    pub hostname: String,
-    pub pid: i32,
-}
-
-/// A single worker's reply to a ping, with measured round-trip latency.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct WorkerPong {
-    pub worker_id: String,
-    pub hostname: String,
-    pub pid: i32,
-    pub round_trip_ms: f64,
 }
 
 /// The worker profile that a snapshot names.
@@ -342,65 +301,11 @@ fn json_object(value: &Value) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// The refusal of a worker ping on a handle with no listener (the schema
-/// mode `AssumeInitialized`): `LISTENER_DISABLED`, not retryable, with Python's text
-/// (`ping_workers_async`). Nothing ran.
-pub fn ping_listener_disabled() -> DatabaseOperationError {
-    DatabaseOperationError::ListenerDisabled {
-        message: "ping_workers listener unavailable: this broker has the schema mode \
-                  ASSUME_INITIALIZED and has no listener"
-            .to_owned(),
-    }
-}
-
-/// The longest reply window of a worker ping. A longer wait is refused
-/// ([`ping_wait_over_bound`]).
-pub const WORKER_PING_WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// The most snapshots one worker state history read returns. A `limit` above
 /// the bound is refused ([`worker_history_limit_over_bound`]), and a read of
 /// every retained snapshot of a worker that holds more is refused
 /// ([`worker_history_over_bound`]).
 pub const WORKER_HISTORY_ROW_BOUND: i64 = 10_000;
-
-/// The refusal of a worker ping wait of 0 or less: `INVALID_INPUT`, not
-/// retryable, with Python's text (`ping_workers_async`). `wait_ms` is the
-/// given value as the caller wrote it. Nothing ran.
-pub fn ping_wait_refused(wait_ms: &dyn std::fmt::Display) -> DatabaseOperationError {
-    DatabaseOperationError::invalid_input(format!("wait_ms must be positive, got {wait_ms}"))
-}
-
-/// The refusal of a worker ping wait above [`WORKER_PING_WAIT_BOUND`]:
-/// `INVALID_INPUT`, not retryable. `wait_ms` is the given value as the
-/// caller wrote it. Nothing ran.
-pub fn ping_wait_over_bound(wait_ms: &dyn std::fmt::Display) -> DatabaseOperationError {
-    DatabaseOperationError::invalid_input(format!(
-        "wait_ms must be at most {}, got {wait_ms}",
-        WORKER_PING_WAIT_BOUND.as_millis()
-    ))
-}
-
-/// The reply window of a worker ping: positive, and at most
-/// [`WORKER_PING_WAIT_BOUND`]. Pure.
-///
-/// Errors: [`ping_wait_refused`] for a zero wait, [`ping_wait_over_bound`]
-/// for a wait above the bound.
-pub fn checked_ping_wait(wait: std::time::Duration) -> DatabaseResult<std::time::Duration> {
-    match (wait.is_zero(), wait > WORKER_PING_WAIT_BOUND) {
-        (true, _) => Err(ping_wait_refused(&0)),
-        (false, true) => Err(ping_wait_over_bound(&wait.as_millis())),
-        (false, false) => Ok(wait),
-    }
-}
-
-/// The refusal of a worker ping `min_responses` below 1: `INVALID_INPUT`,
-/// not retryable, with Python's text (`ping_workers_async`).
-/// `min_responses` is the given value as the caller wrote it. Nothing ran.
-pub fn ping_min_responses_refused(min_responses: &dyn std::fmt::Display) -> DatabaseOperationError {
-    DatabaseOperationError::invalid_input(format!(
-        "min_responses must be >= 1 when set, got {min_responses}"
-    ))
-}
 
 /// The worker state history limit, by Python's rule
 /// (`get_worker_state_history_async`): `None` reads every retained row, up
@@ -565,101 +470,6 @@ mod tests {
     fn database_ping_holds_latency() {
         let ping = DatabasePing { latency_ms: 1.5 };
         assert_eq!(ping.latency_ms, 1.5);
-    }
-
-    #[test]
-    fn ping_request_round_trip_with_optional_target() {
-        let req = WorkerPingRequest {
-            correlation_id: "abc".to_owned(),
-            reply_channel: "horsies_worker_pong_abc".to_owned(),
-            target_worker_id: None,
-        };
-        let json = serde_json::to_string(&req).unwrap();
-        let back: WorkerPingRequest = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.correlation_id, "abc");
-        assert!(back.target_worker_id.is_none());
-    }
-
-    #[test]
-    fn ping_request_target_defaults_when_absent() {
-        // A broadcast ping omits target_worker_id on the wire.
-        let req: WorkerPingRequest =
-            serde_json::from_str(r#"{"correlation_id":"c","reply_channel":"r"}"#).unwrap();
-        assert!(req.target_worker_id.is_none());
-    }
-
-    #[test]
-    fn pong_payload_rejects_unknown_fields() {
-        let result: Result<WorkerPongPayload, _> = serde_json::from_str(
-            r#"{"correlation_id":"c","worker_id":"w","hostname":"h","pid":1,"extra":true}"#,
-        );
-        assert!(result.is_err(), "unknown fields must be rejected");
-    }
-
-    /// Python `test_health_models.py::TestWorkerPingRequest::test_roundtrip_through_json_io`:
-    /// a request with a target keeps each field through its wire text.
-    #[test]
-    fn ping_request_round_trip_keeps_each_field() {
-        let req = WorkerPingRequest {
-            correlation_id: "abc123".to_owned(),
-            reply_channel: "horsies_worker_pong_abc123".to_owned(),
-            target_worker_id: Some("worker-7".to_owned()),
-        };
-        let json = serde_json::to_string(&req).unwrap();
-        let back: WorkerPingRequest = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.correlation_id, "abc123");
-        assert_eq!(back.reply_channel, "horsies_worker_pong_abc123");
-        assert_eq!(back.target_worker_id.as_deref(), Some("worker-7"));
-    }
-
-    /// Python `test_health_models.py::TestWorkerPingRequest::test_rejects_extra_fields`.
-    #[test]
-    fn ping_request_rejects_unknown_fields() {
-        let result: Result<WorkerPingRequest, _> = serde_json::from_str(
-            r#"{"correlation_id":"c","reply_channel":"r","target_worker_id":null,"rogue":1}"#,
-        );
-        assert!(result.is_err(), "unknown fields must be rejected");
-    }
-
-    /// Python `test_health_models.py::TestWorkerPingRequest::test_rejects_missing_required`.
-    #[test]
-    fn ping_request_rejects_a_missing_reply_channel() {
-        let result: Result<WorkerPingRequest, _> =
-            serde_json::from_str(r#"{"correlation_id":"c"}"#);
-        assert!(result.is_err(), "a request needs its reply channel");
-    }
-
-    /// Python `test_health_models.py::TestWorkerPongPayload::test_roundtrip_through_json_io`.
-    #[test]
-    fn pong_payload_round_trip_keeps_each_field() {
-        let pong = WorkerPongPayload {
-            correlation_id: "abc".to_owned(),
-            worker_id: "w1".to_owned(),
-            hostname: "host".to_owned(),
-            pid: 999,
-        };
-        let json = serde_json::to_string(&pong).unwrap();
-        let back: WorkerPongPayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.correlation_id, "abc");
-        assert_eq!(back.worker_id, "w1");
-        assert_eq!(back.hostname, "host");
-        assert_eq!(back.pid, 999);
-    }
-
-    /// Python `test_health_models.py::TestWorkerPongPayload::test_rejects_non_integer_pid`.
-    #[test]
-    fn pong_payload_rejects_a_pid_that_is_not_an_integer() {
-        let result: Result<WorkerPongPayload, _> = serde_json::from_str(
-            r#"{"correlation_id":"c","worker_id":"w","hostname":"h","pid":"not-a-pid"}"#,
-        );
-        assert!(result.is_err(), "a pid must be an integer");
-    }
-
-    /// Python `test_health_models.py::TestResultModels::test_channel_constant`:
-    /// the shared ping channel name is stable.
-    #[test]
-    fn the_ping_channel_name_is_stable() {
-        assert_eq!(WORKER_PING_CHANNEL, "horsies_worker_ping");
     }
 
     fn stored_row() -> StoredWorkerState {
@@ -871,22 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ping_refusals_carry_python_text() {
-        let wait = ping_wait_refused(&-1);
-        assert_eq!(wait.code(), DatabaseErrorCode::InvalidInput);
-        assert_eq!(wait.message(), "wait_ms must be positive, got -1");
-        assert!(!wait.retryable());
-
-        let minimum = ping_min_responses_refused(&0);
-        assert_eq!(minimum.code(), DatabaseErrorCode::InvalidInput);
-        assert_eq!(
-            minimum.message(),
-            "min_responses must be >= 1 when set, got 0"
-        );
-        assert!(!minimum.retryable());
-    }
-
-    #[test]
     fn a_history_limit_above_zero_or_none_passes_and_zero_or_less_is_refused() {
         assert_eq!(checked_history_limit(None).ok(), Some(None));
         assert_eq!(checked_history_limit(Some(1)).ok(), Some(Some(1)));
@@ -898,22 +692,6 @@ mod tests {
                 format!("limit must be positive when set, got {refused}")
             );
         }
-    }
-
-    #[test]
-    fn a_ping_wait_is_positive_and_at_most_the_bound() {
-        assert_eq!(
-            checked_ping_wait(WORKER_PING_WAIT_BOUND).ok(),
-            Some(WORKER_PING_WAIT_BOUND)
-        );
-        let zero = checked_ping_wait(std::time::Duration::ZERO).expect_err("zero is refused");
-        assert_eq!(zero.message(), "wait_ms must be positive, got 0");
-
-        let over = checked_ping_wait(WORKER_PING_WAIT_BOUND + std::time::Duration::from_millis(1))
-            .expect_err("a wait above the bound is refused");
-        assert_eq!(over.code(), DatabaseErrorCode::InvalidInput);
-        assert_eq!(over.message(), "wait_ms must be at most 60000, got 60001");
-        assert!(!over.retryable());
     }
 
     #[test]

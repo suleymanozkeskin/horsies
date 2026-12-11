@@ -1,4 +1,4 @@
-//! The installation of migration 1013: the single-session cases
+//! The installation id of the baseline: the single-session cases
 //! (`cases/installation_cases.sql`), and two resets of one id from two
 //! sessions: the second waits for the first and answers `CURRENT_DIFFERS`
 //! with the id that the first wrote.

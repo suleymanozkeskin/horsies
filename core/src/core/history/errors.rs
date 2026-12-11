@@ -69,12 +69,6 @@ impl HistoryLeafRefusal {
             | BrokerError::ClaimContract(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
-            | BrokerError::ReleaseLineNewer { .. }
-            | BrokerError::ReleaseLineSuperseded { .. }
-            | BrokerError::ReleaseLineNotYetAdvanced { .. }
-            | BrokerError::ReleaseLine(_)
-            | BrokerError::ReleaseLineMigrationFailed(_)
-            | BrokerError::ReleaseLineChanged
             | BrokerError::ProcessRuntime(_) => HistoryLeafRefusal::OtherCause,
         }
     }

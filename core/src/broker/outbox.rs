@@ -56,7 +56,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
 };
-use crate::broker::release_line::names_a_missing_object;
 use crate::broker::repeat::{
     read_prepared_task_send, write_len_prefixed, write_prepared_task_send, BinaryReader,
     DeferredCallText, TextFormError, TextFormKind,
@@ -1040,7 +1039,7 @@ pub(crate) async fn verify_separate_app_database(
     let mut conn = checkout_batch(app_pool, check_table, deadline).await?;
     match query_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
         Ok(_) => Ok(()),
-        Err(failure) if names_a_missing_object(&failure) => Err(OutboxError::AppOutboxTableMissing),
+        Err(failure) if failure.names_a_missing_object() => Err(OutboxError::AppOutboxTableMissing),
         Err(failure) => Err(BrokerError::from(failure).into()),
     }
 }
@@ -3011,7 +3010,7 @@ pub(crate) async fn call_answer_outbox(
         Ok(rows) => rows,
         Err(failure) => {
             let _ = roll_back(app_tx, app_deadline).await;
-            if names_a_missing_object(&failure) {
+            if failure.names_a_missing_object() {
                 return Err(OutboxError::AppOutboxTableMissing);
             }
             return Err(BrokerError::from(failure).into());

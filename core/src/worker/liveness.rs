@@ -1,6 +1,5 @@
 //! Worker liveness: HOT worker beat writes, strictly monotonic beat counter,
-//! lock-free claim gate, drain polling, release-line watch, and seat-occupant
-//! lease calculation.
+//! lock-free claim gate, drain polling, and seat-occupant lease calculation.
 //!
 //! Each live worker holds one row in `horsies_workers` allocated from
 //! `horsies_worker_id` at registration. Every `beat_interval`, the worker
@@ -24,15 +23,10 @@
 //!   peer's `death_span` (`self_stop_after + beat_interval + child_kill_wait +
 //!   liveness_margin`) can expire.
 
-mod line_watch;
-
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod tests;
-
-pub use line_watch::RELEASE_LINE_SUPERSEDED_EXIT_CODE;
-pub(crate) use line_watch::{LineSeen, LineWatch, LineWatcher};
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -44,7 +38,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
-use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::ByteSize;
 use crate::core::defaults::{
@@ -79,13 +72,6 @@ static WRITE_WORKER_BEAT: TypedStatement = TypedStatement::new(
      WHERE worker_id = $1 AND dead_at IS NULL \
      RETURNING drain_requested_at",
     &[ParameterType::Int4, ParameterType::Int8],
-);
-
-/// Read the stored release line stage without touching `pg_locks`.
-static READ_RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
-    "read_release_line_stage",
-    "SELECT state, settled_line, target_line FROM horsies_release_line_stage()",
-    &[],
 );
 
 /// Invalid worker liveness timing configuration.
@@ -303,7 +289,7 @@ pub enum BeatOutcome {
     DeclaredDead,
 }
 
-/// Errors returned by worker beat writes or release-line stage probes.
+/// Errors returned by worker beat writes.
 #[derive(Debug, thiserror::Error)]
 pub enum BeatError {
     #[error("worker beat statement failed: {0}")]
@@ -367,44 +353,6 @@ pub async fn write_worker_beat(
     }
 }
 
-/// Reads the stored release line stage via `horsies_release_line_stage()`.
-pub(crate) async fn read_release_line_stage(
-    pool: &CorePool,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<LineStage, BeatError> {
-    let statement = &READ_RELEASE_LINE_STAGE;
-    let bound = statement.bind().finish();
-    log.log(statement);
-    let rows = pool
-        .query(CheckoutClass::Reserved, &bound, deadline)
-        .await?;
-    let Some(row) = first_row(rows) else {
-        return Ok(LineStage::NotSettled);
-    };
-    let state: String = column(&row, statement, "state")?;
-    let settled_line: i32 = column(&row, statement, "settled_line")?;
-    let target_line: Option<i32> = column(&row, statement, "target_line")?;
-    LineStage::decode(&state, settled_line, target_line).map_err(|reason| {
-        BeatError::RowDecode(RowDecodeError::Shape {
-            statement: statement.name(),
-            reason,
-        })
-    })
-}
-
-/// Probes `horsies_release_line_stage()` and feeds the stage into `watcher`.
-pub(crate) async fn check_release_line_stage(
-    pool: &CorePool,
-    log: StatementLog,
-    watcher: &LineWatcher,
-    deadline: WorkDeadline,
-) -> Result<LineSeen, BeatError> {
-    let stage = read_release_line_stage(pool, log, deadline).await?;
-    watcher.note(stage);
-    Ok(watcher.seen())
-}
-
 /// Computes the remaining seat-occupant lease duration at `now` given the
 /// local monotonic send instant of the last committed beat (`last_beat_sent`)
 /// and the worker's `self_stop_after` bound:
@@ -444,17 +392,11 @@ struct LivenessInner {
     declared_dead: AtomicBool,
     drain_requested_at: OnceLock<DateTime<Utc>>,
     drain_token: CancellationToken,
-    line_watcher: LineWatcher,
     end_path_stop: OnceLock<EndPathStop>,
 }
 
 impl LivenessInner {
-    fn new_at(
-        initial_beat_sent_at: Instant,
-        release_line: ReleaseLine,
-        drain_token: CancellationToken,
-    ) -> Self {
-        let line_watcher = LineWatcher::new(release_line, drain_token.clone());
+    fn new_at(initial_beat_sent_at: Instant, drain_token: CancellationToken) -> Self {
         Self {
             origin: initial_beat_sent_at,
             last_committed_beat_ns: AtomicU64::new(0),
@@ -463,7 +405,6 @@ impl LivenessInner {
             declared_dead: AtomicBool::new(false),
             drain_requested_at: OnceLock::new(),
             drain_token,
-            line_watcher,
             end_path_stop: OnceLock::new(),
         }
     }
@@ -546,7 +487,7 @@ impl LivenessInner {
 ///
 /// Tracks the strictly monotonic beat counter, the local monotonic send instant
 /// of the last committed beat, the claim admission gate, operator drain state,
-/// reaper death signal, and release-line watcher.
+/// and reaper death signal.
 #[derive(Clone)]
 pub struct LivenessState(Arc<LivenessInner>);
 
@@ -556,22 +497,15 @@ pub struct LivenessState(Arc<LivenessInner>);
 pub struct LivenessGate(Arc<LivenessInner>);
 
 impl LivenessState {
-    /// Creates a new liveness state anchored at `Instant::now()`, watching the
-    /// build's [`RELEASE_LINE`].
+    /// Creates a new liveness state anchored at `Instant::now()`.
     pub fn new(drain_token: CancellationToken) -> Self {
-        Self::new_at(Instant::now(), RELEASE_LINE, drain_token)
+        Self::new_at(Instant::now(), drain_token)
     }
 
-    /// Creates a new liveness state anchored at an explicit monotonic instant
-    /// and release line.
-    pub fn new_at(
-        initial_beat_sent_at: Instant,
-        release_line: ReleaseLine,
-        drain_token: CancellationToken,
-    ) -> Self {
+    /// Creates a new liveness state anchored at an explicit monotonic instant.
+    pub fn new_at(initial_beat_sent_at: Instant, drain_token: CancellationToken) -> Self {
         Self(Arc::new(LivenessInner::new_at(
             initial_beat_sent_at,
-            release_line,
             drain_token,
         )))
     }
@@ -646,11 +580,6 @@ impl LivenessState {
     /// ([`LivenessGate::request_end_path_stop`]). Read by the watchdog.
     pub fn end_path_stop(&self) -> EndPathStopSeen {
         self.0.end_path_stop()
-    }
-
-    /// Returns the shared release-line watcher.
-    pub(crate) fn line_watcher(&self) -> &LineWatcher {
-        &self.0.line_watcher
     }
 }
 

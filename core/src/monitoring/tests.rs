@@ -745,22 +745,6 @@ fn every_w2_model_serializes_the_contract_field_set() {
             vec!["slot", "cause", "detail", "down_since", "failed_boots"],
         ),
         (
-            keys(WorkerPong {
-                worker_id: "w".to_owned(),
-                hostname: "h".to_owned(),
-                pid: 1,
-                round_trip_ms: 1.0,
-            }),
-            vec!["worker_id", "hostname", "pid", "round_trip_ms"],
-        ),
-        (
-            keys(LivenessReport {
-                database: DatabaseLiveness::Ping { latency_ms: 1.0 },
-                workers: vec![],
-            }),
-            vec!["database", "workers"],
-        ),
-        (
             keys(WorkerHistoryPoint {
                 snapshot_at: now,
                 tasks_running: 0,

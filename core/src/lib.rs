@@ -21,9 +21,6 @@ pub mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
 pub mod failure_cause;
-// The compile-time build variants of the fault harness; unset in every
-// published build.
-pub(crate) mod fault_harness_build;
 // Deferred to task-path phase
 // pub mod handle;
 pub mod log_targets;
@@ -146,13 +143,7 @@ pub use crate::broker::{
     EnqueueRefusal, EnqueueRefusalCause, ExpiredTaskRow, HeartbeatRow, ListenError,
     ListenerPlanError, PoolProfile, PoolSettingsError, RawResultRecord, RowDecodeError,
     SessionCheckFailure, StaleTaskRow, StoredEnvelopeRefused, StoredEnvelopeText, TaskAttemptRow,
-    TaskInfoRow, WorkerPingStep, WorkflowRow, WorkflowTaskRow,
-};
-// The release line of a build and of a database (`BrokerError::ReleaseLineNewer`,
-// `BrokerError::ReleaseLineSuperseded`, `BrokerError::ReleaseLine`).
-pub use crate::broker::release_line::{
-    LineStage, ReleaseLine, ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine,
-    RELEASE_LINE,
+    TaskInfoRow,
 };
 // The wait limit of a result wait; a client checks it before the read.
 pub use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
@@ -208,9 +199,9 @@ pub use crate::broker::installation::{
     RecordedInstallation, ResetAfterFailure,
 };
 pub use crate::broker::migrations::{
-    advance_migration_versions, expected_schema_version, migration_sql_file_texts, BaselineForm,
-    SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS,
-    MIGRATIONS_TABLE, READABLE_BASELINE_SQL_FILE_TEXTS,
+    expected_schema_version, migration_sql_file_texts, BaselineForm, SchemaInstallError,
+    SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS, MIGRATIONS_TABLE,
+    READABLE_BASELINE_SQL_FILE_TEXTS,
 };
 pub use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
 pub use crate::broker::workflow_reads::{

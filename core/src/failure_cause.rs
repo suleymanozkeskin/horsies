@@ -281,12 +281,6 @@ impl BrokerError {
             | Self::InstallLock(_)
             | Self::InvalidClaimArgument(_)
             | Self::PoolSettings(_)
-            | Self::ReleaseLineNewer { .. }
-            | Self::ReleaseLineSuperseded { .. }
-            | Self::ReleaseLine(_)
-            | Self::ReleaseLineChanged
-            | Self::ReleaseLineNotYetAdvanced { .. }
-            | Self::ReleaseLineMigrationFailed(_)
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }
     }
@@ -295,7 +289,7 @@ impl BrokerError {
 impl BrokerOperationSource {
     /// The cause of what a failed broker operation met. Pure.
     ///
-    /// - A broker error or a refused subscription: its own cause.
+    /// - A broker error: its own cause.
     /// - Stored data that a class read or a snapshot read cannot read:
     ///   [`FailureCause::ContractViolation`].
     /// - A task that moved between the two reads of a task info on every
@@ -304,7 +298,6 @@ impl BrokerOperationSource {
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             Self::Broker(error) => error.failure_cause(),
-            Self::Listen(error) => error.failure_cause(),
             Self::TaskInfoMoved { .. } | Self::ArgumentUnreadable(_) => {
                 FailureCause::PreconditionFailed
             }

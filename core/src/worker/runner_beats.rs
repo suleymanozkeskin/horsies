@@ -9,21 +9,20 @@
 //!    in-memory `beat_count` *before* sending `write_worker_beat`, records
 //!    `last_committed_beat_sent_at` *only* after commit returns `Alive`,
 //!    forwards updated seat-occupant leases to the registered [`LeaseSink`],
-//!    triggers graceful drain on `drain_requested_at`, checks the stored
-//!    release line stage, and immediately signals the watchdog on 0 rows
-//!    (`DeclaredDead`).
+//!    triggers graceful drain on `drain_requested_at`, and immediately signals
+//!    the watchdog on 0 rows (`DeclaredDead`).
 //! 2. **Monotonic watchdog thread (`horsies-liveness-watchdog`)**: pure
 //!    `std::thread` with zero Tokio dependency. Polls every `watch_interval`
 //!    (default 100 ms) and wakes immediately on urgent signals. When
 //!    `now - last_committed_beat_sent_at >= self_stop_after`, a host suspend
 //!    jump pushes effective elapsed time to `self_stop_after`, the reaper
-//!    declared this worker dead, the release line advanced past this build, or
-//!    the beat writer thread died unexpectedly, the watchdog:
+//!    declared this worker dead, the end path asked for the stop, or the beat
+//!    writer thread died unexpectedly, the watchdog:
 //!    1. Immediately closes [`LivenessGate`] so no new claim can start.
 //!    2. Signals the beat writer to stop emitting lease frames.
 //!    3. Invokes [`ChildKillHook`] (up to `child_kill_wait`).
 //!    4. Invokes [`SelfStopHook`] (production default: [`ProcessExit::end`]
-//!       with exit code `5` or `82`).
+//!       with exit code `5`).
 
 pub(crate) mod suspend;
 
@@ -38,7 +37,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::release_line::LineStage;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -46,9 +44,9 @@ use crate::db::{
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::liveness::{
-    check_release_line_stage, compute_seat_occupant_lease, write_worker_beat, BeatOutcome,
-    EndPathStop, EndPathStopSeen, LineSeen, LivenessGate, LivenessState, WorkerLivenessTiming,
-    DEFAULT_WATCH_INTERVAL, RELEASE_LINE_SUPERSEDED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+    compute_seat_occupant_lease, write_worker_beat, BeatOutcome, EndPathStop, EndPathStopSeen,
+    LivenessGate, LivenessState, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
+    SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
@@ -172,8 +170,6 @@ pub enum SelfStopReason {
     },
     /// A worker beat updated zero rows: a reaper already set `dead_at`.
     DeclaredDead { worker_id: i32 },
-    /// The database release line moved past this build while the worker ran.
-    ReleaseLineSuperseded { stored: LineStage },
     /// The dedicated beat writer OS thread terminated unexpectedly.
     BeatWriterDied,
     /// The end path asked for the stop: an attempt end that the worker
@@ -182,11 +178,10 @@ pub enum SelfStopReason {
 }
 
 impl SelfStopReason {
-    /// Exit code associated with this self-stop trigger (`82` for superseded
-    /// release line; `5` for every other liveness self-stop).
+    /// Exit code associated with this self-stop trigger: `5` for every
+    /// liveness self-stop.
     pub const fn exit_code(&self) -> i32 {
         match self {
-            Self::ReleaseLineSuperseded { .. } => RELEASE_LINE_SUPERSEDED_EXIT_CODE,
             Self::BeatSilenceElapsed { .. }
             | Self::HostSuspendElapsed { .. }
             | Self::DeclaredDead { .. }
@@ -225,10 +220,6 @@ impl std::fmt::Display for SelfStopReason {
             Self::DeclaredDead { worker_id } => write!(
                 formatter,
                 "worker {worker_id} was declared dead by a reaper (beat matched 0 rows)",
-            ),
-            Self::ReleaseLineSuperseded { stored } => write!(
-                formatter,
-                "database release line advanced past this worker while running ({stored})",
             ),
             Self::BeatWriterDied => {
                 formatter.write_str("dedicated worker beat writer thread exited unexpectedly")
@@ -335,8 +326,6 @@ pub struct WorkerBeatRuntimeConfig {
     pub watch_interval: Duration,
     /// Statement echo logging mode.
     pub statement_log: StatementLog,
-    /// Whether to probe `horsies_release_line_stage()` after committed beats.
-    pub watch_release_line: bool,
     /// Sink notified with refreshed seat-occupant leases on every committed beat.
     pub lease_sink: Arc<dyn LeaseSink>,
     /// Hook killing held child processes before self-stop completes.
@@ -365,7 +354,6 @@ impl WorkerBeatRuntimeConfig {
             timing,
             watch_interval: DEFAULT_WATCH_INTERVAL,
             statement_log,
-            watch_release_line: true,
             lease_sink: Arc::new(NoopLeaseSink),
             child_kill_hook: Arc::new(NoopChildKillHook),
             self_stop_hook: Arc::new(ProcessExitSelfStopHook(exit)),
@@ -483,7 +471,6 @@ impl WorkerBeatRuntime {
         let worker_id = config.worker_id;
         let timing = config.timing;
         let statement_log = config.statement_log;
-        let watch_release_line = config.watch_release_line;
 
         let writer_thread = thread::Builder::new()
             .name(WRITER_THREAD_NAME.to_owned())
@@ -513,7 +500,6 @@ impl WorkerBeatRuntime {
                     worker_id,
                     timing,
                     statement_log,
-                    watch_release_line,
                     liveness: writer_liveness,
                     leases_open: writer_leases_open,
                     lease_sink: writer_lease_sink,
@@ -621,7 +607,6 @@ struct BeatWriterArgs {
     worker_id: i32,
     timing: WorkerLivenessTiming,
     statement_log: StatementLog,
-    watch_release_line: bool,
     liveness: LivenessState,
     leases_open: Arc<AtomicBool>,
     lease_sink: Arc<dyn LeaseSink>,
@@ -687,39 +672,6 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
                              starting graceful drain",
                             args.worker_id,
                         );
-                    }
-                }
-
-                if args.watch_release_line {
-                    let line_deadline = WorkDeadline::runner_beat(args.timing.beat_interval);
-                    let line_result = tokio::select! {
-                        biased;
-                        () = args.cancel.cancelled() => return,
-                        result = check_release_line_stage(
-                            &args.pool,
-                            args.statement_log,
-                            args.liveness.line_watcher(),
-                            line_deadline,
-                        ) => result,
-                    };
-                    match line_result {
-                        Ok(LineSeen::AtOwnLine) => {}
-                        Ok(LineSeen::Draining { .. } | LineSeen::NotAdmitted { .. }) => {
-                            args.liveness.close_claim_gate();
-                        }
-                        Ok(LineSeen::AdvancedWhileRunning { .. }) => {
-                            args.liveness.close_claim_gate();
-                            let _ = args.watchdog_tx.try_send(WatchdogSignal::CheckNow);
-                        }
-                        Err(error) => {
-                            if failure_log.due(Instant::now()) {
-                                tracing::warn!(
-                                    worker_id = args.worker_id,
-                                    %error,
-                                    "release line check after worker beat failed: {error}",
-                                );
-                            }
-                        }
                     }
                 }
 
@@ -833,16 +785,7 @@ fn evaluate_watchdog_tick(
     let now = observation.now();
     let monotonic_elapsed = observation.monotonic_elapsed();
 
-    // Priority 1: database release line advanced past this build (exit 82).
-    if let LineSeen::AdvancedWhileRunning { stored } = args.liveness.line_watcher().seen() {
-        return Some((
-            SelfStopReason::ReleaseLineSuperseded { stored },
-            now,
-            monotonic_elapsed,
-        ));
-    }
-
-    // Priority 2: reaper declared this worker dead (exit 5).
+    // Priority 1: reaper declared this worker dead (exit 5).
     if args.liveness.is_declared_dead() {
         return Some((
             SelfStopReason::DeclaredDead {
@@ -853,7 +796,7 @@ fn evaluate_watchdog_tick(
         ));
     }
 
-    // Priority 2b: the end path asked for the stop (exit 5).
+    // Priority 2: the end path asked for the stop (exit 5).
     match args.liveness.end_path_stop() {
         EndPathStopSeen::Requested(cause) => {
             return Some((SelfStopReason::EndPath(cause), now, monotonic_elapsed));

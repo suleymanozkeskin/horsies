@@ -1,5 +1,5 @@
-//! Registry declarations, atomic worker registration, dead-registrant takeover,
-//! and registry cache reads against the PostgreSQL registry tables.
+//! Registry declarations, atomic worker registration and dead-registrant
+//! takeover against the PostgreSQL registry tables.
 //!
 //! Registration runs in a single transaction that acquires the exclusive
 //! registry order advisory lock (`pg_advisory_xact_lock(1213354829, 0)`) first
@@ -89,7 +89,9 @@ pub const MIN_PRIORITY: i16 = 1;
 /// Maximum priority value for queues, wake-ups, and schedule targets.
 pub const MAX_PRIORITY: i16 = 100;
 
-/// Refresh period for the process-local registry cache.
+/// Period of the registry refresh of a serving worker: the takeover of the
+/// task name rows and of the cluster settings row of dead registrants
+/// (`worker::from_manifest::registry_refresh`).
 pub const REGISTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------------------
@@ -232,16 +234,6 @@ impl PermitCapKind {
     pub const fn as_i16(self) -> i16 {
         self as i16
     }
-
-    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
-        match code {
-            1 => Ok(Self::Uncapped),
-            2 => Ok(Self::Capped),
-            other => Err(RegistrationError::Database(format!(
-                "unknown permit_cap_kind code {other}"
-            ))),
-        }
-    }
 }
 
 /// Owner kind of a permit pool (`horsies_queue_permit_pools.kind`).
@@ -255,40 +247,6 @@ pub enum PermitPoolKind {
 impl PermitPoolKind {
     pub const fn as_i16(self) -> i16 {
         self as i16
-    }
-
-    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
-        match code {
-            1 => Ok(Self::Queue),
-            2 => Ok(Self::Cluster),
-            other => Err(RegistrationError::Database(format!(
-                "unknown permit pool kind code {other}"
-            ))),
-        }
-    }
-}
-
-/// Claim route family (`horsies_claim_routes.kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(i16)]
-pub enum ClaimRouteKind {
-    Attempt = 1,
-    WakeUp = 2,
-}
-
-impl ClaimRouteKind {
-    pub const fn as_i16(self) -> i16 {
-        self as i16
-    }
-
-    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
-        match code {
-            1 => Ok(Self::Attempt),
-            2 => Ok(Self::WakeUp),
-            other => Err(RegistrationError::Database(format!(
-                "unknown claim route kind code {other}"
-            ))),
-        }
     }
 }
 
@@ -783,7 +741,7 @@ pub struct RegistrationRequest {
 }
 
 // ---------------------------------------------------------------------------
-// Results, findings, cache snapshots, and errors
+// Results, findings, and errors
 // ---------------------------------------------------------------------------
 
 /// Non-fatal operational notice produced during worker registration.
@@ -820,39 +778,6 @@ pub struct RegisteredIds {
     pub hook_targets: HashMap<HookTargetSpec, i32>,
     pub schedule_names: HashMap<String, i32>,
     pub findings: Vec<RegistrationFinding>,
-}
-
-/// Stored `horsies_cluster_settings` row returned by [`read_cluster_settings`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterSettingsRow {
-    pub registered_at: DateTime<Utc>,
-    pub stored_value_limit: i64,
-    pub registered_by: i32,
-    pub cluster_cap: Option<i32>,
-    pub worker_snapshot_days: i16,
-    pub incident_record_days: i16,
-    pub request_record_days: i16,
-    pub batches_at_once: i32,
-}
-
-/// Stored `horsies_claim_routes` row included in [`RegistryCacheSnapshot`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClaimRouteRow {
-    pub route_id: i32,
-    pub workflow_version_id: Option<i32>,
-    pub queue_id: i16,
-    pub kind: ClaimRouteKind,
-    pub execution_mode: ExecutionMode,
-}
-
-/// Process-local registry cache snapshot refreshed on [`REGISTRY_REFRESH_INTERVAL`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistryCacheSnapshot {
-    pub stored_value_limit: Option<i64>,
-    pub task_name_ids: HashMap<String, i32>,
-    pub task_names_by_id: HashMap<i32, String>,
-    pub workflow_version_ids: HashMap<(String, i16), i32>,
-    pub claim_routes: Vec<ClaimRouteRow>,
 }
 
 /// Typed errors and refusals returned by registry registration, takeover, and read operations.
@@ -1049,104 +974,6 @@ pub async fn takeover_dead_cluster_settings(
             Err(err)
         }
     }
-}
-
-/// Reads the singleton `horsies_cluster_settings` row directly from the database.
-pub async fn read_cluster_settings(
-    client: &Client,
-) -> Result<Option<ClusterSettingsRow>, RegistrationError> {
-    let row = client
-        .query_opt(
-            "SELECT registered_at, stored_value_limit, registered_by, cluster_cap, \
-                    worker_snapshot_days, incident_record_days, request_record_days, \
-                    batches_at_once \
-             FROM horsies_cluster_settings",
-            &[],
-        )
-        .await?;
-
-    Ok(row.map(|r| ClusterSettingsRow {
-        registered_at: r.get(0),
-        stored_value_limit: r.get(1),
-        registered_by: r.get(2),
-        cluster_cap: r.get(3),
-        worker_snapshot_days: r.get(4),
-        incident_record_days: r.get(5),
-        request_record_days: r.get(6),
-        batches_at_once: r.get(7),
-    }))
-}
-
-/// Loads a fresh [`RegistryCacheSnapshot`] for process-local registry caching.
-pub async fn refresh_registry_cache(
-    client: &Client,
-) -> Result<RegistryCacheSnapshot, RegistrationError> {
-    let stored_value_limit: Option<i64> = client
-        .query_opt(
-            "SELECT stored_value_limit FROM horsies_cluster_settings",
-            &[],
-        )
-        .await?
-        .map(|row| row.get(0));
-
-    let task_rows = client
-        .query(
-            "SELECT task_name_id, name FROM horsies_task_names ORDER BY task_name_id",
-            &[],
-        )
-        .await?;
-    let mut task_name_ids = HashMap::with_capacity(task_rows.len());
-    let mut task_names_by_id = HashMap::with_capacity(task_rows.len());
-    for row in task_rows {
-        let id: i32 = row.get(0);
-        let name: String = row.get(1);
-        task_name_ids.insert(name.clone(), id);
-        task_names_by_id.insert(id, name);
-    }
-
-    let version_rows = client
-        .query(
-            "SELECT w.name, wv.version, wv.workflow_version_id \
-             FROM horsies_workflow_versions AS wv \
-             JOIN horsies_workflows AS w ON w.workflow_id = wv.workflow_id \
-             ORDER BY wv.workflow_version_id",
-            &[],
-        )
-        .await?;
-    let mut workflow_version_ids = HashMap::with_capacity(version_rows.len());
-    for row in version_rows {
-        let workflow_name: String = row.get(0);
-        let version: i16 = row.get(1);
-        let workflow_version_id: i32 = row.get(2);
-        workflow_version_ids.insert((workflow_name, version), workflow_version_id);
-    }
-
-    let route_rows = client
-        .query(
-            "SELECT route_id, workflow_version_id, queue_id, kind, execution_mode \
-             FROM horsies_claim_routes \
-             ORDER BY route_id",
-            &[],
-        )
-        .await?;
-    let mut claim_routes = Vec::with_capacity(route_rows.len());
-    for row in route_rows {
-        claim_routes.push(ClaimRouteRow {
-            route_id: row.get(0),
-            workflow_version_id: row.get(1),
-            queue_id: row.get(2),
-            kind: ClaimRouteKind::from_i16(row.get(3))?,
-            execution_mode: ExecutionMode::from_i16(row.get(4))?,
-        });
-    }
-
-    Ok(RegistryCacheSnapshot {
-        stored_value_limit,
-        task_name_ids,
-        task_names_by_id,
-        workflow_version_ids,
-        claim_routes,
-    })
 }
 
 // ---------------------------------------------------------------------------

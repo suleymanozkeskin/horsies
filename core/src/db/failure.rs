@@ -544,7 +544,23 @@ impl StatementFailure {
             StatementFailure::OutcomeUnknown { .. } => Transience::Transient,
         }
     }
+
+    /// Whether the server refused the statement because it names a function
+    /// or a table that the database does not have (SQLSTATE `42883` or
+    /// `42P01`). Pure.
+    pub fn names_a_missing_object(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => {
+                MISSING_OBJECT_SQLSTATES.contains(&cause.server_error().code().code())
+            }
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
 }
+
+/// SQLSTATEs of a statement that names a function or a table that the
+/// database does not have: `undefined_function` and `undefined_table`.
+const MISSING_OBJECT_SQLSTATES: [&str; 2] = ["42883", "42P01"];
 
 /// Why nothing reached the server.
 #[derive(Debug, thiserror::Error)]

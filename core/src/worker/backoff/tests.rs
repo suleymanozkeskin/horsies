@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::*;
-use crate::broker::release_line::LineCheckError;
+use crate::broker::error::InstallLockFailure;
+use crate::broker::migrations::SchemaInstallError;
 use crate::db::LoopWork;
 
 /// The longest a live start of these tests takes: three refused connects
@@ -31,9 +32,11 @@ type Cause = fn() -> ProcessConnectError;
 
 /// A failure that can clear: the install lock was held for the whole wait.
 fn can_clear() -> ProcessConnectError {
-    ProcessConnectError::LineCheck(LineCheckError::InstallLock {
-        waited: Duration::from_secs(60),
-    })
+    ProcessConnectError::SchemaInstall(SchemaInstallError::Lock(
+        InstallLockFailure::WaitBoundReached {
+            waited: Duration::from_secs(60),
+        },
+    ))
 }
 
 /// A failure that cannot clear: the installation row was deleted.

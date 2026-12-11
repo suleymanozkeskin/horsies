@@ -23,10 +23,10 @@ use schemars::JsonSchema;
 use serde_json::{Map, Value};
 
 use crate::broker::{
-    BudgetLoad, DownSlot, ExecutionClassReport, PendingStream, WorkerExecutionClassLoad, WorkerPong,
+    BudgetLoad, DownSlot, ExecutionClassReport, PendingStream, WorkerExecutionClassLoad,
 };
 use crate::monitoring::models::{
-    Breakdown, BreakdownCounts, ErrorFacet, FacetValue, Facets, GroupRow, LivenessReport,
+    Breakdown, BreakdownCounts, ErrorFacet, FacetValue, Facets, GroupRow,
     ScheduleStateInfo, StatusCount, TaskAttemptDetail, TaskDetail, TaskListPage, TaskRowInfo,
     TaskSummary, WorkerHistoryPoint, WorkerStateInfo, WorkflowEdge, WorkflowNodeDetail,
     WorkflowNodeSummary, WorkflowRunDetail, WorkflowRunSummary,
@@ -617,8 +617,6 @@ const CHECKS: [(&str, Check); 27] = [
     ),
     ("PendingStream", compare::<PendingStream>),
     ("ExecutionClassReport", compare::<ExecutionClassReport>),
-    ("WorkerPong", compare::<WorkerPong>),
-    ("LivenessReport", compare::<LivenessReport>),
     ("WorkerHistoryPoint", compare::<WorkerHistoryPoint>),
     ("ScheduleStateInfo", compare::<ScheduleStateInfo>),
 ];

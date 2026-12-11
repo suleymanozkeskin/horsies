@@ -30,7 +30,7 @@ pub use actions::{
 /// broker's own (`crate::broker`).
 pub use crate::broker::{
     BudgetLoad, DownSlot, DownSlots, ExecutionClassReport, PendingStream, SlotHealth,
-    SnapshotProfile, StreamCoverageState, StreamWait, WorkerExecutionClassLoad, WorkerPong,
+    SnapshotProfile, StreamCoverageState, StreamWait, WorkerExecutionClassLoad,
 };
 pub use crate::core::history::reads::detail::TaskAbsenceReason;
 /// The window that the list and aggregate queries take; the monitoring
@@ -46,7 +46,7 @@ pub use history_window::{
 };
 pub use models::{
     ActionResponse, Breakdown, BreakdownCounts, BreakdownGroup, CancelPolicy, CancelTaskBody,
-    DatabaseLiveness, ErrorCategory, ErrorFacet, FacetValue, Facets, GroupRow, LivenessReport,
+    ErrorCategory, ErrorFacet, FacetValue, Facets, GroupRow,
     ScheduleStateInfo, StatusCount, TaskAttemptDetail, TaskDetail, TaskDetailNotFound,
     TaskDetailRead, TaskListPage, TaskRowInfo, TaskSummary, WorkerHistoryPoint, WorkerStateInfo,
     WorkflowEdge, WorkflowNodeDetail, WorkflowNodeSummary, WorkflowRunDetail, WorkflowRunSummary,

@@ -1,4 +1,4 @@
--- The installation of migration 1013 on a fresh install: the one row and its constraints, and each answer of
+-- The installation id of the baseline on a fresh install: the one row and its constraints, and each answer of
 -- horsies_reset_installation. Single-session cases only; the two-session case (two resets of one id) is in
 -- sql_tests/installation_sql.rs. The caller runs the script in one transaction and rolls it back.
 --

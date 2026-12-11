@@ -15,6 +15,32 @@ fn default_worker(name: &str) -> WorkerIdentity {
     }
 }
 
+/// The stored `horsies_cluster_settings` values that these tests check.
+struct StoredClusterSettings {
+    registered_by: i32,
+    stored_value_limit: i64,
+    cluster_cap: Option<i32>,
+    batches_at_once: i32,
+}
+
+/// The one `horsies_cluster_settings` row of the database of `client`.
+async fn stored_cluster_settings(client: &tokio_postgres::Client) -> StoredClusterSettings {
+    let row = client
+        .query_one(
+            "SELECT registered_by, stored_value_limit, cluster_cap, batches_at_once \
+             FROM horsies_cluster_settings",
+            &[],
+        )
+        .await
+        .expect("the cluster settings row");
+    StoredClusterSettings {
+        registered_by: row.get(0),
+        stored_value_limit: row.get(1),
+        cluster_cap: row.get(2),
+        batches_at_once: row.get(3),
+    }
+}
+
 fn default_cluster_settings() -> ClusterSettingsDeclaration {
     ClusterSettingsDeclaration {
         stored_value_limit: 1_048_576,
@@ -618,22 +644,20 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         ]
     );
 
-    // Direct read & cache refresh helpers return consistent results.
-    let cs = read_cluster_settings(&client)
-        .await
-        .unwrap()
-        .expect("cluster settings present");
+    // The registration wrote the cluster settings row and one claim route
+    // row per registered route.
+    let cs = stored_cluster_settings(&client).await;
     assert_eq!(cs.registered_by, ids.worker_id);
     assert_eq!(cs.stored_value_limit, 2_097_152);
     assert_eq!(cs.cluster_cap, Some(50));
     assert_eq!(cs.batches_at_once, 16);
-
-    let snap = refresh_registry_cache(&client).await.unwrap();
-    assert_eq!(snap.stored_value_limit, Some(2_097_152));
-    assert_eq!(snap.task_name_ids, ids.task_names);
-    assert_eq!(snap.workflow_version_ids, ids.workflow_versions);
+    let routes: i64 = client
+        .query_one("SELECT count(*) FROM horsies_claim_routes", &[])
+        .await
+        .unwrap()
+        .get(0);
     assert_eq!(
-        snap.claim_routes.len(),
+        usize::try_from(routes).unwrap(),
         ids.attempt_routes.len() + ids.wake_up_routes.len()
     );
 }
@@ -780,7 +804,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     assert_eq!(state_row3.get::<_, Vec<u8>>(3), vec![0xBB; 32]);
 
     // Cluster settings reflect worker 3.
-    let cs = read_cluster_settings(&client).await.unwrap().unwrap();
+    let cs = stored_cluster_settings(&client).await;
     assert_eq!(cs.registered_by, ids3.worker_id);
     assert_eq!(cs.stored_value_limit, 4_194_304);
     assert_eq!(cs.batches_at_once, 9);
@@ -1818,7 +1842,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     let won2 = hc2.await.unwrap().unwrap();
     assert_ne!(won1, won2, "exactly one worker wins cluster settings CAS");
 
-    let cs = read_cluster_settings(&admin).await.unwrap().unwrap();
+    let cs = stored_cluster_settings(&admin).await;
     if won1 {
         assert_eq!(cs.registered_by, w1);
         assert_eq!(cs.stored_value_limit, 4_096);

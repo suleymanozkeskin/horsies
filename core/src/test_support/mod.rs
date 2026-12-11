@@ -46,9 +46,8 @@ use tokio_postgres::AsyncMessage;
 
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::{install_schema_on, InstallLineRule, InstallLockPlan, InstallRan};
+use crate::broker::migrations::{install_schema_on, InstallLockPlan, InstallRan};
 use crate::broker::pools::{CoreHandle, PoolProfile};
-use crate::broker::release_line::LineRole;
 use crate::core::PostgresConfig;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
@@ -61,163 +60,6 @@ pub(crate) const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
 /// The deadline of a unit of work in a test, from now.
 pub(crate) fn test_deadline() -> WorkDeadline {
     WorkDeadline::caller_work(TEST_WORK_BOUND)
-}
-
-/// The lock wait of a release line transition in a test, as the operator
-/// command bounds it: the transition waits for no other session in these
-/// tests, and a wait past it fails the test.
-const TRANSITION_LOCK_WAIT_SQL: &str = "SET LOCAL lock_timeout = '10s'";
-
-/// Requests the advance from this build's release line to the next on
-/// `pool`, with no holder: an abandoned request until a session holds the
-/// advance holder lock ([`hold_the_advance`]). Returns the next line.
-///
-/// # Panics
-///
-/// When the request fails or answers another outcome: the test cannot run.
-pub(crate) async fn request_advance_past_this_build(
-    pool: &sql::TestPool,
-) -> crate::broker::release_line::ReleaseLine {
-    let own = crate::broker::release_line::RELEASE_LINE.as_sql();
-    let requested: String = sql::query_scalar(
-        "SELECT outcome FROM horsies_request_line_advance($1, $1 + 1, 'release line test')",
-    )
-    .bind(own)
-    .fetch_one(pool)
-    .await
-    .expect("request the advance past this build's line");
-    assert_eq!(requested, "REQUESTED");
-    crate::broker::release_line::ReleaseLine::from_stored(own + 1)
-        .expect("the line after this build's line is a line")
-}
-
-/// A session of the database of `url` that holds the advance holder lock
-/// (`horsies_release_line_advance_key()`), as a running advance does, until
-/// the returned client is dropped.
-///
-/// # Panics
-///
-/// When the lock cannot be taken: the test cannot run.
-pub(crate) async fn hold_the_advance(url: &str) -> tokio_postgres::Client {
-    let holder = connect(url).await;
-    let taken: bool = holder
-        .query_one(
-            "SELECT pg_try_advisory_lock(horsies_release_line_advance_key())",
-            &[],
-        )
-        .await
-        .expect("try the advance holder lock")
-        .get(0);
-    assert!(taken, "no other session holds the advance holder lock");
-    holder
-}
-
-/// Moves the database of `pool` from this build's release line to the next
-/// line, through `MIGRATING`: a request, then the start of the advance
-/// migrations in a transaction with a bounded lock wait. From then on the
-/// fence refuses every write of this build with `HR001`.
-///
-/// # Panics
-///
-/// When a statement fails or answers another outcome: the test cannot run.
-pub(crate) async fn begin_advance_past_this_build(pool: &sql::TestPool) {
-    let next = request_advance_past_this_build(pool).await;
-    begin_requested_advance(pool, next).await;
-}
-
-/// Starts the advance migrations of the requested advance to `to` on
-/// `pool` ([`request_advance_past_this_build`]): `MIGRATING`, in a
-/// transaction with a bounded lock wait. From then on the fence refuses
-/// every write of this build with `HR001`.
-///
-/// # Panics
-///
-/// When a statement fails or answers another outcome: the test cannot run.
-pub(crate) async fn begin_requested_advance(
-    pool: &sql::TestPool,
-    to: crate::broker::release_line::ReleaseLine,
-) {
-    let next = to.as_sql();
-    let mut transaction = pool.begin().await.expect("begin the transition");
-    let _bounded = sql::query(TRANSITION_LOCK_WAIT_SQL)
-        .execute(&mut transaction)
-        .await
-        .expect("bound the lock wait of the transition");
-    let began: String = sql::query_scalar("SELECT horsies_begin_line_migration($1)")
-        .bind(next)
-        .fetch_one(&mut transaction)
-        .await
-        .expect("start the advance migrations");
-    assert_eq!(began, "MIGRATING");
-    transaction
-        .commit()
-        .await
-        .expect("commit the start of the advance migrations");
-}
-
-/// The statements that leave the stored stage `MIGRATING` from the line
-/// before this build's line to this line, and the fence naming that stage.
-fn migrating_to_this_build_statements() -> String {
-    let from = crate::broker::release_line::RELEASE_LINE.as_sql() - 1;
-    assert!(from >= 1, "this build's line is 1; no older line exists");
-    format!(
-        "UPDATE horsies_release_line \
-         SET state = 'MIGRATING', settled_line = {from}, target_line = {own}, \
-             requested_at = now(), requested_by = 'release line test', migrating_at = now();
-         SELECT horsies_release_line_fence_migrating({from}, {own});",
-        own = crate::broker::release_line::RELEASE_LINE.as_sql(),
-    )
-}
-
-/// The statement that records a refused migration of the advance to this
-/// build's line: version 1024, SQLSTATE `23505`, the text `a test refusal`.
-const RECORD_THE_REFUSED_MIGRATION_SQL: &str =
-    "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')";
-
-/// The database of `pool` as an advance from the line before this build's
-/// line to this line that migrates: the stored stage is `MIGRATING`, and the
-/// fence admits no line (this build's line answers `55H02`) and names that
-/// stage (`horsies_release_line_fence_migrating`), as
-/// `horsies_begin_line_migration` leaves it.
-pub(crate) async fn migrating_to_this_build_behind_the_fence(pool: &sql::TestPool) {
-    sql::raw_sql(&migrating_to_this_build_statements())
-        .execute(pool)
-        .await
-        .expect("move the stored line to MIGRATING to this build's line");
-}
-
-/// Records a refused migration of the advance to this build's line on
-/// `pool`: version 1024, SQLSTATE `23505`, the text `a test refusal`.
-pub(crate) async fn record_the_refused_migration(pool: &sql::TestPool) {
-    let recorded: String = sql::query_scalar(RECORD_THE_REFUSED_MIGRATION_SQL)
-        .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
-        .fetch_one(pool)
-        .await
-        .expect("record a refused migration");
-    assert_eq!(recorded, "RECORDED");
-}
-
-/// [`migrating_to_this_build_behind_the_fence`] and
-/// [`record_the_refused_migration`] in one transaction: no reader sees the
-/// advance migrating with no record.
-pub(crate) async fn migrating_to_this_build_with_the_refused_migration_recorded(
-    pool: &sql::TestPool,
-) {
-    let mut transaction = pool.begin().await.expect("begin the transition");
-    sql::raw_sql(&migrating_to_this_build_statements())
-        .execute(&mut transaction)
-        .await
-        .expect("move the stored line to MIGRATING to this build's line");
-    let recorded: String = sql::query_scalar(RECORD_THE_REFUSED_MIGRATION_SQL)
-        .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
-        .fetch_one(&mut transaction)
-        .await
-        .expect("record a refused migration");
-    assert_eq!(recorded, "RECORDED");
-    transaction
-        .commit()
-        .await
-        .expect("commit the migrating line with its record");
 }
 
 /// The sessions of the pool that [`migrated_pool`] returns.
@@ -404,7 +246,6 @@ async fn install_template(url: &str) {
     install_schema_on(
         open.pools().session_work(),
         ClientFamily::Rust,
-        InstallLineRule::FirstOperation(LineRole::Other),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )

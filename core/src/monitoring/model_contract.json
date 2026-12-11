@@ -301,39 +301,6 @@
     "running": "integer",
     "total": "integer"
   },
-  "LivenessReport": {
-    "database": {
-      "union": {
-        "name": "DatabaseLiveness",
-        "tag": "kind",
-        "variants": {
-          "ping": {
-            "fields": {
-              "latency_ms": "number"
-            },
-            "name": "DatabasePing"
-          },
-          "unreachable": {
-            "fields": {},
-            "name": "DatabaseUnreachable"
-          }
-        }
-      }
-    },
-    "workers": {
-      "list": {
-        "model": {
-          "fields": {
-            "hostname": "string",
-            "pid": "integer",
-            "round_trip_ms": "number",
-            "worker_id": "string"
-          },
-          "name": "WorkerPong"
-        }
-      }
-    }
-  },
   "PendingStream": {
     "coverage": {
       "union": {
@@ -944,12 +911,6 @@
     "snapshot_at": "date-time",
     "tasks_claimed": "integer",
     "tasks_running": "integer"
-  },
-  "WorkerPong": {
-    "hostname": "string",
-    "pid": "integer",
-    "round_trip_ms": "number",
-    "worker_id": "string"
   },
   "WorkerStateInfo": {
     "child_count": "integer",

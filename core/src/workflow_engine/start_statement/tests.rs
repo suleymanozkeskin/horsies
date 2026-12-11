@@ -30,10 +30,6 @@
 //! - `the_start_writes_the_tree_in_one_statement`: rewritten as
 //!   [`a_batch_with_a_refused_item_writes_no_run_of_the_batch`] (the one
 //!   transaction of a batch).
-//! - `a_start_that_meets_a_dropped_function_after_the_advance_is_release_line_superseded`,
-//!   `a_start_while_the_advance_migrates_is_release_line_superseded_with_the_target_line`,
-//!   `a_start_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal`:
-//!   retired; this start calls no release-line function.
 
 use std::time::Duration as StdDuration;
 

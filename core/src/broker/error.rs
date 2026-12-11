@@ -208,10 +208,10 @@ pub enum BrokerError {
     #[error("{0}")]
     UnknownStoredFamily(crate::broker::client_family::UnknownStoredFamily),
 
-    /// The schema install refused the database: it holds something this
-    /// build does not install into (a 0.x schema, unknown horsies tables, a
-    /// newer, foreign, failed or changed migration). Nothing was changed. Not
-    /// retryable: the same database is refused again.
+    /// The schema install refused the database: its migration chain is not
+    /// one this build installs into (a newer, foreign, failed or changed
+    /// migration). Nothing was changed. Not retryable: the same database is
+    /// refused again.
     #[error("schema install refused: {0}")]
     SchemaRefused(crate::broker::migrations::SchemaRefusal),
 
@@ -277,99 +277,6 @@ pub enum BrokerError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
-    /// A producer write of this build was refused, and the database is at a
-    /// release line above this build's line (`RELEASE_LINE_NEWER`): the write
-    /// fence answered that the line is older than the admitted line
-    /// (SQLSTATE `HR001`), or the write met a missing function or table
-    /// (SQLSTATE `42883` or `42P01`) because an advance dropped the signature
-    /// that this build calls. `stored` is the stored stage that the read
-    /// after the refusal found; `own_line` is this build's line. Nothing was
-    /// written. Not retryable: this build cannot write into the database
-    /// until it is replaced by a build of the line.
-    #[error(
-        "the database moved past release line {own_line}: it is at {stored}; this build \
-         cannot write here ({cause})"
-    )]
-    ReleaseLineNewer {
-        stored: crate::broker::release_line::LineStage,
-        own_line: crate::broker::release_line::ReleaseLine,
-        /// The refused statement; boxed, so the line values beside it do not
-        /// grow every value of this enum.
-        cause: Box<StatementFailure>,
-    },
-
-    /// A producer write of this build was refused, and an advance away from
-    /// this build's line migrates (`RELEASE_LINE_SUPERSEDED`): the fence or
-    /// a missing function, as [`Self::ReleaseLineNewer`]. `to_line` is the
-    /// target of the advance that the read after the refusal found;
-    /// `own_line` is this build's line. Nothing was written. Not retryable:
-    /// a build of `to_line` replaces this one.
-    #[error(
-        "the database moved past release line {own_line}: an advance to release line \
-         {to_line} migrates; this build cannot write here ({cause})"
-    )]
-    ReleaseLineSuperseded {
-        own_line: crate::broker::release_line::ReleaseLine,
-        to_line: crate::broker::release_line::ReleaseLine,
-        /// The refused statement; boxed, as in `ReleaseLineNewer`.
-        cause: Box<StatementFailure>,
-    },
-
-    /// The write fence refused a producer write of this build because the
-    /// database does not admit its line yet (SQLSTATE `55H02`): the line of
-    /// this build is newer than the admitted line, or the advance
-    /// migrations run. `stored` is the stored line that the read after the
-    /// refusal found; `own_line` is this build's line. Nothing was written.
-    /// Retryable: the write can succeed after the advance to this build's
-    /// line settles.
-    #[error(
-        "the database ({stored}) does not admit release line {own_line} yet; nothing was \
-         written ({cause})"
-    )]
-    ReleaseLineNotYetAdvanced {
-        stored: crate::broker::release_line::StoredLine,
-        own_line: crate::broker::release_line::ReleaseLine,
-        /// The refused statement; boxed, as in `ReleaseLineNewer`.
-        cause: Box<StatementFailure>,
-    },
-
-    /// The stored release line refused this process at the first operation
-    /// of its handle, before any migration. A stored stage refuses at once;
-    /// a reading with no settled line refuses after one more read under the
-    /// install lock in share mode, which waits only while an install holds
-    /// the lock. Nothing was written. A refusal of a line that the database does not admit yet is
-    /// retryable, as the same refusal of the write fence: a later operation
-    /// reads the line again and succeeds after the advance settles. A newer
-    /// database and an advance away from this build's line are not
-    /// retryable. A worker start refuses each at once, retryable or not.
-    #[error("{0}")]
-    ReleaseLine(crate::broker::release_line::ReleaseLineRefusal),
-
-    /// The stored release line migrates, and records a migration of the
-    /// advance that the server refused for good
-    /// ([`crate::broker::release_line::ReleaseLineMigrationFailed`]): the
-    /// check at the first operation, a worker's finish of the advance, or a
-    /// producer write that the fence refused read the record. No line is
-    /// admitted for writes; nothing was written. Not retryable: no worker
-    /// tries the advance again while the record stands; it ends when an
-    /// operator fixes the cause and runs `horsies upgrade` with a build of
-    /// the target line, whose settle clears the record. Boxed: the record
-    /// holds its texts.
-    #[error("{0}")]
-    ReleaseLineMigrationFailed(Box<crate::broker::release_line::ReleaseLineMigrationFailed>),
-
-    /// The stored release line changed while the release line check of the
-    /// first operation ran: each of its reads (at most two) found an
-    /// abandoned advance request that the withdraw then did not find, or the
-    /// read under the install lock found a request that the read before the
-    /// lock had not found. Nothing was written. Retryable: a later check
-    /// reads the line again.
-    #[error(
-        "the stored release line changed while the release line check ran; nothing was \
-         written; a later check reads the line again"
-    )]
-    ReleaseLineChanged,
-
     /// The client did not run the operation: the core's process runtime
     /// refused it. Nothing ran. Retryable when the OS refused the runtime's
     /// threads (a later use starts the runtime again); a fork of the
@@ -394,23 +301,13 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, `ReleaseLineChanged`, `ReleaseLineNotYetAdvanced`,
-    /// `ReleaseLine` of a line that the database does not admit yet, and
-    /// `ProcessRuntime`, `InstallLock` and
-    /// `InstallCoverage` by their own rules. Every other variant is a refusal or a broken contract, which
-    /// the same call meets again.
+    /// `ListenerClosed`, and `ProcessRuntime`, `InstallLock` and
+    /// `InstallCoverage` by their own rules. Every other variant is a refusal
+    /// or a broken contract, which the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_)
-            | Self::ListenerClosed
-            | Self::ReleaseLineChanged
-            | Self::ReleaseLineNotYetAdvanced { .. } => true,
-            Self::ReleaseLine(refusal) => match refusal {
-                crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced { .. } => true,
-                crate::broker::release_line::ReleaseLineRefusal::Newer { .. }
-                | crate::broker::release_line::ReleaseLineRefusal::Superseded { .. } => false,
-            },
+            Self::ConnectionFailed(_) | Self::ListenerClosed => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,
@@ -436,10 +333,7 @@ impl BrokerError {
             | Self::InvalidClaimArgument(_)
             | Self::ClaimContract(_)
             | Self::PoolSettings(_)
-            | Self::RowDecode(_)
-            | Self::ReleaseLineNewer { .. }
-            | Self::ReleaseLineSuperseded { .. }
-            | Self::ReleaseLineMigrationFailed(_) => false,
+            | Self::RowDecode(_) => false,
         }
     }
 }

@@ -268,7 +268,6 @@ mod tests {
             "TASK_INFO_QUERY_FAILED",
             "MONITORING_QUERY_FAILED",
             "DATABASE_PING_FAILED",
-            "WORKER_PING_FAILED",
             "CLEANUP_FAILED",
             "CLOSE_FAILED",
             "LISTENER_START_FAILED",
@@ -281,10 +280,6 @@ mod tests {
             "INVALID_INPUT",
             "LISTENER_DISABLED",
             "WAIT_INSIDE_TASK",
-            "RELEASE_LINE_NOT_YET_ADVANCED",
-            "RELEASE_LINE_NEWER",
-            "RELEASE_LINE_SUPERSEDED",
-            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/core/models/task_send_types.py
         assert_python_members::<TaskSendErrorCode>(&[
@@ -295,10 +290,6 @@ mod tests {
             "PAYLOAD_MISMATCH",
             "IDEMPOTENCY_KEY_CONFLICT",
             "PAYLOAD_TOO_LARGE",
-            "RELEASE_LINE_NEWER",
-            "RELEASE_LINE_SUPERSEDED",
-            "RELEASE_LINE_NOT_YET_ADVANCED",
-            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
     }
 

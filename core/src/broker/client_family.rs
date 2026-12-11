@@ -23,8 +23,8 @@ pub enum ClientFamily {
     Python,
     /// The Rust client.
     Rust,
-    /// The TypeScript client. The schema admits its value from migration
-    /// 1006 on; the Python and the Rust clients never write it.
+    /// The TypeScript client. The Python and the Rust clients never write
+    /// it.
     #[code_catalog(name = "TYPESCRIPT")]
     TypeScript,
 }

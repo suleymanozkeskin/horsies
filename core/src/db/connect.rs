@@ -123,7 +123,7 @@ pub enum ConnectPurpose {
     /// The connections write, or run `LISTEN` for a process that writes:
     /// every library handle whatever its schema mode (an observe-only handle
     /// still sends), every worker, scheduler and child, and the writing tools
-    /// (`horsies upgrade`, `installation reset`, `check --live`).
+    /// (`installation reset`, `check --live`).
     Writes,
     /// The connections of the monitoring commands (`horsies web`,
     /// `horsies metrics`): reads, and the actions of the web page. A read

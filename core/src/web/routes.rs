@@ -19,8 +19,8 @@ use crate::monitoring::{
     cancel_task_action, cancel_workflow_action, get_task_detail, get_workflow_node,
     get_workflow_run, list_schedules, list_tasks, list_workflow_names, list_workflow_runs,
     pause_workflow_action, resolve_monitoring_window, resume_workflow_action, task_breakdown,
-    task_facets, task_status_counts, CancelTaskBody, DatabaseLiveness, ExecutionClassReport,
-    LivenessReport, TaskAbsenceReason, TaskBreakdownQuery, TaskDetailNotFound, TaskDetailRead,
+    task_facets, task_status_counts, CancelTaskBody, ExecutionClassReport,
+    TaskAbsenceReason, TaskBreakdownQuery, TaskDetailNotFound, TaskDetailRead,
     TaskFacetsQuery, TaskFilters, TaskListQuery, TaskStatusCountsQuery, WorkerHistoryPoint,
     WorkerStateInfo, WorkflowRunsQuery,
 };
@@ -82,7 +82,6 @@ const TASK_LIST_PARAMETERS: &[&str] = &[
     "limit",
 ];
 const WORKFLOW_LIST_PARAMETERS: &[&str] = &["workflow_name", "status", "limit"];
-const WORKER_PING_PARAMETERS: &[&str] = &["timeout_seconds"];
 const WORKER_HISTORY_PARAMETERS: &[&str] = &["limit"];
 
 pub(crate) fn read_router() -> Router<WebState> {
@@ -99,7 +98,6 @@ pub(crate) fn read_router() -> Router<WebState> {
             "/workflows/{workflow_id}/tasks/{node_index}",
             get(read_workflow_task),
         )
-        .route("/workers/ping", get(read_worker_ping))
         .route("/workers/schedules", get(read_schedules))
         .route("/workers/classes", get(read_class_report))
         .route("/workers", get(read_workers))
@@ -559,41 +557,6 @@ async fn read_workflow_task(
         .map_err(|error| query_failed("Workflow task", &error))?
         .map(Json)
         .ok_or_else(workflow_task_not_found)
-}
-
-#[derive(Debug)]
-struct PingParams {
-    timeout_seconds: f64,
-}
-
-impl PingParams {
-    fn from_values(values: &QueryValues) -> Result<Self, ApiError> {
-        let timeout = parse_f64(values, "timeout_seconds", 2.0)?;
-        Ok(Self {
-            timeout_seconds: validate_f64_range(values, "timeout_seconds", timeout, 0.1, 10.0)?,
-        })
-    }
-}
-
-async fn read_worker_ping(
-    State(state): State<WebState>,
-    RawQuery(raw): RawQuery,
-) -> Result<Json<LivenessReport>, ApiError> {
-    let values = QueryValues::parse(raw.as_deref());
-    refuse_unknown_parameters(&values, WORKER_PING_PARAMETERS)?;
-    let params = PingParams::from_values(&values)?;
-    let database = match state.broker.ping_database().await {
-        Ok(ping) => DatabaseLiveness::Ping {
-            latency_ms: ping.latency_ms,
-        },
-        Err(_) => DatabaseLiveness::Unreachable,
-    };
-    let workers = state
-        .broker
-        .ping_workers(None, Duration::from_secs_f64(params.timeout_seconds), None)
-        .await
-        .map_err(|error| broker_read_failed("Worker ping", &error))?;
-    Ok(Json(LivenessReport { database, workers }))
 }
 
 async fn read_schedules(

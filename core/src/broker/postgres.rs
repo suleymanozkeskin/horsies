@@ -31,10 +31,9 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::error::{BrokerError, EnqueueRefusal};
 use crate::broker::health::{
-    checked_history_limit, checked_history_rows, checked_ping_wait, history_fetch_limit,
-    ping_min_responses_refused, read_listed_worker_states, read_worker_snapshot,
-    read_worker_snapshots, DatabasePing, ListedWorkerState, WorkerPingRequest, WorkerPong,
-    WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
+    checked_history_limit, checked_history_rows, history_fetch_limit, read_listed_worker_states,
+    read_worker_snapshot, read_worker_snapshots, DatabasePing, ListedWorkerState,
+    WorkerStateSnapshot,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::migrations::InstallThroughError;
@@ -47,7 +46,7 @@ use crate::broker::release_line::{
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
-    RawResultRecord, StoredEnvelopeText, TaskInfoRead, WorkerPingStep,
+    RawResultRecord, StoredEnvelopeText, TaskInfoRead,
 };
 use crate::broker::row::task::{ExpiredTaskRow, StaleTaskRow, TaskAttemptRow};
 use crate::broker::workflow_claim_settle::{settle_claimed_workflow_tasks, ClaimDisposition};
@@ -62,7 +61,7 @@ use crate::broker::installation::{
 use crate::broker::partition_maintenance::default_install_coverage;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ListenError, ProcessListener, SessionCheckFailure,
-    TASK_DONE_CHANNEL, WORKER_PONG_CHANNEL_PREFIX,
+    TASK_DONE_CHANNEL,
 };
 use crate::broker::task_lists::{
     bounded_list_from_rows, BoundedTaskList, ListShapeError, StaleMinutes,
@@ -725,13 +724,6 @@ static LIST_EXPIRED_TASKS: TypedStatement = TypedStatement::new(
      FROM horsies_list_expired_tasks()
      ORDER BY row_position NULLS LAST",
     &[],
-);
-
-/// The worker ping broadcast: `$1` the ping channel, `$2` the request JSON.
-static NOTIFY_WORKER_PING: TypedStatement = TypedStatement::new(
-    "notify_worker_ping",
-    "SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
 );
 
 /// The family row of the database, read before the first write of a handle.
@@ -1914,7 +1906,7 @@ impl PostgresBroker {
     }
 
     /// The open core pools for a statement that only sends notifications
-    /// with `pg_notify` (a queue wake, a worker pong), and its token:
+    /// with `pg_notify` (a queue wake), and its token:
     /// [`PostgresBroker::close`] waits for the statement while the token
     /// lives, and its end pokes no drain, as it owes no notice. An `Idle`
     /// handle opens its pools first.
@@ -2841,118 +2833,6 @@ impl PostgresBroker {
         }
     }
 
-    /// Active worker liveness probe: broadcast a ping and collect pongs.
-    ///
-    /// Subscribes to a unique reply channel, broadcasts a [`WorkerPingRequest`]
-    /// on [`WORKER_PING_CHANNEL`], then collects distinct [`WorkerPong`] replies
-    /// (de-duplicated by `worker_id`) until a stop condition:
-    ///
-    /// - `target_worker_id` set: returns as soon as that worker replies.
-    /// - `min_responses` set: returns as soon as that many distinct workers
-    ///   reply (fast fail-open liveness, e.g. `Some(1)` for a `/health` gate — a
-    ///   healthy fleet answers in milliseconds; only a degraded fleet pays the
-    ///   full `wait`).
-    /// - neither set: waits the full window and enumerates every responder.
-    ///
-    /// A pong proves the replying worker's event loop is responsive *and* that
-    /// it can reach Postgres. Workers present in
-    /// [`list_worker_states`](Self::list_worker_states) but absent here are
-    /// non-responsive. Mirrors Python's `ping_workers_async`.
-    ///
-    /// The replies arrive on a payload subscription of the reply channel on
-    /// the broker's listener; the drop of the subscription UNLISTENs it. A
-    /// broker with no listener is `LISTENER_DISABLED`, not retryable. A
-    /// refused subscription is `WORKER_PING_FAILED` with the listener's
-    /// retryable flag. Replies lost to a listener gap or a full reply queue
-    /// are not waited for: the window goes on. The window starts when the
-    /// ping NOTIFY has committed, as Python's. A reply that does not decode
-    /// is logged and left out, as Python's (`_decode_pong`).
-    pub async fn ping_workers(
-        &self,
-        target_worker_id: Option<&str>,
-        wait: std::time::Duration,
-        min_responses: Option<usize>,
-    ) -> DatabaseResult<Vec<WorkerPong>> {
-        let wait = checked_ping_wait(wait)?;
-        if min_responses == Some(0) {
-            return Err(ping_min_responses_refused(&0));
-        }
-
-        let correlation_id = Uuid::new_v4().simple().to_string();
-        let reply_channel = fixed_channel(&format!("{WORKER_PONG_CHANNEL_PREFIX}{correlation_id}"));
-
-        let replies = self
-            .listener
-            .subscribe_payloads(reply_channel.clone(), default_payload_capacity())
-            .await
-            .map_err(worker_ping_subscribe_error)?;
-
-        let request = WorkerPingRequest {
-            correlation_id: correlation_id.clone(),
-            reply_channel: reply_channel.as_str().to_owned(),
-            target_worker_id: target_worker_id.map(str::to_owned),
-        };
-        let payload = serde_json::to_string(&request).map_err(|error| {
-            DatabaseOperationError::worker_ping_failed(
-                WorkerPingStep::PayloadEncode,
-                BrokerOperationSource::Broker(BrokerError::Serialization(error)),
-            )
-        })?;
-
-        let _notified = self
-            .execute_main(
-                &NOTIFY_WORKER_PING
-                    .bind()
-                    .value(&WORKER_PING_CHANNEL)
-                    .value(&payload)
-                    .finish(),
-            )
-            .await
-            .map_err(worker_ping_statement_error)?;
-        // The window and each round trip start when the NOTIFY has committed
-        // (Python's `sent_at`); a reply that arrived before waits in the
-        // reply queue.
-        let start = std::time::Instant::now();
-
-        let mut pongs: Vec<WorkerPong> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        while let Some(remaining) = wait.checked_sub(start.elapsed()) {
-            if remaining.is_zero() {
-                break;
-            }
-            match tokio::time::timeout(remaining, replies.recv()).await {
-                Err(_elapsed) => break, // window closed
-                // Replies sent while the listener reconnected, or dropped by
-                // a full reply queue, are lost; the window goes on.
-                Ok(PayloadEvent::Gap | PayloadEvent::Overflowed) => continue,
-                Ok(PayloadEvent::Stopped) => {
-                    return Err(DatabaseOperationError::worker_ping_failed(
-                        WorkerPingStep::ReplyWait,
-                        BrokerOperationSource::Broker(BrokerError::ListenerClosed),
-                    ));
-                }
-                Ok(PayloadEvent::Payload(reply)) => {
-                    let Some(pong) = decode_pong(&reply, &correlation_id, start.elapsed()) else {
-                        continue; // malformed or correlation-id mismatch
-                    };
-                    if !seen.insert(pong.worker_id.clone()) {
-                        continue; // duplicate worker
-                    }
-                    let is_target = target_worker_id == Some(pong.worker_id.as_str());
-                    pongs.push(pong);
-                    if is_target {
-                        break;
-                    }
-                    if min_responses.is_some_and(|n| pongs.len() >= n) {
-                        break;
-                    }
-                }
-            }
-        }
-
-        Ok(pongs)
-    }
-
     /// The session check of a worker boot, on the statement layer: both core
     /// pools keep a transaction, and the session URL keeps session state (a
     /// LISTEN on it receives a NOTIFY). Runs at every worker boot, with or
@@ -2964,7 +2844,7 @@ impl PostgresBroker {
     ///    from the main URL. Its first checkout runs the statement-pooling
     ///    check of that pool.
     /// 2. Subscribe a wake on `horsies_check_<32 hex>` on the broker's
-    ///    listener, the connection that carries the claim wakes and the pings.
+    ///    listener, the connection that carries the claim wakes.
     /// 3. One autocommit `pg_notify($1, 'ok')` on the main core pool, with
     ///    `synchronous_commit` off for its transaction. Its first checkout
     ///    runs the statement-pooling check of the main pool.
@@ -3687,78 +3567,10 @@ fn monitoring_query_error(operation: &str, error: BrokerError) -> DatabaseOperat
     DatabaseOperationError::monitoring_query_failed(operation, BrokerOperationSource::Broker(error))
 }
 
-/// The error of a refused reply subscription of `ping_workers`, as Python
-/// (`clients/python/horsies/core/brokers/postgres.py:2821-2865`): a broker with no listener
-/// is `LISTENER_DISABLED`, not retryable; any other refusal is
-/// `WORKER_PING_FAILED` with the listener's retryable flag.
-fn worker_ping_subscribe_error(error: ListenError) -> DatabaseOperationError {
-    match error {
-        ListenError::NoSessionUrl => DatabaseOperationError::ListenerDisabled {
-            message: format!("ping_workers needs a listener: {error}"),
-        },
-        ListenError::PlanRefused(_) | ListenError::Subscribe(_) => {
-            DatabaseOperationError::worker_ping_failed(
-                WorkerPingStep::ReplySubscribe,
-                BrokerOperationSource::Listen(error),
-            )
-        }
-    }
-}
-
-/// Build a `WORKER_PING_FAILED` broker error for the failed NOTIFY of a
-/// ping, with Python's message (`ping_workers failed: {error}`). `retryable`
-/// is the classification of the cause.
-fn worker_ping_statement_error(error: BrokerError) -> DatabaseOperationError {
-    DatabaseOperationError::worker_ping_failed(
-        WorkerPingStep::Notify,
-        BrokerOperationSource::Broker(error),
-    )
-}
-
 /// Build an `INVALID_INPUT` broker error: an argument was refused before
 /// anything ran, and the same argument is refused again.
 fn invalid_input(message: String) -> DatabaseOperationError {
     DatabaseOperationError::invalid_input(message)
-}
-
-/// Decode a pong notification, discarding malformed or mismatched replies.
-///
-/// Returns `None` when the payload is unparseable or its `correlation_id` does
-/// not match this ping round, so stray replies never pollute the result.
-fn decode_pong(
-    raw_payload: &str,
-    correlation_id: &str,
-    elapsed: std::time::Duration,
-) -> Option<WorkerPong> {
-    // Python's `_decode_pong`: text that is not JSON and an object that is
-    // not a pong are logged; a value that is not an object and a reply of
-    // another round are left out without a record.
-    let body: serde_json::Value = match serde_json::from_str(raw_payload) {
-        Ok(body) => body,
-        Err(error) => {
-            tracing::warn!("Discarding unparseable pong payload: {error}");
-            return None;
-        }
-    };
-    if !body.is_object() {
-        return None;
-    }
-    let payload: WorkerPongPayload = match serde_json::from_value(body) {
-        Ok(payload) => payload,
-        Err(error) => {
-            tracing::warn!("Discarding invalid pong payload: {error}");
-            return None;
-        }
-    };
-    if payload.correlation_id != correlation_id {
-        return None;
-    }
-    Some(WorkerPong {
-        worker_id: payload.worker_id,
-        hostname: payload.hostname,
-        pid: payload.pid,
-        round_trip_ms: elapsed.as_secs_f64() * 1000.0,
-    })
 }
 
 use crate::worker::retry::{check_stored_timeout, stored_max_retries, timeout_refusal_message};
@@ -5062,66 +4874,6 @@ mod broker_operation_error_tests {
         assert!(!refused.is_retryable());
     }
 
-    #[tokio::test]
-    async fn ping_workers_refuses_a_zero_wait_as_invalid_input() {
-        let broker = unreachable_broker();
-
-        let Err(refused) = broker.ping_workers(None, Duration::ZERO, None).await else {
-            panic!("a zero wait must be refused");
-        };
-
-        assert_eq!(refused.code(), DatabaseErrorCode::InvalidInput);
-        assert!(!refused.retryable());
-    }
-
-    #[tokio::test]
-    async fn ping_workers_refuses_a_wait_above_the_bound_as_invalid_input() {
-        let broker = unreachable_broker();
-
-        let over = crate::broker::WORKER_PING_WAIT_BOUND + Duration::from_millis(1);
-        let Err(refused) = broker.ping_workers(None, over, None).await else {
-            panic!("a wait above the bound must be refused");
-        };
-
-        assert_eq!(refused.code(), DatabaseErrorCode::InvalidInput);
-        assert!(!refused.retryable());
-    }
-
-    #[tokio::test]
-    async fn ping_workers_refuses_zero_min_responses_as_invalid_input() {
-        let broker = unreachable_broker();
-
-        let Err(refused) = broker
-            .ping_workers(None, Duration::from_secs(1), Some(0))
-            .await
-        else {
-            panic!("min_responses of 0 must be refused");
-        };
-
-        assert_eq!(refused.code(), DatabaseErrorCode::InvalidInput);
-        assert!(!refused.retryable());
-    }
-
-    /// A broker with no listener (built from a pool with no session URL):
-    /// `LISTENER_DISABLED`, not retryable, before any database call, as
-    /// Python's broker with no listener.
-    #[tokio::test]
-    async fn ping_workers_on_a_broker_without_a_listener_is_listener_disabled() {
-        let observe_only =
-            PostgresBroker::from_test_url_observe_only(UNREACHABLE_URL, crate::ClientFamily::Rust);
-        for broker in [unreachable_broker(), observe_only] {
-            let Err(refused) = broker
-                .ping_workers(None, Duration::from_secs(1), None)
-                .await
-            else {
-                panic!("a broker without a listener cannot ping");
-            };
-
-            assert_eq!(refused.code(), DatabaseErrorCode::ListenerDisabled);
-            assert!(!refused.retryable());
-        }
-    }
-
     /// Python `test_broker_postgres.py::test_history_rejects_nonpositive_limit`.
     #[tokio::test]
     async fn worker_state_history_refuses_a_limit_of_zero_or_less() {
@@ -5292,8 +5044,6 @@ mod broker_operation_error_tests {
             BrokerError::RowDecode(RowDecodeError::NoRow { statement: "read" })
         )
         .retryable());
-        assert!(worker_ping_statement_error(checkout_timed_out()).retryable());
-        assert!(!worker_ping_statement_error(pool_closed()).retryable());
     }
 }
 
@@ -5487,7 +5237,7 @@ mod result_wait_tests {
     }
 
     /// An observe-only broker keeps its listener, as Python's web tool
-    /// (`SchemaMode.OBSERVE_ONLY`): its waits subscribe and it can ping.
+    /// (`SchemaMode.OBSERVE_ONLY`): its waits subscribe.
     #[tokio::test]
     async fn an_observe_only_broker_keeps_its_listener() {
         let config = PostgresConfig {
@@ -5511,10 +5261,6 @@ mod result_wait_tests {
 
         let mode = broker.result_wait_mode(Uuid::new_v4()).await;
         assert!(matches!(mode, ResultWaitMode::Subscribed(_)));
-        let pinged = broker
-            .ping_workers(None, Duration::from_millis(200), None)
-            .await;
-        assert!(pinged.is_ok(), "{:?}", pinged.err());
     }
 
     /// Two brokers on one session URL in one process share one listener

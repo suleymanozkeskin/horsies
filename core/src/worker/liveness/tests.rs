@@ -15,7 +15,7 @@ use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
 };
-use crate::test_support::{request_advance_past_this_build, sql, TestDatabase};
+use crate::test_support::TestDatabase;
 use crate::worker::runner_beats::suspend::{
     BootInstant, ClockReading, SuspendWatch, WatchClockReader, WatchClocks,
 };
@@ -323,7 +323,6 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: true,
             lease_sink: Arc::new(FnLeaseSink(move |lease| {
                 leases_clone.lock().unwrap().push(lease);
             })),
@@ -433,7 +432,6 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
             timing,
             watch_interval: Duration::from_millis(20),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 move |_reason: &SelfStopReason, kill_wait: Duration| {
@@ -568,7 +566,6 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::ExitNotSeen {
@@ -660,7 +657,6 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
@@ -712,103 +708,6 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
         ChildKillOutcome::AllExited { killed: 1 }
     );
     assert!(!runtime.gate().is_claim_allowed());
-    runtime.stop();
-}
-
-#[tokio::test]
-async fn beat_runtime_self_stops_with_code_82_when_release_line_advances_while_running() {
-    let db = TestDatabase::create().await;
-    let mut client = db.connect().await;
-    let ids = register_worker(&mut client, &registration_request("runtime-line-advance"))
-        .await
-        .expect("register worker");
-
-    let beat_pool = Arc::new(test_beat_pool(db.url()));
-    let drain_token = CancellationToken::new();
-    let liveness = LivenessState::new(drain_token.clone());
-    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
-
-    let timing = WorkerLivenessTiming::new(
-        Duration::from_millis(80),
-        Duration::from_secs(30),
-        Duration::from_secs(5),
-        Duration::from_millis(100),
-    )
-    .expect("valid timing");
-
-    let runtime = WorkerBeatRuntime::start(
-        beat_pool,
-        liveness.clone(),
-        WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
-            timing,
-            watch_interval: Duration::from_millis(25),
-            statement_log: StatementLog::Off,
-            watch_release_line: true,
-            lease_sink: Arc::new(FnLeaseSink(|_| {})),
-            child_kill_hook: Arc::new(FnChildKillHook(
-                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
-                    killed: 0,
-                },
-            )),
-            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
-                let _ = stop_tx.try_send(trigger);
-            })),
-            suspend_watch: None,
-            regains: crate::worker::reconnect_flush::LockRegains::new(),
-        },
-    )
-    .expect("start beat runtime");
-
-    let gate = runtime.gate();
-
-    let wait_first = Instant::now() + Duration::from_secs(5);
-    while liveness.current_beat_count() < 1 {
-        assert!(Instant::now() < wait_first, "first beat did not commit");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    // Step 1: request an advance from this build's line -> graceful drain + claim gate closes.
-    let sql_pool = sql::TestPool::connect(db.url()).await.expect("test pool");
-    let next_line = request_advance_past_this_build(&sql_pool).await;
-    runtime.trigger_beat_now();
-    tokio::time::timeout(Duration::from_secs(3), drain_token.cancelled())
-        .await
-        .expect("advance request triggers drain_token");
-    assert!(!gate.is_claim_allowed());
-
-    // Step 2: database settles on the newer release line while this worker is still alive ->
-    // LineSeen::AdvancedWhileRunning fires fail-closed self-stop with exit code 82.
-    let next_sql = next_line.as_sql();
-    client
-        .execute(
-            "UPDATE horsies_release_line \
-             SET state = 'SETTLED', settled_line = $1, target_line = NULL, \
-                 requested_at = NULL, requested_by = NULL, migrating_at = NULL, \
-                 settled_at = now()",
-            &[&next_sql],
-        )
-        .await
-        .expect("settle newer release line");
-    runtime.trigger_beat_now();
-
-    let trigger = tokio::task::spawn_blocking(move || {
-        stop_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("watchdog triggers ReleaseLineSuperseded")
-    })
-    .await
-    .expect("recv task joins");
-
-    assert_eq!(trigger.exit_code, RELEASE_LINE_SUPERSEDED_EXIT_CODE);
-    assert_eq!(trigger.exit_code, 82);
-    assert!(
-        matches!(trigger.reason, SelfStopReason::ReleaseLineSuperseded { .. }),
-        "expected ReleaseLineSuperseded, got {:?}",
-        trigger.reason
-    );
-    assert!(!gate.is_claim_allowed());
-
     runtime.stop();
 }
 
@@ -865,7 +764,6 @@ async fn watchdog_self_stops_on_host_suspend_jump() {
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
-            watch_release_line: false,
             lease_sink: Arc::new(FnLeaseSink(|_| {})),
             child_kill_hook: Arc::new(FnChildKillHook(
                 |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {

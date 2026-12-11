@@ -790,12 +790,12 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 
         let (status, detail) = answer(DatabaseOperationError::ListenerDisabled {
-            message: "ping_workers needs a listener".to_owned(),
+            message: "the broker needs a listener".to_owned(),
         });
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             detail,
-            "Worker state query failed: ping_workers needs a listener"
+            "Worker state query failed: the broker needs a listener"
         );
     }
 }

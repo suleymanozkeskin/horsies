@@ -1,7 +1,7 @@
 //! The installation id: the id of one horsies database
-//! (`horsies_installation`, migration 1013).
+//! (`horsies_installation`, written by the baseline).
 //!
-//! - The migration writes the one row with an id from `gen_random_uuid()`.
+//! - The baseline writes the one row with an id from `gen_random_uuid()`.
 //!   No later migration changes it; only the reset does
 //!   (`horsies_reset_installation`).
 //! - A handle reads the id once and keeps it
@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::release_line::names_a_missing_object;
 use crate::db::{CorePool, ParameterType, StatementFailure, Transience, TypedStatement};
 
 #[cfg(test)]
@@ -61,7 +60,7 @@ pub enum RecordedInstallation {
     /// The table holds no row: the row was deleted outside horsies.
     NotRecorded,
     /// The database has no `horsies_installation`: the schema is not
-    /// installed, or it is older than migration 1013.
+    /// installed.
     NoInstallationTable,
 }
 
@@ -95,8 +94,8 @@ pub enum InstallationReset {
     CurrentDiffers { stored: InstallationId },
     /// The table holds no row. Nothing was written.
     NotRecorded,
-    /// The database has no reset function: the schema is not installed, or
-    /// it is older than migration 1013. Nothing was written.
+    /// The database has no reset function: the schema is not installed.
+    /// Nothing was written.
     NoInstallationTable,
 }
 
@@ -223,7 +222,7 @@ pub(crate) async fn read_installation_on(
         .await
     {
         Ok(rows) => rows,
-        Err(failure) if names_a_missing_object(&failure) => {
+        Err(failure) if failure.names_a_missing_object() => {
             return Ok(RecordedInstallation::NoInstallationTable)
         }
         Err(failure) => return Err(InstallationQueryFailure::Statement(failure)),
@@ -260,7 +259,7 @@ pub(crate) async fn reset_installation_on(
         .await
     {
         Ok(rows) => rows,
-        Err(failure) if names_a_missing_object(&failure) => {
+        Err(failure) if failure.names_a_missing_object() => {
             return Ok(InstallationReset::NoInstallationTable)
         }
         Err(failure) => return Err(InstallationQueryFailure::Statement(failure)),
