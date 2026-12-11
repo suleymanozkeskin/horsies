@@ -94,6 +94,10 @@ use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
     SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
+use root_dispatch::{
+    prepare_child_root_in, prepare_task_root_in, write_root_starts_in, PendingRootStarts,
+    RootStartContext,
+};
 use step_flush::{flush_dirty_steps_and_run_in, FlushedRun, StepRowsInLeaf};
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
@@ -346,16 +350,6 @@ static LOAD_ERROR_CODES_BY_NAME: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
-static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
-    "graph_steps_upsert_route_priorities",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
-     SELECT DISTINCT r, p \
-     FROM unnest($1::int4[], $2::int2[]) AS u(r, p) \
-     ORDER BY 1, 2 \
-     ON CONFLICT (route_id, priority) DO NOTHING",
-    &[ParameterType::Int4Array, ParameterType::Int2Array],
-);
-
 static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     "graph_steps_call_run_limit_arrive_locked",
     "SELECT status, due_at, wait_seq \
@@ -366,207 +360,6 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int2,
-    ],
-);
-
-// No task run of the id can exist: the id is minted from the run and the
-// step, and a step starts once, from ready, under the run row lock and the
-// workflow run lock.
-static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
-    "graph_steps_insert_step_task_run_with_feed",
-    "WITH ins AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
-             id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
-             key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
-             sent_at, due_at, deadline, task_name_id, route_id, \
-             options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
-             skipped_before, priority, max_attempts, retention_class_id, origin, \
-             hook_index, fired_by, deadline_scope, invocation, input, \
-             trace_carrier, key_text \
-         ) VALUES ( \
-             $1, $2, NULL, $3, NULL, \
-             NULL, NULL, NULL, NULL, NULL, \
-             $4, $5, NULL, $6, $7, \
-             $8, $9, NULL, $10, NULL, \
-             NULL, $11, $12, $13, 4::smallint, \
-             NULL, NULL, NULL, 1::smallint, $14, \
-             NULL, NULL \
-         ) \
-         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
-     ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-     SELECT \
-         pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
-         1::smallint, \
-         horsies.horsies_feed_event( \
-             1::smallint, \
-             ins.id, \
-             ins.workflow_run_id, \
-             ins.origin, \
-             ins.invocation, \
-             ins.task_name_id::bigint, \
-             ins.sent_at, \
-             NULL::bytea, \
-             NULL::text \
-         ) \
-     FROM ins",
-    &[
-        ParameterType::Uuid,        // $1 id
-        ParameterType::Uuid,        // $2 workflow_run_id
-        ParameterType::Uuid,        // $3 limit_key_digest
-        ParameterType::Timestamptz, // $4 sent_at
-        ParameterType::Timestamptz, // $5 due_at
-        ParameterType::Int4,        // $6 task_name_id
-        ParameterType::Int4,        // $7 route_id
-        ParameterType::Int4,        // $8 options_id
-        ParameterType::Int4,        // $9 step_seq
-        ParameterType::Int4,        // $10 run_limit_id
-        ParameterType::Int2,        // $11 priority
-        ParameterType::Int2,        // $12 max_attempts
-        ParameterType::Int2,        // $13 retention_class_id
-        ParameterType::Bytea,       // $14 input
-    ],
-);
-
-// No entry of the key can exist: its task run is the one that the statement
-// before inserted in this transaction, and only that start writes its entry.
-static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
-    "graph_steps_insert_step_attempt_queue",
-    "INSERT INTO horsies.horsies_attempt_queue ( \
-         task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
-         lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
-         begun_at, stop_requested_at, deadline, route_id, worker_id, \
-         task_name_id, run_limit_id, priority, state, attempt, claims, \
-         origin, suspect_count, stop_cause, retention_class_id, \
-         queue_stripe, cluster_stripe \
-     ) VALUES ( \
-         $1, $2, $3, $4, NULL, \
-         NULL, NULL, $5, NULL, $6, \
-         NULL, NULL, NULL, $7, NULL, \
-         $8, $9, $10, $11, 1::smallint, 0::smallint, \
-         4::smallint, 0::smallint, NULL, $12, \
-         NULL, NULL \
-     )",
-    &[
-        ParameterType::Uuid,        // $1 task_run_id
-        ParameterType::Uuid,        // $2 workflow_run_id
-        ParameterType::Uuid,        // $3 limit_key_digest
-        ParameterType::Timestamptz, // $4 due_at
-        ParameterType::Timestamptz, // $5 parked_at
-        ParameterType::Int8,        // $6 limit_wait_seq
-        ParameterType::Int4,        // $7 route_id
-        ParameterType::Int4,        // $8 task_name_id
-        ParameterType::Int4,        // $9 run_limit_id
-        ParameterType::Int2,        // $10 priority
-        ParameterType::Int2,        // $11 state (1 or 6)
-        ParameterType::Int2,        // $12 retention_class_id
-    ],
-);
-
-// No run of the id can exist: the id is minted from the parent run and the
-// step, and a step starts once, from ready, under the run row lock and the
-// workflow run lock.
-static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
-    "graph_steps_insert_child_workflow_run_with_feed",
-    "WITH ins AS ( \
-         INSERT INTO horsies.horsies_workflow_runs ( \
-             id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
-             limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
-             started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
-             started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, \
-             pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, \
-             wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, \
-             parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, \
-             segment_first_seq, wake_up_worker_id, pending_version_id, run_limit_id, \
-             started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, \
-             state, pause_reason, quarantine_reason, intended_end, form, depth, \
-             wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
-             build_stage, origin, hook_index, fired_by, ending_task_policy, \
-             retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier \
-         ) VALUES ( \
-             $1, $2, $3, $4, NULL, \
-             $5, NULL, NULL, \
-             NULL, NULL, NULL, NULL, \
-             $6, $7, NULL, NULL, $18, NULL, \
-             NULL, NULL, NULL, NULL, \
-             NULL, NULL, $8, NULL, \
-             $9, 0, 0, 1, $10, \
-             $11, NULL, NULL, $12, \
-             NULL, NULL, NULL, NULL, \
-             1::smallint, NULL, NULL, NULL, $13, $14, \
-             1::smallint, 0::smallint, 0::smallint, 1::smallint, \
-             $15, 3::smallint, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, NULL \
-         ) \
-         RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at \
-     ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-     SELECT \
-         pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
-         1::smallint, \
-         horsies.horsies_feed_event( \
-             4::smallint, \
-             ins.id, \
-             ins.parent_workflow_run_id, \
-             ins.origin, \
-             ins.form, \
-             ins.workflow_version_id::bigint, \
-             ins.started_at, \
-             NULL::bytea, \
-             NULL::text \
-         ) \
-     FROM ins",
-    &[
-        ParameterType::Uuid,        // $1 id
-        ParameterType::Uuid,        // $2 root_workflow_run_id
-        ParameterType::Uuid,        // $3 parent_workflow_run_id
-        ParameterType::Uuid,        // $4 request_digest
-        ParameterType::Uuid,        // $5 limit_key_digest
-        ParameterType::Timestamptz, // $6 started_at
-        ParameterType::Timestamptz, // $7 due_at
-        ParameterType::Int4,        // $8 workflow_version_id
-        ParameterType::Int4,        // $9 parent_step_seq
-        ParameterType::Int4,        // $10 segment (NULL for graph, 1 for durable)
-        ParameterType::Int4,        // $11 segment_first_seq (NULL for graph, 0 for durable)
-        ParameterType::Int4,        // $12 run_limit_id
-        ParameterType::Int2,        // $13 form (1 graph, 2 durable)
-        ParameterType::Int2,        // $14 depth
-        ParameterType::Int2,        // $15 build_stage (2 for graph, NULL for durable)
-        ParameterType::Int2,        // $16 retention_class_id
-        ParameterType::Bytea,       // $17 input
-        ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
-    ],
-);
-
-// No entry of the key can exist: its run is the child run that the statement
-// before inserted in this transaction, and only that start writes its entry.
-static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
-    "graph_steps_insert_child_wake_up_queue",
-    "INSERT INTO horsies.horsies_wake_up_queue ( \
-         workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
-         parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
-         worker_id, run_limit_id, priority, state, retention_class_id, \
-         queue_stripe, cluster_stripe \
-     ) VALUES ( \
-         $1, $2, $3, NULL, NULL, \
-         $4, NULL, $5, $11, $6, \
-         NULL, $7, $8, $9, $10, \
-         NULL, NULL \
-     )",
-    &[
-        ParameterType::Uuid,        // $1 workflow_run_id
-        ParameterType::Uuid,        // $2 limit_key_digest
-        ParameterType::Timestamptz, // $3 due_at
-        ParameterType::Timestamptz, // $4 parked_at
-        ParameterType::Int8,        // $5 limit_wait_seq
-        ParameterType::Int4,        // $6 route_id
-        ParameterType::Int4,        // $7 run_limit_id
-        ParameterType::Int2,        // $8 priority
-        ParameterType::Int2,        // $9 state (1 or 6)
-        ParameterType::Int2,        // $10 retention_class_id
-        ParameterType::Timestamptz, // $11 deadline (state 6: the run deadline)
     ],
 );
 
@@ -2751,6 +2544,18 @@ async fn advance_graph_state_in(
 ) -> Result<PostSliceAction, BrokerError> {
     let mut started_this_slice: usize = 0;
     let mut published_value_ids: Vec<i32> = Vec::new();
+    let start_context = RootStartContext {
+        log,
+        outcomes_leaf,
+        begun,
+        shape,
+        reg,
+        static_limit_keys_by_seq,
+        db_now,
+        stored_value_limit,
+        deadline,
+    };
+    let mut pending_starts = PendingRootStarts::default();
 
     loop {
         // A. Propagate all newly ended steps through outgoing edges, evaluating joins & skips.
@@ -2888,22 +2693,15 @@ async fn advance_graph_state_in(
 
                 match &node_meta.kind {
                     GraphNodeKind::Task(task_spec) => {
-                        let outcome = dispatch_task_step_in(
+                        let outcome = prepare_task_root_in(
                             tx,
-                            log,
-                            outcomes_leaf,
-                            begun,
+                            &start_context,
                             run,
-                            shape,
-                            reg,
-                            static_limit_keys_by_seq,
-                            seq,
-                            task_spec,
                             steps,
                             outcomes,
-                            db_now,
-                            stored_value_limit,
-                            deadline,
+                            &mut pending_starts,
+                            seq,
+                            task_spec,
                         )
                         .await?;
                         match outcome {
@@ -2923,6 +2721,14 @@ async fn advance_graph_state_in(
                                 dispatched_any_immediate_end = true;
                             }
                             DispatchStepResult::Quarantine(detail) => {
+                                write_root_starts_in(
+                                    tx,
+                                    &start_context,
+                                    run.root_workflow_run_id,
+                                    run.depth.saturating_add(1),
+                                    &mut pending_starts,
+                                )
+                                .await?;
                                 flush_dirty_steps_and_run_in(
                                     tx, log, flushed, run, steps, ready_set, deadline,
                                 )
@@ -3110,22 +2916,15 @@ async fn advance_graph_state_in(
                         }
                     }
                     GraphNodeKind::ChildWorkflow(child_spec) => {
-                        let outcome = dispatch_child_step_in(
+                        let outcome = prepare_child_root_in(
                             tx,
-                            log,
-                            outcomes_leaf,
-                            begun,
+                            &start_context,
                             run,
-                            shape,
-                            reg,
-                            static_limit_keys_by_seq,
-                            seq,
-                            child_spec,
                             steps,
                             outcomes,
-                            db_now,
-                            stored_value_limit,
-                            deadline,
+                            &mut pending_starts,
+                            seq,
+                            child_spec,
                         )
                         .await?;
                         match outcome {
@@ -3145,6 +2944,14 @@ async fn advance_graph_state_in(
                                 dispatched_any_immediate_end = true;
                             }
                             DispatchStepResult::Quarantine(detail) => {
+                                write_root_starts_in(
+                                    tx,
+                                    &start_context,
+                                    run.root_workflow_run_id,
+                                    run.depth.saturating_add(1),
+                                    &mut pending_starts,
+                                )
+                                .await?;
                                 flush_dirty_steps_and_run_in(
                                     tx, log, flushed, run, steps, ready_set, deadline,
                                 )
@@ -3159,6 +2966,14 @@ async fn advance_graph_state_in(
                     GraphNodeKind::Join => {}
                 }
             }
+            write_root_starts_in(
+                tx,
+                &start_context,
+                run.root_workflow_run_id,
+                run.depth.saturating_add(1),
+                &mut pending_starts,
+            )
+            .await?;
         }
 
         if dispatched_any_immediate_end || !newly_ended_steps.is_empty() {
@@ -3505,457 +3320,6 @@ enum DispatchStepResult {
     #[allow(dead_code)]
     SucceededImmediately,
     Quarantine(QuarantineDetail),
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_task_step_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outcomes_leaf: &str,
-    begun: &BegunWakeUp,
-    run: &mut WorkflowRunLeafRow,
-    shape: &DecodedGraphShape,
-    reg: &RegistryLookup,
-    static_limit_keys_by_seq: &HashMap<i32, String>,
-    step_seq: i32,
-    spec: &GraphTaskNodeSpec,
-    steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
-    db_now: DateTime<Utc>,
-    stored_value_limit: usize,
-    deadline: WorkDeadline,
-) -> Result<DispatchStepResult, BrokerError> {
-    let Some((route_id, priority, meta)) = reg.resolve_task_route(spec) else {
-        return Ok(DispatchStepResult::Quarantine(
-            QuarantineDetail::StepStartDeploymentProblem {
-                step_seq,
-                call: StepCallKind::GraphNode,
-                deploy_code: DeployCode::TaskNotRegistered,
-            },
-        ));
-    };
-
-    let task_run_id = mint_step_task_run_id(run.root_workflow_run_id, run.id, step_seq)?;
-    let rank_bound = run.next_ended_rank;
-
-    // Build opaque step input from static_input + upstream outcomes (ended_rank < rank_bound).
-    let upstream_map = build_upstream_outcome_map(shape, steps, outcomes, rank_bound);
-    let static_in = steps.get(&step_seq).and_then(|s| s.static_input.as_deref());
-    let assembled_input = match assemble_step_input(
-        static_in,
-        &spec.input_bindings,
-        &upstream_map,
-        stored_value_limit,
-    ) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            return Ok(DispatchStepResult::Quarantine(
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::StepInput,
-                    &format!("failed to assemble input for step {step_seq}: {err}"),
-                ),
-            ));
-        }
-    };
-
-    // Check run limit if declared on this task (`WAIT` vs `REFUSE`).
-    let (limit_key_digest, queue_state, parked_at, limit_wait_seq, due_at) =
-        if let Some(lim_id) = meta.run_limit_id {
-            let lim_name = meta.run_limit_name.as_deref().unwrap_or("");
-            let key_digest = compute_step_limit_key_digest(
-                meta.run_limit_scope,
-                lim_name,
-                spec.run_limit_key_field.as_deref(),
-                static_limit_keys_by_seq.get(&step_seq).map(String::as_str),
-                run.id,
-            );
-            let arr_rows = query_in(
-                tx,
-                log,
-                &CALL_RUN_LIMIT_ARRIVE_LOCKED
-                    .bind()
-                    .value(&lim_id)
-                    .value(&key_digest)
-                    .value(&task_run_id)
-                    .value(&1_i16)
-                    .value(&begun.retention_class_id)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let arr_row = one_row(arr_rows, &CALL_RUN_LIMIT_ARRIVE_LOCKED)?;
-            let arr_status: String = column(&arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
-            let arr_due: Option<DateTime<Utc>> =
-                column(&arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "due_at")?;
-            let arr_wait_seq: Option<i64> =
-                column(&arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "wait_seq")?;
-
-            match arr_status.as_str() {
-                "REFUSED" => {
-                    // `WhenFull::Refuse` full: NO task run created; step fails `RUN_LIMIT_FULL`!
-                    record_immediate_step_failure_in(
-                        tx,
-                        log,
-                        outcomes_leaf,
-                        begun.workflow_run_id,
-                        begun.retention_class_id,
-                        run,
-                        reg,
-                        steps,
-                        outcomes,
-                        step_seq,
-                        BuiltInCode::RunLimitFull.as_str(),
-                        "run limit is full (REFUSE)",
-                        db_now,
-                        deadline,
-                    )
-                    .await?;
-                    return Ok(DispatchStepResult::FailedImmediately);
-                }
-                "WAITING" => (Some(key_digest), 6_i16, Some(db_now), arr_wait_seq, db_now),
-                _ => (
-                    Some(key_digest),
-                    1_i16,
-                    None,
-                    None,
-                    arr_due.map_or(db_now, |d| d.max(db_now)),
-                ),
-            }
-        } else {
-            (None, 1_i16, None, None, db_now)
-        };
-
-    let _ = execute_in(
-        tx,
-        log,
-        &UPSERT_ROUTE_PRIORITIES
-            .bind()
-            .value(&vec![route_id])
-            .value(&vec![priority])
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let _ = execute_in(
-        tx,
-        log,
-        &INSERT_STEP_TASK_RUN_WITH_FEED
-            .bind()
-            .value(&task_run_id)
-            .value(&begun.workflow_run_id)
-            .value(&limit_key_digest)
-            .value(&db_now)
-            .value(&due_at)
-            .value(&meta.task_name_id)
-            .value(&route_id)
-            .value(&meta.options_id)
-            .value(&step_seq)
-            .value(&meta.run_limit_id)
-            .value(&priority)
-            .value(&spec.max_attempts)
-            .value(&begun.retention_class_id)
-            .value(&assembled_input)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let _ = execute_in(
-        tx,
-        log,
-        &INSERT_STEP_ATTEMPT_QUEUE
-            .bind()
-            .value(&task_run_id)
-            .value(&begun.workflow_run_id)
-            .value(&limit_key_digest)
-            .value(&due_at)
-            .value(&parked_at)
-            .value(&limit_wait_seq)
-            .value(&route_id)
-            .value(&meta.task_name_id)
-            .value(&meta.run_limit_id)
-            .value(&priority)
-            .value(&queue_state)
-            .value(&begun.retention_class_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    if queue_state == 1 {
-        let ch = format!("horsies_route_{route_id}");
-        let _ = query_in(
-            tx,
-            log,
-            &OWE_NOTICE
-                .bind()
-                .value(&ch)
-                .value(&task_run_id.to_string())
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-
-    if let Some(step) = steps.get_mut(&step_seq) {
-        step.state = 3;
-        step.task_run_id = Some(task_run_id);
-        step.started_at = Some(db_now);
-        step.input_rank_bound = Some(rank_bound);
-        step.dirty = true;
-    }
-    run.open_steps += 1;
-
-    Ok(DispatchStepResult::Started)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_child_step_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outcomes_leaf: &str,
-    begun: &BegunWakeUp,
-    run: &mut WorkflowRunLeafRow,
-    shape: &DecodedGraphShape,
-    reg: &RegistryLookup,
-    static_limit_keys_by_seq: &HashMap<i32, String>,
-    step_seq: i32,
-    spec: &GraphChildNodeSpec,
-    steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
-    db_now: DateTime<Utc>,
-    stored_value_limit: usize,
-    deadline: WorkDeadline,
-) -> Result<DispatchStepResult, BrokerError> {
-    // Enforce max nesting depth 32 (`CHILD_DEPTH_LIMIT_REACHED`).
-    let child_depth = run.depth.saturating_add(1);
-    if u16::try_from(child_depth).unwrap_or(u16::MAX) > WORKFLOW_TREE_DEPTH_MAXIMUM {
-        record_immediate_step_failure_in(
-            tx,
-            log,
-            outcomes_leaf,
-            begun.workflow_run_id,
-            begun.retention_class_id,
-            run,
-            reg,
-            steps,
-            outcomes,
-            step_seq,
-            BuiltInCode::ChildDepthLimitReached.as_str(),
-            &format!(
-                "child workflow depth {child_depth} exceeds maximum {WORKFLOW_TREE_DEPTH_MAXIMUM}"
-            ),
-            db_now,
-            deadline,
-        )
-        .await?;
-        return Ok(DispatchStepResult::FailedImmediately);
-    }
-
-    let Some(child_meta) = reg.resolve_child_version(&spec.workflow_name, spec.version) else {
-        return Ok(DispatchStepResult::Quarantine(
-            QuarantineDetail::StepStartDeploymentProblem {
-                step_seq,
-                call: StepCallKind::GraphNode,
-                deploy_code: DeployCode::WorkflowVersionNotRegistered,
-            },
-        ));
-    };
-
-    let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
-    let rank_bound = run.next_ended_rank;
-    let upstream_map = build_upstream_outcome_map(shape, steps, outcomes, rank_bound);
-    let static_in = steps.get(&step_seq).and_then(|s| s.static_input.as_deref());
-    let assembled_input = match assemble_step_input(
-        static_in,
-        &spec.input_bindings,
-        &upstream_map,
-        stored_value_limit,
-    ) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            return Ok(DispatchStepResult::Quarantine(
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::StepInput,
-                    &format!("failed to assemble input for child step {step_seq}: {err}"),
-                ),
-            ));
-        }
-    };
-
-    // Check child workflow run limit (`WAIT` vs `REFUSE`).
-    let (limit_key_digest, queue_state, parked_at, limit_wait_seq, due_at) =
-        if let Some(lim_id) = child_meta.run_limit_id {
-            let lim_name = child_meta.run_limit_name.as_deref().unwrap_or("");
-            let key_digest = compute_step_limit_key_digest(
-                child_meta.run_limit_scope,
-                lim_name,
-                spec.run_limit_key_field.as_deref(),
-                static_limit_keys_by_seq.get(&step_seq).map(String::as_str),
-                run.id,
-            );
-            let arr_rows = query_in(
-                tx,
-                log,
-                &CALL_RUN_LIMIT_ARRIVE_LOCKED
-                    .bind()
-                    .value(&lim_id)
-                    .value(&key_digest)
-                    .value(&child_run_id)
-                    .value(&2_i16)
-                    .value(&begun.retention_class_id)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let arr_row = one_row(arr_rows, &CALL_RUN_LIMIT_ARRIVE_LOCKED)?;
-            let arr_status: String = column(&arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
-            let arr_due: Option<DateTime<Utc>> =
-                column(&arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "due_at")?;
-            let arr_wait_seq: Option<i64> =
-                column(&arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "wait_seq")?;
-
-            match arr_status.as_str() {
-                "REFUSED" => {
-                    record_immediate_step_failure_in(
-                        tx,
-                        log,
-                        outcomes_leaf,
-                        begun.workflow_run_id,
-                        begun.retention_class_id,
-                        run,
-                        reg,
-                        steps,
-                        outcomes,
-                        step_seq,
-                        BuiltInCode::RunLimitFull.as_str(),
-                        "child workflow run limit is full (REFUSE)",
-                        db_now,
-                        deadline,
-                    )
-                    .await?;
-                    return Ok(DispatchStepResult::FailedImmediately);
-                }
-                "WAITING" => (Some(key_digest), 6_i16, Some(db_now), arr_wait_seq, db_now),
-                _ => (
-                    Some(key_digest),
-                    1_i16,
-                    None,
-                    None,
-                    arr_due.map_or(db_now, |d| d.max(db_now)),
-                ),
-            }
-        } else {
-            (None, 1_i16, None, None, db_now)
-        };
-
-    let priority = spec
-        .priority_override
-        .unwrap_or(child_meta.wake_up_priority)
-        .clamp(1, 100);
-    let request_digest = workflow_request_digest(
-        &spec.workflow_name,
-        child_meta.version,
-        &assembled_input,
-        &[],
-    );
-    let (build_stage, segment, segment_first_seq): (Option<i16>, Option<i32>, Option<i32>) =
-        if child_meta.form == 1 {
-            (Some(2), None, None)
-        } else {
-            (None, Some(1), Some(0))
-        };
-
-    let _ = execute_in(
-        tx,
-        log,
-        &UPSERT_ROUTE_PRIORITIES
-            .bind()
-            .value(&vec![child_meta.route_id])
-            .value(&vec![priority])
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let _ = execute_in(
-        tx,
-        log,
-        &INSERT_CHILD_WORKFLOW_RUN_WITH_FEED
-            .bind()
-            .value(&child_run_id)
-            .value(&run.root_workflow_run_id)
-            .value(&begun.workflow_run_id)
-            .value(&request_digest)
-            .value(&limit_key_digest)
-            .value(&db_now)
-            .value(&due_at)
-            .value(&child_meta.workflow_version_id)
-            .value(&step_seq)
-            .value(&segment)
-            .value(&segment_first_seq)
-            .value(&child_meta.run_limit_id)
-            .value(&child_meta.form)
-            .value(&child_depth)
-            .value(&build_stage)
-            .value(&begun.retention_class_id)
-            .value(&assembled_input)
-            .value(&child_meta.run_deadline.instant_after(due_at))
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    let _ = execute_in(
-        tx,
-        log,
-        &INSERT_CHILD_WAKE_UP_QUEUE
-            .bind()
-            .value(&child_run_id)
-            .value(&limit_key_digest)
-            .value(&due_at)
-            .value(&parked_at)
-            .value(&limit_wait_seq)
-            .value(&child_meta.route_id)
-            .value(&child_meta.run_limit_id)
-            .value(&priority)
-            .value(&queue_state)
-            .value(&begun.retention_class_id)
-            .value(&child_entry_deadline(
-                queue_state,
-                child_meta.run_deadline,
-                due_at,
-            ))
-            .finish(),
-        deadline,
-    )
-    .await?;
-
-    if queue_state == 1 {
-        let ch = format!("horsies_route_{}", child_meta.route_id);
-        let _ = query_in(
-            tx,
-            log,
-            &OWE_NOTICE
-                .bind()
-                .value(&ch)
-                .value(&child_run_id.to_string())
-                .finish(),
-            deadline,
-        )
-        .await?;
-    }
-
-    if let Some(step) = steps.get_mut(&step_seq) {
-        step.state = 3;
-        step.child_workflow_run_id = Some(child_run_id);
-        step.started_at = Some(db_now);
-        step.dirty = true;
-    }
-    run.open_steps += 1;
-
-    Ok(DispatchStepResult::Started)
 }
 
 // ---------------------------------------------------------------------------
@@ -6181,7 +5545,11 @@ async fn load_signal_payload_in(
     Ok(Some(payload))
 }
 
+mod root_dispatch;
 mod step_flush;
+
+#[cfg(test)]
+mod root_dispatch_tests;
 
 #[cfg(test)]
 mod set_writes_tests;

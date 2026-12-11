@@ -10,3 +10,548 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::join_all;
+use uuid::Uuid;
+
+use super::waits::{WaitAllAnswer, WaitMember, WaitUntil};
+use super::{
+    run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
+    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::WorkflowRunState;
+use crate::core::history::reads::DecodedValue;
+use crate::workflow_engine::graph_runtime::{
+    mint_child_workflow_run_id, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
+    WorkflowSpecConfig,
+};
+use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::workflow_engine::wake_up::{BeginWakeUpOutcome, BegunWakeUp};
+
+/// A durable function with the published value [`STATUS`].
+const DURABLE: &str = "dur.once";
+/// A durable function that fans out [`FAN_WIDTH`] queued steps.
+const FAN: &str = "dur.once_fan";
+/// A graph of one sleep node.
+const SLEEPING_GRAPH: &str = "wf.once_sleeping";
+/// A graph of one child workflow node.
+const PARENT_GRAPH: &str = "wf.once_parent";
+const STATUS: &str = "status";
+/// The steps that end at once in the fan-out tests. A count of one thousand
+/// is a measure for a performance server, not a test of this suite.
+const FAN_WIDTH: usize = 100;
+/// The steps that a stop reaches.
+const STOPPED_STEPS: usize = 3;
+/// The finishes that run at the same time.
+const CONCURRENT_ENDS: usize = 8;
+const HOUR: Duration = Duration::from_secs(3_600);
+
+fn durable(name: &str) -> WorkflowSpecConfig {
+    WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(name)
+    }
+}
+
+fn until_hour() -> WaitUntil {
+    WaitUntil::Bound(GraphTimerTarget::after_duration(HOUR))
+}
+
+async fn fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable(DURABLE).with_published_value(STATUS))
+        .with_workflow(durable(FAN))
+        .with_workflow(WorkflowSpecConfig::graph(SLEEPING_GRAPH))
+        .with_workflow(WorkflowSpecConfig::graph(PARENT_GRAPH))
+        .observing_all_definitions();
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.install_test_clock().await;
+    h.register_builder(SLEEPING_GRAPH, 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(0, "nap", GraphTimerTarget::after_duration(HOUR), vec![]),
+                GraphNodeSpec::task(
+                    1,
+                    "after_the_nap",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder(PARENT_GRAPH, 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                0,
+                "child",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    h
+}
+
+async fn count_of(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
+    let observer = h.db.connect().await;
+    observer
+        .query_one(sql, &[&run])
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+        .get(0)
+}
+
+/// One queued step, awaited; completes with its result.
+fn runs_one_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let outcome = ctx
+            .run_task(DurableTaskRequest::new("t.a", b"1".to_vec()))
+            .await?;
+        match outcome {
+            DurableStepOutcome::Succeeded(bytes) => Ok(DurableBodyResult::Completed(bytes)),
+            other @ (DurableStepOutcome::Failed { .. }
+            | DurableStepOutcome::Cancelled
+            | DurableStepOutcome::Released) => panic!("the step did not succeed: {other:?}"),
+        }
+    })
+}
+
+const CHANGE_NOTICES: &str =
+    "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = 'run_change'";
+
+async fn total_of(h: &GraphTestHarness, sql: &str) -> i64 {
+    let observer = h.db.connect().await;
+    observer
+        .query_one(sql, &[])
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+        .get(0)
+}
+
+const TASK_RUNS: &str = "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1";
+/// The feed events of kind 1 (task run sent) that name a task run of the run.
+const TASK_RUN_EVENTS: &str = "SELECT count(*) FROM horsies.horsies_task_runs t, \
+     horsies.horsies_feed_pending f WHERE t.workflow_run_id = $1 \
+     AND position(int2send(1::smallint) || uuid_send(t.id) in f.events) > 0";
+
+#[tokio::test]
+async fn a_replayed_queued_step_writes_no_second_task_run() {
+    let h = fixture().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let first = h.durable_turn_of(DURABLE, runs_one_task).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert_eq!(count_of(&h, TASK_RUNS, run).await, 1);
+    let running = h.claim_and_begin_one_task().await.expect("the step runs");
+    h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"2".to_vec()), None)
+        .await;
+    let replay = h.durable_turn_of(DURABLE, runs_one_task).await;
+    assert!(
+        matches!(replay.outcome, DurableTurnOutcome::Completed { .. }),
+        "got {:?}",
+        replay.outcome
+    );
+    assert_eq!(
+        count_of(&h, TASK_RUNS, run).await,
+        1,
+        "the replay wrote no second task run"
+    );
+    assert_eq!(
+        count_of(&h, TASK_RUN_EVENTS, run).await,
+        1,
+        "and no second feed event of a task run"
+    );
+    h.teardown().await;
+}
+
+/// Publishes [`STATUS`], then sleeps for an hour.
+fn publishes_then_sleeps(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        ctx.publish(STATUS, b"\"first\"").await?;
+        ctx.sleep(DurableSleepRequest::after(HOUR)).await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// The row of the published value of `run`: its row version and its facts.
+async fn published_row(h: &GraphTestHarness, run: Uuid) -> (String, i32, String) {
+    let observer = h.db.connect().await;
+    let row = observer
+        .query_one(
+            "SELECT xmin::text, step_seq, set_at::text \
+             FROM horsies.horsies_workflow_run_published_values WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the published value row");
+    (row.get(0), row.get(1), row.get(2))
+}
+
+#[tokio::test]
+async fn a_replayed_publish_writes_no_row_and_owes_no_notice() {
+    let h = fixture().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let first = h.durable_turn_of(DURABLE, publishes_then_sleeps).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let written = published_row(&h, run).await;
+    let owed_before = total_of(&h, CHANGE_NOTICES).await;
+    h.advance_clock(3_601).await;
+    let replay = h.durable_turn_of(DURABLE, publishes_then_sleeps).await;
+    assert!(matches!(
+        replay.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        published_row(&h, run).await,
+        written,
+        "the replay wrote no row: its version, step and time are those of the first write"
+    );
+    let owed_after = total_of(&h, CHANGE_NOTICES).await;
+    assert_eq!(owed_after, owed_before, "and owed no change notice");
+    h.teardown().await;
+}
+
+/// Counts its runs; sleeps for an hour, records a value, then waits for an
+/// hour on a time bound.
+fn sleeps_then_records(
+    runs: &Arc<AtomicUsize>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
+    let runs = Arc::clone(runs);
+    move |ctx| {
+        Box::pin(async move {
+            ctx.sleep(DurableSleepRequest::after(HOUR)).await?;
+            let _recorded = ctx
+                .record("after-the-sleep", || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    b"1".to_vec()
+                })
+                .await?;
+            ctx.sleep(DurableSleepRequest::after(HOUR)).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    }
+}
+
+const STEP_ROWS: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+     WHERE workflow_run_id = $1 AND ended_at IS NOT NULL";
+
+#[tokio::test]
+async fn a_sleep_whose_due_wake_up_runs_twice_completes_once() {
+    let h = fixture().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first = h
+        .durable_turn_of(DURABLE, sleeps_then_records(&calls))
+        .await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert!(
+        h.claim_and_begin_wake_up(None).await.is_none(),
+        "a sleep never wakes its run early"
+    );
+    h.advance_clock(3_601).await;
+    let Some(BeginWakeUpOutcome::Begun(begun)) = h.claim_and_begin_wake_up(None).await else {
+        panic!("the due wake-up begins");
+    };
+    let mut ended_after = Vec::new();
+    for _copy in 0..2 {
+        let report = run_durable_wake_up(
+            Arc::clone(&h.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::default(),
+            sleeps_then_records(&calls),
+        )
+        .await
+        .expect("the wake-up");
+        ended_after.push((report.outcome, count_of(&h, STEP_ROWS, run).await));
+    }
+    assert!(
+        matches!(ended_after[0].0, DurableTurnOutcome::Suspend { .. }),
+        "the first copy: {:?}",
+        ended_after[0].0
+    );
+    assert!(
+        matches!(ended_after[1].0, DurableTurnOutcome::LostClaim),
+        "the second copy finds the claim gone: {:?}",
+        ended_after[1].0
+    );
+    assert_eq!(ended_after[0].1, ended_after[1].1, "the copy wrote no step");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the record ran once");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice() {
+    let h = fixture().await;
+    let run = h.start_graph(SLEEPING_GRAPH, 1, b"{}").await;
+    let _build = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    assert!(
+        h.claim_and_begin_wake_up(None).await.is_none(),
+        "a sleep node never wakes its run early"
+    );
+    h.advance_clock(3_601).await;
+    let entries =
+        h.db.client()
+            .query(
+                "SELECT q.state, q.due_at::text, horsies.horsies_now()::text, r.state \
+             FROM horsies.horsies_workflow_runs r \
+             LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the entry");
+    let facts: Vec<String> = entries
+        .iter()
+        .map(|row| {
+            format!(
+                "entry state {:?} due {:?} now {:?} run state {:?}",
+                row.get::<_, Option<i16>>(0),
+                row.get::<_, Option<String>>(1),
+                row.get::<_, Option<String>>(2),
+                row.get::<_, Option<i16>>(3)
+            )
+        })
+        .collect();
+    assert!(!facts.is_empty(), "the run exists");
+    let Some(BeginWakeUpOutcome::Begun(begun)) = h.claim_and_begin_wake_up(None).await else {
+        panic!("the due wake-up begins: {facts:?}");
+    };
+    let outcomes = execute_twice(&h, &begun).await;
+    assert!(
+        !matches!(
+            outcomes[0],
+            GraphWakeUpOutcome::LostClaim | GraphWakeUpOutcome::RunAbsent
+        ),
+        "the first copy ran: {:?}",
+        outcomes[0]
+    );
+    assert!(
+        matches!(outcomes[1], GraphWakeUpOutcome::LostClaim),
+        "the second copy writes nothing: {:?}",
+        outcomes[1]
+    );
+    assert_eq!(
+        count_of(&h, TASK_RUNS, run).await,
+        1,
+        "the step after the sleep started once"
+    );
+    let ends = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+                WHERE workflow_run_id = $1 AND step_seq = 0 AND state = 4";
+    assert_eq!(count_of(&h, ends, run).await, 1, "the sleep ended once");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_graph_child_start_run_twice_makes_one_child_run() {
+    let h = fixture().await;
+    let run = h.start_graph(PARENT_GRAPH, 1, b"{}").await;
+    let begun = h.begin_next_wake_up_of(PARENT_GRAPH).await;
+    let outcomes = execute_twice(&h, &begun).await;
+    assert!(
+        matches!(outcomes[1], GraphWakeUpOutcome::LostClaim),
+        "the second copy finds the claim gone: {:?}",
+        outcomes[1]
+    );
+    let children = "SELECT count(*) FROM horsies.horsies_workflow_runs \
+                    WHERE parent_workflow_run_id = $1";
+    assert_eq!(count_of(&h, children, run).await, 1, "one child run");
+    let observer = h.db.connect().await;
+    let stored: Uuid = observer
+        .query_one(
+            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the child run")
+        .get(0);
+    let minted = mint_child_workflow_run_id(run, run, 0).expect("a minted child id");
+    assert_eq!(
+        stored, minted,
+        "the child id is minted from the run and the step"
+    );
+    h.teardown().await;
+}
+
+/// Starts [`FAN_WIDTH`] queued steps and waits for all of them.
+fn fans_out(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let mut members = Vec::with_capacity(FAN_WIDTH);
+        for n in 0..FAN_WIDTH {
+            let request = DurableTaskRequest::new("t.a", n.to_string().into_bytes());
+            members.push(WaitMember::Step(ctx.start_task(request).await?));
+        }
+        match ctx.wait_all(&members, &[], until_hour()).await? {
+            WaitAllAnswer::AllEnded { members } => Ok(DurableBodyResult::Completed(
+                members.len().to_string().into_bytes(),
+            )),
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => {
+                panic!("expected every member to end: {other:?}")
+            }
+        }
+    })
+}
+
+/// Claims and begins every queued step of the fixture's run.
+async fn running_steps(h: &GraphTestHarness, count: usize) -> Vec<RunningTestAttempt> {
+    let mut running = Vec::with_capacity(count);
+    for _step in 0..count {
+        running.push(h.claim_and_begin_one_task().await.expect("a queued step"));
+    }
+    running
+}
+
+/// Finishes `steps` with `outcome`, [`CONCURRENT_ENDS`] at the same time.
+async fn finish_together(
+    h: &GraphTestHarness,
+    steps: &[RunningTestAttempt],
+    outcome: &TaskHandlerOutcome,
+) {
+    for chunk in steps.chunks(CONCURRENT_ENDS) {
+        join_all(
+            chunk
+                .iter()
+                .map(|step| h.finish_running_attempt(step, outcome.clone(), None)),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "fails today: a step end arms the wake-up of a durable run at every end, not once when the wait for all is complete"]
+async fn a_wait_all_of_one_hundred_steps_that_end_at_once_is_woken_once_with_every_outcome() {
+    let h = fixture().await;
+    let _run = h.start_graph(FAN, 1, b"{}").await;
+    let first = h.durable_turn_of(FAN, fans_out).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let running = running_steps(&h, FAN_WIDTH).await;
+    let ok = TaskHandlerOutcome::Completed(b"1".to_vec());
+    finish_together(&h, &running[..FAN_WIDTH - 1], &ok).await;
+    assert!(
+        h.claim_and_begin_wake_up(None).await.is_none(),
+        "the run is not woken while one step is open"
+    );
+    finish_together(&h, &running[FAN_WIDTH - 1..], &ok).await;
+    let woken = h.durable_turn_of(FAN, fans_out).await;
+    assert!(
+        matches!(woken.outcome, DurableTurnOutcome::Completed { .. }),
+        "got {:?}",
+        woken.outcome
+    );
+    assert!(
+        h.claim_and_begin_wake_up(None).await.is_none(),
+        "no second wake-up for the same set"
+    );
+    let result = h.read_run(_run, None).await;
+    assert_eq!(
+        result.result_or_error,
+        Some(DecodedValue::Decoded(FAN_WIDTH.to_string().into_bytes())),
+        "the wake-up read every outcome"
+    );
+    h.teardown().await;
+}
+
+/// Starts [`STOPPED_STEPS`] queued steps and one more; waits for the more;
+/// then stops the first ones and waits for all of them.
+fn stops_then_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let mut stopped = Vec::with_capacity(STOPPED_STEPS);
+        for n in 0..STOPPED_STEPS {
+            let request = DurableTaskRequest::new("t.a", n.to_string().into_bytes());
+            stopped.push(ctx.start_task(request).await?);
+        }
+        let gate = ctx
+            .start_task(DurableTaskRequest::new("t.b", b"1".to_vec()))
+            .await?;
+        ctx.wait_first(&[WaitMember::Step(gate)], until_hour())
+            .await?;
+        ctx.stop_steps(&stopped).await?;
+        let members: Vec<WaitMember> = stopped.into_iter().map(WaitMember::Step).collect();
+        ctx.wait_all(&members, &[], until_hour()).await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+#[tokio::test]
+#[ignore = "fails today: a step end arms the wake-up of a durable run at every end, not once when the wait for all is complete"]
+async fn a_stop_steps_wakes_the_run_once_when_the_stopped_steps_end() {
+    let h = fixture().await;
+    let run = h.start_graph(FAN, 1, b"{}").await;
+    let first = h.durable_turn_of(FAN, stops_then_waits).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let running = running_steps(&h, STOPPED_STEPS + 1).await;
+    let gate = running
+        .iter()
+        .find(|step| step.claimed.task_name == "t.b")
+        .expect("the gate step");
+    h.finish_running_attempt(gate, TaskHandlerOutcome::Completed(b"1".to_vec()), None)
+        .await;
+    let stopping = h.durable_turn_of(FAN, stops_then_waits).await;
+    assert!(matches!(
+        stopping.outcome,
+        DurableTurnOutcome::Suspend { .. }
+    ));
+    let stopped: Vec<&RunningTestAttempt> = running
+        .iter()
+        .filter(|step| step.claimed.task_name == "t.a")
+        .collect();
+    let stop_requests = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+                         WHERE workflow_run_id = $1 AND state = 5";
+    assert_eq!(
+        count_of(&h, stop_requests, run).await,
+        i64::try_from(STOPPED_STEPS).expect("a count"),
+        "each stopped step has its stop requested"
+    );
+    let cancelled = TaskHandlerOutcome::fail("TASK_CANCELLED", "stopped");
+    for step in &stopped[..STOPPED_STEPS - 1] {
+        h.finish_running_attempt(step, cancelled.clone(), None)
+            .await;
+    }
+    assert!(
+        h.claim_and_begin_wake_up(None).await.is_none(),
+        "the run is not woken while one stopped step is open"
+    );
+    h.finish_running_attempt(stopped[STOPPED_STEPS - 1], cancelled, None)
+        .await;
+    let woken = h.durable_turn_of(FAN, stops_then_waits).await;
+    assert!(
+        matches!(woken.outcome, DurableTurnOutcome::Completed { .. }),
+        "got {:?}",
+        woken.outcome
+    );
+    assert!(h.claim_and_begin_wake_up(None).await.is_none());
+    h.teardown().await;
+}
+
+/// Executes the wake-up `begun` as two copies, one after the other.
+async fn execute_twice(h: &GraphTestHarness, begun: &BegunWakeUp) -> Vec<GraphWakeUpOutcome> {
+    let mut outcomes = Vec::new();
+    for _copy in 0..2 {
+        outcomes.push(
+            execute_graph_wake_up(
+                &h.pool,
+                StatementLog::Off,
+                None,
+                begun,
+                &h.builders,
+                h.wake_up_options.clone(),
+                None,
+            )
+            .await
+            .expect("the wake-up"),
+        );
+    }
+    outcomes
+}
