@@ -12,10 +12,11 @@ use super::harness::{describe, BaselineDatabase, Session};
 const CASES_SQL: &str = include_str!("cases/installation_cases.sql");
 
 /// The stored id.
-const STORED_ID_SQL: &str = "SELECT installation_id FROM horsies_installation";
+const STORED_ID_SQL: &str = "SELECT installation_id FROM horsies.horsies_installation";
 
 /// One reset of `$1`: the outcome and the returned id.
-const RESET_SQL: &str = "SELECT outcome, installation_id FROM horsies_reset_installation($1)";
+const RESET_SQL: &str =
+    "SELECT outcome, installation_id FROM horsies.horsies_reset_installation($1)";
 
 /// Polls of the waiting session's wait event before the test fails.
 const LOCK_WAIT_POLLS: u32 = 200;

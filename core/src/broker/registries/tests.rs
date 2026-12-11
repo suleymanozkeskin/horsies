@@ -28,7 +28,7 @@ async fn stored_cluster_settings(client: &tokio_postgres::Client) -> StoredClust
     let row = client
         .query_one(
             "SELECT registered_by, stored_value_limit, cluster_cap, batches_at_once \
-             FROM horsies_cluster_settings",
+             FROM horsies.horsies_cluster_settings",
             &[],
         )
         .await
@@ -497,7 +497,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     // Sweep marks and feed counter seeded.
     let sweep_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_sweep_marks WHERE deleted_below = '-infinity'::timestamptz",
+            "SELECT count(*) FROM horsies.horsies_sweep_marks WHERE deleted_below = '-infinity'::timestamptz",
             &[],
         )
         .await
@@ -507,7 +507,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
     let feed_row = client
         .query_one(
-            "SELECT next_position, dropped_below FROM horsies_feed_counter",
+            "SELECT next_position, dropped_below FROM horsies.horsies_feed_counter",
             &[],
         )
         .await
@@ -523,7 +523,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         let stripe_row = client
             .query_one(
                 "SELECT count(*)::int, SUM(capacity)::int, SUM(free)::int \
-                 FROM horsies_queue_permit_stripes \
+                 FROM horsies.horsies_queue_permit_stripes \
                  WHERE pool_id = $1",
                 &[&pool_id],
             )
@@ -539,7 +539,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     let cluster_stripe_row = client
         .query_one(
             "SELECT count(*)::int, SUM(capacity)::int, SUM(free)::int \
-             FROM horsies_queue_permit_stripes \
+             FROM horsies.horsies_queue_permit_stripes \
              WHERE pool_id = $1",
             &[&cluster_pool_id],
         )
@@ -554,7 +554,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     let shared_opt_id = *ids.task_options.get(&shared_opts.digest).unwrap();
     let shared_tasks: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_task_names WHERE options_id = $1",
+            "SELECT count(*) FROM horsies.horsies_task_names WHERE options_id = $1",
             &[&shared_opt_id],
         )
         .await
@@ -567,7 +567,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     let graph_wf_id = *ids.workflows.get("wf.graph").unwrap();
     let end_req_durable: Option<i32> = client
         .query_opt(
-            "SELECT buffer_limit FROM horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+            "SELECT buffer_limit FROM horsies.horsies_signal_names WHERE workflow_id = $1 AND name = $2",
             &[&durable_wf_id, &RESERVED_END_REQUEST_SIGNAL],
         )
         .await
@@ -581,7 +581,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
     let end_req_graph = client
         .query_opt(
-            "SELECT signal_name_id FROM horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+            "SELECT signal_name_id FROM horsies.horsies_signal_names WHERE workflow_id = $1 AND name = $2",
             &[&graph_wf_id, &RESERVED_END_REQUEST_SIGNAL],
         )
         .await
@@ -618,7 +618,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     for route_id in [graph_route_shared, graph_route_iso] {
         let prio: i16 = client
             .query_one(
-                "SELECT priority FROM horsies_route_priorities WHERE route_id = $1",
+                "SELECT priority FROM horsies.horsies_route_priorities WHERE route_id = $1",
                 &[&route_id],
             )
             .await
@@ -630,7 +630,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     // Mutual hook targets persisted in hook index order on both workflow versions.
     let stored_graph_hooks: Vec<i32> = client
         .query_one(
-            "SELECT hook_target_ids FROM horsies_workflow_versions WHERE workflow_version_id = $1",
+            "SELECT hook_target_ids FROM horsies.horsies_workflow_versions WHERE workflow_version_id = $1",
             &[&graph_v1_id],
         )
         .await
@@ -652,7 +652,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     assert_eq!(cs.cluster_cap, Some(50));
     assert_eq!(cs.batches_at_once, 16);
     let routes: i64 = client
-        .query_one("SELECT count(*) FROM horsies_claim_routes", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_claim_routes", &[])
         .await
         .unwrap()
         .get(0);
@@ -713,7 +713,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let pause_cmd_id = Uuid::new_v4();
     client
         .execute(
-            "UPDATE horsies_schedule_state \
+            "UPDATE horsies.horsies_schedule_state \
              SET last_fire_at = $2, last_fire_subject_id = $3, fire_count = 7, \
                  firing_state = 2, paused_at = $2, pause_command_id = $4 \
              WHERE schedule_name_id = $1",
@@ -738,7 +738,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
 
     let state_row = client
         .query_one(
-            "SELECT next_fire_at, fire_count, firing_state FROM horsies_schedule_state WHERE schedule_name_id = $1",
+            "SELECT next_fire_at, fire_count, firing_state FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
             &[&sched_id],
         )
         .await
@@ -764,7 +764,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let task_row = client
         .query_one(
             "SELECT options_id, registered_by, queue_id, execution_mode \
-             FROM horsies_task_names WHERE name = 't.movable'",
+             FROM horsies.horsies_task_names WHERE name = 't.movable'",
             &[],
         )
         .await
@@ -793,7 +793,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let state_row3 = client
         .query_one(
             "SELECT next_fire_at, fire_count, firing_state, config_hash \
-             FROM horsies_schedule_state WHERE schedule_name_id = $1",
+             FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
             &[&sched_id],
         )
         .await
@@ -865,7 +865,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
 
     // Helper verifying worker row count did not grow after a refused registration.
     async fn worker_count(c: &Client) -> i64 {
-        c.query_one("SELECT count(*) FROM horsies_workers", &[])
+        c.query_one("SELECT count(*) FROM horsies.horsies_workers", &[])
             .await
             .unwrap()
             .get(0)
@@ -886,7 +886,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     assert_eq!(worker_count(&client).await, before_workers);
     let leaked_q: Option<i16> = client
         .query_opt(
-            "SELECT queue_id FROM horsies_queues WHERE name = 'must_rollback_q'",
+            "SELECT queue_id FROM horsies.horsies_queues WHERE name = 'must_rollback_q'",
             &[],
         )
         .await
@@ -910,7 +910,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     let lim_a_id = *seed_ids.run_limits.get("lim.a").unwrap();
     client
         .execute(
-            "UPDATE horsies_run_limits SET max_open = 42 WHERE run_limit_id = $1",
+            "UPDATE horsies.horsies_run_limits SET max_open = 42 WHERE run_limit_id = $1",
             &[&lim_a_id],
         )
         .await
@@ -926,7 +926,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     );
     let stored_max_open: i32 = client
         .query_one(
-            "SELECT max_open FROM horsies_run_limits WHERE run_limit_id = $1",
+            "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
             &[&lim_a_id],
         )
         .await
@@ -1123,19 +1123,19 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     let data_hash: &[u8] = &[0x99; 32];
     client
         .execute(
-            "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES ($1, 'data.owned')",
+            "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, 'data.owned')",
             &[&data_sched_id],
         )
         .await
         .unwrap();
     client
         .execute(
-            "INSERT INTO horsies_schedule_definitions ( \
+            "INSERT INTO horsies.horsies_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, deadline_after, \
                  task_name_id, workflow_id, catch_up, priority, retention_class_id, \
                  owner, target_kind, input, pattern, time_zone \
              ) VALUES ( \
-                 $1, $2, $3, horsies_now(), NULL, $4, NULL, 1, 50, $5, \
+                 $1, $2, $3, horsies.horsies_now(), NULL, $4, NULL, 1, 50, $5, \
                  2, 1, $6, '0 * * * *', 'UTC' \
              )",
             &[
@@ -1151,11 +1151,11 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
         .unwrap();
     client
         .execute(
-            "INSERT INTO horsies_schedule_state ( \
+            "INSERT INTO horsies.horsies_schedule_state ( \
                  schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                  last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
                  firing_state, config_hash, updated_at \
-             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, horsies_now())",
+             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, horsies.horsies_now())",
             &[&data_sched_id, &fire_at, &data_hash],
         )
         .await
@@ -1182,7 +1182,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let drop_def = client
         .query_opt(
-            "SELECT 1 FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+            "SELECT 1 FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
             &[&dropped_sched_id],
         )
         .await
@@ -1194,7 +1194,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let drop_state = client
         .query_opt(
-            "SELECT 1 FROM horsies_schedule_state WHERE schedule_name_id = $1",
+            "SELECT 1 FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
             &[&dropped_sched_id],
         )
         .await
@@ -1203,7 +1203,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let drop_name: String = client
         .query_one(
-            "SELECT name FROM horsies_schedule_names WHERE schedule_name_id = $1",
+            "SELECT name FROM horsies.horsies_schedule_names WHERE schedule_name_id = $1",
             &[&dropped_sched_id],
         )
         .await
@@ -1213,7 +1213,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let data_still_owner: i16 = client
         .query_one(
-            "SELECT owner FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+            "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
             &[&data_sched_id],
         )
         .await
@@ -1287,7 +1287,10 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
 
     // Verify rollback left no wf.a versions.
     let v_count: i64 = client
-        .query_one("SELECT count(*) FROM horsies_workflow_versions", &[])
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_versions",
+            &[],
+        )
         .await
         .unwrap()
         .get(0);
@@ -1367,7 +1370,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         .unwrap();
     let edge_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_version_waits WHERE workflow_version_id = $1",
+            "SELECT count(*) FROM horsies.horsies_workflow_version_waits WHERE workflow_version_id = $1",
             &[&sender_v1_id],
         )
         .await
@@ -1453,7 +1456,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     // Reap worker 1 (delete its horsies_worker_workflow_versions rows): wf.src_a v1 is no longer a source.
     client
         .execute(
-            "DELETE FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "DELETE FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&ids1.worker_id],
         )
         .await
@@ -1496,7 +1499,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     let _ = register_worker(&mut client, &req_x2).await.unwrap();
     client
         .execute(
-            "DELETE FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "DELETE FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&ids_x1.worker_id],
         )
         .await
@@ -1522,7 +1525,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         .unwrap();
     let stored_ltv: Option<i16> = client
         .query_one(
-            "SELECT lowest_target_version FROM horsies_workflow_version_waits \
+            "SELECT lowest_target_version FROM horsies.horsies_workflow_version_waits \
              WHERE workflow_version_id = $1 AND edge_kind = 1 AND target_kind = 2",
             &[&wfy_v1_id],
         )
@@ -1640,7 +1643,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
     assert_eq!(cycle_count, 1, "r1={r1:?}, r2={r2:?}");
 
     let stored_cycle: Option<String> = setup_client
-        .query_one("SELECT horsies_limit_wait_cycle()", &[])
+        .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
         .await
         .unwrap()
         .get(0);
@@ -1730,7 +1733,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     // 2. Mark old worker dead. Identical declaration still does not take over.
     admin
         .execute(
-            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
             &[&old_ids.worker_id],
         )
         .await
@@ -1782,7 +1785,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     let expected_qid = *live1_ids.queues.get(expected_queue).unwrap();
     let row = admin
         .query_one(
-            "SELECT registered_by, queue_id, execution_mode FROM horsies_task_names WHERE task_name_id = $1",
+            "SELECT registered_by, queue_id, execution_mode FROM horsies.horsies_task_names WHERE task_name_id = $1",
             &[&task_id],
         )
         .await
@@ -1795,7 +1798,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     let declared_route_exists: bool = admin
         .query_one(
             "SELECT EXISTS ( \
-                 SELECT 1 FROM horsies_claim_routes \
+                 SELECT 1 FROM horsies.horsies_claim_routes \
                  WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2 \
              )",
             &[&expected_qid, &expected_mode.as_i16()],
@@ -1807,7 +1810,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     let iso_route_exists: bool = admin
         .query_one(
             "SELECT EXISTS ( \
-                 SELECT 1 FROM horsies_claim_routes \
+                 SELECT 1 FROM horsies.horsies_claim_routes \
                  WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1 \
              )",
             &[&expected_qid],
@@ -1856,8 +1859,8 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     let pool_sum: i32 = admin
         .query_one(
             "SELECT SUM(s.capacity)::int \
-             FROM horsies_queue_permit_stripes AS s \
-             JOIN horsies_queue_permit_pools AS p ON p.pool_id = s.pool_id \
+             FROM horsies.horsies_queue_permit_stripes AS s \
+             JOIN horsies.horsies_queue_permit_pools AS p ON p.pool_id = s.pool_id \
              WHERE p.kind = 2",
             &[],
         )
@@ -1880,7 +1883,7 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
         Err(RegistrationError::ClusterCapWithPrefetch)
     ));
     let workers: i64 = client
-        .query_one("SELECT count(*) FROM horsies_workers", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_workers", &[])
         .await
         .unwrap()
         .get(0);
@@ -1907,7 +1910,7 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
     let dead_ids = register_worker(&mut client, &dead_req).await.unwrap();
     client
         .execute(
-            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
             &[&dead_ids.worker_id],
         )
         .await
@@ -1994,7 +1997,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let reuse_secs: f64 = client
         .query_one(
             "SELECT EXTRACT(EPOCH FROM place_reuse_after)::double precision \
-             FROM horsies_run_limits WHERE run_limit_id = $1",
+             FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
             &[&ids.run_limits["lim.weekly_reuse"]],
         )
         .await
@@ -2005,7 +2008,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let hook_secs: f64 = client
         .query_one(
             "SELECT EXTRACT(EPOCH FROM deadline_length)::double precision \
-             FROM horsies_hook_targets WHERE hook_target_id = $1",
+             FROM horsies.horsies_hook_targets WHERE hook_target_id = $1",
             &[&ids.hook_targets[&hook]],
         )
         .await
@@ -2016,7 +2019,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let sched_row = client
         .query_one(
             "SELECT catch_up, EXTRACT(EPOCH FROM deadline_after)::double precision \
-             FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+             FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
             &[&ids.schedule_names["sched.large_catchup"]],
         )
         .await
@@ -2067,7 +2070,7 @@ async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_f
         .query(
             "SELECT v.version, v.run_deadline_kind, \
                     EXTRACT(EPOCH FROM v.run_deadline_length)::float8 \
-             FROM horsies_workflow_versions v ORDER BY v.version",
+             FROM horsies.horsies_workflow_versions v ORDER BY v.version",
             &[],
         )
         .await
@@ -2130,7 +2133,7 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
 
     let name_ids: Vec<(String, i32)> = client
         .query(
-            "SELECT name, signal_name_id FROM horsies_signal_names ORDER BY signal_name_id",
+            "SELECT name, signal_name_id FROM horsies.horsies_signal_names ORDER BY signal_name_id",
             &[],
         )
         .await
@@ -2155,7 +2158,7 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
     accepted_by_second.sort_unstable();
     let stored: Vec<Option<Vec<i32>>> = client
         .query(
-            "SELECT signal_name_ids FROM horsies_workflow_versions ORDER BY version",
+            "SELECT signal_name_ids FROM horsies.horsies_workflow_versions ORDER BY version",
             &[],
         )
         .await
@@ -2284,7 +2287,7 @@ async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
         .expect("register wf.cyc_b v1");
     client
         .execute(
-            "DELETE FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "DELETE FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -2371,7 +2374,7 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
         .expect("the open run of wf.cyc_b v1 makes it no source");
     let open_runs: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1 AND ended_at IS NULL",
+            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1 AND ended_at IS NULL",
             &[&start.workflow_run_id],
         )
         .await
@@ -2396,7 +2399,7 @@ async fn a_takeover_by_a_dead_or_unknown_worker_is_refused_with_its_own_cause() 
         .unwrap();
     client
         .execute(
-            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await

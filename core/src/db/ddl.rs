@@ -1,6 +1,11 @@
 //! Partition DDL: runtime-rendered statements for partition class setup, leaf
 //! creation, non-blocking attach, concurrent detach, drop, and leaf analysis.
 //!
+//! Every relation name is rendered in the schema `horsies`
+//! ([`crate::db::HORSIES_SCHEMA`]), so the statement creates and names the
+//! relation there whatever the search path of the session; a constraint
+//! name takes no schema (it belongs to its table).
+//!
 //! All statement texts are safe by construction:
 //! - every relation, column, and constraint name is a validated
 //!   [`SqlIdentifier`] (unquoted lowercase ASCII identifier, at most 63 bytes);
@@ -237,7 +242,7 @@ impl PartitionDdl {
                 class_id,
                 range_column,
             } => format!(
-                "CREATE TABLE IF NOT EXISTS {class_partition} PARTITION OF {parent} \
+                "CREATE TABLE IF NOT EXISTS horsies.{class_partition} PARTITION OF horsies.{parent} \
                  FOR VALUES IN ({class_id}) PARTITION BY RANGE ({range_column})"
             ),
             PartitionDdl::CreateClassPartitionForever {
@@ -246,7 +251,7 @@ impl PartitionDdl {
                 class_id,
                 storage,
             } => format!(
-                "CREATE TABLE IF NOT EXISTS {class_partition} PARTITION OF {parent} \
+                "CREATE TABLE IF NOT EXISTS horsies.{class_partition} PARTITION OF horsies.{parent} \
                  FOR VALUES IN ({class_id}) WITH ({})",
                 storage.with_clause()
             ),
@@ -255,8 +260,8 @@ impl PartitionDdl {
                 parent,
                 storage,
             } => format!(
-                "CREATE TABLE IF NOT EXISTS {leaf} \
-                 (LIKE {parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+                "CREATE TABLE IF NOT EXISTS horsies.{leaf} \
+                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
                  WITH ({})",
                 storage.with_clause()
             ),
@@ -268,7 +273,7 @@ impl PartitionDdl {
                 lower_id,
                 upper_id,
             } => format!(
-                "ALTER TABLE {leaf} ADD CONSTRAINT {constraint_name} \
+                "ALTER TABLE horsies.{leaf} ADD CONSTRAINT {constraint_name} \
                  CHECK (retention_class_id = {class_id} \
                  AND {id_column} >= '{lower_id}'::uuid \
                  AND {id_column} < '{upper_id}'::uuid)"
@@ -279,20 +284,20 @@ impl PartitionDdl {
                 lower_id,
                 upper_id,
             } => format!(
-                "ALTER TABLE {class_partition} ATTACH PARTITION {leaf} \
+                "ALTER TABLE horsies.{class_partition} ATTACH PARTITION horsies.{leaf} \
                  FOR VALUES FROM ('{lower_id}') TO ('{upper_id}')"
             ),
             PartitionDdl::DetachConcurrently { parent, leaf } => {
-                format!("ALTER TABLE {parent} DETACH PARTITION {leaf} CONCURRENTLY")
+                format!("ALTER TABLE horsies.{parent} DETACH PARTITION horsies.{leaf} CONCURRENTLY")
             }
             PartitionDdl::DetachFinalize { parent, leaf } => {
-                format!("ALTER TABLE {parent} DETACH PARTITION {leaf} FINALIZE")
+                format!("ALTER TABLE horsies.{parent} DETACH PARTITION horsies.{leaf} FINALIZE")
             }
             PartitionDdl::DropTableIfExists { table } => {
-                format!("DROP TABLE IF EXISTS {table}")
+                format!("DROP TABLE IF EXISTS horsies.{table}")
             }
             PartitionDdl::AnalyzeTable { table } => {
-                format!("ANALYZE {table}")
+                format!("ANALYZE horsies.{table}")
             }
         }
     }
@@ -389,8 +394,8 @@ mod tests {
         assert_eq!(class_range.name(), "create_class_partition_range");
         assert_eq!(
             class_range.sql(),
-            "CREATE TABLE IF NOT EXISTS horsies_workflow_run_steps_c3 \
-             PARTITION OF horsies_workflow_run_steps \
+            "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3 \
+             PARTITION OF horsies.horsies_workflow_run_steps \
              FOR VALUES IN (3) PARTITION BY RANGE (workflow_run_id)"
         );
 
@@ -404,8 +409,8 @@ mod tests {
         assert_eq!(class_forever.name(), "create_class_partition_forever");
         assert_eq!(
             class_forever.sql(),
-            "CREATE TABLE IF NOT EXISTS horsies_workflow_run_steps_c4 \
-             PARTITION OF horsies_workflow_run_steps \
+            "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c4 \
+             PARTITION OF horsies.horsies_workflow_run_steps \
              FOR VALUES IN (4) WITH (fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0)"
         );
 
@@ -418,8 +423,8 @@ mod tests {
         assert_eq!(plain_leaf.name(), "create_plain_leaf_like");
         assert_eq!(
             plain_leaf.sql(),
-            "CREATE TABLE IF NOT EXISTS horsies_workflow_run_steps_c3_20261207 \
-             (LIKE horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+            "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3_20261207 \
+             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
              WITH (fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0)"
         );
 
@@ -435,7 +440,7 @@ mod tests {
         assert_eq!(range_check.name(), "add_leaf_range_check");
         assert_eq!(
             range_check.sql(),
-            "ALTER TABLE horsies_workflow_run_steps_c3_20261207 \
+            "ALTER TABLE horsies.horsies_workflow_run_steps_c3_20261207 \
              ADD CONSTRAINT horsies_workflow_run_steps_c3_20261207_range \
              CHECK (retention_class_id = 3 \
              AND workflow_run_id >= '019af9bb-2000-0000-0000-000000000000'::uuid \
@@ -452,8 +457,8 @@ mod tests {
         assert_eq!(attach.name(), "attach_partition_range");
         assert_eq!(
             attach.sql(),
-            "ALTER TABLE horsies_workflow_run_steps_c3 \
-             ATTACH PARTITION horsies_workflow_run_steps_c3_20261207 \
+            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
+             ATTACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207 \
              FOR VALUES FROM ('019af9bb-2000-0000-0000-000000000000') \
              TO ('019afeda-c000-0000-0000-000000000000')"
         );
@@ -466,8 +471,8 @@ mod tests {
         assert_eq!(detach_concurrently.name(), "detach_partition_concurrently");
         assert_eq!(
             detach_concurrently.sql(),
-            "ALTER TABLE horsies_workflow_run_steps_c3 \
-             DETACH PARTITION horsies_workflow_run_steps_c3_20261207 CONCURRENTLY"
+            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
+             DETACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207 CONCURRENTLY"
         );
 
         let detach_finalize = PartitionDdl::DetachFinalize {
@@ -478,8 +483,8 @@ mod tests {
         assert_eq!(detach_finalize.name(), "detach_partition_finalize");
         assert_eq!(
             detach_finalize.sql(),
-            "ALTER TABLE horsies_workflow_run_steps_c3 \
-             DETACH PARTITION horsies_workflow_run_steps_c3_20261207 FINALIZE"
+            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
+             DETACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207 FINALIZE"
         );
 
         let drop_table = PartitionDdl::DropTableIfExists {
@@ -489,7 +494,7 @@ mod tests {
         assert_eq!(drop_table.name(), "drop_table_if_exists");
         assert_eq!(
             drop_table.sql(),
-            "DROP TABLE IF EXISTS horsies_workflow_run_steps_c3_20261207"
+            "DROP TABLE IF EXISTS horsies.horsies_workflow_run_steps_c3_20261207"
         );
 
         let analyze = PartitionDdl::AnalyzeTable {
@@ -499,7 +504,7 @@ mod tests {
         assert_eq!(analyze.name(), "analyze_table");
         assert_eq!(
             analyze.sql(),
-            "ANALYZE horsies_workflow_run_steps_c3_20261207"
+            "ANALYZE horsies.horsies_workflow_run_steps_c3_20261207"
         );
     }
 }

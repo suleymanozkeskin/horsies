@@ -243,7 +243,7 @@ pub(crate) async fn read_run_ending_event_in(
     deadline: WorkDeadline,
 ) -> Result<RunEndingEvent, BrokerError> {
     let sql = format!(
-        "SELECT code, operator_reason FROM {events_leaf} \
+        "SELECT code, operator_reason FROM horsies.{events_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 AND kind = $3 \
            AND code = ANY($4::int2[]) \
          ORDER BY seq DESC LIMIT 1"

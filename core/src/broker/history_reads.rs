@@ -70,7 +70,7 @@ static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
          due_at, arrives_at, parked_at, claimed_at, begun_at, lease_until, \
          stop_requested_at, stop_cause, worker_id, claim_generation, \
          limit_wait_seq, run_limit_id, deadline \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE task_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -78,7 +78,7 @@ static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
 static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "history_reads_load_family_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE family = $1 \
        AND ($2::smallint IS NULL OR retention_class_id = $2) \
      ORDER BY retention_class_id ASC",
@@ -88,8 +88,8 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "history_reads_probe_covering_ranges",
     "SELECT p.retention_class_id, p.state, p.purged_at \
-     FROM horsies_partition_ranges p \
-     JOIN horsies_retention_classes rc \
+     FROM horsies.horsies_partition_ranges p \
+     JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = p.retention_class_id \
      WHERE rc.family = $1 \
        AND rc.kind = 1 \
@@ -113,10 +113,10 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
          q.state AS live_state, \
          e.outcome AS end_outcome, \
          e.ended_at AS ended_at \
-     FROM horsies_task_runs t \
-     JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-     LEFT JOIN horsies_attempt_queue q ON q.task_run_id = t.id \
-     LEFT JOIN horsies_task_run_ends e \
+     FROM horsies.horsies_task_runs t \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+     LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+     LEFT JOIN horsies.horsies_task_run_ends e \
        ON e.task_run_id = t.id \
       AND e.retention_class_id = t.retention_class_id \
      WHERE ($1::text IS NULL OR tn.name = $1) \
@@ -139,7 +139,7 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
     "history_reads_list_task_runs_live_only",
     "WITH bounded_live AS ( \
          SELECT q.task_run_id, q.retention_class_id, q.state AS live_state \
-         FROM horsies_attempt_queue q \
+         FROM horsies.horsies_attempt_queue q \
          WHERE ($2::smallint IS NULL OR q.retention_class_id = $2) \
            AND ($3::smallint IS NULL OR q.origin = $3) \
            AND ($4::uuid IS NULL OR (q.task_run_id, q.retention_class_id) < ($4, $5)) \
@@ -154,10 +154,10 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
          NULL::smallint AS end_outcome, \
          NULL::timestamptz AS ended_at \
      FROM bounded_live bl \
-     JOIN horsies_task_runs t \
+     JOIN horsies.horsies_task_runs t \
        ON t.id = bl.task_run_id \
       AND t.retention_class_id = bl.retention_class_id \
-     JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
      WHERE ($1::text IS NULL OR tn.name = $1) \
      ORDER BY t.id DESC, t.retention_class_id DESC \
      LIMIT $6",
@@ -183,8 +183,8 @@ static PROBE_TASK_KEY_ROW: TypedStatement = TypedStatement::new(
               THEN expires_at \
               ELSE NULL \
          END AS kept_until, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies.horsies_idempotency_keys \
      WHERE key_digest = $1",
     &[ParameterType::Uuid],
 );
@@ -259,10 +259,10 @@ pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
              t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
              t.request_digest, t.key_digest, t.trace_id, t.trace_carrier, \
              t.sent_at, t.due_at, t.deadline, t.deadline_scope \
-         FROM {leaf_name} t \
-         JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies_claim_routes cr ON cr.route_id = t.route_id \
-         LEFT JOIN horsies_queues q ON q.queue_id = cr.queue_id \
+         FROM horsies.{leaf_name} t \
+         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
+         LEFT JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -273,8 +273,8 @@ pub(crate) fn build_task_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT t.id, t.retention_class_id, t.origin, t.workflow_run_id, \
                 sn.name AS schedule_name, t.input \
-         FROM {leaf_name} t \
-         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
+         FROM horsies.{leaf_name} t \
+         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -284,7 +284,7 @@ pub(crate) fn build_task_run_input_by_id_sql(leaf_name: &str) -> String {
 pub(crate) fn build_task_run_owner_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT t.workflow_run_id \
-         FROM {leaf_name} t \
+         FROM horsies.{leaf_name} t \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -300,8 +300,8 @@ pub(crate) fn build_task_run_end_by_id_sql(leaf_name: &str) -> String {
              e.claimed_at, e.began_at, e.ended_how, e.exit_kind, e.exit_value, \
              e.error_code_id, ec.code AS error_code, e.error_message, \
              e.result, e.error_data \
-         FROM {leaf_name} e \
-         LEFT JOIN horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+         FROM horsies.{leaf_name} e \
+         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2"
     )
 }
@@ -317,8 +317,8 @@ pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
              s.claimed_at, s.began_at, s.ended_at, s.retry_due_at, \
              s.ended_by, s.ended_how, s.exit_kind, s.exit_value, \
              s.error_code_id, ec.code AS error_code, s.error_message, s.error_data \
-         FROM {leaf_name} s \
-         LEFT JOIN horsies_error_codes ec ON ec.error_code_id = s.error_code_id \
+         FROM horsies.{leaf_name} s \
+         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = s.error_code_id \
          WHERE s.task_run_id = $1 AND s.retention_class_id = $2 \
          ORDER BY s.attempt ASC"
     )
@@ -1960,7 +1960,7 @@ mod tests {
 
     async fn seed_error_code(fx: &TaskSendFixture, id: i32, code: &str) {
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(id)
@@ -1997,13 +1997,13 @@ mod tests {
 
     async fn mark_begun(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 \
              RETURNING claim_generation",
@@ -2024,7 +2024,7 @@ mod tests {
 
         // Register a task published value slot.
         sql::query(
-            "INSERT INTO horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+            "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
              VALUES (501, 1, $1, 'progress') ON CONFLICT DO NOTHING",
         )
         .bind(fx.ids.task_names["plain_task"])
@@ -2109,7 +2109,7 @@ mod tests {
         )
         .unwrap();
         let (retry_status, next_attempt): (String, Option<i16>) = sql::query_as(
-            "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+            "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 2::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -2168,7 +2168,7 @@ mod tests {
         )
         .unwrap();
         let end_status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies_end_task_run( \
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => 2::smallint, \
@@ -2336,7 +2336,7 @@ mod tests {
         let cfg = PrepareSendConfig::default();
 
         // Unknown UUID inside currently open period range -> RunNotFoundMayStillCommit.
-        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies_now()")
+        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies.horsies_now()")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -2363,7 +2363,7 @@ mod tests {
         ] {
             let gen = mark_begun(&fx, id).await;
             let _: String = sql::query_scalar(
-                "SELECT write_status FROM horsies_end_task_run( \
+                "SELECT write_status FROM horsies.horsies_end_task_run( \
                      p_task_run_id => $1, p_retention_class_id => $2, \
                      p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                      p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -2471,7 +2471,7 @@ mod tests {
 
         // Pinned-leaf purge (`state = 2, purged_at IS NOT NULL`) -> RunDroppedByRetention.
         let lower_id: Uuid = sql::query_scalar(
-            "SELECT lower_id FROM horsies_partition_ranges \
+            "SELECT lower_id FROM horsies.horsies_partition_ranges \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
         )
         .bind(fx.period_30d_class)
@@ -2485,7 +2485,7 @@ mod tests {
         let ends_leaf =
             period_leaf_name("horsies_task_run_ends", fx.period_30d_class, lower_date).unwrap();
         sql::query(&format!(
-            "DELETE FROM {} WHERE task_run_id = $1 AND retention_class_id = $2",
+            "DELETE FROM horsies.{} WHERE task_run_id = $1 AND retention_class_id = $2",
             ends_leaf.as_str()
         ))
         .bind(purged_id)
@@ -2494,7 +2494,7 @@ mod tests {
         .await
         .unwrap();
         sql::query(&format!(
-            "DELETE FROM {} WHERE id = $1 AND retention_class_id = $2",
+            "DELETE FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
             runs_leaf.as_str()
         ))
         .bind(purged_id)
@@ -2503,8 +2503,8 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies_partition_ranges \
-             SET purged_at = horsies_now() \
+            "UPDATE horsies.horsies_partition_ranges \
+             SET purged_at = horsies.horsies_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
         )
         .bind(fx.period_30d_class)
@@ -2535,7 +2535,7 @@ mod tests {
     async fn explain_under_force_generic_plan_uses_index_scan_with_zero_seqscan_on_unanalyzed_leaves(
     ) {
         let fx = TaskSendFixture::new().await;
-        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies_now()")
+        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies.horsies_now()")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -2639,7 +2639,7 @@ mod tests {
         for &id in &created[..2] {
             let gen = mark_begun(&fx, id).await;
             let _: String = sql::query_scalar(
-                "SELECT write_status FROM horsies_end_task_run( \
+                "SELECT write_status FROM horsies.horsies_end_task_run( \
                      p_task_run_id => $1, p_retention_class_id => $2, \
                      p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                      p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \

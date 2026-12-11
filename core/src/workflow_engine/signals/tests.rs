@@ -207,7 +207,7 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
     );
     let items = count(
         &h,
-        "SELECT count(*) FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
         run,
     )
     .await;
@@ -320,7 +320,7 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
     ));
     let rows = count(
         &h,
-        "SELECT count(*) FROM horsies_operator_commands WHERE subject_id = $1",
+        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
         graph,
     )
     .await;
@@ -368,7 +368,7 @@ async fn request_end_sets_the_window_once_a_repeat_answers_already_applied_and_a
     );
     let signals = count(
         &h,
-        "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
         run,
     )
     .await;
@@ -475,18 +475,18 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
         panic!("expected one signal answer, got {answers:?}");
     };
     assert_eq!(signal.payload, b"\"first\"".to_vec());
-    let consumed = count(&h, "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL", run).await;
+    let consumed = count(&h, "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL", run).await;
     assert_eq!(consumed, 1);
     let events = count(
         &h,
-        "SELECT count(*) FROM horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 11",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 11",
         run,
     )
     .await;
     assert_eq!(events, 1);
     let not_consumed = count(
         &h,
-        "SELECT count(*) FROM horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
         run,
     )
     .await;
@@ -582,7 +582,7 @@ async fn wait_first_answers_time_reached_when_until_has_passed() {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .execute(
-            "UPDATE horsies_wake_up_queue SET due_at = horsies_now() WHERE state = 1",
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() WHERE state = 1",
             &[],
         )
         .await
@@ -819,7 +819,8 @@ async fn a_change_wait_on_another_runs_end_is_woken_by_the_change_waiter_pass() 
         waiting.outcome,
         DurableTurnOutcome::Suspend { .. }
     ));
-    let waiter_rows = "SELECT count(*) FROM horsies_run_change_waiters WHERE waiter_run_id = $1";
+    let waiter_rows =
+        "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1";
     assert_eq!(count(&h, waiter_rows, waiter).await, 1);
     send(&h, request(&h, target, "dur.peer", "ask", b"1"))
         .await
@@ -873,7 +874,7 @@ async fn a_recorded_end_request_to_another_run_is_recorded_once_and_its_replay_s
     assert_eq!(
         count(
             &h,
-            "SELECT count(*) FROM horsies_operator_commands WHERE subject_id = $1 AND kind = 11",
+            "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1 AND kind = 11",
             target
         )
         .await,
@@ -882,7 +883,7 @@ async fn a_recorded_end_request_to_another_run_is_recorded_once_and_its_replay_s
     assert_eq!(
         count(
             &h,
-            "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
             target
         )
         .await,

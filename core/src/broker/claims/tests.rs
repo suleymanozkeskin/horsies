@@ -39,7 +39,7 @@ fn mint_id_at(ts: DateTime<Utc>, tag: &[u8]) -> Uuid {
 async fn route_id_for(client: &tokio_postgres::Client, queue_id: i16, mode: i16) -> i32 {
     client
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
+            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
             &[&queue_id, &mode],
         )
         .await
@@ -528,13 +528,13 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
         .execute(
             "PREPARE test_claim_generic(int4, int2, int4[], int4) AS \
              SELECT e.task_run_id \
-             FROM horsies_attempt_queue e \
+             FROM horsies.horsies_attempt_queue e \
              WHERE e.route_id = $1 \
                AND e.priority = $2 \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies_now()) \
+               AND e.due_at <= horsies.horsies_now() \
+               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($3::int4[]), false) \
              ORDER BY e.due_at, e.task_run_id \
              LIMIT $4 \
@@ -587,7 +587,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
     // task_a rows must remain state = 1 waiting.
     let remaining_a: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_attempt_queue WHERE task_name_id = $1 AND state = 1",
+            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_name_id = $1 AND state = 1",
             &[&task_a_id],
         )
         .await
@@ -610,11 +610,11 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
     let client2 = crate::test_support::connect(fx.pool.url()).await;
     let w2_id: i32 = client2
         .query_one(
-            "INSERT INTO horsies_workers ( \
+            "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities \
              ) VALUES ( \
-                 nextval('horsies_worker_id'), 0, horsies_now(), horsies_now(), NULL, NULL, \
+                 nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea \
              ) RETURNING worker_id",
             &[],
@@ -764,7 +764,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     let default_route = route_id_for(&client, default_qid, 1).await;
 
     let now_db: DateTime<Utc> = client
-        .query_one("SELECT horsies_now()", &[])
+        .query_one("SELECT horsies.horsies_now()", &[])
         .await
         .unwrap()
         .get(0);
@@ -870,9 +870,9 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // - t_lease_exp: shorten lease_until to already-expired (keeping lease_until > claimed_at).
     client
         .execute(
-            "UPDATE horsies_attempt_queue \
-             SET claimed_at = horsies_now() - interval '10 seconds', \
-                 lease_until = horsies_now() - interval '1 second' \
+            "UPDATE horsies.horsies_attempt_queue \
+             SET claimed_at = horsies.horsies_now() - interval '10 seconds', \
+                 lease_until = horsies.horsies_now() - interval '1 second' \
              WHERE task_run_id = $1",
             &[&t_lease_exp],
         )
@@ -882,8 +882,8 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // - t_not_due: push due_at into the future while lease stays live.
     client
         .execute(
-            "UPDATE horsies_attempt_queue \
-             SET due_at = horsies_now() + interval '30 seconds' \
+            "UPDATE horsies.horsies_attempt_queue \
+             SET due_at = horsies.horsies_now() + interval '30 seconds' \
              WHERE task_run_id = $1",
             &[&t_not_due],
         )
@@ -893,8 +893,8 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // - t_dl_passed: set deadline into the past relative to horsies_clock_timestamp().
     client
         .execute(
-            "UPDATE horsies_attempt_queue \
-             SET deadline = horsies_clock_timestamp() - interval '1 second' \
+            "UPDATE horsies.horsies_attempt_queue \
+             SET deadline = horsies.horsies_clock_timestamp() - interval '1 second' \
              WHERE task_run_id = $1",
             &[&t_dl_passed],
         )
@@ -904,7 +904,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // - t_already_ended: end it now via horsies_end_task_run (operator cancel ended_by=3, outcome=3).
     let _ = client
         .query_one(
-            "SELECT write_status FROM horsies_end_task_run( \
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 3::smallint, \
@@ -994,7 +994,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     );
     let lease_exp_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&t_lease_exp],
         )
         .await
@@ -1016,7 +1016,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     let dl_end: (i16, i16) = {
         let row = client
             .query_one(
-                "SELECT outcome, ended_by FROM horsies_task_run_ends WHERE task_run_id = $1 AND retention_class_id = $2",
+                "SELECT outcome, ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1 AND retention_class_id = $2",
                 &[&t_dl_passed, &fx.period_14d_class],
             )
             .await
@@ -1046,8 +1046,8 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     //   AlreadyBegun { stop_requested: Some(stop_cause = 3) }
     client
         .execute(
-            "UPDATE horsies_attempt_queue \
-             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
             &[&t_keep],
         )
@@ -1175,7 +1175,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     let task_name_id = ids.task_names["wf_step_task"];
     let options_id: i32 = client
         .query_one(
-            "SELECT options_id FROM horsies_task_names WHERE task_name_id = $1",
+            "SELECT options_id FROM horsies.horsies_task_names WHERE task_name_id = $1",
             &[&task_name_id],
         )
         .await
@@ -1183,7 +1183,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         .get(0);
     let wf_version_id: i32 = client
         .query_one(
-            "SELECT workflow_version_id FROM horsies_workflow_versions LIMIT 1",
+            "SELECT workflow_version_id FROM horsies.horsies_workflow_versions LIMIT 1",
             &[],
         )
         .await
@@ -1223,7 +1223,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
 
         client
             .execute(
-                "INSERT INTO horsies_workflow_runs ( \
+                "INSERT INTO horsies.horsies_workflow_runs ( \
                      id, root_workflow_run_id, request_digest, started_at, due_at, \
                      ending_started_at, pause_event_seq, quarantine_event_seq, quarantined_at, \
                      workflow_version_id, open_steps, failed_steps, next_ended_rank, \
@@ -1232,8 +1232,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      wake_up_suspect_count, wake_up_placement, origin, ending_task_policy, \
                      retention_class_id, input, quarantine_detail \
                  ) VALUES ( \
-                     $1, $1, $1, horsies_now(), horsies_now(), \
-                     CASE WHEN $12 THEN horsies_now() ELSE NULL END, \
+                     $1, $1, $1, horsies.horsies_now(), horsies.horsies_now(), \
+                     CASE WHEN $12 THEN horsies.horsies_now() ELSE NULL END, \
                      $6, $8, $9, \
                      $2, 1, 0, 1, \
                      1, 0, $4, $5, $7, \
@@ -1279,7 +1279,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     ) -> Uuid {
         client
             .execute(
-                "INSERT INTO horsies_route_priorities (route_id, priority) VALUES ($1, 50) \
+                "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, 50) \
                  ON CONFLICT DO NOTHING",
                 &[&route_id],
             )
@@ -1287,12 +1287,12 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             .unwrap();
         let task_id: Uuid = client
             .query_one(
-                "INSERT INTO horsies_task_runs ( \
+                "INSERT INTO horsies.horsies_task_runs ( \
                      id, workflow_run_id, request_digest, sent_at, due_at, \
                      task_name_id, route_id, options_id, step_seq, priority, \
                      max_attempts, retention_class_id, origin, invocation, input \
                  ) VALUES ( \
-                     uuidv7(), $1, NULL, horsies_now(), horsies_now(), \
+                     uuidv7(), $1, NULL, horsies.horsies_now(), horsies.horsies_now(), \
                      $2, $3, $4, $5, 50, \
                      1, $6, 4, 1, E'\\\\x7b7d'::bytea \
                  ) RETURNING id",
@@ -1310,11 +1310,11 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             .get(0);
         client
             .execute(
-                "INSERT INTO horsies_attempt_queue ( \
+                "INSERT INTO horsies.horsies_attempt_queue ( \
                      task_run_id, workflow_run_id, due_at, route_id, task_name_id, \
                      priority, state, attempt, claims, origin, suspect_count, retention_class_id \
                  ) VALUES ( \
-                     $1, $2, horsies_now(), $3, $4, \
+                     $1, $2, horsies.horsies_now(), $3, $4, \
                      50, 1, 1, 0, 4, 0, $5 \
                  )",
                 &[&task_id, &wf_id, &route_id, &task_name_id, &wf_class],
@@ -1424,7 +1424,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     for parked_id in [s_paused, s_quar] {
         let row = client
             .query_one(
-                "SELECT state, queue_stripe, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT state, queue_stripe, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
                 &[&parked_id],
             )
             .await
@@ -1437,7 +1437,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     // Verify permits returned for paused + quarantined + ending (3 returned; 2 still held: active + missing).
     let total_free: i64 = client
         .query_one(
-            "SELECT sum(free)::bigint FROM horsies_queue_permit_stripes",
+            "SELECT sum(free)::bigint FROM horsies.horsies_queue_permit_stripes",
             &[],
         )
         .await
@@ -1517,8 +1517,8 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
     // Move t2 to state = 5 (stop requested).
     client
         .execute(
-            "UPDATE horsies_attempt_queue \
-             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
             &[&t2],
         )

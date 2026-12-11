@@ -58,7 +58,7 @@ pub(crate) struct CoveredFeedLeaf {
 
 static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
     "test_init_feed_counter",
-    "INSERT INTO horsies_feed_counter (next_position, dropped_below) \
+    "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
      VALUES (1, 1) \
      ON CONFLICT ((true)) DO NOTHING",
     &[],
@@ -67,7 +67,7 @@ static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
 static FIND_FEED_LEAF_COVERING: TypedStatement = TypedStatement::new(
     "test_find_feed_leaf_covering",
     "SELECT lower_position, upper_position \
-     FROM horsies_feed_leaves \
+     FROM horsies.horsies_feed_leaves \
      WHERE state = 1 AND lower_position <= $1 AND upper_position > $1 \
      ORDER BY lower_position \
      LIMIT 1",

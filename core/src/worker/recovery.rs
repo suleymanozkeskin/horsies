@@ -72,16 +72,16 @@ pub const DEFAULT_TASK_MAINTENANCE_BATCH: i32 = 256;
 static SWEEP_WORKER_STATES: TypedStatement = TypedStatement::new(
     "sweep_worker_states",
     "WITH settings AS ( \
-         SELECT worker_snapshot_days FROM horsies_cluster_settings LIMIT 1 \
+         SELECT worker_snapshot_days FROM horsies.horsies_cluster_settings LIMIT 1 \
      ), \
      victim AS ( \
          SELECT ws.worker_id, ws.snapshot_at \
-         FROM horsies_worker_states ws, settings s \
-         WHERE ws.snapshot_at < horsies_now() - make_interval(days => s.worker_snapshot_days::integer) \
+         FROM horsies.horsies_worker_states ws, settings s \
+         WHERE ws.snapshot_at < horsies.horsies_now() - make_interval(days => s.worker_snapshot_days::integer) \
          ORDER BY ws.snapshot_at ASC \
          LIMIT $1 \
      ) \
-     DELETE FROM horsies_worker_states ws \
+     DELETE FROM horsies.horsies_worker_states ws \
      USING victim v \
      WHERE ws.worker_id = v.worker_id AND ws.snapshot_at = v.snapshot_at",
     &[ParameterType::Int8],
@@ -90,16 +90,16 @@ static SWEEP_WORKER_STATES: TypedStatement = TypedStatement::new(
 static SWEEP_CHILD_PROCESS_INCIDENTS: TypedStatement = TypedStatement::new(
     "sweep_child_process_incidents",
     "WITH settings AS ( \
-         SELECT incident_record_days FROM horsies_cluster_settings LIMIT 1 \
+         SELECT incident_record_days FROM horsies.horsies_cluster_settings LIMIT 1 \
      ), \
      victim AS ( \
          SELECT i.incident_id \
-         FROM horsies_child_process_incidents i, settings s \
-         WHERE i.at < horsies_now() - make_interval(days => s.incident_record_days::integer) \
+         FROM horsies.horsies_child_process_incidents i, settings s \
+         WHERE i.at < horsies.horsies_now() - make_interval(days => s.incident_record_days::integer) \
          ORDER BY i.at ASC \
          LIMIT $1 \
      ) \
-     DELETE FROM horsies_child_process_incidents i \
+     DELETE FROM horsies.horsies_child_process_incidents i \
      USING victim v \
      WHERE i.incident_id = v.incident_id",
     &[ParameterType::Int8],
@@ -108,25 +108,25 @@ static SWEEP_CHILD_PROCESS_INCIDENTS: TypedStatement = TypedStatement::new(
 static SWEEP_CALLER_COMMANDS: TypedStatement = TypedStatement::new(
     "sweep_caller_commands",
     "WITH settings AS ( \
-         SELECT horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
-         FROM horsies_cluster_settings \
+         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
+         FROM horsies.horsies_cluster_settings \
          LIMIT 1 \
      ), \
      victim AS ( \
          SELECT c.command_id \
-         FROM horsies_caller_commands c, settings s \
+         FROM horsies.horsies_caller_commands c, settings s \
          WHERE c.applied_at IS NOT NULL AND c.applied_at < s.cutoff \
          ORDER BY c.applied_at ASC \
          LIMIT $1 \
      ), \
      deleted AS ( \
-         DELETE FROM horsies_caller_commands c \
+         DELETE FROM horsies.horsies_caller_commands c \
          USING victim v \
          WHERE c.command_id = v.command_id \
          RETURNING c.command_id \
      ), \
      marked AS ( \
-         INSERT INTO horsies_sweep_marks (record_kind, deleted_below) \
+         INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
          SELECT 1::smallint, s.cutoff \
          FROM settings s \
          ON CONFLICT (record_kind) DO UPDATE \
@@ -141,25 +141,25 @@ static SWEEP_CALLER_COMMANDS: TypedStatement = TypedStatement::new(
 static SWEEP_OPERATOR_COMMANDS: TypedStatement = TypedStatement::new(
     "sweep_operator_commands",
     "WITH settings AS ( \
-         SELECT horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
-         FROM horsies_cluster_settings \
+         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
+         FROM horsies.horsies_cluster_settings \
          LIMIT 1 \
      ), \
      victim AS ( \
          SELECT o.command_id \
-         FROM horsies_operator_commands o, settings s \
+         FROM horsies.horsies_operator_commands o, settings s \
          WHERE o.applied_at < s.cutoff \
          ORDER BY o.applied_at ASC \
          LIMIT $1 \
      ), \
      deleted AS ( \
-         DELETE FROM horsies_operator_commands o \
+         DELETE FROM horsies.horsies_operator_commands o \
          USING victim v \
          WHERE o.command_id = v.command_id \
          RETURNING o.command_id \
      ), \
      marked AS ( \
-         INSERT INTO horsies_sweep_marks (record_kind, deleted_below) \
+         INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
          SELECT 2::smallint, s.cutoff \
          FROM settings s \
          ON CONFLICT (record_kind) DO UPDATE \
@@ -175,12 +175,12 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
     "sweep_schedule_fire_refusals",
     "WITH victim AS ( \
          SELECT r.schedule_name_id, r.fire_time \
-         FROM horsies_schedule_fire_refusals r \
-         WHERE r.refused_at < horsies_now() - interval '30 days' \
+         FROM horsies.horsies_schedule_fire_refusals r \
+         WHERE r.refused_at < horsies.horsies_now() - interval '30 days' \
          ORDER BY r.refused_at ASC \
          LIMIT $1 \
      ) \
-     DELETE FROM horsies_schedule_fire_refusals r \
+     DELETE FROM horsies.horsies_schedule_fire_refusals r \
      USING victim v \
      WHERE r.schedule_name_id = v.schedule_name_id AND r.fire_time = v.fire_time",
     &[ParameterType::Int8],
@@ -264,8 +264,8 @@ async fn load_task_retry_metadata(
     for ((retention_class_id, leaf_name), ids) in by_leaf {
         let sql = format!(
             "SELECT t.id, t.max_attempts, o.options AS options_encoded \
-             FROM {leaf_name} t \
-             JOIN horsies_task_options o ON o.options_id = t.options_id \
+             FROM horsies.{leaf_name} t \
+             JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
@@ -832,7 +832,7 @@ mod dead_worker_releaser_tests {
             (6102_i32, BuiltInCode::AttemptLostWithWorker.as_str()),
         ] {
             sql::query(
-                "INSERT INTO horsies_error_codes (error_code_id, code) \
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(id)
@@ -844,10 +844,10 @@ mod dead_worker_releaser_tests {
 
         // Register a peer worker that will stall and die.
         let dead_worker_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies_workers ( \
+            "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities \
              ) VALUES ( \
-                 nextval('horsies_worker_id'), horsies_now(), horsies_now(), 1, 7777, \
+                 nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7777, \
                  'dead-host', 'dead-worker', E'\\\\x01'::bytea \
              ) RETURNING worker_id",
         )
@@ -858,7 +858,7 @@ mod dead_worker_releaser_tests {
         // Insert a retryable options row admitting ATTEMPT_LOST_WITH_WORKER.
         let retry_opts_json = r#"{"retry":{"Exponential":{"base_seconds":2,"max_attempts":3,"jitter_percent":0,"max_delay_seconds":60,"codes":["ATTEMPT_LOST_WITH_WORKER"]}}}"#;
         let retry_options_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies_task_options (options_id, options_digest, options) \
+            "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
              VALUES (9101, md5($1)::uuid, $2) RETURNING options_id",
         )
         .bind(retry_opts_json)
@@ -895,7 +895,7 @@ mod dead_worker_releaser_tests {
 
         // Point id_begun_retry at retry_options_id so recovery retries it.
         sql::query(
-            "UPDATE horsies_task_runs SET options_id = $1 \
+            "UPDATE horsies.horsies_task_runs SET options_id = $1 \
              WHERE id = $2 AND retention_class_id = $3",
         )
         .bind(retry_options_id)
@@ -907,10 +907,10 @@ mod dead_worker_releaser_tests {
 
         // Assign all 4 entries to dead_worker_id in states 2, 3, 3, 5.
         sql::query(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), lease_until = horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), lease_until = horsies.horsies_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1",
         )
@@ -922,11 +922,11 @@ mod dead_worker_releaser_tests {
 
         for id in [id_begun_term, id_begun_retry] {
             sql::query(
-                "UPDATE horsies_attempt_queue \
+                "UPDATE horsies.horsies_attempt_queue \
                  SET state = 3, worker_id = $2, \
-                     claim_generation = nextval('horsies_claim_generation'), \
-                     claimed_at = horsies_now(), begun_at = horsies_now(), \
-                     lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                     claim_generation = nextval('horsies.horsies_claim_generation'), \
+                     claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                     lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
                  WHERE task_run_id = $1",
             )
             .bind(id)
@@ -937,12 +937,12 @@ mod dead_worker_releaser_tests {
         }
 
         sql::query(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 5, stop_cause = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), begun_at = horsies_now(), \
-                 stop_requested_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 stop_requested_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",
         )
         .bind(id_cancelling)
@@ -996,7 +996,7 @@ mod dead_worker_releaser_tests {
 
         // 1. State-2 claimed returned to state = 1, worker_id = NULL.
         let (s_claimed, w_claimed): (i16, Option<i32>) = sql::query_as(
-            "SELECT state, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
         .bind(id_claimed)
         .fetch_one(&fx.pool)
@@ -1007,8 +1007,8 @@ mod dead_worker_releaser_tests {
         // 2. State-3 terminal ended as Failed(Recovery, WorkerLost, ATTEMPT_LOST_WITH_WORKER).
         let (out_t, by_t, how_t, code_t): (i16, i16, i16, String) = sql::query_as(
             "SELECT e.outcome, e.ended_by, e.ended_how, c.code \
-             FROM horsies_task_run_ends e \
-             JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(id_begun_term)
@@ -1023,7 +1023,7 @@ mod dead_worker_releaser_tests {
 
         // 3. State-3 retryable moved to attempt 2 (state = 1, worker_id = NULL) + superseded attempt 1.
         let (s_retry, att_retry, w_retry): (i16, i16, Option<i32>) = sql::query_as(
-            "SELECT state, attempt, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, attempt, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
         .bind(id_begun_retry)
         .fetch_one(&fx.pool)
@@ -1034,8 +1034,8 @@ mod dead_worker_releaser_tests {
         // 4. State-5 cancelling ended as Cancelled(TaskRunCancel, TASK_CANCELLED) with zero retry.
         let (out_c, by_c, code_c): (i16, i16, String) = sql::query_as(
             "SELECT e.outcome, e.ended_by, c.code \
-             FROM horsies_task_run_ends e \
-             JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(id_cancelling)
@@ -1049,7 +1049,7 @@ mod dead_worker_releaser_tests {
 
         // 5. Dead worker has reaped_at stamped!
         let reaped_at: Option<DateTime<Utc>> =
-            sql::query_scalar("SELECT reaped_at FROM horsies_workers WHERE worker_id = $1")
+            sql::query_scalar("SELECT reaped_at FROM horsies.horsies_workers WHERE worker_id = $1")
                 .bind(dead_worker_id)
                 .fetch_one(&fx.pool)
                 .await
@@ -1152,7 +1152,7 @@ mod dead_worker_releaser_tests {
         let route_id: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies_claim_routes \
+                "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 2",
                 &[&vid],
             )
@@ -1220,8 +1220,8 @@ mod dead_worker_releaser_tests {
         let free_before: i64 = db
             .client()
             .query_one(
-                "SELECT sum(s.free) FROM horsies_queue_permit_stripes s \
-                 JOIN horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                "SELECT sum(s.free) FROM horsies.horsies_queue_permit_stripes s \
+                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&qid],
             )
@@ -1296,8 +1296,8 @@ mod dead_worker_releaser_tests {
         let free_after: i64 = db
             .client()
             .query_one(
-                "SELECT sum(s.free) FROM horsies_queue_permit_stripes s \
-                 JOIN horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                "SELECT sum(s.free) FROM horsies.horsies_queue_permit_stripes s \
+                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&qid],
             )
@@ -1309,7 +1309,7 @@ mod dead_worker_releaser_tests {
         let facts_10: i64 = db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_workflow_run_wake_ups \
+                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
                  WHERE workflow_run_id = ANY($1) AND ended_how = 10",
                 &[&run_ids],
             )
@@ -1414,7 +1414,7 @@ mod dead_worker_releaser_tests {
         let after = turn(Instant::now()).await;
         assert_eq!(after.idle_keys_swept, Some(1));
         let keys: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies_run_limit_places WHERE run_limit_id = $1",
+            "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_reuse"])
         .fetch_one(&fx.pool)

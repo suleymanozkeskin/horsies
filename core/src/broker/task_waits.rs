@@ -906,13 +906,13 @@ mod tests {
 
     async fn complete_task_and_drain_notices(fx: &TaskSendFixture, task_run_id: Uuid) {
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 \
              RETURNING claim_generation",
@@ -924,7 +924,7 @@ mod tests {
         .unwrap();
 
         let status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies_end_task_run( \
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -943,7 +943,7 @@ mod tests {
 
         // Drain horsies_notice_outbox so NOTIFY task_done, '<task_run_id>' fires!
         let (notices_sent, _): (i32, i32) = sql::query_as(
-            "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices(1000)",
+            "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
         )
         .fetch_one(&fx.pool)
         .await
@@ -1123,11 +1123,11 @@ mod tests {
             });
             let gen: i64 = client
                 .query_one(
-                    "UPDATE horsies_attempt_queue \
+                    "UPDATE horsies.horsies_attempt_queue \
                      SET state = 3, worker_id = $2, \
-                         claim_generation = nextval('horsies_claim_generation'), \
-                         claimed_at = horsies_now(), begun_at = horsies_now(), \
-                         lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                         claim_generation = nextval('horsies.horsies_claim_generation'), \
+                         claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                         lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
                      WHERE task_run_id = $1 RETURNING claim_generation",
                     &[&run_id, &worker_id],
                 )
@@ -1137,7 +1137,7 @@ mod tests {
             let payload: &[u8] = b"\x00\"repoll\"";
             let _: String = client
                 .query_one(
-                    "SELECT write_status FROM horsies_end_task_run( \
+                    "SELECT write_status FROM horsies.horsies_end_task_run( \
                          p_task_run_id => $1, p_retention_class_id => $2, \
                          p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                          p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \

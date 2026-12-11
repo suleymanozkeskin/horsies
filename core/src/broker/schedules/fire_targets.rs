@@ -61,9 +61,9 @@ static LOAD_WORKFLOW_FIRE_TARGET: TypedStatement = TypedStatement::new(
     "schedules_load_workflow_fire_target",
     "SELECT w.name AS workflow_name, wv.version, wv.run_limit_scope, \
             rl.name AS run_limit_name \
-     FROM horsies_workflows w \
-     JOIN horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-     LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+     FROM horsies.horsies_workflows w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE w.workflow_id = $1 \
      ORDER BY wv.version DESC \
      LIMIT 1",

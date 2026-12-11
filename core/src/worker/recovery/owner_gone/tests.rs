@@ -203,11 +203,11 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
     // Override horsies_now() with a controllable test clock table.
     client
         .batch_execute(
-            "CREATE TABLE horsies_test_clock (offset_by interval NOT NULL);
-             INSERT INTO horsies_test_clock VALUES ('0 seconds'::interval);
-             CREATE OR REPLACE FUNCTION horsies_now() RETURNS timestamptz
+            "CREATE TABLE horsies.horsies_test_clock (offset_by interval NOT NULL);
+             INSERT INTO horsies.horsies_test_clock VALUES ('0 seconds'::interval);
+             CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz
              LANGUAGE sql STABLE PARALLEL SAFE AS $$
-                 SELECT now() + (SELECT offset_by FROM horsies_test_clock LIMIT 1)
+                 SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock LIMIT 1)
              $$;",
         )
         .await
@@ -230,7 +230,7 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
     // Jump DB wall clock forward by +2 hours; peer writes beat_count = 1.
     client
         .execute(
-            "UPDATE horsies_test_clock SET offset_by = interval '2 hours'",
+            "UPDATE horsies.horsies_test_clock SET offset_by = interval '2 hours'",
             &[],
         )
         .await
@@ -263,7 +263,7 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
     // Jump DB clock backward by -1 hour; peer writes beat_count = 2.
     client
         .execute(
-            "UPDATE horsies_test_clock SET offset_by = interval '1 hour'",
+            "UPDATE horsies.horsies_test_clock SET offset_by = interval '1 hour'",
             &[],
         )
         .await
@@ -292,7 +292,7 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
 
     let dead_at: Option<DateTime<Utc>> = client
         .query_one(
-            "SELECT dead_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&peer.worker_id],
         )
         .await
@@ -339,8 +339,8 @@ async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
     // Direct stale CAS at beat_count = 0 against racing worker must affect 0 rows.
     let stale_cas = client
         .execute(
-            "UPDATE horsies_workers \
-             SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers \
+             SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1 AND dead_at IS NULL AND beat_count = $2",
             &[&racing.worker_id, &0_i64],
         )
@@ -364,7 +364,7 @@ async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
 
     let row = client
         .query_one(
-            "SELECT alive_at, dead_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT alive_at, dead_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&stalled.worker_id],
         )
         .await
@@ -375,7 +375,7 @@ async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
 
     let racing_dead: Option<DateTime<Utc>> = client
         .query_one(
-            "SELECT dead_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&racing.worker_id],
         )
         .await
@@ -416,7 +416,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     // Confirm horsies_worker_workflow_versions has a row for this worker.
     let wv_before: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -428,7 +428,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     // and 1 queue permit + 1 cluster permit for a claimed wake-up (stripe 2).
     client
         .execute(
-            "UPDATE horsies_queue_permit_stripes SET free = free - 1 \
+            "UPDATE horsies.horsies_queue_permit_stripes SET free = free - 1 \
              WHERE (pool_id = $1 AND stripe IN (1, 2)) OR (pool_id = $2 AND stripe IN (1, 2))",
             &[&queue_pool_id, &cluster_pool_id],
         )
@@ -440,16 +440,16 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
 
     client
         .execute(
-            "INSERT INTO horsies_attempt_queue ( \
+            "INSERT INTO horsies.horsies_attempt_queue ( \
                  task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
                  lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
                  begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
                  run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
                  stop_cause, retention_class_id, queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, NULL, horsies_now(), NULL, \
-                 horsies_now() + interval '60 seconds', horsies_now(), NULL, \
-                 nextval('horsies_claim_generation'), NULL, \
+                 $1, NULL, NULL, horsies.horsies_now(), NULL, \
+                 horsies.horsies_now() + interval '60 seconds', horsies.horsies_now(), NULL, \
+                 nextval('horsies.horsies_claim_generation'), NULL, \
                  NULL, NULL, NULL, $2, $3, $4, \
                  NULL, 50, 2, 1, 1, 1, 0, \
                  NULL, $5, 1, 1 \
@@ -467,14 +467,14 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
 
     client
         .execute(
-            "INSERT INTO horsies_wake_up_queue ( \
+            "INSERT INTO horsies.horsies_wake_up_queue ( \
                  workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
                  parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
                  worker_id, run_limit_id, priority, state, retention_class_id, \
                  queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, horsies_now(), NULL, horsies_now(), \
-                 NULL, nextval('horsies_claim_generation'), NULL, NULL, $2, \
+                 $1, NULL, horsies.horsies_now(), NULL, horsies.horsies_now(), \
+                 NULL, nextval('horsies.horsies_claim_generation'), NULL, NULL, $2, \
                  $3, NULL, 50, 2, $4, \
                  2, 2 \
              )",
@@ -486,8 +486,8 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     // Declare the worker dead so it enters horsies_workers_unreaped.
     client
         .execute(
-            "UPDATE horsies_workers \
-             SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers \
+             SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1",
             &[&worker_id],
         )
@@ -517,7 +517,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     // Workflow version rows must NOT be deleted before finalization.
     let wv_mid: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -550,7 +550,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
         .query_one(
             "SELECT state, worker_id, claimed_at, claim_generation, lease_until, \
                     queue_stripe, cluster_stripe \
-             FROM horsies_attempt_queue WHERE task_run_id = $1",
+             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -567,7 +567,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     let wake_row = client
         .query_one(
             "SELECT state, worker_id, claimed_at, claim_generation, queue_stripe, cluster_stripe \
-             FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -582,7 +582,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     // Every permit stripe must be restored back to full capacity.
     let deficits: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_queue_permit_stripes WHERE free <> capacity",
+            "SELECT count(*) FROM horsies.horsies_queue_permit_stripes WHERE free <> capacity",
             &[],
         )
         .await
@@ -593,7 +593,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
     // Workflow versions deleted and reaped_at >= dead_at.
     let wv_after: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -603,7 +603,7 @@ async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -648,7 +648,7 @@ impl DeadWorkerEntryReleaser for RecordingBegunReleaser {
             }
             static DELETE_BEGUN: TypedStatement = TypedStatement::new(
                 "test_delete_begun_attempts",
-                "DELETE FROM horsies_attempt_queue \
+                "DELETE FROM horsies.horsies_attempt_queue \
                  WHERE task_run_id = ANY($1) AND worker_id = $2",
                 &[ParameterType::UuidArray, ParameterType::Int4],
             );
@@ -690,19 +690,19 @@ async fn dead_worker_entry_releaser_handles_begun_and_stop_requested_attempts() 
     // Seed state = 3 (begun) and state = 5 (stop requested, stop_cause = 3).
     client
         .execute(
-            "INSERT INTO horsies_attempt_queue ( \
+            "INSERT INTO horsies.horsies_attempt_queue ( \
                  task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
                  lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
                  begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
                  run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
                  stop_cause, retention_class_id, queue_stripe, cluster_stripe \
              ) VALUES \
-             ($1, NULL, NULL, horsies_now(), NULL, horsies_now() + interval '60 seconds', \
-              horsies_now(), NULL, nextval('horsies_claim_generation'), NULL, horsies_now(), \
+             ($1, NULL, NULL, horsies.horsies_now(), NULL, horsies.horsies_now() + interval '60 seconds', \
+              horsies.horsies_now(), NULL, nextval('horsies.horsies_claim_generation'), NULL, horsies.horsies_now(), \
               NULL, NULL, $3, $4, $5, NULL, 50, 3, 1, 1, 1, 0, NULL, $6, NULL, NULL), \
-             ($2, NULL, NULL, horsies_now(), NULL, horsies_now() + interval '60 seconds', \
-              horsies_now(), NULL, nextval('horsies_claim_generation'), NULL, horsies_now(), \
-              horsies_now(), NULL, $3, $4, $5, NULL, 50, 5, 1, 1, 1, 0, 3, $6, NULL, NULL)",
+             ($2, NULL, NULL, horsies.horsies_now(), NULL, horsies.horsies_now() + interval '60 seconds', \
+              horsies.horsies_now(), NULL, nextval('horsies.horsies_claim_generation'), NULL, horsies.horsies_now(), \
+              horsies.horsies_now(), NULL, $3, $4, $5, NULL, 50, 5, 1, 1, 1, 0, 3, $6, NULL, NULL)",
             &[
                 &begun_id,
                 &stop_req_id,
@@ -717,7 +717,7 @@ async fn dead_worker_entry_releaser_handles_begun_and_stop_requested_attempts() 
 
     client
         .execute(
-            "UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1",
             &[&worker_id],
         )
@@ -812,12 +812,12 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
     let suspects: &[u8] = b"suspect-group";
     client
         .execute(
-            "INSERT INTO horsies_child_process_incidents ( \
+            "INSERT INTO horsies.horsies_child_process_incidents ( \
                  incident_id, at, worker_id, exit_value, execution_mode, exit_kind, \
                  suspect_count, suspects \
              ) VALUES \
-             (nextval('horsies_child_process_incident_id'), $1, $3, 9, 2, 1, 2, $4), \
-             (nextval('horsies_child_process_incident_id'), $2, $3, 9, 2, 1, 2, $4)",
+             (nextval('horsies.horsies_child_process_incident_id'), $1, $3, 9, 2, 1, 2, $4), \
+             (nextval('horsies.horsies_child_process_incident_id'), $2, $3, 9, 2, 1, 2, $4)",
             &[&old_20d, &recent_1d, &worker_id, &suspects],
         )
         .await
@@ -831,7 +831,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
     let payload: &[u8] = b"queued-cmd";
     client
         .execute(
-            "INSERT INTO horsies_caller_commands ( \
+            "INSERT INTO horsies.horsies_caller_commands ( \
                  command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
              ) VALUES \
              ($1, $4, $4, 1, 2, 1, NULL, NULL), \
@@ -849,7 +849,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
     let recent_oc = Uuid::new_v4();
     client
         .execute(
-            "INSERT INTO horsies_operator_commands ( \
+            "INSERT INTO horsies.horsies_operator_commands ( \
                  command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
                  issued_by_step_seq, kind, answer, answer_detail, operator_reason \
              ) VALUES \
@@ -863,14 +863,14 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
     // 5. horsies_schedule_fire_refusals: 1 old (40d > 30d) + 1 recent (1d)
     client
         .execute(
-            "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (1, 'sched.sweep')",
+            "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES (1, 'sched.sweep')",
             &[],
         )
         .await
         .expect("seed schedule name");
     client
         .execute(
-            "INSERT INTO horsies_schedule_fire_refusals ( \
+            "INSERT INTO horsies.horsies_schedule_fire_refusals ( \
                  fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause \
              ) VALUES \
              ($1, $1, 1, 0, 2), \
@@ -902,7 +902,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
 
     // Queued caller command (applied_at IS NULL) must still exist alongside recent applied.
     let remaining_cc: i64 = client
-        .query_one("SELECT count(*) FROM horsies_caller_commands", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_caller_commands", &[])
         .await
         .expect("count remaining caller commands")
         .get(0);
@@ -912,7 +912,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
     // horsies_sweep_marks.deleted_below MUST stay monotonic (never decrease).
     client
         .execute(
-            "UPDATE horsies_cluster_settings SET request_record_days = 365",
+            "UPDATE horsies.horsies_cluster_settings SET request_record_days = 365",
             &[],
         )
         .await
@@ -952,16 +952,16 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
     let task_run_id = Uuid::new_v4();
     client
         .execute(
-            "INSERT INTO horsies_attempt_queue ( \
+            "INSERT INTO horsies.horsies_attempt_queue ( \
                  task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
                  lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
                  begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
                  run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
                  stop_cause, retention_class_id, queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, NULL, horsies_now(), NULL, \
-                 horsies_now() + interval '60 seconds', horsies_now(), NULL, \
-                 nextval('horsies_claim_generation'), NULL, \
+                 $1, NULL, NULL, horsies.horsies_now(), NULL, \
+                 horsies.horsies_now() + interval '60 seconds', horsies.horsies_now(), NULL, \
+                 nextval('horsies.horsies_claim_generation'), NULL, \
                  NULL, NULL, NULL, $2, $3, $4, \
                  NULL, 50, 2, 1, 1, 1, 0, \
                  NULL, $5, NULL, NULL \

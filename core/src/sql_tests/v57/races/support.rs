@@ -170,7 +170,7 @@ pub(super) const fn checkout_statement() -> &'static TypedStatement {
 pub(super) async fn accept_answers(observer: &Client, run: Uuid) -> Vec<i16> {
     observer
         .query(
-            "SELECT accept_answer FROM horsies_workflow_run_signals \
+            "SELECT accept_answer FROM horsies.horsies_workflow_run_signals \
              WHERE workflow_run_id = $1 ORDER BY signal_seq",
             &[&run],
         )

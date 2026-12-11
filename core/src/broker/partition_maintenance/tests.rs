@@ -36,7 +36,7 @@ async fn register_period_class(
     leaf_days: i16,
 ) {
     sql::query(
-        "INSERT INTO horsies_retention_classes \
+        "INSERT INTO horsies.horsies_retention_classes \
              (retention_class_id, family, kind, period_days, leaf_days) \
          VALUES ($1, $2, 1, $3, $4)",
     )
@@ -51,7 +51,7 @@ async fn register_period_class(
 
 async fn register_forever_class(pool: &TestPool, class_id: i16, family: i16) {
     sql::query(
-        "INSERT INTO horsies_retention_classes \
+        "INSERT INTO horsies.horsies_retention_classes \
              (retention_class_id, family, kind, period_days, leaf_days) \
          VALUES ($1, $2, 2, NULL, NULL)",
     )
@@ -63,11 +63,12 @@ async fn register_forever_class(pool: &TestPool, class_id: i16, family: i16) {
 }
 
 async fn db_today_utc(pool: &TestPool) -> NaiveDate {
-    let text: String =
-        sql::query_scalar("SELECT to_char((horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')")
-            .fetch_one(pool)
-            .await
-            .expect("read DB UTC date");
+    let text: String = sql::query_scalar(
+        "SELECT to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read DB UTC date");
     NaiveDate::parse_from_str(&text, "%Y-%m-%d").expect("parse DB UTC date")
 }
 
@@ -76,7 +77,7 @@ async fn reloptions_of(pool: &TestPool, relname: &str) -> Vec<String> {
         "SELECT c.reloptions::text[] \
          FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() AND c.relname = $1",
+         WHERE n.nspname = 'horsies' AND c.relname = $1",
     )
     .bind(relname)
     .fetch_one(pool)
@@ -92,7 +93,7 @@ async fn has_validated_constraint(pool: &TestPool, relname: &str, conname: &str)
              FROM pg_constraint con \
              JOIN pg_class c ON c.oid = con.conrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = current_schema() \
+             WHERE n.nspname = 'horsies' \
                AND c.relname = $1 \
                AND con.conname = $2 \
                AND con.convalidated \
@@ -111,7 +112,7 @@ fn uuid_in_range(lower_id: Uuid, offset_ms: u64) -> Uuid {
 }
 
 async fn relation_exists(pool: &TestPool, relname: &str) -> bool {
-    sql::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+    sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
         .bind(relname)
         .fetch_one(pool)
         .await
@@ -125,7 +126,7 @@ async fn insert_task_run(
 ) {
     client
         .execute(
-            "INSERT INTO horsies_task_runs \
+            "INSERT INTO horsies.horsies_task_runs \
                  (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
                   key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
                   trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
@@ -135,7 +136,7 @@ async fn insert_task_run(
              VALUES \
                  ($1, NULL, NULL, NULL, $1, \
                   NULL, NULL, NULL, NULL, \
-                  NULL, horsies_now(), horsies_now(), NULL, 1, 1, 1, \
+                  NULL, horsies.horsies_now(), horsies.horsies_now(), NULL, 1, 1, 1, \
                   NULL, NULL, NULL, NULL, NULL, \
                   50, 3, $2, 1, NULL, NULL, \
                   NULL, 1, '\\x00'::bytea, NULL, NULL)",
@@ -147,7 +148,7 @@ async fn insert_task_run(
 
 async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies_workflow_runs \
+        "INSERT INTO horsies.horsies_workflow_runs \
              (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
               limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
               started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -165,7 +166,7 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
              ($1, $1, NULL, $1, NULL, \
               NULL, NULL, NULL, \
               NULL, NULL, NULL, NULL, \
-              horsies_now(), horsies_now(), NULL, NULL, NULL, NULL, \
+              horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, NULL, NULL, \
               NULL, NULL, NULL, NULL, \
               NULL, NULL, 1, NULL, \
               NULL, 0, 0, 1, NULL, \
@@ -185,8 +186,8 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
 
 async fn finish_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
     sql::query(
-        "UPDATE horsies_workflow_runs \
-         SET state = 7, ended_at = horsies_now(), ended_xact_id = 1 \
+        "UPDATE horsies.horsies_workflow_runs \
+         SET state = 7, ended_at = horsies.horsies_now(), ended_xact_id = 1 \
          WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(run_id)
@@ -210,10 +211,10 @@ async fn insert_feed_event_row(
     );
     let payload = vec![0_u8; 58];
     sql::query(
-        "INSERT INTO horsies_feed_events \
+        "INSERT INTO horsies.horsies_feed_events \
              (position, xact_id, sequenced_at, event_count, events) \
          VALUES \
-             ($1, 1, horsies_now() - make_interval(days => $2), 1, $3)",
+             ($1, 1, horsies.horsies_now() - make_interval(days => $2), 1, $3)",
     )
     .bind(position)
     .bind(age_days)
@@ -530,14 +531,14 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
     // 1. Live attempt in horsies_attempt_queue blocks task_range close.
     let attempt_id = uuid_in_range(task_range.lower_id, 10);
     sql::query(
-        "INSERT INTO horsies_attempt_queue \
+        "INSERT INTO horsies.horsies_attempt_queue \
              (task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, \
               claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, \
               stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, \
               priority, state, attempt, claims, origin, suspect_count, stop_cause, \
               retention_class_id, queue_stripe, cluster_stripe) \
          VALUES \
-             ($1, NULL, NULL, horsies_now(), NULL, NULL, \
+             ($1, NULL, NULL, horsies.horsies_now(), NULL, NULL, \
               NULL, NULL, NULL, NULL, NULL, \
               NULL, NULL, 1, NULL, 1, NULL, \
               50, 1, 1, 0, 1, 0, NULL, \
@@ -554,8 +555,8 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
 
     // 3. Pinned range (state = 5, purged_at IS NOT NULL) with no live work.
     sql::query(
-        "UPDATE horsies_partition_ranges \
-         SET state = 5, purged_at = horsies_now() \
+        "UPDATE horsies.horsies_partition_ranges \
+         SET state = 5, purged_at = horsies.horsies_now() \
          WHERE range_id = $1",
     )
     .bind(pinned_range.range_id)
@@ -626,7 +627,7 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
     ));
 
     // Clear live attempt and finish open workflow run -> both ranges now close.
-    sql::query("DELETE FROM horsies_attempt_queue WHERE task_run_id = $1")
+    sql::query("DELETE FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
         .bind(attempt_id)
         .execute(&pool)
         .await
@@ -668,8 +669,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
 
     // Move closed_at to 12 hours ago (less than period_days = 1): must NOT drop.
     sql::query(
-        "UPDATE horsies_partition_ranges \
-         SET closed_at = horsies_now() - interval '12 hours' \
+        "UPDATE horsies.horsies_partition_ranges \
+         SET closed_at = horsies.horsies_now() - interval '12 hours' \
          WHERE range_id IN ($1, $2)",
     )
     .bind(task_range.range_id)
@@ -688,8 +689,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
 
     // Expire task_range (closed 2 days ago >= 1 day period).
     sql::query(
-        "UPDATE horsies_partition_ranges \
-         SET closed_at = horsies_now() - interval '2 days' \
+        "UPDATE horsies.horsies_partition_ranges \
+         SET closed_at = horsies.horsies_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(task_range.range_id)
@@ -705,7 +706,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         .await
         .expect("begin reader tx");
     let _count: i64 = reader
-        .query_one("SELECT count(*) FROM horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
         .await
         .expect("read horsies_task_runs")
         .get(0);
@@ -736,7 +737,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
          FROM pg_inherits i \
          JOIN pg_class c ON c.oid = i.inhrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() AND c.relname = $1",
+         WHERE n.nspname = 'horsies' AND c.relname = $1",
     )
     .bind(first_task_leaf.as_str())
     .fetch_one(&pool)
@@ -824,8 +825,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
 
     // Expire workflow range and drop all 13 leaves.
     sql::query(
-        "UPDATE horsies_partition_ranges \
-         SET closed_at = horsies_now() - interval '2 days' \
+        "UPDATE horsies.horsies_partition_ranges \
+         SET closed_at = horsies.horsies_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(wf_range.range_id)
@@ -881,7 +882,7 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     .await
     .expect("coverage creates feed lead leaves");
     let attached_count: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_feed_leaves WHERE state = 1")
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_feed_leaves WHERE state = 1")
             .fetch_one(&pool)
             .await
             .expect("count attached feed leaves");
@@ -893,15 +894,15 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     // Populate the top position (10) of leaf 1 with an event sequenced 10 days ago
     // and advance horsies_feed_counter.next_position to 11 so leaf 1 is full.
     insert_feed_event_row(&pool, &leaf1, 10, 10).await;
-    sql::query("UPDATE horsies_feed_counter SET next_position = 11")
+    sql::query("UPDATE horsies.horsies_feed_counter SET next_position = 11")
         .execute(&pool)
         .await
         .expect("advance feed counter past leaf 1");
 
     // Register a reader at position 1 with max_lag = 20 days -> blocks drop!
     sql::query(
-        "INSERT INTO horsies_feed_readers (reader_id, position, moved_at, max_lag, name) \
-         VALUES (1, 1, horsies_now(), interval '20 days', 'slow-reader')",
+        "INSERT INTO horsies.horsies_feed_readers (reader_id, position, moved_at, max_lag, name) \
+         VALUES (1, 1, horsies.horsies_now(), interval '20 days', 'slow-reader')",
     )
     .execute(&pool)
     .await
@@ -914,7 +915,7 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     assert!(relation_exists(&pool, &leaf1.leaf_name).await);
 
     // Advance the reader past leaf 1 (position = 11) -> leaf 1 drops cleanly!
-    sql::query("UPDATE horsies_feed_readers SET position = 11 WHERE reader_id = 1")
+    sql::query("UPDATE horsies.horsies_feed_readers SET position = 11 WHERE reader_id = 1")
         .execute(&pool)
         .await
         .expect("advance reader past leaf 1");
@@ -935,10 +936,10 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
 
     let (dropped_below, leaf_state, has_dropped_at): (i64, i16, bool) = sql::query_as(
         "SELECT \
-             (SELECT dropped_below FROM horsies_feed_counter), \
+             (SELECT dropped_below FROM horsies.horsies_feed_counter), \
              state, \
              dropped_at IS NOT NULL \
-         FROM horsies_feed_leaves \
+         FROM horsies.horsies_feed_leaves \
          WHERE lower_position = 1",
     )
     .fetch_one(&pool)
@@ -989,7 +990,7 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
         })
         .collect();
     sql::query(
-        "INSERT INTO horsies_task_runs \
+        "INSERT INTO horsies.horsies_task_runs \
              (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
               key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
               trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
@@ -999,7 +1000,7 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
          SELECT \
              u, NULL, NULL, NULL, u, \
              NULL, NULL, NULL, NULL, \
-             NULL, horsies_now(), horsies_now(), NULL, 1, 1, 1, \
+             NULL, horsies.horsies_now(), horsies.horsies_now(), NULL, 1, 1, 1, \
              NULL, NULL, NULL, NULL, NULL, \
              50, 3, $2, 1, NULL, NULL, \
              NULL, 1, '\\x00'::bytea, NULL, NULL \
@@ -1011,11 +1012,12 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
     .await
     .expect("bulk seed horsies_task_runs leaf past 32 heap pages");
 
-    let size_bytes: i64 = sql::query_scalar("SELECT pg_relation_size($1::regclass)")
-        .bind(leaf.as_str())
-        .fetch_one(&pool)
-        .await
-        .expect("read pg_relation_size");
+    let size_bytes: i64 =
+        sql::query_scalar("SELECT pg_relation_size(('horsies.' || $1)::regclass)")
+            .bind(leaf.as_str())
+            .fetch_one(&pool)
+            .await
+            .expect("read pg_relation_size");
     assert!(
         size_bytes >= 32 * 8_192,
         "expected leaf {leaf} >= 256 KiB, got {size_bytes} bytes"
@@ -1061,8 +1063,8 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
     let past = Utc::now() - ChronoDuration::days(6);
     let guarded_range = covered_task_range(&core, 1, past).await;
     sql::query(
-        "UPDATE horsies_partition_ranges \
-         SET state = 2, closed_at = horsies_now() - interval '2 days' \
+        "UPDATE horsies.horsies_partition_ranges \
+         SET state = 2, closed_at = horsies.horsies_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(guarded_range.range_id)
@@ -1072,14 +1074,14 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
     let live_id = uuid_in_range(guarded_range.lower_id, 42);
     sql::query(
-        "INSERT INTO horsies_attempt_queue \
+        "INSERT INTO horsies.horsies_attempt_queue \
              (task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, \
               claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, \
               stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, \
               priority, state, attempt, claims, origin, suspect_count, stop_cause, \
               retention_class_id, queue_stripe, cluster_stripe) \
          VALUES \
-             ($1, NULL, NULL, horsies_now(), NULL, NULL, \
+             ($1, NULL, NULL, horsies.horsies_now(), NULL, NULL, \
               NULL, NULL, NULL, NULL, NULL, \
               NULL, NULL, 1, NULL, 1, NULL, \
               50, 1, 1, 0, 1, 0, NULL, \

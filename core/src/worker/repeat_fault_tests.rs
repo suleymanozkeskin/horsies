@@ -143,7 +143,7 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     };
     let runs = count_of(
         &h,
-        "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
         run,
     )
     .await;
@@ -186,7 +186,7 @@ async fn a_signal_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_rep
     let observer = h.db.connect().await;
     let stored_seq: i64 = observer
         .query_one(
-            "SELECT signal_seq FROM horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT signal_seq FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -264,7 +264,7 @@ async fn a_run_command_whose_commit_reply_is_lost_answers_outcome_unknown_and_it
     );
     let rows = count_of(
         &h,
-        "SELECT count(*) FROM horsies_operator_commands WHERE subject_id = $1",
+        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
         run,
     )
     .await;

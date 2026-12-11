@@ -198,7 +198,7 @@ pub(super) async fn hook_task_runs(
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
-            "SELECT origin, step_seq, hook_index, deadline_scope, input FROM horsies_task_runs \
+            "SELECT origin, step_seq, hook_index, deadline_scope, input FROM horsies.horsies_task_runs \
              WHERE workflow_run_id = $1 AND origin IN (5, 6) ORDER BY step_seq, hook_index",
             &[&owner],
         )
@@ -218,7 +218,7 @@ pub(super) async fn hook_workflow_runs(
     client
         .query(
             "SELECT r.depth, r.root_workflow_run_id, r.hook_of_step_seq, r.hook_index \
-             FROM horsies_workflow_runs r JOIN horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+             FROM horsies.horsies_workflow_runs r JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
              WHERE r.hook_of_workflow_run_id = $1 AND r.origin = 6 ORDER BY r.hook_index",
             &[&owner],
         )
@@ -235,7 +235,7 @@ async fn not_started_events(h: &GraphTestHarness, owner: Uuid) -> Vec<(Option<i3
     client
         .query(
             "SELECT step_seq, code, (get_byte(data, 0) * 256 + get_byte(data, 1))::smallint \
-             FROM horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 10 ORDER BY seq",
+             FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 10 ORDER BY seq",
             &[&owner],
         )
         .await
@@ -579,7 +579,7 @@ async fn a_full_refuse_limit_starts_no_hook_run_and_writes_the_event_while_a_ful
     let client = crate::test_support::connect(h.db.url()).await;
     let states: Vec<i16> = client
         .query(
-            "SELECT q.state FROM horsies_attempt_queue q JOIN horsies_task_runs t ON t.id = q.task_run_id \
+            "SELECT q.state FROM horsies.horsies_attempt_queue q JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
              WHERE t.workflow_run_id = $1 AND t.origin = 6 ORDER BY t.hook_index",
             &[&run],
         )
@@ -608,7 +608,7 @@ async fn redeploy_the_hook_task_as_a_database_step_task(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     let kind: i16 = client
         .query_one(
-            "SELECT kind FROM horsies_task_names WHERE name = 't.hook'",
+            "SELECT kind FROM horsies.horsies_task_names WHERE name = 't.hook'",
             &[],
         )
         .await
@@ -744,7 +744,7 @@ async fn set_covering_range(h: &GraphTestHarness, id: Uuid, state: i16) {
     let client = crate::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
-            "UPDATE horsies_partition_ranges SET state = $3::smallint, closed_at = now(), \
+            "UPDATE horsies.horsies_partition_ranges SET state = $3::smallint, closed_at = now(), \
                     dropped_at = CASE WHEN $3::smallint = 4 THEN now() END \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &id, &state],
@@ -937,7 +937,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
-            "UPDATE horsies_partition_ranges SET state = 2, closed_at = now() \
+            "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.task_class_id, &now_id],
         )
@@ -972,7 +972,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
     );
     let steps: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -981,7 +981,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
     assert_eq!(steps, 0, "nothing of the call is recorded");
     let sent: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_task_runs WHERE sent_by_workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE sent_by_workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1120,7 +1120,7 @@ pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
         .query(
             "SELECT hook_target_id, kind, task_name_id, workflow_version_id, deadline_kind, \
                     (EXTRACT(EPOCH FROM deadline_length) * 1000000)::int8 \
-             FROM horsies_hook_targets ORDER BY hook_target_id",
+             FROM horsies.horsies_hook_targets ORDER BY hook_target_id",
             &[],
         )
         .await
@@ -1138,7 +1138,7 @@ pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
 async fn hook_target_sequence_value(h: &GraphTestHarness) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
-        .query_one("SELECT last_value FROM horsies_hook_target_id", &[])
+        .query_one("SELECT last_value FROM horsies.horsies_hook_target_id", &[])
         .await
         .expect("sequence")
         .get(0)
@@ -1149,7 +1149,7 @@ pub(super) async fn run_state_and_reason(h: &GraphTestHarness, run: Uuid) -> (i1
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT state, quarantine_reason FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT state, quarantine_reason FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -1162,7 +1162,7 @@ pub(super) async fn step_count(h: &GraphTestHarness, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1175,7 +1175,7 @@ async fn run_deadline_seconds(h: &GraphTestHarness, run: Uuid) -> Option<f64> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT EXTRACT(EPOCH FROM deadline - due_at)::float8 FROM horsies_workflow_runs \
+            "SELECT EXTRACT(EPOCH FROM deadline - due_at)::float8 FROM horsies.horsies_workflow_runs \
              WHERE id = $1",
             &[&run],
         )
@@ -1406,7 +1406,7 @@ async fn run_named_by(h: &GraphTestHarness, column: &str, owner: Uuid) -> Uuid {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            &format!("SELECT id FROM horsies_workflow_runs WHERE {column} = $1"),
+            &format!("SELECT id FROM horsies.horsies_workflow_runs WHERE {column} = $1"),
             &[&owner],
         )
         .await

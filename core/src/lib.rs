@@ -199,9 +199,9 @@ pub use crate::broker::installation::{
     RecordedInstallation, ResetAfterFailure,
 };
 pub use crate::broker::migrations::{
-    expected_schema_version, migration_sql_file_texts, BaselineForm, SchemaInstallError,
-    SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS, MIGRATIONS_TABLE,
-    READABLE_BASELINE_SQL_FILE_TEXTS,
+    expected_schema_version, migration_sql_file_texts, BaselineForm, SchemaContent,
+    SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS,
+    MIGRATIONS_TABLE, READABLE_BASELINE_SQL_FILE_TEXTS,
 };
 pub use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
 pub use crate::broker::workflow_reads::{

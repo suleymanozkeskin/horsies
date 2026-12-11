@@ -313,7 +313,7 @@ mod tests {
             .query_one(
                 "SELECT root_workflow_run_id, form, state, build_stage, shape_id, segment, \
                         segment_first_seq, depth, origin, wake_up_state, wake_up_placement, input \
-                 FROM horsies_workflow_runs \
+                 FROM horsies.horsies_workflow_runs \
                  WHERE id = $1 AND retention_class_id = $2",
                 &[&graph_id, &fx.period_class_id],
             )
@@ -339,7 +339,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT state, route_id, priority, retention_class_id \
-                 FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&graph_id],
             )
             .await
@@ -357,7 +357,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT event_count, events FROM horsies_feed_pending ORDER BY seq DESC LIMIT 1",
+                "SELECT event_count, events FROM horsies.horsies_feed_pending ORDER BY seq DESC LIMIT 1",
                 &[],
             )
             .await
@@ -374,7 +374,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_notice_outbox WHERE channel = $1",
+                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
                 &[&expected_channel],
             )
             .await
@@ -441,7 +441,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT form, build_stage, shape_id, segment, segment_first_seq \
-                 FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&durable_id, &fx.forever_class_id],
             )
             .await
@@ -519,7 +519,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT event_count FROM horsies_feed_pending ORDER BY seq DESC LIMIT 1",
+                "SELECT event_count FROM horsies.horsies_feed_pending ORDER BY seq DESC LIMIT 1",
                 &[],
             )
             .await
@@ -530,7 +530,7 @@ mod tests {
         let before_runs: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
             .await
             .unwrap()
             .get(0);
@@ -572,7 +572,7 @@ mod tests {
         let after_conflict_runs: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
             .await
             .unwrap()
             .get(0);
@@ -621,7 +621,7 @@ mod tests {
         let after_full_runs: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
             .await
             .unwrap()
             .get(0);
@@ -703,7 +703,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&run1, &fx.period_class_id],
             )
             .await
@@ -748,7 +748,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&pos_id, &fx.period_class_id],
             )
             .await
@@ -802,7 +802,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&for_id, &fx.period_class_id],
             )
             .await
@@ -813,7 +813,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT (expires_at = 'infinity'::timestamptz) AND (keep IS NULL) \
-                 FROM horsies_idempotency_keys WHERE key_digest = $1",
+                 FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
                 &[&for_digest],
             )
             .await
@@ -941,7 +941,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state, limit_wait_seq, deadline FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state, limit_wait_seq, deadline FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&wait_ids[2]],
             )
             .await
@@ -957,7 +957,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&wait_ids[0], &fx.period_class_id],
             )
             .await
@@ -966,7 +966,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state, limit_wait_seq, deadline FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state, limit_wait_seq, deadline FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&wait_ids[2]],
             )
             .await
@@ -1000,7 +1000,7 @@ mod tests {
         let count_before: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
             .await
             .unwrap()
             .get(0);
@@ -1018,7 +1018,7 @@ mod tests {
         let count_after: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
             .await
             .unwrap()
             .get(0);
@@ -1050,9 +1050,9 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_wake_up_queue \
-                 SET due_at = horsies_now() - interval '1 second', \
-                     arrives_at = horsies_now() - interval '1 second' \
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET due_at = horsies.horsies_now() - interval '1 second', \
+                     arrives_at = horsies.horsies_now() - interval '1 second' \
                  WHERE workflow_run_id = $1",
                 &[&delayed_id],
             )
@@ -1127,7 +1127,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
                 &[&fx.period_class_id, &wf_id],
             )
             .await
@@ -1141,7 +1141,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
                 &[&fx.forever_class_id, &wf_id],
             )
             .await
@@ -1156,7 +1156,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_workflow_fact_leaf_name('horsies_task_runs', $1, $2)",
+                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_task_runs', $1, $2)",
                 &[&fx.period_class_id, &wf_id],
             )
             .await
@@ -1168,8 +1168,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_wake_up_queue \
-                 SET state = 2, worker_id = $2, claim_generation = 10, claimed_at = horsies_now() \
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET state = 2, worker_id = $2, claim_generation = 10, claimed_at = horsies.horsies_now() \
                  WHERE workflow_run_id = $1",
                 &[&wf_id, &fx.worker_id],
             )
@@ -1178,8 +1178,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_generation = 10, wake_up_began_at = horsies_now(), wake_up_worker_id = $2 \
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET wake_up_state = 2, wake_up_generation = 10, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1190,7 +1190,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_release_wake_up($1, $2, $3, 10::bigint, 1::smallint, NULL, NULL, 2)",
+                "SELECT horsies.horsies_release_wake_up($1, $2, $3, 10::bigint, 1::smallint, NULL, NULL, 2)",
                 &[&wf_id, &fx.period_class_id, &fx.worker_id],
             )
             .await
@@ -1202,7 +1202,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&wf_id],
             )
             .await
@@ -1215,7 +1215,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_arm_wake_up($1, $2, $3, 50::smallint, horsies_now())",
+                "SELECT horsies.horsies_arm_wake_up($1, $2, $3, 50::smallint, horsies.horsies_now())",
                 &[&wf_id, &fx.period_class_id, &route_id],
             )
             .await
@@ -1226,8 +1226,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_wake_up_queue \
-                 SET state = 2, worker_id = $2, claim_generation = 11, claimed_at = horsies_now() \
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET state = 2, worker_id = $2, claim_generation = 11, claimed_at = horsies.horsies_now() \
                  WHERE workflow_run_id = $1",
                 &[&wf_id, &fx.worker_id],
             )
@@ -1236,8 +1236,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_generation = 11, wake_up_began_at = horsies_now(), wake_up_worker_id = $2 \
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET wake_up_state = 2, wake_up_generation = 11, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1248,7 +1248,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint)",
+                "SELECT horsies.horsies_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint)",
                 &[&wf_id, &fx.period_class_id, &fx.worker_id],
             )
             .await
@@ -1260,7 +1260,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_workflow_run_quarantines WHERE workflow_run_id = $1 AND quarantine_reason = 4",
+                "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1 AND quarantine_reason = 4",
                 &[&wf_id],
             )
             .await
@@ -1273,7 +1273,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 8::smallint, NULL, NULL, 0, '\\x00'::bytea)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 8::smallint, NULL, NULL, 0, '\\x00'::bytea)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -1285,7 +1285,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_workflow_run_quarantines WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1",
                 &[&wf_id],
             )
             .await
@@ -1297,7 +1297,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 8::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 8::smallint)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -1309,7 +1309,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -1423,7 +1423,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_partition_ranges SET state = 2, closed_at = horsies_now() WHERE range_id = $1",
+                "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -1444,7 +1444,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_partition_ranges SET purged_at = horsies_now() WHERE range_id = $1",
+                "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -1543,7 +1543,7 @@ mod tests {
         let class_id = *ids.retention_classes.get(&wf_rc).unwrap();
 
         let cycle_after_tree: Option<String> = client
-            .query_one("SELECT horsies_limit_wait_cycle()", &[])
+            .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
             .await
             .unwrap()
             .get(0);

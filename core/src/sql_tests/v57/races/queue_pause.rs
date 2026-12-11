@@ -61,7 +61,7 @@ async fn route(fx: &TaskSendFixture, observer: &Client) -> ClaimRouteInput {
     let queue_id = fx.ids.queues[QUEUE];
     let route_id: i32 = observer
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes \
+            "SELECT route_id FROM horsies.horsies_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
             &[&queue_id, &ExecutionMode::Isolated.as_i16()],
         )
@@ -151,10 +151,10 @@ async fn gate_on_command_row(fx: &TaskSendFixture, pause: &QueuePauseRequest) ->
     let queue_id = i32::from(fx.ids.queues[QUEUE]);
     let written = gate
         .execute(
-            "INSERT INTO horsies_operator_commands (command_id, subject_id, issued_by_run_id, \
+            "INSERT INTO horsies.horsies_operator_commands (command_id, subject_id, issued_by_run_id, \
              applied_at, subject_number, issued_by_step_seq, kind, answer, answer_detail, \
              operator_reason) \
-             VALUES ($1, NULL, NULL, horsies_now(), $2, NULL, 17, 1, NULL, 'a gate')",
+             VALUES ($1, NULL, NULL, horsies.horsies_now(), $2, NULL, 17, 1, NULL, 'a gate')",
             &[&pause.command_id, &queue_id],
         )
         .await;
@@ -247,7 +247,7 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
     gate.begin().await;
     let _held = gate
         .query(
-            "SELECT 1 FROM horsies_attempt_queue WHERE task_run_id = $1 FOR KEY SHARE",
+            "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR KEY SHARE",
             &[&first],
         )
         .await;

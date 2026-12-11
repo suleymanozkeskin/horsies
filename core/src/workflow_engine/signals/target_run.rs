@@ -28,7 +28,7 @@ use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
     "signals_lock_run_exclusive",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -46,23 +46,23 @@ static LOCK_KEY_SHARED: TypedStatement = TypedStatement::new(
 
 static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
     "signals_run_lock_keys",
-    "SELECT u.id, horsies_workflow_run_lock_key(u.id) AS lock_key \
+    "SELECT u.id, horsies.horsies_workflow_run_lock_key(u.id) AS lock_key \
      FROM unnest($1::uuid[]) AS u(id)",
     &[ParameterType::UuidArray],
 );
 
 static LEAF_PRESENT: TypedStatement = TypedStatement::new(
     "signals_run_leaf_present",
-    "SELECT to_regclass($1) IS NOT NULL AS present",
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
     &[ParameterType::Text],
 );
 
 static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
     "signals_arm_run_wake",
-    "SELECT horsies_arm_wake_up($1, $2, r.route_id, v.wake_up_priority, horsies_now(), $5, $6) \
+    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, v.wake_up_priority, horsies.horsies_now(), $5, $6) \
          AS status \
-     FROM horsies_workflow_versions v \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = v.workflow_version_id \
       AND r.queue_id = v.wake_up_queue_id \
@@ -287,9 +287,9 @@ pub(crate) async fn read_target_run_facts_in(
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
                 w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at \
-         FROM {} w \
-         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM horsies.{} w \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2{lock_clause}",
         leaves.run
     );
@@ -428,7 +428,7 @@ pub(crate) async fn arm_run_wake_in_tx(
 
 static WORKFLOW_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
     "signals_workflow_family_classes",
-    "SELECT retention_class_id FROM horsies_retention_classes WHERE family = 2 \
+    "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = 2 \
      ORDER BY retention_class_id",
     &[],
 );
@@ -452,7 +452,7 @@ pub(crate) async fn locate_run_in_tx(
             continue;
         };
         let sql = format!(
-            "SELECT 1 AS present FROM {} WHERE id = $1 AND retention_class_id = $2",
+            "SELECT 1 AS present FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
             leaves.run
         );
         let found = query_unnamed_in(

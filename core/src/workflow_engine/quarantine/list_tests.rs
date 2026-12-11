@@ -323,7 +323,7 @@ async fn step_rows(h: &GraphTestHarness, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

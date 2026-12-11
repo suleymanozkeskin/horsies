@@ -13,7 +13,7 @@ use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{PartitionRangeRow, RangeAbsenceReason, RangeState};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
 };
 
 /// Maximum retry attempts when two concurrent coverage passes race on
@@ -38,7 +38,7 @@ pub struct RetentionClassRow {
 /// Physical attachment state of a relation in `pg_class` / `pg_inherits`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeafAttachState {
-    /// No relation with this name exists in `current_schema()`.
+    /// No relation with this name exists in [`HORSIES_SCHEMA`].
     Absent,
     /// Relation exists as a standalone plain table (not attached to any parent).
     Detached,
@@ -51,21 +51,21 @@ pub enum LeafAttachState {
 
 static CURRENT_UTC_DATE: TypedStatement = TypedStatement::new(
     "partition_current_utc_date",
-    "SELECT to_char((horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today",
+    "SELECT to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today",
     &[],
 );
 
 static LIST_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "partition_list_retention_classes",
     "SELECT retention_class_id, family, kind, period_days, leaf_days \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      ORDER BY retention_class_id",
     &[],
 );
 
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "partition_admit_id_ranges",
-    "SELECT horsies_id_range_admit($1::integer[]) AS not_open",
+    "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 
@@ -73,7 +73,7 @@ static LOOKUP_RANGE_FOR_ID: TypedStatement = TypedStatement::new(
     "partition_lookup_range_for_id",
     "SELECT range_id, retention_class_id, lower_id, upper_id, \
             state, closed_at, purged_at, dropped_at \
-     FROM horsies_partition_ranges \
+     FROM horsies.horsies_partition_ranges \
      WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     &[ParameterType::Int2, ParameterType::Uuid],
 );
@@ -82,17 +82,17 @@ static LOOKUP_RANGE_BY_LOWER: TypedStatement = TypedStatement::new(
     "partition_lookup_range_by_lower",
     "SELECT range_id, retention_class_id, lower_id, upper_id, \
             state, closed_at, purged_at, dropped_at \
-     FROM horsies_partition_ranges \
+     FROM horsies.horsies_partition_ranges \
      WHERE retention_class_id = $1 AND lower_id = $2",
     &[ParameterType::Int2, ParameterType::Uuid],
 );
 
 static INSERT_PARTITION_RANGE: TypedStatement = TypedStatement::new(
     "partition_insert_range",
-    "INSERT INTO horsies_partition_ranges \
+    "INSERT INTO horsies.horsies_partition_ranges \
          (lower_id, upper_id, closed_at, purged_at, dropped_at, range_id, retention_class_id, state) \
      SELECT $1, $2, NULL, NULL, NULL, \
-            coalesce((SELECT max(range_id) FROM horsies_partition_ranges), 0) + 1, \
+            coalesce((SELECT max(range_id) FROM horsies.horsies_partition_ranges), 0) + 1, \
             $3, 1 \
      ON CONFLICT (retention_class_id, lower_id) DO NOTHING \
      RETURNING range_id",
@@ -105,11 +105,11 @@ static INSPECT_LEAF_ATTACHMENT: TypedStatement = TypedStatement::new(
             p.relname::text AS parent_name, \
             coalesce(i.inhdetachpending, false) AS detach_pending \
      FROM (SELECT $1::text AS name) q \
-     LEFT JOIN pg_namespace n ON n.nspname = current_schema() \
+     LEFT JOIN pg_namespace n ON n.nspname = $2 \
      LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = q.name \
      LEFT JOIN pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_class p ON p.oid = i.inhparent",
-    &[ParameterType::Text],
+    &[ParameterType::Text, ParameterType::Text],
 );
 
 static HAS_CONSTRAINT: TypedStatement = TypedStatement::new(
@@ -119,22 +119,26 @@ static HAS_CONSTRAINT: TypedStatement = TypedStatement::new(
          FROM pg_constraint con \
          JOIN pg_class c ON c.oid = con.conrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
+         WHERE n.nspname = $3 \
            AND c.relname = $1 \
            AND con.conname = $2 \
      ) AS has_constraint",
-    &[ParameterType::Text, ParameterType::Text],
+    &[
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+    ],
 );
 
 static RELATION_EXISTS: TypedStatement = TypedStatement::new(
     "partition_relation_exists",
-    "SELECT to_regclass($1) IS NOT NULL AS rel_exists",
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS rel_exists",
     &[ParameterType::Text],
 );
 
 static FEED_COUNTER_EXISTS: TypedStatement = TypedStatement::new(
     "partition_feed_counter_exists",
-    "SELECT EXISTS (SELECT 1 FROM horsies_feed_counter) AS has_row",
+    "SELECT EXISTS (SELECT 1 FROM horsies.horsies_feed_counter) AS has_row",
     &[],
 );
 
@@ -430,7 +434,12 @@ pub(crate) async fn inspect_leaf_attachment_on(
     deadline: WorkDeadline,
 ) -> Result<LeafAttachState, HistoryError> {
     let name = leaf_name.to_owned();
-    let bound = INSPECT_LEAF_ATTACHMENT.bind().value(&name).finish();
+    let schema = HORSIES_SCHEMA;
+    let bound = INSPECT_LEAF_ATTACHMENT
+        .bind()
+        .value(&name)
+        .value(&schema)
+        .finish();
     let rows = query_on(conn, log, &bound, deadline).await?;
     decode_leaf_attach_state(rows)
 }
@@ -444,7 +453,12 @@ pub(crate) async fn inspect_leaf_attachment_in(
     deadline: WorkDeadline,
 ) -> Result<LeafAttachState, HistoryError> {
     let name = leaf_name.to_owned();
-    let bound = INSPECT_LEAF_ATTACHMENT.bind().value(&name).finish();
+    let schema = HORSIES_SCHEMA;
+    let bound = INSPECT_LEAF_ATTACHMENT
+        .bind()
+        .value(&name)
+        .value(&schema)
+        .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     decode_leaf_attach_state(rows)
 }
@@ -467,7 +481,7 @@ fn decode_leaf_attach_state(rows: Vec<Row>) -> Result<LeafAttachState, HistoryEr
 }
 
 /// Checks whether constraint `constraint_name` already exists on `table_name`
-/// in `current_schema()`.
+/// in [`HORSIES_SCHEMA`].
 pub(crate) async fn has_constraint_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -477,17 +491,19 @@ pub(crate) async fn has_constraint_in(
 ) -> Result<bool, HistoryError> {
     let table = table_name.to_owned();
     let constraint = constraint_name.to_owned();
+    let schema = HORSIES_SCHEMA;
     let bound = HAS_CONSTRAINT
         .bind()
         .value(&table)
         .value(&constraint)
+        .value(&schema)
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     let row = one_row(rows, &HAS_CONSTRAINT)?;
     Ok(column(&row, &HAS_CONSTRAINT, "has_constraint")?)
 }
 
-/// Checks whether a relation exists in `current_schema()` inside `tx`.
+/// Checks whether a relation exists in [`HORSIES_SCHEMA`] inside `tx`.
 pub(crate) async fn relation_exists_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

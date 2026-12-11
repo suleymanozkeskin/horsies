@@ -99,7 +99,7 @@ async fn one_id(h: &GraphTestHarness, sql: &str, id: Uuid) -> Uuid {
 }
 
 const RUN_HOOK_TASK: &str =
-    "SELECT id FROM horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6";
+    "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6";
 
 #[tokio::test]
 async fn a_durable_step_cancelled_by_the_ending_drain_starts_its_step_hooks_with_a_cancelled_end() {
@@ -179,7 +179,7 @@ async fn a_child_run_starts_its_own_run_hooks_at_its_end_and_none_of_them_belong
     let _parent_built = h.pump_one_wake_up(None).await.expect("parent build");
     let child = one_id(
         &h,
-        "SELECT id FROM horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+        "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
         parent,
     )
     .await;
@@ -227,7 +227,7 @@ async fn a_hook_task_run_whose_worker_dies_ends_by_the_crash_rules_of_a_plain_ta
     assert_eq!(
         scalar(
             &h,
-            "SELECT (outcome * 10 + ended_by)::int8 FROM horsies_task_run_ends \
+            "SELECT (outcome * 10 + ended_by)::int8 FROM horsies.horsies_task_run_ends \
              WHERE task_run_id = $1",
             hook,
         )
@@ -243,7 +243,7 @@ async fn mark_the_worker_dead(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     let _marked = client
         .execute(
-            "UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1",
             &[&h.ids.worker_id],
         )
@@ -259,7 +259,7 @@ async fn a_hook_workflow_run_whose_worker_dies_in_its_wake_up_is_released_by_the
     run_one_task_graph(&h).await;
     let hook_run = one_id(
         &h,
-        "SELECT id FROM horsies_workflow_runs WHERE hook_of_workflow_run_id = $1",
+        "SELECT id FROM horsies.horsies_workflow_runs WHERE hook_of_workflow_run_id = $1",
         run,
     )
     .await;
@@ -278,9 +278,10 @@ async fn a_hook_workflow_run_whose_worker_dies_in_its_wake_up_is_released_by_the
     .await
     .expect("reap");
     assert_eq!(report.workers[0].claimed_wake_ups_released, 1);
-    let entry_state = "SELECT state::int8 FROM horsies_wake_up_queue WHERE workflow_run_id = $1";
+    let entry_state =
+        "SELECT state::int8 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
     assert_eq!(scalar(&h, entry_state, hook_run).await, 1, "due again");
-    let lost = "SELECT count(*) FROM horsies_workflow_run_wake_ups \
+    let lost = "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
                 WHERE workflow_run_id = $1 AND ended_how = 10";
     assert_eq!(
         scalar(&h, lost, hook_run).await,
@@ -316,14 +317,14 @@ async fn a_failed_hook_task_run_ends_by_its_own_retry_policy_alone_and_leaves_it
 ) {
     let h = harness().await;
     let (run, hook) = failed_run_hook(&h).await;
-    let declared = "SELECT max_attempts::int8 FROM horsies_task_runs WHERE id = $1";
+    let declared = "SELECT max_attempts::int8 FROM horsies.horsies_task_runs WHERE id = $1";
     assert_eq!(scalar(&h, declared, hook).await, 1, "the task's own policy");
-    let ended = "SELECT outcome::int8 FROM horsies_task_run_ends WHERE task_run_id = $1";
+    let ended = "SELECT outcome::int8 FROM horsies.horsies_task_run_ends WHERE task_run_id = $1";
     assert_eq!(scalar(&h, ended, hook).await, 2, "failed");
-    let entries = "SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = $1";
+    let entries = "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1";
     assert_eq!(scalar(&h, entries, hook).await, 0, "no hidden retry");
     assert_eq!(run_state_and_reason(&h, run).await, (7, None));
-    let quarantines = "SELECT count(*) FROM horsies_workflow_run_events \
+    let quarantines = "SELECT count(*) FROM horsies.horsies_workflow_run_events \
                        WHERE workflow_run_id = $1 AND kind = 2";
     assert_eq!(
         scalar(&h, quarantines, run).await,
@@ -357,7 +358,7 @@ async fn a_failed_hook_task_run_is_rerun_as_a_plain_task_run_with_its_resolved_i
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT origin, rerun_of_task_run_id, input FROM horsies_task_runs WHERE id = $1",
+            "SELECT origin, rerun_of_task_run_id, input FROM horsies.horsies_task_runs WHERE id = $1",
             &[&new_task_run_id],
         )
         .await
@@ -395,7 +396,7 @@ async fn a_hook_task_run_is_cancelled_by_a_task_cancel_as_a_plain_task_run() {
         matches!(cancelled, CancelTaskRunOutcome::Cancelled { .. }),
         "{cancelled:?}"
     );
-    let ended = "SELECT outcome::int8 FROM horsies_task_run_ends WHERE task_run_id = $1";
+    let ended = "SELECT outcome::int8 FROM horsies.horsies_task_run_ends WHERE task_run_id = $1";
     assert_eq!(scalar(&h, ended, hook).await, 3, "cancelled");
     assert_eq!(run_state_and_reason(&h, run).await, (7, None));
     h.teardown().await;
@@ -409,7 +410,7 @@ async fn a_task_cancel_of_a_step_task_run_is_refused_with_its_workflow_run_and_c
     let client = crate::test_support::connect(h.db.url()).await;
     let step: Uuid = client
         .query_one(
-            "SELECT task_run_id FROM horsies_attempt_queue WHERE workflow_run_id = $1 AND origin = 4",
+            "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1 AND origin = 4",
             &[&run],
         )
         .await
@@ -434,13 +435,13 @@ async fn a_task_cancel_of_a_step_task_run_is_refused_with_its_workflow_run_and_c
             workflow_run_id: run
         }
     );
-    let entry = "SELECT state::int8 FROM horsies_attempt_queue WHERE task_run_id = $1";
+    let entry = "SELECT state::int8 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1";
     assert_eq!(
         scalar(&h, entry, step).await,
         1,
         "the step entry still waits"
     );
-    let ends = "SELECT count(*) FROM horsies_task_run_ends WHERE task_run_id = $1";
+    let ends = "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1";
     assert_eq!(scalar(&h, ends, step).await, 0, "no task run end");
     assert_eq!(run_state_and_reason(&h, run).await, (1, None));
     h.teardown().await;
@@ -496,7 +497,7 @@ async fn a_run_quarantined_while_ending_starts_its_run_hooks_only_at_its_final_e
     let client = crate::test_support::connect(h.db.url()).await;
     let _crashed = client
         .execute(
-            "UPDATE horsies_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
+            "UPDATE horsies.horsies_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
              WHERE id = $1",
             &[&run],
         )
@@ -511,7 +512,7 @@ async fn a_run_quarantined_while_ending_starts_its_run_hooks_only_at_its_final_e
     assert!(hook_workflow_runs(&h, run).await.is_empty());
     let seq: i64 = client
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -586,7 +587,8 @@ async fn a_paused_run_records_a_step_end_and_starts_its_step_hooks_and_starts_no
     let tasks = hook_task_runs(&h, run).await;
     assert_eq!(tasks.len(), 1, "the step hook started: {tasks:?}");
     assert_eq!((tasks[0].0, tasks[0].1), (5, Some(0)));
-    let steps = "SELECT count(*) FROM horsies_task_runs WHERE workflow_run_id = $1 AND origin = 4";
+    let steps =
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 4";
     assert_eq!(scalar(&h, steps, run).await, 1, "no new step starts");
     h.teardown().await;
 }

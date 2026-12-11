@@ -307,12 +307,13 @@ async fn a_held_end_is_sent_again_through_a_cut_database_and_written_once() {
         "{}",
         proxy.refused_connections()
     );
-    let end_rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_task_run_ends WHERE task_run_id = $1")
-            .bind(claimed.task_id)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count the end rows");
+    let end_rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the end rows");
     assert_eq!(end_rows, 1);
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
     assert_eq!(ends.ends_in_flight(), 0);
@@ -345,8 +346,8 @@ async fn a_failure_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
 
     assert_eq!(settled, Settlement::NotHeld);
     let (state_now, ends_count): (i16, i64) = sql::query_as(
-        "SELECT q.state, (SELECT count(*) FROM horsies_task_run_ends e WHERE e.task_run_id = $1) \
-         FROM horsies_attempt_queue q WHERE q.task_run_id = $1",
+        "SELECT q.state, (SELECT count(*) FROM horsies.horsies_task_run_ends e WHERE e.task_run_id = $1) \
+         FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1",
     )
     .bind(stale.task_id)
     .fetch_one(&fx.pool)

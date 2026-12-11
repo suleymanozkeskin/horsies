@@ -67,7 +67,7 @@ static PROBE_WAKE_UP_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
          workflow_run_id, retention_class_id, state, due_at, arrives_at, \
          claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, \
          route_id, worker_id, run_limit_id, priority \
-     FROM horsies_wake_up_queue \
+     FROM horsies.horsies_wake_up_queue \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -75,7 +75,7 @@ static PROBE_WAKE_UP_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
 static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "workflow_reads_load_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE family = 2 \
        AND ($1::smallint IS NULL OR retention_class_id = $1) \
      ORDER BY retention_class_id ASC",
@@ -85,8 +85,8 @@ static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static PROBE_WORKFLOW_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_covering_ranges",
     "SELECT p.retention_class_id, p.state, p.purged_at \
-     FROM horsies_partition_ranges p \
-     JOIN horsies_retention_classes rc \
+     FROM horsies.horsies_partition_ranges p \
+     JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = p.retention_class_id \
      WHERE rc.family = 2 \
        AND rc.kind = 1 \
@@ -109,8 +109,8 @@ static PROBE_WORKFLOW_KEY_ROW: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS kept_until, \
          (keep IS NULL) AS is_forever, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies.horsies_idempotency_keys \
      WHERE key_digest = $1",
     &[ParameterType::Uuid],
 );
@@ -134,10 +134,10 @@ static LIST_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
          w.ended_at, \
          w.run_limit_id, \
          q.state AS wake_up_queue_state \
-     FROM horsies_workflow_runs w \
-     JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-     LEFT JOIN horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+     FROM horsies.horsies_workflow_runs w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
      WHERE ($1::text IS NULL OR wf.name = $1) \
        AND ($2::smallint IS NULL OR wv.version = $2) \
        AND ($3::smallint IS NULL OR w.form = $3) \
@@ -735,9 +735,9 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.wake_up_state, w.wake_up_generation, w.wake_up_began_at, \
              w.wake_up_worker_id, w.wake_up_crash_count, w.wake_up_suspect_count, \
              w.wake_up_placement, w.result_or_error \
-         FROM {leaf_name} w \
-         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM horsies.{leaf_name} w \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -748,8 +748,8 @@ pub(crate) fn build_workflow_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT w.id, w.root_workflow_run_id, w.retention_class_id, w.input, w.origin, \
                 w.segment, sn.name AS schedule_name \
-         FROM {leaf_name} w \
-         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
+         FROM horsies.{leaf_name} w \
+         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -759,7 +759,7 @@ pub(crate) fn build_workflow_run_input_by_id_sql(leaf_name: &str) -> String {
 pub(crate) fn build_workflow_run_exists_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT w.id \
-         FROM {leaf_name} w \
+         FROM horsies.{leaf_name} w \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -771,7 +771,7 @@ pub(crate) fn build_workflow_run_events_by_id_sql(leaf_name: &str) -> String {
         "SELECT \
              e.workflow_run_id, e.seq, e.at, e.step_seq, e.kind, e.code, \
              e.retention_class_id, e.data, e.operator_reason \
-         FROM {leaf_name} e \
+         FROM horsies.{leaf_name} e \
          WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 \
          ORDER BY e.seq ASC"
     )
@@ -784,7 +784,7 @@ pub(crate) fn build_workflow_run_step_header_sql(leaf_name: &str) -> String {
         "SELECT \
              w.id, w.root_workflow_run_id, w.retention_class_id, \
              w.form, w.build_stage, w.shape_id \
-         FROM {leaf_name} w \
+         FROM horsies.{leaf_name} w \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -801,12 +801,12 @@ pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &s
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
-         FROM {steps_leaf} s \
-         LEFT JOIN {outcomes_leaf} o \
+         FROM horsies.{steps_leaf} s \
+         LEFT JOIN horsies.{outcomes_leaf} o \
            ON o.workflow_run_id = s.workflow_run_id \
           AND o.step_seq = s.step_seq \
           AND o.retention_class_id = s.retention_class_id \
-         LEFT JOIN horsies_error_codes ec \
+         LEFT JOIN horsies.horsies_error_codes ec \
            ON ec.error_code_id = o.error_code_id \
          WHERE s.workflow_run_id = $1 \
            AND s.step_seq = $2 \
@@ -826,12 +826,12 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
-         FROM {steps_leaf} s \
-         LEFT JOIN {outcomes_leaf} o \
+         FROM horsies.{steps_leaf} s \
+         LEFT JOIN horsies.{outcomes_leaf} o \
            ON o.workflow_run_id = s.workflow_run_id \
           AND o.step_seq = s.step_seq \
           AND o.retention_class_id = s.retention_class_id \
-         LEFT JOIN horsies_error_codes ec \
+         LEFT JOIN horsies.horsies_error_codes ec \
            ON ec.error_code_id = o.error_code_id \
          WHERE s.workflow_run_id = $1 \
            AND s.retention_class_id = $2 \
@@ -844,7 +844,7 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
 pub(crate) fn build_workflow_signal_payload_sql(signals_leaf: &str) -> String {
     format!(
         "SELECT payload \
-         FROM {signals_leaf} \
+         FROM horsies.{signals_leaf} \
          WHERE workflow_run_id = $1 \
            AND signal_seq = $2 \
            AND retention_class_id = $3"
@@ -2325,7 +2325,7 @@ async fn load_workflow_classes_in(
 
 static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_ranges_of_class",
-    "SELECT retention_class_id, state, purged_at FROM horsies_partition_ranges \
+    "SELECT retention_class_id, state, purged_at FROM horsies.horsies_partition_ranges \
      WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     &[ParameterType::Int2, ParameterType::Uuid],
 );
@@ -3015,7 +3015,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
                 &[&d_id, &fx.period_class_id, &stored_out],
             )
             .await
@@ -3181,7 +3181,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_partition_ranges SET state = 2, closed_at = horsies_now() WHERE range_id = $1",
+                "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -3203,7 +3203,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_partition_ranges SET purged_at = horsies_now() WHERE range_id = $1",
+                "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -3229,7 +3229,7 @@ mod tests {
             .to_owned();
         fx.db
             .client()
-            .batch_execute(&format!("DROP TABLE {runs_leaf};"))
+            .batch_execute(&format!("DROP TABLE horsies.{runs_leaf};"))
             .await
             .unwrap();
 
@@ -3288,7 +3288,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
                 &[&wf_id, &fx.period_class_id, &stored_out],
             )
             .await
@@ -3427,7 +3427,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -3439,7 +3439,7 @@ mod tests {
             .to_owned();
         fx.db
             .client()
-            .batch_execute(&format!("DROP TABLE {runs_leaf};"))
+            .batch_execute(&format!("DROP TABLE horsies.{runs_leaf};"))
             .await
             .unwrap();
 
@@ -3510,7 +3510,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
                 &[&all_ids[0], &fx.period_class_id],
             )
             .await

@@ -188,8 +188,8 @@ async fn probe_leaf(
 ) -> Result<(), BrokerError> {
     let sql = format!(
         "SELECT r.id, r.wake_up_generation, w.ended_how \
-         FROM {runs_leaf} r \
-         LEFT JOIN {wake_ups_leaf} w ON w.workflow_run_id = r.id \
+         FROM horsies.{runs_leaf} r \
+         LEFT JOIN horsies.{wake_ups_leaf} w ON w.workflow_run_id = r.id \
              AND w.wake_up_generation = r.wake_up_generation \
              AND w.retention_class_id = $2 \
          WHERE r.id = ANY($1::uuid[]) \

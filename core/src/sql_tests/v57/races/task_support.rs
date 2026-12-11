@@ -81,12 +81,12 @@ pub(super) async fn take_entry(
 ) -> AttemptFence {
     let generation: i64 = observer
         .query_one(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = $3::smallint, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 begun_at = CASE WHEN $3::smallint = 3 THEN horsies_now() END, \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = CASE WHEN $3::smallint = 3 THEN horsies.horsies_now() END, \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
             &[&task_run_id, &fx.ids.worker_id, &state],
         )
@@ -106,7 +106,7 @@ pub(super) async fn register_built_in_codes(observer: &Client) {
     for (offset, code) in (0_i32..).zip(BuiltInCode::ALL.iter()) {
         let _written = observer
             .execute(
-                "INSERT INTO horsies_error_codes (error_code_id, code) VALUES ($1, $2) \
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES ($1, $2) \
                  ON CONFLICT (code) DO NOTHING",
                 &[&(BUILT_IN_CODE_FIRST_ID + offset), &code.as_str()],
             )
@@ -125,7 +125,7 @@ pub(super) async fn retry_on_worker_loss(observer: &Client, task_run_id: Uuid) {
     let options = r#"{"retry":{"Exponential":{"base_seconds":2,"max_attempts":3,"jitter_percent":0,"max_delay_seconds":60,"codes":["ATTEMPT_LOST_WITH_WORKER"]}}}"#;
     let _written = observer
         .execute(
-            "INSERT INTO horsies_task_options (options_id, options_digest, options) \
+            "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
              VALUES ($1, md5($2)::uuid, convert_to($2, 'UTF8')) ON CONFLICT DO NOTHING",
             &[&RETRY_ON_WORKER_LOSS_OPTIONS_ID, &options],
         )
@@ -133,7 +133,7 @@ pub(super) async fn retry_on_worker_loss(observer: &Client, task_run_id: Uuid) {
         .expect("store the retry options");
     let pointed = observer
         .execute(
-            "UPDATE horsies_task_runs SET options_id = $1 WHERE id = $2",
+            "UPDATE horsies.horsies_task_runs SET options_id = $1 WHERE id = $2",
             &[&RETRY_ON_WORKER_LOSS_OPTIONS_ID, &task_run_id],
         )
         .await
@@ -145,7 +145,7 @@ pub(super) async fn retry_on_worker_loss(observer: &Client, task_run_id: Uuid) {
 pub(super) async fn entry_state(observer: &Client, task_run_id: Uuid) -> Option<i16> {
     observer
         .query_opt(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -168,8 +168,8 @@ pub(super) async fn end_row(observer: &Client, task_run_id: Uuid) -> EndRow {
     let row = observer
         .query_one(
             "SELECT e.outcome, e.ended_by, e.ended_how, c.code, e.result IS NOT NULL \
-             FROM horsies_task_run_ends e \
-             LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM horsies.horsies_task_run_ends e \
+             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1",
             &[&task_run_id],
         )
@@ -194,11 +194,11 @@ pub(super) struct KeyRows {
 
 /// The rows of every key of [`LIMIT`].
 pub(super) async fn key_rows(observer: &Client) -> KeyRows {
-    let limit = "(SELECT run_limit_id FROM horsies_run_limits WHERE name = $1)";
+    let limit = "(SELECT run_limit_id FROM horsies.horsies_run_limits WHERE name = $1)";
     let places_held = count(
         observer,
         &format!(
-            "SELECT count(*) FROM horsies_run_limit_places \
+            "SELECT count(*) FROM horsies.horsies_run_limit_places \
              WHERE run_limit_id = {limit} AND holder_id IS NOT NULL"
         ),
         &[&LIMIT],
@@ -206,13 +206,17 @@ pub(super) async fn key_rows(observer: &Client) -> KeyRows {
     .await;
     let waiters = count(
         observer,
-        &format!("SELECT count(*) FROM horsies_run_limit_waiters WHERE run_limit_id = {limit}"),
+        &format!(
+            "SELECT count(*) FROM horsies.horsies_run_limit_waiters WHERE run_limit_id = {limit}"
+        ),
         &[&LIMIT],
     )
     .await;
     let keys = count(
         observer,
-        &format!("SELECT count(*) FROM horsies_run_limit_keys WHERE run_limit_id = {limit}"),
+        &format!(
+            "SELECT count(*) FROM horsies.horsies_run_limit_keys WHERE run_limit_id = {limit}"
+        ),
         &[&LIMIT],
     )
     .await;
@@ -227,8 +231,8 @@ pub(super) async fn key_rows(observer: &Client) -> KeyRows {
 pub(super) async fn place_holder(observer: &Client) -> Option<Uuid> {
     observer
         .query_opt(
-            "SELECT p.holder_id FROM horsies_run_limit_places p \
-             JOIN horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
+            "SELECT p.holder_id FROM horsies.horsies_run_limit_places p \
+             JOIN horsies.horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
              WHERE l.name = $1 AND p.holder_id IS NOT NULL",
             &[&LIMIT],
         )

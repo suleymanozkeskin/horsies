@@ -245,7 +245,7 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
         PauseScheduleOutcome::AlreadyInTargetState { .. }
     ));
     let cmd2_exists: bool = sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies_operator_commands WHERE command_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_operator_commands WHERE command_id = $1)",
     )
     .bind(pause_cmd2)
     .fetch_one(&fx.pool)
@@ -822,7 +822,7 @@ async fn multi_scheduler_concurrent_fire_creates_exactly_one_run_per_slot() {
     assert_eq!(not_due_count, 3, "3 losers observe NotDueYet");
 
     let run_count: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_task_runs WHERE origin = 2 AND schedule_name_id = $1",
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 2 AND schedule_name_id = $1",
     )
     .bind(sched_id)
     .fetch_one(&fx.pool)
@@ -926,7 +926,7 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
     // Verify horsies_task_runs provenance & horsies_operator_commands (kind=16, answer=3).
     let tr_row = sql::query(
         "SELECT origin, schedule_name_id, fired_by, fire_command_id, skipped_before \
-         FROM horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+         FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(run_id)
     .bind(fx.period_14d_class)
@@ -947,7 +947,7 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
 
     let op_row = sql::query(
         "SELECT kind, answer, subject_number, octet_length(answer_detail) AS detail_len \
-         FROM horsies_operator_commands WHERE command_id = $1",
+         FROM horsies.horsies_operator_commands WHERE command_id = $1",
     )
     .bind(fire_cmd)
     .fetch_one(&fx.pool)
@@ -1016,7 +1016,7 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         }
     );
     let cmd2_exists: bool = sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies_operator_commands WHERE command_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_operator_commands WHERE command_id = $1)",
     )
     .bind(fire_cmd2)
     .fetch_one(&fx.pool)
@@ -1066,17 +1066,19 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     // to exercise refusal cause 3 (`QueueNotServedForTaskMode`).
     let secondary_queue_id = fx.ids.queues["secondary"];
     let worker_id = fx.ids.worker_id;
-    let options_id: i32 = sql::query_scalar("SELECT MIN(options_id) FROM horsies_task_options")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let unserved_task_id: i32 =
-        sql::query_scalar("SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM horsies_task_names")
+    let options_id: i32 =
+        sql::query_scalar("SELECT MIN(options_id) FROM horsies.horsies_task_options")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
+    let unserved_task_id: i32 = sql::query_scalar(
+        "SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM horsies.horsies_task_names",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
     sql::query(
-        "INSERT INTO horsies_task_names ( \
+        "INSERT INTO horsies.horsies_task_names ( \
              task_name_id, options_id, registered_by, queue_id, kind, execution_mode, \
              name, run_limit_id, run_limit_scope \
          ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL)",
@@ -1234,7 +1236,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     )
     .await
     .unwrap();
-    sql::query("UPDATE horsies_cluster_settings SET stored_value_limit = 1024")
+    sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
         .execute(&fx.pool)
         .await
         .unwrap();
@@ -1256,7 +1258,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         other => panic!("expected ValueOverRegisteredLimit, got {other:?}"),
     }
     // Restore cluster stored_value_limit.
-    sql::query("UPDATE horsies_cluster_settings SET stored_value_limit = 1048576")
+    sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1048576")
         .execute(&fx.pool)
         .await
         .unwrap();
@@ -1366,7 +1368,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
 
     // Verify all 5 causes exist in horsies_schedule_fire_refusals.
     let db_causes: Vec<i16> = sql::query_scalar(
-        "SELECT refusal_cause FROM horsies_schedule_fire_refusals \
+        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY refusal_cause ASC",
     )
     .bind(sched_id)
@@ -1377,7 +1379,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
 
     // Verify packed feed event kind 10 rows were written for all 5 refused fires.
     let feed_rows: Vec<Vec<u8>> = sql::query_scalar(
-        "SELECT events FROM horsies_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
+        "SELECT events FROM horsies.horsies_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
     )
     .bind(FEED_EVENT_SCHEDULE_FIRE_REFUSED.to_be_bytes().to_vec())
     .fetch_all(&fx.pool)
@@ -1526,7 +1528,7 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
     // Stored input in horsies_schedule_definitions must have CODEC_HEADER_CUSTOM (0x01)
     // and must NOT contain plain payload bytes.
     let stored_def_input: Vec<u8> = sql::query_scalar(
-        "SELECT input FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+        "SELECT input FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
     )
     .bind(sched_id)
     .fetch_one(&fx.pool)
@@ -1553,7 +1555,7 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
 
     // Verify stored deadline on horsies_task_runs equals first_fire_time + 400 days.
     let db_deadline: DateTime<Utc> = sql::query_scalar(
-        "SELECT deadline FROM horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+        "SELECT deadline FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(first_run_id)
     .bind(fx.forever_class)
@@ -1610,7 +1612,7 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         other => panic!("unexpected {other:?}"),
     };
     let stored_plain: Vec<u8> = sql::query_scalar(
-        "SELECT input FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+        "SELECT input FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
     )
     .bind(plain_sched_id)
     .fetch_one(&fx.pool)

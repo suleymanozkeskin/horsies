@@ -45,7 +45,10 @@ fn split_config(database_url: String, session_url: String) -> PostgresConfig {
 async fn holds_the_bookkeeping(database: &TestDatabase) -> bool {
     database
         .client()
-        .query_one("SELECT to_regclass('horsies_migrations') IS NOT NULL", &[])
+        .query_one(
+            "SELECT to_regclass('horsies.horsies_migrations') IS NOT NULL",
+            &[],
+        )
         .await
         .expect("read the catalog")
         .get(0)

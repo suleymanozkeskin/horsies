@@ -165,17 +165,17 @@ const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = 58;
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "outbox_read_clock_and_settings",
     "SELECT \
-         horsies_now() AS db_now, \
+         horsies.horsies_now() AS db_now, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_cluster_settings cs ON true",
+     LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
 
 static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "outbox_load_retention_classes",
     "SELECT retention_class_id, family, kind \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE retention_class_id = ANY($1::smallint[])",
     &[ParameterType::Int2Array],
 );
@@ -185,7 +185,7 @@ static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     "SELECT u.item_index, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.task_run_id \
       AND p.upper_id > u.task_run_id",
@@ -207,20 +207,20 @@ pub static HELD_CALLER_COMMAND_INSERT: TypedStatement = TypedStatement::new(
     "WITH admitted AS MATERIALIZED ( \
          SELECT CASE \
                     WHEN ($4) IS NULL OR ($4) = '' THEN ARRAY[]::integer[] \
-                    ELSE horsies_id_range_admit(string_to_array($4, ',')::integer[]) \
+                    ELSE horsies.horsies_id_range_admit(string_to_array($4, ',')::integer[]) \
                 END AS not_open \
      ), \
      inserted AS ( \
-         INSERT INTO horsies_caller_commands ( \
+         INSERT INTO horsies.horsies_caller_commands ( \
              command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
          ) \
-         SELECT $1, horsies_now(), NULL, $2, 1::smallint, NULL, $3, NULL \
+         SELECT $1, horsies.horsies_now(), NULL, $2, 1::smallint, NULL, $3, NULL \
          FROM admitted a \
          WHERE cardinality(a.not_open) = 0 \
          RETURNING command_id \
      ), \
      noticed AS MATERIALIZED ( \
-         SELECT horsies_owe_notice($5, $6) \
+         SELECT horsies.horsies_owe_notice($5, $6) \
          FROM inserted \
      ) \
      SELECT \
@@ -283,12 +283,12 @@ static PROBE_HORSIES_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_sweep_mark \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_caller_commands cc ON cc.command_id = $1 \
-     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 1",
+     LEFT JOIN horsies.horsies_caller_commands cc ON cc.command_id = $1 \
+     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 1",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
@@ -305,7 +305,7 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_sweep_mark, \
          u.item_index, \
@@ -316,11 +316,11 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
          p.purged_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies_caller_commands cc ON cc.command_id = $1 \
-     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 1 \
-     LEFT JOIN horsies_retention_classes rc \
+     LEFT JOIN horsies.horsies_caller_commands cc ON cc.command_id = $1 \
+     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 1 \
+     LEFT JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.task_run_id \
       AND p.upper_id > u.task_run_id \
@@ -348,12 +348,12 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
          p.purged_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies_task_runs t \
+     LEFT JOIN horsies.horsies_task_runs t \
        ON t.retention_class_id = $1 \
       AND t.id = $2 \
-     LEFT JOIN horsies_retention_classes rc \
+     LEFT JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.task_run_id \
       AND p.upper_id > u.task_run_id \
@@ -369,7 +369,7 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "outbox_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
@@ -3457,12 +3457,13 @@ mod tests {
         );
 
         // Zero rows in horsies_caller_commands for inline send.
-        let cc_count: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1")
-                .bind(id_commit)
-                .fetch_one(&fx.pool)
-                .await
-                .expect("count caller commands");
+        let cc_count: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1",
+        )
+        .bind(id_commit)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count caller commands");
         assert_eq!(cc_count, 0);
 
         // 2. Rolled-back inline batch leaves zero rows.
@@ -3506,15 +3507,16 @@ mod tests {
         assert!(matches!(batch_out, CallerBatchOutcome::Written { .. }));
         tx2.rollback(deadline).await;
 
-        let leaked_runs: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = ANY($1::uuid[])")
-                .bind(vec![
-                    prepared_batch.items[0].task_run_id,
-                    prepared_batch.items[1].task_run_id,
-                ])
-                .fetch_one(&fx.pool)
-                .await
-                .expect("count leaked task runs");
+        let leaked_runs: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+        )
+        .bind(vec![
+            prepared_batch.items[0].task_run_id,
+            prepared_batch.items[1].task_run_id,
+        ])
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count leaked task runs");
         assert_eq!(leaked_runs, 0);
     }
 
@@ -3549,14 +3551,14 @@ mod tests {
         let limit_id = fx.ids.run_limits["refuse_whole"];
         lock_holder
             .query_one(
-                "SELECT pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key($1, $2))",
+                "SELECT pg_advisory_xact_lock(1213354828, horsies.horsies_run_limit_lock_key($1, $2))",
                 &[&limit_id, &whole_key],
             )
             .await
             .expect("hold limit key advisory lock");
         let _ = lock_holder
             .query_one(
-                "SELECT run_limit_id FROM horsies_run_limit_keys \
+                "SELECT run_limit_id FROM horsies.horsies_run_limit_keys \
                  WHERE run_limit_id = $1 AND key_digest = $2 FOR UPDATE",
                 &[&limit_id, &whole_key],
             )
@@ -3628,7 +3630,7 @@ mod tests {
 
         // Verify queue row is in state = 7 with arrives_at = due_at.
         let row = sql::query(
-            "SELECT state, due_at, arrives_at FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, due_at, arrives_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
         .bind(inline_id)
         .fetch_one(&fx.pool)
@@ -3647,12 +3649,13 @@ mod tests {
             .expect("arrive state 7");
         assert_eq!(arrival.refused_ended, 1);
 
-        let ended_by: i16 =
-            sql::query_scalar("SELECT ended_by FROM horsies_task_run_ends WHERE task_run_id = $1")
-                .bind(inline_id)
-                .fetch_one(&fx.pool)
-                .await
-                .expect("load refused end");
+        let ended_by: i16 = sql::query_scalar(
+            "SELECT ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        )
+        .bind(inline_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("load refused end");
         assert_eq!(ended_by, 8);
     }
 
@@ -3779,12 +3782,13 @@ mod tests {
         // Raise horsies_sweep_marks (record_kind = 1) past both IDs while the
         // period range is still open.
         let future_mark = now + ChronoDuration::hours(2);
-        let _ =
-            sql::query("UPDATE horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1")
-                .bind(future_mark)
-                .execute(&fx.pool)
-                .await
-                .expect("raise caller command sweep mark");
+        let _ = sql::query(
+            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+        )
+        .bind(future_mark)
+        .execute(&fx.pool)
+        .await
+        .expect("raise caller command sweep mark");
 
         // Held call -> OutcomeUnknowable(SweptPastMark).
         assert!(matches!(
@@ -3813,7 +3817,7 @@ mod tests {
 
         // Horsies DB must NEVER contain horsies_app_outbox.
         let horsies_has_outbox: bool =
-            sql::query_scalar("SELECT to_regclass('horsies_app_outbox') IS NOT NULL")
+            sql::query_scalar("SELECT to_regclass('horsies.horsies_app_outbox') IS NOT NULL")
                 .fetch_one(&fx.pool)
                 .await
                 .expect("check horsies DB has no horsies_app_outbox");
@@ -3924,12 +3928,13 @@ mod tests {
 
         // Advance horsies_sweep_marks (record_kind = 1) past rb_id -> OutcomeUnknowable!
         let future_mark = now + ChronoDuration::hours(2);
-        let _ =
-            sql::query("UPDATE horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1")
-                .bind(future_mark)
-                .execute(&fx.pool)
-                .await
-                .expect("raise caller command sweep mark");
+        let _ = sql::query(
+            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+        )
+        .bind(future_mark)
+        .execute(&fx.pool)
+        .await
+        .expect("raise caller command sweep mark");
         assert!(matches!(
             call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &rb_call)
                 .await

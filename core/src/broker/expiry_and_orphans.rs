@@ -34,7 +34,7 @@ pub use crate::broker::run_limits::{
 
 static LEASE_EXPIRY_PASS: TypedStatement = TypedStatement::new(
     "expiry_lease_expiry_pass",
-    "SELECT horsies_lease_expiry_pass($1) AS returned",
+    "SELECT horsies.horsies_lease_expiry_pass($1) AS returned",
     &[ParameterType::Int4],
 );
 
@@ -43,17 +43,17 @@ static SCAN_EXPIRED_DEADLINES: TypedStatement = TypedStatement::new(
     "SELECT \
          task_run_id, \
          CASE WHEN origin = 4 AND workflow_run_id IS NOT NULL \
-              THEN horsies_workflow_run_lock_key(workflow_run_id) \
+              THEN horsies.horsies_workflow_run_lock_key(workflow_run_id) \
               ELSE NULL \
          END AS wf_lock_key, \
          CASE WHEN run_limit_id IS NOT NULL AND limit_key_digest IS NOT NULL \
-              THEN horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
+              THEN horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
               ELSE NULL \
          END AS limit_lock_key \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE deadline IS NOT NULL \
        AND claimed_at IS NULL \
-       AND deadline <= horsies_now() \
+       AND deadline <= horsies.horsies_now() \
      ORDER BY deadline, task_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -78,15 +78,15 @@ static LOCK_DEADLINE_CANDIDATES: TypedStatement = TypedStatement::new(
          q.state, \
          EXISTS ( \
              SELECT 1 \
-             FROM horsies_queue_pauses qp \
-             JOIN horsies_claim_routes r ON r.queue_id = qp.queue_id \
+             FROM horsies.horsies_queue_pauses qp \
+             JOIN horsies.horsies_claim_routes r ON r.queue_id = qp.queue_id \
              WHERE r.route_id = q.route_id \
          ) AS queue_paused \
-     FROM horsies_attempt_queue q \
+     FROM horsies.horsies_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) \
        AND q.state IN (1, 4, 6, 7) \
        AND q.deadline IS NOT NULL \
-       AND q.deadline <= horsies_now() \
+       AND q.deadline <= horsies.horsies_now() \
      ORDER BY q.task_run_id \
      FOR UPDATE OF q",
     &[ParameterType::UuidArray],
@@ -95,7 +95,7 @@ static LOCK_DEADLINE_CANDIDATES: TypedStatement = TypedStatement::new(
 static END_EXPIRED_TASK_RUN: TypedStatement = TypedStatement::new(
     "expiry_end_expired_task_run",
     "SELECT write_status \
-     FROM horsies_end_task_run( \
+     FROM horsies.horsies_end_task_run( \
          p_task_run_id => $1, \
          p_retention_class_id => $2, \
          p_ended_by => 5::smallint, \
@@ -112,9 +112,9 @@ static END_EXPIRED_TASK_RUN: TypedStatement = TypedStatement::new(
 static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
     "expiry_scan_expired_wake_up_deadlines",
     "SELECT workflow_run_id, retention_class_id \
-     FROM horsies_wake_up_queue \
+     FROM horsies.horsies_wake_up_queue \
      WHERE deadline IS NOT NULL \
-       AND deadline <= horsies_now() \
+       AND deadline <= horsies.horsies_now() \
      ORDER BY deadline, workflow_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -122,18 +122,18 @@ static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
 
 static ACQUIRE_WORKFLOW_RUN_EXCLUSIVE_LOCK: TypedStatement = TypedStatement::new(
     "expiry_acquire_workflow_run_exclusive_lock",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
     "expiry_lock_state6_wake_up_deadline",
     "SELECT state \
-     FROM horsies_wake_up_queue \
+     FROM horsies.horsies_wake_up_queue \
      WHERE workflow_run_id = $1 \
        AND state = 6 \
        AND deadline IS NOT NULL \
-       AND deadline <= horsies_now() \
+       AND deadline <= horsies.horsies_now() \
      FOR UPDATE",
     &[ParameterType::Uuid],
 );
@@ -387,7 +387,7 @@ pub async fn run_wake_up_deadline_pass(
         )?;
         let leaf_sql = format!(
             "SELECT state, deadline, end_window_ends_at, run_limit_id, limit_key_digest \
-             FROM {leaf_name} \
+             FROM horsies.{leaf_name} \
              WHERE id = $1 AND retention_class_id = $2 \
              FOR UPDATE"
         );
@@ -600,8 +600,8 @@ mod tests {
         // B: capped_task on "capped" queue, pause "capped", deadline +10s.
         let capped_qid = fx.ids.queues["capped"];
         sql::query(
-            "INSERT INTO horsies_queue_pauses (command_id, paused_at, queue_id) \
-             VALUES ($1, horsies_now(), $2)",
+            "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
+             VALUES ($1, horsies.horsies_now(), $2)",
         )
         .bind(mint_task_id().unwrap())
         .bind(capped_qid)
@@ -689,8 +689,8 @@ mod tests {
         ] {
             let row = sql::query(
                 "SELECT e.outcome, e.ended_by, ec.code \
-                 FROM horsies_task_run_ends e \
-                 JOIN horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
             )
             .bind(id)
@@ -704,13 +704,14 @@ mod tests {
         }
 
         // Waiter row removed from wait_whole, while its 2 holders remain intact.
-        let waiters_left: i64 = sql::query_scalar("SELECT count(*) FROM horsies_run_limit_waiters")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let waiters_left: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_run_limit_waiters")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(waiters_left, 0);
         let key_row = sql::query(
-            "SELECT holders, waiters FROM horsies_run_limit_keys WHERE run_limit_id = $1",
+            "SELECT holders, waiters FROM horsies.horsies_run_limit_keys WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_whole"])
         .fetch_one(&fx.pool)
@@ -748,7 +749,7 @@ mod tests {
 
         let pool_id = fx.ids.queue_permit_pools["capped"];
         let free_before: i32 = sql::query_scalar(
-            "SELECT free FROM horsies_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
+            "SELECT free FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
         )
         .bind(pool_id)
         .fetch_one(&fx.pool)
@@ -757,7 +758,7 @@ mod tests {
 
         // Simulate a worker claiming the attempt (state 2, holding stripe 1, 30s lease).
         sql::query(
-            "UPDATE horsies_queue_permit_stripes SET free = free - 1 \
+            "UPDATE horsies.horsies_queue_permit_stripes SET free = free - 1 \
              WHERE pool_id = $1 AND stripe = 1",
         )
         .bind(pool_id)
@@ -765,12 +766,12 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 2, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '30 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '30 seconds', \
                  claims = 1, \
                  queue_stripe = 1 \
              WHERE task_run_id = $1",
@@ -801,7 +802,7 @@ mod tests {
         let q = sql::query(
             "SELECT state, worker_id, claim_generation, claimed_at, lease_until, \
                     claims, queue_stripe \
-             FROM horsies_attempt_queue WHERE task_run_id = $1",
+             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -823,7 +824,7 @@ mod tests {
 
         // Queue permit returned.
         let free_after: i32 = sql::query_scalar(
-            "SELECT free FROM horsies_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
+            "SELECT free FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
         )
         .bind(pool_id)
         .fetch_one(&fx.pool)
@@ -832,14 +833,15 @@ mod tests {
         assert_eq!(free_after, free_before);
 
         // Task run was NOT ended, and still holds its run-limit place!
-        let end_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_run_ends")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let end_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_ends")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(end_count, 0);
 
         let still_holds_place: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM horsies_run_limit_places WHERE holder_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_run_limit_places WHERE holder_id = $1)",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)

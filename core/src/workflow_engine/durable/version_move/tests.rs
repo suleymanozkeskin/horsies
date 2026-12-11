@@ -170,7 +170,7 @@ async fn events_of(
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
-            "SELECT code, step_seq, coalesce(data, '\\x'::bytea) FROM horsies_workflow_run_events \
+            "SELECT code, step_seq, coalesce(data, '\\x'::bytea) FROM horsies.horsies_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = $2 ORDER BY seq",
             &[&run, &kind],
         )
@@ -187,11 +187,11 @@ async fn count(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
 }
 
 const STEP_ROWS: &str =
-    "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
 const VERSION_MOVE_COMMAND_ROWS: &str =
-    "SELECT count(*) FROM horsies_operator_commands WHERE subject_id = $1 AND kind = 6 AND answer = 1";
+    "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1 AND kind = 6 AND answer = 1";
 const VERSION_MOVE_INBOX_ROWS: &str =
-    "SELECT count(*) FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 4 AND command = 6";
+    "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 4 AND command = 6";
 
 fn pair_data(from: i32, to: i32) -> Vec<u8> {
     [from.to_be_bytes(), to.to_be_bytes()].concat()
@@ -333,7 +333,7 @@ async fn current_quarantine(h: &GraphTestHarness, run: Uuid) -> QuarantineId {
     let client = crate::test_support::connect(h.db.url()).await;
     let seq: i64 = client
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -425,7 +425,7 @@ async fn the_ending_function_clears_a_pending_move_with_the_refused_event() {
     let client = crate::test_support::connect(h.db.url()).await;
     let status: String = client
         .query_one(
-            "SELECT horsies_enter_workflow_ending($1, $2, 9::smallint, 2::smallint, 11::smallint)",
+            "SELECT horsies.horsies_enter_workflow_ending($1, $2, 9::smallint, 2::smallint, 11::smallint)",
             &[&run, &h.workflow_class_id],
         )
         .await
@@ -567,7 +567,7 @@ async fn a_recorded_move_from_a_durable_function_moves_once_and_its_replay_comma
     assert!(matches!(first.outcome, DurableTurnOutcome::Yield { .. }));
     assert_eq!(versions_of(&h, target).await.1, Some(version_id(&h, 2)));
     let issued =
-        "SELECT count(*) FROM horsies_operator_commands WHERE issued_by_run_id = $1 AND kind = 6";
+        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE issued_by_run_id = $1 AND kind = 6";
     assert_eq!(count(&h, issued, boss).await, 1);
     let replayed = turn_of(&h, "dur.boss", moves_another_run(at(&h, target))).await;
     assert!(matches!(replayed.outcome, DurableTurnOutcome::Yield { .. }));
@@ -692,8 +692,8 @@ async fn signal_name_id(h: &GraphTestHarness, name: &str) -> i32 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT sn.signal_name_id FROM horsies_signal_names sn \
-             JOIN horsies_workflows w ON w.workflow_id = sn.workflow_id \
+            "SELECT sn.signal_name_id FROM horsies.horsies_signal_names sn \
+             JOIN horsies.horsies_workflows w ON w.workflow_id = sn.workflow_id \
              WHERE w.name = 'dur.sg' AND sn.name = $1",
             &[&name],
         )
@@ -702,7 +702,7 @@ async fn signal_name_id(h: &GraphTestHarness, name: &str) -> i32 {
         .get(0)
 }
 
-const BUFFERED_SIGNALS: &str = "SELECT count(*) FROM horsies_workflow_run_signals \
+const BUFFERED_SIGNALS: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
      WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NULL";
 
 #[tokio::test]
@@ -789,9 +789,9 @@ async fn write_event(
     let client = crate::test_support::connect(h.db.url()).await;
     let written = client
         .execute(
-            "INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, \
+            "INSERT INTO horsies.horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, \
                  code, retention_class_id, data, operator_reason) \
-             VALUES ($1, nextval('horsies_workflow_run_event_seq'), horsies_now(), $2, $3, $4, \
+             VALUES ($1, nextval('horsies.horsies_workflow_run_event_seq'), horsies.horsies_now(), $2, $3, $4, \
                  $5, $6, NULL)",
             &[&run, &step_seq, &kind, &code, &h.workflow_class_id, &data],
         )

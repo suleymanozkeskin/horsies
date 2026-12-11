@@ -214,7 +214,7 @@ async fn a_traced_start_stores_its_trace_id_and_carrier_on_the_run_row() {
         .database
         .client()
         .query_one(
-            "SELECT trace_id, trace_carrier FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT trace_id, trace_carrier FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&prepared.workflow_run_id],
         )
         .await
@@ -246,7 +246,7 @@ async fn a_batch_with_a_refused_item_writes_no_run_of_the_batch() {
     let runs: i64 = fx
         .database
         .client()
-        .query_one("SELECT count(*) FROM horsies_workflow_runs", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
         .await
         .expect("count the runs")
         .get(0);

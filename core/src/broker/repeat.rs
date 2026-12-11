@@ -1392,7 +1392,7 @@ pub(crate) fn read_prepared_task_send(
 static LOAD_REPEAT_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "repeat_load_retention_classes",
     "SELECT retention_class_id, family, kind, leaf_days \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE retention_class_id = ANY($1::smallint[])",
     &[ParameterType::Int2Array],
 );
@@ -1402,7 +1402,7 @@ static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
     "SELECT u.item_index, p.range_id, p.state, p.purged_at \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.task_run_id \
       AND p.upper_id > u.task_run_id",
@@ -1420,14 +1420,14 @@ static LOOKUP_REPLAYED_KEYS: TypedStatement = TypedStatement::new(
                  THEN expires_at \
                  ELSE NULL \
             END AS expires_at \
-     FROM horsies_idempotency_keys \
+     FROM horsies.horsies_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
 
 static REPEAT_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "repeat_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
@@ -1446,12 +1446,12 @@ static PROBE_OPERATOR_COMMAND_REPEAT: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
@@ -1905,8 +1905,8 @@ async fn probe_task_runs_by_leaf(
                  q.due_at AS queue_due_at, \
                  q.limit_wait_seq, \
                  q.arrives_at \
-             FROM {leaf_name} t \
-             LEFT JOIN horsies_attempt_queue q ON q.task_run_id = t.id \
+             FROM horsies.{leaf_name} t \
+             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
@@ -2573,10 +2573,10 @@ async fn probe_workflow_runs_by_leaf(
                  q.due_at AS queue_due_at, \
                  q.limit_wait_seq, \
                  q.arrives_at \
-             FROM {leaf_name} w \
-             JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-             LEFT JOIN horsies_wake_up_queue q ON q.workflow_run_id = w.id \
-             LEFT JOIN horsies_claim_routes cr \
+             FROM horsies.{leaf_name} w \
+             JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+             LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+             LEFT JOIN horsies.horsies_claim_routes cr \
                ON cr.kind = 2 \
               AND cr.workflow_version_id = w.workflow_version_id \
               AND cr.execution_mode = wv.execution_mode \
@@ -3346,7 +3346,7 @@ mod tests {
         };
 
         // 4a. DETACHING range (state = 3) -> OutcomeUnknowable (NOT RefusedFirstCallNotCommitted)!
-        sql::query("UPDATE horsies_partition_ranges SET state = 3 WHERE range_id = $1")
+        sql::query("UPDATE horsies.horsies_partition_ranges SET state = 3 WHERE range_id = $1")
             .bind(closed_range_id)
             .execute(&fx.pool)
             .await
@@ -3363,7 +3363,7 @@ mod tests {
         );
 
         // 4b. DROPPED range (state = 4, physical leaf dropped -> SQLSTATE 42P01!) -> OutcomeUnknowable!
-        sql::query("UPDATE horsies_partition_ranges SET state = 2 WHERE range_id = $1")
+        sql::query("UPDATE horsies.horsies_partition_ranges SET state = 2 WHERE range_id = $1")
             .bind(closed_range_id)
             .execute(&fx.pool)
             .await
@@ -3386,11 +3386,12 @@ mod tests {
         let (lower_date, _) = aligned_range_for_date(t0.date_naive(), 1);
         let leaf_ident =
             period_leaf_name("horsies_task_runs", fx.period_14d_class, lower_date).unwrap();
-        let leaf_exists: bool = sql::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(leaf_ident.as_str())
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let leaf_exists: bool =
+            sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+                .bind(leaf_ident.as_str())
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert!(
             !leaf_exists,
             "expected leaf {leaf_ident} to be physically dropped"
@@ -3450,8 +3451,8 @@ mod tests {
 
         // 3. Sweep mark past unseen command_id - 5 min -> LostToRetention.
         sql::query(
-            "INSERT INTO horsies_sweep_marks (deleted_below, record_kind) \
-             VALUES (horsies_now() + interval '1 hour', 2) \
+            "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
+             VALUES (horsies.horsies_now() + interval '1 hour', 2) \
              ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
         )
         .execute(&fx.pool)

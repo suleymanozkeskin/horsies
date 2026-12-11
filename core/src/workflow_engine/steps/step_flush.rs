@@ -233,7 +233,7 @@ impl<'s> StepDefinitionColumns<'s> {
 /// has no durable column: those are NULL.
 fn built_steps_insert_sql(steps_leaf: &str) -> String {
     format!(
-        "INSERT INTO {steps_leaf} ( \
+        "INSERT INTO horsies.{steps_leaf} ( \
              workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
              target_workflow_run_id, due_at, started_at, ended_at, \
              inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
@@ -318,7 +318,7 @@ async fn insert_every_step_row_in(
 pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
     format!(
         "WITH updated AS ( \
-             UPDATE {steps_leaf} AS s \
+             UPDATE horsies.{steps_leaf} AS s \
              SET state = c.state, \
                  task_run_id = c.task_run_id, \
                  child_workflow_run_id = c.child_workflow_run_id, \
@@ -340,7 +340,7 @@ pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
                            remaining_dependencies, succeeded_dependencies, failed_dependencies) \
                  CROSS JOIN LATERAL ( \
                      SELECT r.ctid AS row_id \
-                     FROM {steps_leaf} AS r \
+                     FROM horsies.{steps_leaf} AS r \
                      WHERE r.workflow_run_id = $1 \
                        AND r.step_seq = u.step_seq \
                        AND r.retention_class_id = $2 \
@@ -551,7 +551,7 @@ async fn update_run_counters_in(
         StepRowsInLeaf::EveryStep => ("graph_steps_flush_run_counters", "", None),
     };
     let sql = format!(
-        "UPDATE {} \
+        "UPDATE horsies.{} \
          SET open_steps = $3, \
              failed_steps = $4, \
              next_ended_rank = $5{frozen_build} \

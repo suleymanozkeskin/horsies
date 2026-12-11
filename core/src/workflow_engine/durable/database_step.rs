@@ -103,20 +103,20 @@ static CANCEL_PG_BACKEND_STMT: TypedStatement = TypedStatement::new(
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_db_step_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static READ_DB_NOW: TypedStatement = TypedStatement::new(
     "durable_db_step_read_db_now",
-    "SELECT horsies_now() AS db_now",
+    "SELECT horsies.horsies_now() AS db_now",
     &[],
 );
 
 static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
     "durable_db_step_lookup_task_name",
     "SELECT task_name_id, options_id \
-     FROM horsies_task_names \
+     FROM horsies.horsies_task_names \
      WHERE name = $1",
     &[ParameterType::Text],
 );
@@ -124,7 +124,7 @@ static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
 static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_db_step_insert_task_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies_task_runs ( \
+         INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -144,12 +144,12 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          1::smallint, \
-         horsies_feed_event( \
+         horsies.horsies_feed_event( \
              1::smallint, \
              ins.id, \
              ins.workflow_run_id, \
@@ -899,7 +899,7 @@ async fn fence_run_in(
     let req = call.req;
     let lock_sql = format!(
         "SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM {} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
+         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
         step.run_leaf
     );
     let rows = match query_unnamed_in(
@@ -982,9 +982,9 @@ async fn attempts_before_in(
 
 static READ_ATTEMPTS_BEFORE: TypedStatement = TypedStatement::new(
     "durable_db_step_attempts_before",
-    "SELECT horsies_now() AS db_now, count(*)::smallint AS attempts, \
+    "SELECT horsies.horsies_now() AS db_now, count(*)::smallint AS attempts, \
             max(retry_due_at) AS retry_due_at \
-     FROM horsies_task_run_superseded_attempts \
+     FROM horsies.horsies_task_run_superseded_attempts \
      WHERE task_run_id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -1777,7 +1777,7 @@ async fn write_step_end_in(
         _ => end_started_step_in(tx, call, step, open.next_rank, end, deadline).await?,
     }
     let outcome_sql = format!(
-        "INSERT INTO {} ( \
+        "INSERT INTO horsies.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
@@ -1862,9 +1862,9 @@ async fn insert_started_step_in(
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
         "WITH step AS ( \
-             INSERT INTO {steps} ({STEP_ROW_COLUMNS}, state) \
+             INSERT INTO horsies.{steps} ({STEP_ROW_COLUMNS}, state) \
              VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, 3::smallint)) \
-         UPDATE {runs} SET open_steps = open_steps + 1 \
+         UPDATE horsies.{runs} SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
         runs = step.run_leaf,
@@ -1919,7 +1919,7 @@ async fn insert_ended_step_in(
     let req = call.req;
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
-        "INSERT INTO {} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
+        "INSERT INTO horsies.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
          VALUES ($1, $2, $3, $4, $5, $6, 3::smallint, $7, $8, $9, $10, $11, $12)",
         step.steps_leaf
     );
@@ -1972,7 +1972,7 @@ async fn end_started_step_in(
 ) -> Result<(), DurableBodyError> {
     let req = call.req;
     let sql = format!(
-        "UPDATE {} SET state = $4, ended_at = $5, ended_rank = $6 \
+        "UPDATE horsies.{} SET state = $4, ended_at = $5, ended_rank = $6 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
            AND state = 3 \
          RETURNING step_seq",
@@ -2031,7 +2031,7 @@ async fn count_step_end_in(
         _ => 1,
     };
     let sql = format!(
-        "UPDATE {} SET next_ended_rank = next_ended_rank + 1, \
+        "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1, \
              failed_steps = failed_steps + $3, open_steps = open_steps - $4 \
          WHERE id = $1 AND retention_class_id = $2",
         step.run_leaf

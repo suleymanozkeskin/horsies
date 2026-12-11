@@ -118,19 +118,20 @@ async fn scalar(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
     client.query_one(sql, &[&run]).await.expect("scalar").get(0)
 }
 
-const QUARANTINE_ROW: &str = "SELECT count(*) FROM horsies_workflow_run_quarantines q \
-     JOIN horsies_workflow_runs w ON w.id = q.workflow_run_id \
+const QUARANTINE_ROW: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines q \
+     JOIN horsies.horsies_workflow_runs w ON w.id = q.workflow_run_id \
      WHERE q.workflow_run_id = $1 AND q.quarantine_reason = w.quarantine_reason \
        AND q.quarantine_event_seq = w.quarantine_event_seq \
        AND q.quarantined_at = w.quarantined_at \
        AND q.workflow_version_id = w.workflow_version_id";
-const QUARANTINE_EVENT: &str = "SELECT count(*) FROM horsies_workflow_run_events e \
-     JOIN horsies_workflow_runs w ON w.id = e.workflow_run_id \
+const QUARANTINE_EVENT: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_events e \
+     JOIN horsies.horsies_workflow_runs w ON w.id = e.workflow_run_id \
      WHERE e.workflow_run_id = $1 AND e.kind = 2 AND e.seq = w.quarantine_event_seq \
        AND e.code = w.quarantine_reason";
-const WAKE_UP_RECORD: &str = "SELECT count(*) FROM horsies_workflow_run_wake_ups \
+const WAKE_UP_RECORD: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
      WHERE workflow_run_id = $1 AND ended_how = 5";
-const WAKE_UP_ENTRY: &str = "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1";
+const WAKE_UP_ENTRY: &str =
+    "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
 
 /// The stored detail on the run row decodes to `expected`, and the typed
 /// event's data is its event form.
@@ -142,8 +143,8 @@ pub(crate) async fn assert_stored_detail_and_event_data(
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT w.quarantine_detail, e.data FROM horsies_workflow_runs w \
-             JOIN horsies_workflow_run_events e \
+            "SELECT w.quarantine_detail, e.data FROM horsies.horsies_workflow_runs w \
+             JOIN horsies.horsies_workflow_run_events e \
                ON e.workflow_run_id = w.id AND e.seq = w.quarantine_event_seq AND e.kind = 2 \
              WHERE w.id = $1",
             &[&run],
@@ -332,7 +333,7 @@ async fn a_reason_of_an_active_run_that_meets_a_paused_run_writes_nothing_and_an
     let reason = QuarantineReason::StepInputChanged.to_db_code();
     let row = client
         .query_one(
-            "SELECT write_status, run_state FROM horsies_quarantine_workflow_run($1, $2, $3, '\\x7b7d'::bytea, $4, $5, 0, NULL)",
+            "SELECT write_status, run_state FROM horsies.horsies_quarantine_workflow_run($1, $2, $3, '\\x7b7d'::bytea, $4, $5, 0, NULL)",
             &[&run, &h.workflow_class_id, &reason, &begun.worker_id, &begun.claim_generation],
         )
         .await
@@ -405,7 +406,7 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
     let ended = h.read_run(run, None).await.run;
     assert_eq!(ended.state, WorkflowRunState::Expired);
     let current_rows =
-        "SELECT count(*) FROM horsies_workflow_run_quarantines WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1";
     assert_eq!(scalar(&h, current_rows, run).await, 0);
     let ending = h.read_events(run).await.into_iter().find(|e| {
         e.kind == WorkflowEventKind::StateChange
@@ -429,7 +430,7 @@ async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and
     let client = crate::test_support::connect(h.db.url()).await;
     let _updated = client
         .execute(
-            "UPDATE horsies_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
+            "UPDATE horsies.horsies_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
              WHERE id = $1",
             &[&at_begin],
         )

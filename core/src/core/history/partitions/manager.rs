@@ -45,7 +45,7 @@ use crate::core::history::periods::{
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, SqlIdentifier, StatementFailure,
-    TypedStatement,
+    TypedStatement, HORSIES_SCHEMA,
 };
 use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
@@ -54,15 +54,15 @@ const FEED_MAKE_LEAF_EXTRA_CAP: usize = 16;
 
 static FEED_MAKE_LEAF: TypedStatement = TypedStatement::new(
     "partition_feed_make_leaf",
-    "SELECT horsies_feed_make_leaf($1::bigint, $2::integer) AS lower_position",
+    "SELECT horsies.horsies_feed_make_leaf($1::bigint, $2::integer) AS lower_position",
     &[ParameterType::Int8, ParameterType::Int4],
 );
 
 static LIST_OPEN_RANGES: TypedStatement = TypedStatement::new(
     "partition_list_open_ranges",
     "SELECT r.retention_class_id, r.lower_id, c.family \
-     FROM horsies_partition_ranges r \
-     JOIN horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
+     FROM horsies.horsies_partition_ranges r \
+     JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
      WHERE r.state IN (1, 5) \
      ORDER BY r.range_id",
     &[],
@@ -75,7 +75,7 @@ static FIND_UNANALYZED_GROWN_LEAVES: TypedStatement = TypedStatement::new(
      JOIN pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid \
-     WHERE n.nspname = current_schema() \
+     WHERE n.nspname = $3 \
        AND c.relkind = 'r' \
        AND NOT i.inhdetachpending \
        AND c.relname = ANY($1::text[]) \
@@ -83,7 +83,11 @@ static FIND_UNANALYZED_GROWN_LEAVES: TypedStatement = TypedStatement::new(
        AND s.last_analyze IS NULL \
        AND s.last_autoanalyze IS NULL \
      ORDER BY c.relname",
-    &[ParameterType::TextArray, ParameterType::Int8],
+    &[
+        ParameterType::TextArray,
+        ParameterType::Int8,
+        ParameterType::Text,
+    ],
 );
 
 /// Result of ensuring one specific aligned range is physically covered and
@@ -603,10 +607,12 @@ pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
     let min_bytes = options.min_bytes();
     let mut conn =
         checkout_maintenance(pool, FIND_UNANALYZED_GROWN_LEAVES.name(), deadline).await?;
+    let schema = HORSIES_SCHEMA;
     let bound = FIND_UNANALYZED_GROWN_LEAVES
         .bind()
         .value(&candidate_names)
         .value(&min_bytes)
+        .value(&schema)
         .finish();
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);

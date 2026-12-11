@@ -189,7 +189,7 @@ impl InstallationQueryFailure {
 /// The stored id. No parameter; zero or one row.
 pub(crate) static READ_INSTALLATION: TypedStatement = TypedStatement::new(
     "read_installation",
-    "SELECT installation_id FROM horsies_installation",
+    "SELECT installation_id FROM horsies.horsies_installation",
     &[],
 );
 
@@ -197,13 +197,14 @@ pub(crate) static READ_INSTALLATION: TypedStatement = TypedStatement::new(
 /// the stored one. One row: the outcome and an id.
 pub(crate) static RESET_INSTALLATION: TypedStatement = TypedStatement::new(
     "reset_installation",
-    "SELECT outcome, installation_id FROM horsies_reset_installation($1)",
+    "SELECT outcome, installation_id FROM horsies.horsies_reset_installation($1)",
     &[ParameterType::Uuid],
 );
 
 /// Reads the installation once on `pool`, as caller work with the pool's
-/// caller deadline. Reads only. A missing table (`42P01`) is
-/// [`RecordedInstallation::NoInstallationTable`], not a failure.
+/// caller deadline. Reads only. A missing table (`42P01`) or schema
+/// (`3F000`) is [`RecordedInstallation::NoInstallationTable`], not a
+/// failure.
 ///
 /// Errors: [`InstallationQueryFailure::Statement`] for every other failed
 /// statement, [`InstallationQueryFailure::RowUndecodable`] for a column that
@@ -237,8 +238,8 @@ pub(crate) async fn read_installation_on(
 
 /// Runs the reset of the id `current` once on `pool`, as caller work with
 /// the pool's caller deadline. Writes at most the one row. A missing
-/// function (`42883`) is [`InstallationReset::NoInstallationTable`], not a
-/// failure.
+/// function (`42883`) or schema (`3F000`) is
+/// [`InstallationReset::NoInstallationTable`], not a failure.
 ///
 /// Errors: [`InstallationQueryFailure::Statement`] for every other failed
 /// statement, [`InstallationQueryFailure::RowUndecodable`] for a row outside

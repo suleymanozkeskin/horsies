@@ -108,14 +108,14 @@ async fn an_end_request_of_a_graph_run_is_refused_without_waiting_for_a_held_sig
     );
     let windows = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1 AND end_window_ends_at IS NOT NULL",
+        "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1 AND end_window_ends_at IS NOT NULL",
         &[&graph],
     )
     .await;
     assert_eq!(windows, 0);
     let commands = count(
         &observer,
-        "SELECT count(*) FROM horsies_operator_commands WHERE subject_id = $1",
+        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
         &[&graph],
     )
     .await;
@@ -151,7 +151,7 @@ async fn delivered_signals_left_unconsumed(h: &GraphTestHarness, run: Uuid) -> i
     let observer = h.db.connect().await;
     count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_signals \
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
          WHERE workflow_run_id = $1 AND accept_answer = 1 AND consumed_by_step_seq IS NULL",
         &[&run],
     )
@@ -284,7 +284,7 @@ async fn an_end_request_that_waits_for_the_run_end_is_refused_as_ended() {
     ender.begin().await;
     let ended: String = ender
         .query(
-            "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
             &[&run, &h.workflow_class_id],
         )
         .await
@@ -337,7 +337,7 @@ async fn a_run_end_that_waits_for_a_held_end_request_records_the_request_as_not_
     let class = h.workflow_class_id;
     let params: [&(dyn ToSql + Sync); 2] = [&run, &class];
     let ending = ender.query(
-        "SELECT write_status FROM horsies_end_workflow_run($1, $2, 7::smallint)",
+        "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
         &params,
     );
     let (rows, ()) = tokio::join!(ending, async {
@@ -349,7 +349,7 @@ async fn a_run_end_that_waits_for_a_held_end_request_records_the_request_as_not_
     ender.commit().await;
     let not_consumed = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
         &[&run],
     )
     .await;

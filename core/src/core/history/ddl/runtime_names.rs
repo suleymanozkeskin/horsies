@@ -164,8 +164,8 @@ mod tests {
             .sql()
             .contains("CHECK (retention_class_id = 3 AND workflow_run_id >="));
         assert!(plan.attach.sql().contains(
-            "ALTER TABLE horsies_workflow_run_steps_c3 \
-             ATTACH PARTITION horsies_workflow_run_steps_c3_20261207"
+            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
+             ATTACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207"
         ));
     }
 

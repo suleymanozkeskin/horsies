@@ -91,9 +91,9 @@ async fn gate_on_chunk(fx: &TaskSendFixture, task_run: Uuid, seq: i32) -> Holder
     let bytes_through = i64::from(seq);
     let written = gate
         .execute(
-            "INSERT INTO horsies_task_run_output \
+            "INSERT INTO horsies.horsies_task_run_output \
              (task_run_id, written_at, bytes_through, seq, attempt, retention_class_id, kind, data) \
-             VALUES ($1, horsies_now(), $2, $3, 1, $4, 1, '\\x30')",
+             VALUES ($1, horsies.horsies_now(), $2, $3, 1, $4, 1, '\\x30')",
             &[&task_run, &bytes_through, &seq, &fx.period_14d_class],
         )
         .await;

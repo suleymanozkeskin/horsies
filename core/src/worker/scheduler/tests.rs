@@ -158,10 +158,11 @@ async fn two_concurrent_scheduler_ticks_produce_zero_duplicate_task_runs() {
         "3 concurrent schedulers across 3 schedules x 3 slots must produce exactly 9 runs"
     );
 
-    let db_runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE origin = 2")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
+    let db_runs: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 2")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
     assert_eq!(db_runs, 9);
 
     // Another tick immediately after produces 0 runs and scans 0 due schedules.

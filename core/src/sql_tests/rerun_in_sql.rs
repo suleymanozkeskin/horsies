@@ -93,7 +93,7 @@ impl ValueCodec for ErasableXorCodec {
 
 async fn seed_error_code(fx: &TaskSendFixture, id: i32, code: &str) {
     sql::query(
-        "INSERT INTO horsies_error_codes (error_code_id, code) \
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
          VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
     )
     .bind(id)
@@ -139,13 +139,13 @@ async fn send_and_fail_plain_task_in_class(
     };
 
     let claim_gen: i64 = sql::query_scalar(
-        "UPDATE horsies_attempt_queue \
+        "UPDATE horsies.horsies_attempt_queue \
          SET state = 3, \
              worker_id = $2, \
-             claim_generation = nextval('horsies_claim_generation'), \
-             claimed_at = horsies_now(), \
-             begun_at = horsies_now(), \
-             lease_until = horsies_now() + interval '60 seconds', \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', \
              claims = 1 \
          WHERE task_run_id = $1 \
          RETURNING claim_generation",
@@ -157,7 +157,7 @@ async fn send_and_fail_plain_task_in_class(
     .unwrap();
 
     let status: String = sql::query_scalar(
-        "SELECT write_status FROM horsies_end_task_run( \
+        "SELECT write_status FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -216,13 +216,13 @@ async fn send_and_complete_plain_task(fx: &TaskSendFixture, task_name: &str) -> 
     };
 
     let claim_gen: i64 = sql::query_scalar(
-        "UPDATE horsies_attempt_queue \
+        "UPDATE horsies.horsies_attempt_queue \
          SET state = 3, \
              worker_id = $2, \
-             claim_generation = nextval('horsies_claim_generation'), \
-             claimed_at = horsies_now(), \
-             begun_at = horsies_now(), \
-             lease_until = horsies_now() + interval '60 seconds', \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', \
              claims = 1 \
          WHERE task_run_id = $1 \
          RETURNING claim_generation",
@@ -234,7 +234,7 @@ async fn send_and_complete_plain_task(fx: &TaskSendFixture, task_name: &str) -> 
     .unwrap();
 
     let status: String = sql::query_scalar(
-        "SELECT write_status FROM horsies_end_task_run( \
+        "SELECT write_status FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 1::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -261,7 +261,7 @@ async fn setup_workflow_class_and_seed_origin_task(
 ) -> (Uuid, Uuid) {
     seed_error_code(fx, 9102, "STEP_ERR").await;
     sql::query(
-        "INSERT INTO horsies_retention_classes \
+        "INSERT INTO horsies.horsies_retention_classes \
              (retention_class_id, family, kind, period_days, leaf_days) \
          VALUES ($1, 2, 1, 14, 1) \
          ON CONFLICT (retention_class_id) DO NOTHING",
@@ -271,7 +271,7 @@ async fn setup_workflow_class_and_seed_origin_task(
     .await
     .unwrap();
 
-    let db_now: chrono::DateTime<Utc> = sql::query_scalar("SELECT horsies_now()")
+    let db_now: chrono::DateTime<Utc> = sql::query_scalar("SELECT horsies.horsies_now()")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
@@ -281,8 +281,8 @@ async fn setup_workflow_class_and_seed_origin_task(
 
     let (plain_task_id, options_id, route_id): (i32, i32, i32) = sql::query_as(
         "SELECT t.task_name_id, t.options_id, r.route_id \
-         FROM horsies_task_names t \
-         JOIN horsies_claim_routes r \
+         FROM horsies.horsies_task_names t \
+         JOIN horsies.horsies_claim_routes r \
            ON r.kind = 1 AND r.queue_id = t.queue_id AND r.execution_mode = t.execution_mode \
          WHERE t.name = 'plain_task'",
     )
@@ -315,7 +315,7 @@ async fn setup_workflow_class_and_seed_origin_task(
     .unwrap();
 
     sql::query(
-        "INSERT INTO horsies_task_runs ( \
+        "INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_at, due_at, task_name_id, route_id, options_id, \
              step_seq, priority, max_attempts, retention_class_id, origin, hook_index, \
              invocation, input \
@@ -339,14 +339,15 @@ async fn setup_workflow_class_and_seed_origin_task(
     .await
     .unwrap();
 
-    let err_code_id: i32 =
-        sql::query_scalar("SELECT error_code_id FROM horsies_error_codes WHERE code = 'STEP_ERR'")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+    let err_code_id: i32 = sql::query_scalar(
+        "SELECT error_code_id FROM horsies.horsies_error_codes WHERE code = 'STEP_ERR'",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
 
     sql::query(
-        "INSERT INTO horsies_task_run_ends ( \
+        "INSERT INTO horsies.horsies_task_run_ends ( \
              task_run_id, xact_id, ended_at, claimed_at, began_at, claim_generation, \
              worker_id, error_code_id, task_name_id, final_attempt, claims, ended_how, \
              outcome, ended_by, retention_class_id, origin, error_message \
@@ -382,9 +383,9 @@ async fn rerun_schema_check_constraints_enforce_operator_and_caller_command_rule
     // kind = 10 requires answer = 3 AND answer_detail IS NOT NULL.
     let err = client
         .execute(
-            "INSERT INTO horsies_operator_commands \
+            "INSERT INTO horsies.horsies_operator_commands \
                  (command_id, subject_id, applied_at, kind, answer, answer_detail, operator_reason) \
-             VALUES ($1, $2, horsies_now(), 10, 3, NULL, 'missing detail')",
+             VALUES ($1, $2, horsies.horsies_now(), 10, 3, NULL, 'missing detail')",
             &[&cmd_id, &subj_id],
         )
         .await
@@ -394,9 +395,9 @@ async fn rerun_schema_check_constraints_enforce_operator_and_caller_command_rule
     // kind = 10 forbids issued_by_run_id IS NOT NULL.
     let err = client
         .execute(
-            "INSERT INTO horsies_operator_commands \
+            "INSERT INTO horsies.horsies_operator_commands \
                  (command_id, subject_id, issued_by_run_id, applied_at, kind, answer, answer_detail, operator_reason) \
-             VALUES ($1, $2, $3, horsies_now(), 10, 3, '\\x01'::bytea, 'from run')",
+             VALUES ($1, $2, $3, horsies.horsies_now(), 10, 3, '\\x01'::bytea, 'from run')",
             &[&cmd_id, &subj_id, &issuer_id],
         )
         .await
@@ -406,9 +407,9 @@ async fn rerun_schema_check_constraints_enforce_operator_and_caller_command_rule
     // Valid kind = 10 row succeeds.
     client
         .execute(
-            "INSERT INTO horsies_operator_commands \
+            "INSERT INTO horsies.horsies_operator_commands \
                  (command_id, subject_id, applied_at, kind, answer, answer_detail, operator_reason) \
-             VALUES ($1, $2, horsies_now(), 10, 3, '\\x01'::bytea, 'valid operator rerun')",
+             VALUES ($1, $2, horsies.horsies_now(), 10, 3, '\\x01'::bytea, 'valid operator rerun')",
             &[&cmd_id, &subj_id],
         )
         .await
@@ -495,7 +496,7 @@ async fn direct_rerun_covers_plain_chain_workflow_step_and_hook_origins_with_cod
     );
 
     let raw_rerun_input: Vec<u8> = sql::query_scalar(
-        "SELECT input FROM horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+        "SELECT input FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(rerun1_id)
     .bind(fx.period_14d_class)
@@ -504,12 +505,13 @@ async fn direct_rerun_covers_plain_chain_workflow_step_and_hook_origins_with_cod
     .unwrap();
     assert_eq!(raw_rerun_input[0], CODEC_HEADER_CUSTOM);
 
-    let op_kind: i16 =
-        sql::query_scalar("SELECT kind FROM horsies_operator_commands WHERE command_id = $1")
-            .bind(cmd1)
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+    let op_kind: i16 = sql::query_scalar(
+        "SELECT kind FROM horsies.horsies_operator_commands WHERE command_id = $1",
+    )
+    .bind(cmd1)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
     assert_eq!(op_kind, OPERATOR_COMMAND_TASK_RERUN);
 
     // Repeat with same command_id returns AlreadyApplied without writing another run.
@@ -536,10 +538,10 @@ async fn direct_rerun_covers_plain_chain_workflow_step_and_hook_origins_with_cod
 
     // Fail rerun1 and rerun it -> rerun2 must point to rerun1 AND preserve root = src_plain.
     let gen1: i64 = sql::query_scalar(
-        "UPDATE horsies_attempt_queue \
-         SET state = 3, worker_id = $2, claim_generation = nextval('horsies_claim_generation'), \
-             claimed_at = horsies_now(), begun_at = horsies_now(), \
-             lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(rerun1_id)
@@ -548,7 +550,7 @@ async fn direct_rerun_covers_plain_chain_workflow_step_and_hook_origins_with_cod
     .await
     .unwrap();
     let _: String = sql::query_scalar(
-        "SELECT write_status FROM horsies_end_task_run( \
+        "SELECT write_status FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -774,7 +776,7 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
     .await;
     // Also mark live_id ended so the range can close cleanly!
     sql::query(
-        "SELECT horsies_end_task_run( \
+        "SELECT horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 3::smallint, p_outcome => 3::smallint, \
              p_error_code => 'CUSTOM_FAIL' \
@@ -817,7 +819,7 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
 
     // Also verify pinned-leaf purge (`purged_at IS NOT NULL`) on period_30d refuses with RunDroppedByRetention.
     let lower_id: Uuid = sql::query_scalar(
-        "SELECT lower_id FROM horsies_partition_ranges \
+        "SELECT lower_id FROM horsies.horsies_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     )
     .bind(fx.period_30d_class)
@@ -832,7 +834,7 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
 
     // Simulate pinned-leaf purge: delete row from leaves and stamp purged_at on closed range.
     sql::query(&format!(
-        "DELETE FROM {} WHERE task_run_id = $1 AND retention_class_id = $2",
+        "DELETE FROM horsies.{} WHERE task_run_id = $1 AND retention_class_id = $2",
         ends_leaf.as_str()
     ))
     .bind(purged_id)
@@ -841,7 +843,7 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
     .await
     .unwrap();
     sql::query(&format!(
-        "DELETE FROM {} WHERE id = $1 AND retention_class_id = $2",
+        "DELETE FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
         runs_leaf.as_str()
     ))
     .bind(purged_id)
@@ -850,8 +852,8 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
     .await
     .unwrap();
     sql::query(
-        "UPDATE horsies_partition_ranges \
-         SET purged_at = horsies_now() \
+        "UPDATE horsies.horsies_partition_ranges \
+         SET purged_at = horsies.horsies_now() \
          WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     )
     .bind(fx.period_30d_class)
@@ -920,7 +922,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
     roll_back(tx, deadline).await.unwrap();
 
     let exists_after_rb: bool = sql::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM horsies_task_runs WHERE id = $1 AND retention_class_id = $2)",
+        "SELECT EXISTS(SELECT 1 FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2)",
     )
     .bind(rb_run_id)
     .bind(fx.period_14d_class)
@@ -953,7 +955,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
         .unwrap();
     let lock_stmt = TypedStatement::new(
         "test_hold_limit_lock",
-        "SELECT pg_advisory_xact_lock($1, horsies_run_limit_lock_key($2, $3))",
+        "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key($2, $3))",
         &[
             crate::db::ParameterType::Int4,
             crate::db::ParameterType::Int4,
@@ -1014,7 +1016,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
     roll_back(lock_tx, deadline).await.unwrap();
 
     let q_state: i16 =
-        sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
             .bind(lim_run_id)
             .fetch_one(&fx.pool)
             .await

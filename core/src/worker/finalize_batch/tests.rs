@@ -235,7 +235,7 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
         (4103_i32, BuiltInCode::UnhandledException.as_str()),
     ] {
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(id)
@@ -270,11 +270,11 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
             other => panic!("expected Sent, got {other:?}"),
         };
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
         .bind(task_run_id)
@@ -288,9 +288,9 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
     // Put item 63 into state = 5 to verify cancel override inside unified batcher.
     let cancel_id = fences[63].task_run_id;
     sql::query(
-        "UPDATE horsies_attempt_queue \
+        "UPDATE horsies.horsies_attempt_queue \
          SET state = 5, stop_cause = 3, \
-             stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+             stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
          WHERE task_run_id = $1",
     )
     .bind(cancel_id)
@@ -392,7 +392,7 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
     }
 
     let cancel_outcome: i16 = sql::query_scalar(
-        "SELECT outcome FROM horsies_task_run_ends \
+        "SELECT outcome FROM horsies.horsies_task_run_ends \
          WHERE task_run_id = $1 AND retention_class_id = $2",
     )
     .bind(cancel_id)

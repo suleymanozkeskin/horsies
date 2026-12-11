@@ -13,13 +13,11 @@
 # Environment: HORSIES_CONTRACT_DATABASE_URL, the URL of an empty database.
 #
 # Every failure of this script fails the job: no step is skipped, and a base,
-# a tag or a file that cannot be read is an error. A file that is absent at a
-# commit is a state of its own only when both contract files are absent
-# together.
+# a tag or a file that cannot be read is an error. A commit with no contract
+# snapshot is a state of its own.
 set -euo pipefail
 
 SNAPSHOT_PATH="core/contract/contract.snapshot"
-LINE_PATH="core/contract/release_line"
 
 fail() {
   echo "::error::contract check: $*" >&2
@@ -33,26 +31,25 @@ git cat-file -e "${base_commit}^{commit}" || fail "the base commit ${base_commit
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Prints how many of the two contract files the commit holds.
+# Prints how many contract files the commit holds: 1 (the snapshot) or 0.
 contract_files_at() {
-  git ls-tree --name-only "$1" -- "$SNAPSHOT_PATH" "$LINE_PATH" | wc -l | tr -d ' '
+  git ls-tree --name-only "$1" -- "$SNAPSHOT_PATH" | wc -l | tr -d ' '
 }
 
-arguments=(check --snapshot "$SNAPSHOT_PATH" --release-line "$LINE_PATH")
+arguments=(check --snapshot "$SNAPSHOT_PATH")
 
 # Assigned first: set -e does not fire for a failing command inside a case word.
 base_files="$(contract_files_at "$base_commit")"
 case "$base_files" in
-  2)
+  1)
     git show "${base_commit}:${SNAPSHOT_PATH}" > "$work/base.snapshot"
-    git show "${base_commit}:${LINE_PATH}" > "$work/base.release_line"
-    arguments+=(--base-snapshot "$work/base.snapshot" --base-release-line "$work/base.release_line")
+    arguments+=(--base-snapshot "$work/base.snapshot")
     ;;
   0)
     arguments+=(--base-not-committed)
     ;;
   *)
-    fail "the base commit ${base_commit} holds one of the two contract files, not both"
+    fail "the base commit ${base_commit} holds ${base_files} contract files"
     ;;
 esac
 
@@ -66,15 +63,13 @@ if [ "$#" -eq 3 ]; then
   arguments+=(--release-version "$version")
   tag_files="$(contract_files_at "$previous_tag")"
   case "$tag_files" in
-    2)
-      git show "${previous_tag}:${LINE_PATH}" > "$work/previous.release_line"
-      arguments+=(--previous-release-line "$work/previous.release_line")
+    1)
       ;;
     0)
       arguments+=(--previous-release-before-check)
       ;;
     *)
-      fail "the tag ${previous_tag} holds one of the two contract files, not both"
+      fail "the tag ${previous_tag} holds ${tag_files} contract files"
       ;;
   esac
 fi

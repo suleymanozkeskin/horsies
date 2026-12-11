@@ -53,13 +53,13 @@ const MAX_IDS_PER_INCIDENT_GROUP: usize = 64;
 static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
     "probation_record_child_process_incident",
     "WITH inc AS ( \
-         INSERT INTO horsies_child_process_incidents ( \
+         INSERT INTO horsies.horsies_child_process_incidents ( \
              incident_id, at, worker_id, exit_value, execution_mode, \
              exit_kind, suspect_count, suspects \
          ) \
          VALUES ( \
-             nextval('horsies_child_process_incident_id'), \
-             horsies_now(), \
+             nextval('horsies.horsies_child_process_incident_id'), \
+             horsies.horsies_now(), \
              $1, \
              $2, \
              $3, \
@@ -70,12 +70,12 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
          RETURNING incident_id, at, execution_mode, exit_kind \
      ), \
      fed AS ( \
-         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
          SELECT \
              pg_current_xact_id()::text::bigint, \
-             nextval('horsies_feed_pending_seq'), \
+             nextval('horsies.horsies_feed_pending_seq'), \
              1::smallint, \
-             horsies_feed_event( \
+             horsies.horsies_feed_event( \
                  9::smallint, \
                  NULL::uuid, \
                  NULL::uuid, \
@@ -1432,7 +1432,7 @@ mod tests {
 
         let inc_row = sql::query(
             "SELECT worker_id, execution_mode, exit_kind, exit_value, suspect_count, suspects \
-             FROM horsies_child_process_incidents WHERE incident_id = $1",
+             FROM horsies.horsies_child_process_incidents WHERE incident_id = $1",
         )
         .bind(recorded.incident_id)
         .fetch_one(&fx.pool)
@@ -1450,10 +1450,11 @@ mod tests {
         assert_eq!(decoded.groups[0].already_suspects, 1);
 
         // Kind-9 feed event written atomically in horsies_feed_pending.
-        let pending_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_feed_pending")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let pending_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_feed_pending")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(pending_count, 1);
     }
 

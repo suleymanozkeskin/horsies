@@ -9,8 +9,10 @@
 //!    chain on the session-work pool ([`install_schema_on`]), which records
 //!    the client family in a new database and refuses a database of another
 //!    family; or, for a process that does not install, no schema statement;
-//! 3. the family admission of a process that does not install: one read of
-//!    the family row on the main pool ([`admit_family_on`]); an install has
+//! 3. the family admission of a process that does not install, on the main
+//!    pool ([`admit_family_on`]): a wait for the install lock in share mode
+//!    (a concurrent install is waited out), the check that the schema
+//!    `horsies` exists, and one read of the family row; an install has
 //!    admitted the family in step 2;
 //! 4. the installation id: one read on the main pool;
 //! 5. the session check of a worker ([`check_worker_session`]): `SELECT 1`
@@ -50,6 +52,7 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
+use crate::catalog::DeployCode;
 use crate::core::{PostgresConfig, PostgresConfigError};
 use crate::db::{CheckoutClass, LoopWork, Transience, TypedStatement};
 use crate::manifest::SchemaMode;
@@ -234,6 +237,23 @@ pub enum ProcessConnectError {
     /// a family. Not retryable.
     #[error("{0}")]
     UnknownStoredFamily(UnknownStoredFamily),
+    /// A process that does not install met a database with no schema
+    /// `horsies` once no install ran: the database was never installed
+    /// (`DATABASE_SCHEMA_OBJECT_MISSING`). Not retryable: an installing
+    /// process must connect first.
+    #[error(
+        "the database holds no schema horsies: it was never installed; a worker or a handle in \
+         schema mode MigrateAndValidate installs it"
+    )]
+    SchemaMissing,
+    /// A process that does not install waited for the install lock in share
+    /// mode for all of `waited`: an install held it. Retryable: the install
+    /// ends.
+    #[error(
+        "an install of the schema held the install lock for the whole wait of {} ms",
+        waited.as_millis()
+    )]
+    InstallLockWaitExpired { waited: std::time::Duration },
     /// The read of the family row failed. Retryable by its cause.
     #[error("{0}")]
     FamilyReadFailed(FamilyCheckFailure),
@@ -269,12 +289,35 @@ impl ProcessConnectError {
             | Self::PoolSettings(_)
             | Self::FamilyRefused(_)
             | Self::UnknownStoredFamily(_)
+            | Self::SchemaMissing
             | Self::InstallationNotRecorded
             | Self::NoInstallationTable => false,
+            Self::InstallLockWaitExpired { .. } => true,
             Self::SchemaInstall(error) => error.is_retryable(),
             Self::FamilyReadFailed(failure) => is_transient(failure.transience()),
             Self::InstallationReadFailed(failure) => is_transient(failure.transience()),
             Self::SessionCheck(failure) => failure.is_retryable(),
+        }
+    }
+
+    /// The API deploy code of the refusal: `DATABASE_SCHEMA_OBJECT_MISSING`
+    /// for a database with no schema `horsies`, and the code of a refused
+    /// install ([`SchemaInstallError::deploy_code`]). `None` for every other
+    /// cause. Pure.
+    pub(crate) fn deploy_code(&self) -> Option<DeployCode> {
+        match self {
+            Self::SchemaMissing => Some(DeployCode::DatabaseSchemaObjectMissing),
+            Self::SchemaInstall(error) => error.deploy_code(),
+            Self::SettingsRefused(_)
+            | Self::PoolSettings(_)
+            | Self::FamilyRefused(_)
+            | Self::UnknownStoredFamily(_)
+            | Self::InstallLockWaitExpired { .. }
+            | Self::FamilyReadFailed(_)
+            | Self::InstallationReadFailed(_)
+            | Self::InstallationNotRecorded
+            | Self::NoInstallationTable
+            | Self::SessionCheck(_) => None,
         }
     }
 }
@@ -294,6 +337,10 @@ fn family_error(error: FamilyCheckError) -> ProcessConnectError {
         FamilyCheckError::UnknownStoredFamily(unknown) => {
             ProcessConnectError::UnknownStoredFamily(unknown)
         }
+        FamilyCheckError::SchemaMissing => ProcessConnectError::SchemaMissing,
+        FamilyCheckError::InstallLockWaitExpired { waited } => {
+            ProcessConnectError::InstallLockWaitExpired { waited }
+        }
         FamilyCheckError::ReadFailed(failure) => ProcessConnectError::FamilyReadFailed(failure),
     }
 }
@@ -301,10 +348,12 @@ fn family_error(error: FamilyCheckError) -> ProcessConnectError {
 /// Connects the process `process` of client family `family` with `config`:
 /// the five steps of the module, in order. Writes only through the install
 /// of an installing process (the baseline, its bookkeeping and the family
-/// row, under the install lock), and the probe's one NOTIFY. Bounded: each statement by the caller work bound of its pool
-/// (`pool_timeout_seconds`), the install lock wait by
-/// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the probe by
-/// [`SESSION_CAPABILITY_TIMEOUT`].
+/// row, under the install lock), and the probe's one NOTIFY. Bounded: each
+/// statement by the caller work bound of its pool (`pool_timeout_seconds`),
+/// the install lock wait of an install by
+/// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the shared install lock
+/// wait of a process that does not install by one caller work bound, the
+/// probe by [`SESSION_CAPABILITY_TIMEOUT`].
 ///
 /// The worker builder calls it with [`ConnectingProcess::Worker`] at the
 /// worker start, and the app handle with [`ConnectingProcess::App`] at its
@@ -382,6 +431,8 @@ async fn run_connect_steps(
 /// Errors: [`ProcessConnectError::SchemaInstall`];
 /// [`ProcessConnectError::FamilyRefused`],
 /// [`ProcessConnectError::UnknownStoredFamily`],
+/// [`ProcessConnectError::SchemaMissing`],
+/// [`ProcessConnectError::InstallLockWaitExpired`],
 /// [`ProcessConnectError::FamilyReadFailed`].
 async fn run_schema_step(
     open: &OpenPools,

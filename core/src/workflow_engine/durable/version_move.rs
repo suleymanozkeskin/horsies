@@ -53,7 +53,7 @@ pub(crate) use replay::{settle_move_replay, MoveReplay, VersionPair};
 static READ_TARGET_VERSION: TypedStatement = TypedStatement::new(
     "version_move_read_target_version",
     "SELECT workflow_version_id, run_limit_id, run_limit_scope \
-     FROM horsies_workflow_versions WHERE workflow_id = $1 AND version = $2",
+     FROM horsies.horsies_workflow_versions WHERE workflow_id = $1 AND version = $2",
     &[ParameterType::Int4, ParameterType::Int2],
 );
 
@@ -231,9 +231,9 @@ async fn read_signal_not_accepted_in(
 ) -> Result<BufferedSignals, BrokerError> {
     let sql = format!(
         "SELECT s.signal_name_id, sn.name \
-         FROM {signals_leaf} s \
-         JOIN horsies_signal_names sn ON sn.signal_name_id = s.signal_name_id \
-         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = $3 \
+         FROM horsies.{signals_leaf} s \
+         JOIN horsies.horsies_signal_names sn ON sn.signal_name_id = s.signal_name_id \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = $3 \
          WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
            AND s.consumed_by_step_seq IS NULL \
            AND NOT (s.signal_name_id = ANY (coalesce(wv.signal_name_ids, '{{}}'::integer[]))) \
@@ -369,11 +369,11 @@ async fn swap_pending_version_in(
     deadline: WorkDeadline,
 ) -> Result<Swapped, BrokerError> {
     let sql = format!(
-        "UPDATE {} SET pending_version_id = $4 \
+        "UPDATE horsies.{} SET pending_version_id = $4 \
          WHERE id = $1 AND retention_class_id = $2 AND state = $3 \
            AND pending_version_id IS NOT DISTINCT FROM $5 \
-         RETURNING horsies_now() AS applied_at, \
-                   nextval('horsies_workflow_run_event_seq') AS event_seq",
+         RETURNING horsies.horsies_now() AS applied_at, \
+                   nextval('horsies.horsies_workflow_run_event_seq') AS event_seq",
         target.leaves.run
     );
     let state = target.standing.state().to_db_code();
@@ -551,16 +551,16 @@ pub(crate) async fn insert_version_move_event_in(
 ) -> Result<(), BrokerError> {
     let sql = format!(
         "WITH ev AS ( \
-             INSERT INTO {events_leaf} ( \
+             INSERT INTO horsies.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
-             ) VALUES ($1, nextval('horsies_workflow_run_event_seq'), horsies_now(), NULL, \
+             ) VALUES ($1, nextval('horsies.horsies_workflow_run_event_seq'), horsies.horsies_now(), NULL, \
                        $2, $3, $4, $5) \
              RETURNING workflow_run_id, seq, at, kind, code, data \
          ) \
-         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                 1::smallint, \
-                horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
+                horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
                                    ev.seq, ev.at, ev.data, NULL::text) \
          FROM ev"
     );

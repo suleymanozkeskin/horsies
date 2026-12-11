@@ -138,7 +138,7 @@ use crate::workflow_engine::wake_up::{
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_frontier_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -146,7 +146,7 @@ static LOCK_WORKFLOW_RUNS_SHARED_ASC: TypedStatement = TypedStatement::new(
     "durable_frontier_lock_workflow_runs_shared_asc",
     "SELECT pg_advisory_xact_lock_shared($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies_workflow_run_lock_key(id) AS k \
+         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(id) AS k \
          FROM unnest($2::uuid[]) AS u(id) \
          ORDER BY 1 \
      ) s",
@@ -157,7 +157,7 @@ static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
     "durable_frontier_lock_limit_keys_excl_asc",
     "SELECT pg_advisory_xact_lock($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies_run_limit_lock_key(lim_id, key_digest) AS k \
+         SELECT DISTINCT horsies.horsies_run_limit_lock_key(lim_id, key_digest) AS k \
          FROM unnest($2::int4[], $3::uuid[]) AS u(lim_id, key_digest) \
          ORDER BY 1 \
      ) s",
@@ -171,8 +171,8 @@ static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
 static READ_CLOCK_AND_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_clock_and_limit",
     "SELECT \
-         horsies_now() AS db_now, \
-         coalesce((SELECT stored_value_limit FROM horsies_cluster_settings LIMIT 1), $1::bigint) AS stored_value_limit",
+         horsies.horsies_now() AS db_now, \
+         coalesce((SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1), $1::bigint) AS stored_value_limit",
     &[ParameterType::Int8],
 );
 
@@ -184,22 +184,22 @@ static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
          wf.name AS workflow_name, \
          wv.version, \
          wf.form \
-     FROM horsies_workflow_versions wv \
-     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     FROM horsies.horsies_workflow_versions wv \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
 );
 
 static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_wake_up_claimed_at",
-    "SELECT claimed_at FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+    "SELECT claimed_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "durable_frontier_load_inbox",
     "SELECT seq, kind, step_seq, outcome_kind, signal_seq, command, ending_task_policy, other_run_id, fact_kind \
-     FROM horsies_workflow_run_inbox \
+     FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
      ORDER BY seq ASC",
     &[ParameterType::Uuid],
@@ -207,7 +207,7 @@ static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_inbox",
-    "DELETE FROM horsies_workflow_run_inbox \
+    "DELETE FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[])",
     &[ParameterType::Uuid, ParameterType::Int8Array],
@@ -215,7 +215,7 @@ static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_inbox_by_steps",
-    "DELETE FROM horsies_workflow_run_inbox \
+    "DELETE FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND kind = 1 \
        AND step_seq = ANY($2::int4[])",
@@ -224,14 +224,14 @@ static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
 
 static DELETE_OWN_CHANGE_WAITERS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_own_change_waiters",
-    "DELETE FROM horsies_run_change_waiters WHERE waiter_run_id = $1",
+    "DELETE FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "durable_frontier_load_open_waits",
     "SELECT step_seq, kind, due_at \
-     FROM horsies_workflow_run_open_waits \
+     FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -239,7 +239,7 @@ static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
 
 static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_open_wait",
-    "INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+    "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
      VALUES ($1, $2, $3, $4) \
      ON CONFLICT (workflow_run_id, step_seq) DO NOTHING",
     &[
@@ -252,7 +252,7 @@ static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
 
 static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_open_waits",
-    "DELETE FROM horsies_workflow_run_open_waits \
+    "DELETE FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -270,23 +270,23 @@ static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
          q.priority AS queue_priority \
-     FROM horsies_task_names tn \
-     LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies_queues q ON q.queue_id = tn.queue_id \
+     FROM horsies.horsies_task_names tn \
+     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
+     LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_QUEUE_BY_NAME: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_queue_by_name",
-    "SELECT queue_id, priority FROM horsies_queues WHERE name = $1",
+    "SELECT queue_id, priority FROM horsies.horsies_queues WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_ATTEMPT_ROUTE: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_attempt_route",
     "SELECT route_id \
-     FROM horsies_claim_routes \
+     FROM horsies.horsies_claim_routes \
      WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     &[ParameterType::Int2, ParameterType::Int2],
 );
@@ -307,14 +307,14 @@ static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
-     FROM horsies_workflows wf \
-     JOIN horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflows wf \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.queue_id = wv.wake_up_queue_id \
       AND r.execution_mode = wv.execution_mode \
-     LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE wf.name = $1 \
        AND ($2::smallint IS NULL OR wv.version = $2::smallint) \
      ORDER BY wv.version DESC \
@@ -324,7 +324,7 @@ static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
 
 static UPSERT_ROUTE_PRIORITY: TypedStatement = TypedStatement::new(
     "durable_frontier_upsert_route_priority",
-    "INSERT INTO horsies_route_priorities (route_id, priority) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
      VALUES ($1, $2) \
      ON CONFLICT (route_id, priority) DO NOTHING",
     &[ParameterType::Int4, ParameterType::Int2],
@@ -333,7 +333,7 @@ static UPSERT_ROUTE_PRIORITY: TypedStatement = TypedStatement::new(
 static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     "durable_frontier_call_run_limit_arrive",
     "SELECT status, due_at, wait_seq \
-     FROM horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -346,7 +346,7 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
 static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_step_task_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies_task_runs ( \
+         INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -366,12 +366,12 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          1::smallint, \
-         horsies_feed_event( \
+         horsies.horsies_feed_event( \
              1::smallint, \
              ins.id, \
              ins.workflow_run_id, \
@@ -405,7 +405,7 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_step_attempt_queue",
-    "INSERT INTO horsies_attempt_queue ( \
+    "INSERT INTO horsies.horsies_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -441,7 +441,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
 static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_child_workflow_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies_workflow_runs ( \
+         INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -473,12 +473,12 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          1::smallint, \
-         horsies_feed_event( \
+         horsies.horsies_feed_event( \
              4::smallint, \
              ins.id, \
              ins.parent_workflow_run_id, \
@@ -514,7 +514,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
 
 static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_child_wake_up_queue",
-    "INSERT INTO horsies_wake_up_queue ( \
+    "INSERT INTO horsies.horsies_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
          parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
          worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -543,21 +543,21 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
 
 static OWE_NOTICE: TypedStatement = TypedStatement::new(
     "durable_frontier_owe_notice",
-    "SELECT horsies_owe_notice($1, $2)",
+    "SELECT horsies.horsies_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     "durable_frontier_peek_open_task_attempts",
     "SELECT task_run_id, state, run_limit_id, limit_key_digest \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
 
 static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
     "durable_frontier_mark_running_tasks_stop_requested",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 5::smallint, \
          stop_cause = $3, \
          stop_requested_at = $2 \
@@ -572,7 +572,7 @@ static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_park_waiting_step_tasks",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 4::smallint, \
          parked_at = $2 \
      WHERE workflow_run_id = $1 \
@@ -583,7 +583,7 @@ static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_unpark_waiting_step_tasks",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 1::smallint, \
          parked_at = NULL \
      WHERE workflow_run_id = $1 \
@@ -595,7 +595,7 @@ static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "durable_frontier_call_enter_workflow_ending",
-    "SELECT horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
+    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -611,7 +611,7 @@ static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
 static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "durable_frontier_call_end_workflow_run",
     "SELECT write_status, ended_at \
-     FROM horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+     FROM horsies.horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -630,7 +630,7 @@ static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
 
 static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
     "durable_frontier_call_arm_wake_up",
-    "SELECT horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
+    "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -644,11 +644,11 @@ static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_inbox_command",
-    "INSERT INTO horsies_workflow_run_inbox ( \
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) VALUES ( \
-         $1, nextval('horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+         $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
          4::smallint, NULL, $2, NULL, $3 \
      )",
     &[
@@ -661,8 +661,8 @@ static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
 static RESOLVE_WORKFLOW_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
     "durable_frontier_resolve_wake_up_route",
     "SELECT r.route_id, v.wake_up_priority \
-     FROM horsies_workflow_versions v \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = v.workflow_version_id \
       AND r.queue_id = v.wake_up_queue_id \
@@ -1439,7 +1439,7 @@ impl DurableContext {
 
             let hook_target_ids = end_hooks.stored_ids();
             let ins_step_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, step_seq, segment, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
@@ -1482,7 +1482,7 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE {} SET open_steps = open_steps + 1 \
+                "UPDATE horsies.{} SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2063,7 +2063,7 @@ impl DurableContext {
 
             let hook_target_ids = end_hooks.stored_ids();
             let ins_step_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, child_workflow_run_id, input_digest, \
                      started_at, step_seq, segment, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
@@ -2106,7 +2106,7 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE {} SET open_steps = open_steps + 1 \
+                "UPDATE horsies.{} SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2248,7 +2248,7 @@ impl DurableContext {
                 // Already due (e.g. `Until(past)`): immediately succeed!
                 let rank = run.next_ended_rank;
                 let ins_sql = format!(
-                    "INSERT INTO {} ( \
+                    "INSERT INTO horsies.{} ( \
                          workflow_run_id, input_digest, due_at, started_at, ended_at, \
                          step_seq, ended_rank, segment, kind, state, retention_class_id \
                      ) VALUES ( \
@@ -2286,7 +2286,7 @@ impl DurableContext {
                 )
                 .await?;
                 let upd_sql = format!(
-                    "UPDATE {} SET next_ended_rank = next_ended_rank + 1 \
+                    "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -2325,7 +2325,7 @@ impl DurableContext {
             }
 
             let ins_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, input_digest, due_at, started_at, \
                      step_seq, segment, kind, state, retention_class_id \
                  ) VALUES ( \
@@ -2376,7 +2376,7 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE {} SET open_steps = open_steps + 1 \
+                "UPDATE horsies.{} SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2571,7 +2571,7 @@ impl DurableContext {
                     run.next_ended_rank += 1;
                     run.open_steps = (run.open_steps - 1).max(0);
                     let upd = format!(
-                        "UPDATE {} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
+                        "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
                          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                            AND state = 3",
                         self.leaves.steps_leaf
@@ -2726,7 +2726,7 @@ impl DurableContext {
                             run.next_ended_rank += 1;
                             run.open_steps = (run.open_steps - 1).max(0);
                             let upd = format!(
-                                "UPDATE {} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
+                                "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
                                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                    AND state = 3",
                                 self.leaves.steps_leaf
@@ -2791,7 +2791,7 @@ impl DurableContext {
                 let rank = run.next_ended_rank;
                 run.next_ended_rank += 1;
                 let ins_sql = format!(
-                    "INSERT INTO {} ( \
+                    "INSERT INTO horsies.{} ( \
                          workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
                          remaining_members, kind, state, retention_class_id, wait_member_step_seqs \
                      ) VALUES ( \
@@ -2828,7 +2828,7 @@ impl DurableContext {
                 .await?;
 
                 let upd_run_sql = format!(
-                    "UPDATE {} SET open_steps = $3, next_ended_rank = $4 \
+                    "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -2881,7 +2881,7 @@ impl DurableContext {
                 // One or more stopped members are still winding down: open wait kind=15!
                 run.open_steps += 1;
                 let ins_sql = format!(
-                    "INSERT INTO {} ( \
+                    "INSERT INTO horsies.{} ( \
                          workflow_run_id, started_at, step_seq, segment, \
                          remaining_members, kind, state, retention_class_id, wait_member_step_seqs \
                      ) VALUES ( \
@@ -2932,7 +2932,7 @@ impl DurableContext {
                 .await?;
 
                 let upd_run_sql = format!(
-                    "UPDATE {} SET open_steps = $3, next_ended_rank = $4 \
+                    "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -3288,13 +3288,13 @@ impl DurableContext {
             let is_failed = matches!(pub_out, DurablePublishOutcome::ValueTooLarge { .. });
             let upd_sql = if is_failed {
                 format!(
-                    "UPDATE {} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
+                    "UPDATE horsies.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 )
             } else {
                 format!(
-                    "UPDATE {} SET next_ended_rank = next_ended_rank + 1 \
+                    "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 )
@@ -3920,7 +3920,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let ins_step_sql = format!(
-            "INSERT INTO {} ( \
+            "INSERT INTO horsies.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, step_seq, ended_rank, segment, \
                  kind, state, retention_class_id, static_input \
@@ -3967,7 +3967,7 @@ impl DurableContext {
         .await?;
 
         let ins_out_sql = format!(
-            "INSERT INTO {} ( \
+            "INSERT INTO horsies.{} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
@@ -3999,7 +3999,7 @@ impl DurableContext {
         .await?;
 
         let upd_run_sql = format!(
-            "UPDATE {} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
+            "UPDATE horsies.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
@@ -4050,7 +4050,7 @@ impl DurableContext {
             match encoded_res {
                 Ok(stored_bytes) => {
                     let ins_step_sql = format!(
-                        "INSERT INTO {} ( \
+                        "INSERT INTO horsies.{} ( \
                              workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
                              kind, state, retention_class_id, static_input \
                          ) VALUES ( \
@@ -4087,7 +4087,7 @@ impl DurableContext {
                     .await?;
 
                     let ins_out_sql = format!(
-                        "INSERT INTO {} ( \
+                        "INSERT INTO horsies.{} ( \
                              workflow_run_id, recorded_at, signal_seq, step_seq, \
                              error_code_id, outcome_kind, retention_class_id, envelope \
                          ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
@@ -4117,7 +4117,7 @@ impl DurableContext {
                     .await?;
 
                     let upd_run_sql = format!(
-                        "UPDATE {} SET next_ended_rank = next_ended_rank + 1 \
+                        "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
                          WHERE id = $1 AND retention_class_id = $2",
                         self.leaves.run_leaf
                     );
@@ -5337,7 +5337,7 @@ async fn phase1_reconcile_in_tx(
                                                 crate::workflow_engine::args_merge::encode_plain_null_bytes,
                                             );
                                             let ins_out_sql = format!(
-                                                "INSERT INTO {} ( \
+                                                "INSERT INTO horsies.{} ( \
                                                      workflow_run_id, recorded_at, signal_seq, step_seq, \
                                                      error_code_id, outcome_kind, retention_class_id, envelope \
                                                  ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
@@ -5403,7 +5403,7 @@ async fn phase1_reconcile_in_tx(
                                             )
                                             .await?;
                                             let ins_out_sql = format!(
-                                                "INSERT INTO {} ( \
+                                                "INSERT INTO horsies.{} ( \
                                                      workflow_run_id, recorded_at, signal_seq, step_seq, \
                                                      error_code_id, outcome_kind, retention_class_id, envelope \
                                                  ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
@@ -5446,7 +5446,7 @@ async fn phase1_reconcile_in_tx(
                             }
                             run_counters_dirty = true;
                             let upd_step_sql = format!(
-                                "UPDATE {} \
+                                "UPDATE horsies.{} \
                                  SET state = $4, ended_at = $5, ended_rank = $6 \
                                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                    AND state = 3",
@@ -5576,7 +5576,7 @@ async fn phase1_reconcile_in_tx(
                         )
                         .await?;
                         let upd_sql = format!(
-                            "UPDATE {} SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
+                            "UPDATE horsies.{} SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
                              WHERE id = $1 AND retention_class_id = $2",
                             leaves.run_leaf
                         );
@@ -5640,7 +5640,7 @@ async fn phase1_reconcile_in_tx(
                         )
                         .await?;
                         let upd_sql = format!(
-                            "UPDATE {} SET state = 1::smallint, pause_reason = NULL, pause_event_seq = NULL \
+                            "UPDATE horsies.{} SET state = 1::smallint, pause_reason = NULL, pause_event_seq = NULL \
                              WHERE id = $1 AND retention_class_id = $2",
                             leaves.run_leaf
                         );
@@ -5834,7 +5834,7 @@ async fn phase1_reconcile_in_tx(
                             run.open_steps = (run.open_steps - 1).max(0);
                             run_counters_dirty = true;
                             let upd_sql = format!(
-                                "UPDATE {} SET state = 4::smallint, ended_at = $4, ended_rank = $5 \
+                                "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5 \
                                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                    AND state = 3",
                                 leaves.steps_leaf
@@ -5890,7 +5890,7 @@ async fn phase1_reconcile_in_tx(
                         run.open_steps = (run.open_steps - 1).max(0);
                         run_counters_dirty = true;
                         let upd_sql = format!(
-                            "UPDATE {} \
+                            "UPDATE horsies.{} \
                              SET state = 4::smallint, remaining_members = 0, ended_at = $4, ended_rank = $5 \
                              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                AND state = 3",
@@ -5926,7 +5926,7 @@ async fn phase1_reconcile_in_tx(
                         phase1_steps_recorded += 1;
                     } else if steps[idx].remaining_members != Some(rem) {
                         let upd_rem_sql = format!(
-                            "UPDATE {} SET remaining_members = $4 \
+                            "UPDATE horsies.{} SET remaining_members = $4 \
                              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
                             leaves.steps_leaf
                         );
@@ -5973,7 +5973,7 @@ async fn phase1_reconcile_in_tx(
 
     if run_counters_dirty {
         let upd_run_sql = format!(
-            "UPDATE {} \
+            "UPDATE horsies.{} \
              SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
              WHERE id = $1 AND retention_class_id = $2",
             leaves.run_leaf
@@ -6264,7 +6264,7 @@ async fn drive_ending_drain(
                         run.next_ended_rank += 1;
                         run.open_steps = (run.open_steps - 1).max(0);
                         let upd = format!(
-                            "UPDATE {} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
+                            "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
                              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                AND state = 3",
                             leaves.steps_leaf
@@ -6317,7 +6317,7 @@ async fn drive_ending_drain(
                                     run.next_ended_rank += 1;
                                     run.open_steps = (run.open_steps - 1).max(0);
                                     let upd = format!(
-                                        "UPDATE {} SET state = 8::smallint, ended_at = $4, ended_rank = $5 \
+                                        "UPDATE horsies.{} SET state = 8::smallint, ended_at = $4, ended_rank = $5 \
                                          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                            AND state = 3 RETURNING step_seq",
                                         leaves.steps_leaf
@@ -6512,7 +6512,7 @@ async fn drive_ending_drain(
                             run.next_ended_rank += 1;
                             run.open_steps = (run.open_steps - 1).max(0);
                             let upd = format!(
-                                "UPDATE {} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
+                                "UPDATE horsies.{} SET state = 7::smallint, ended_at = $4, ended_rank = $5 \
                                  WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
                                    AND state = 3 RETURNING step_seq",
                                 leaves.steps_leaf
@@ -6563,7 +6563,7 @@ async fn drive_ending_drain(
             }
 
             let upd_run_sql = format!(
-                "UPDATE {} SET open_steps = $3, next_ended_rank = $4 \
+                "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
                  WHERE id = $1 AND retention_class_id = $2",
                 leaves.run_leaf
             );
@@ -6846,9 +6846,9 @@ pub(super) async fn load_durable_run_row_in(
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
              input, result_or_error, end_window_ends_at, {LINEAGE_COLUMNS}, \
-             (SELECT sn.name FROM horsies_schedule_names sn \
+             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM {run_leaf} r \
+         FROM horsies.{run_leaf} r \
          WHERE id = $1 AND retention_class_id = $2{suffix}"
     );
     let rows = match query_unnamed_in(
@@ -6951,7 +6951,7 @@ async fn load_active_segment_steps_in(
              wait_member_step_seqs, remaining_members, \
              inline_attempt_claimed_at, inline_attempt_began_at, \
              inline_attempt_claim_generation, static_input \
-         FROM {steps_leaf} \
+         FROM horsies.{steps_leaf} \
          WHERE workflow_run_id = $1 \
            AND retention_class_id = $2 \
            AND step_seq > $3 \
@@ -7050,8 +7050,8 @@ async fn load_active_segment_outcomes_in(
         "SELECT \
              o.step_seq, o.outcome_kind, o.error_code_id, ec.code AS error_code, \
              o.envelope, o.signal_seq \
-         FROM {outcomes_leaf} o \
-         LEFT JOIN horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+         FROM horsies.{outcomes_leaf} o \
+         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
          WHERE o.workflow_run_id = $1 \
            AND o.retention_class_id = $2 \
            AND o.step_seq > $3 \

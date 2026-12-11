@@ -1030,7 +1030,7 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         for (i, code) in BuiltInCode::ALL.iter().enumerate() {
             sql::query(
-                "INSERT INTO horsies_error_codes (error_code_id, code) \
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(7000 + i as i32)
@@ -1040,7 +1040,7 @@ mod tests {
             .unwrap();
         }
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES (7999, 'TASK_CANCELLED') ON CONFLICT (code) DO NOTHING",
         )
         .execute(&fx.pool)
@@ -1054,7 +1054,7 @@ mod tests {
 
         // Register a published value name for plain_task.
         let value_name_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+            "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
              VALUES (7701, 1, $1, 'status') RETURNING value_name_id",
         )
         .bind(plain_task_id)
@@ -1346,7 +1346,7 @@ mod tests {
         for id in [ids[1], ids[2]] {
             let (route_id, suspect_count, attempt): (i32, i16, i16) = sql::query_as(
                 "SELECT route_id, suspect_count, attempt \
-                 FROM horsies_attempt_queue WHERE task_run_id = $1",
+                 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             )
             .bind(id)
             .fetch_one(&fx.pool)
@@ -1359,7 +1359,7 @@ mod tests {
         }
 
         let end0_outcome: i16 = sql::query_scalar(
-            "SELECT outcome FROM horsies_task_run_ends \
+            "SELECT outcome FROM horsies.horsies_task_run_ends \
              WHERE task_run_id = $1 AND retention_class_id = $2",
         )
         .bind(ids[0])
@@ -1461,7 +1461,7 @@ mod tests {
         let shared_route: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies_claim_routes \
+                "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 2",
                 &[&vid],
             )
@@ -1471,7 +1471,7 @@ mod tests {
         let isolated_route: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies_claim_routes \
+                "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
                 &[&vid],
             )
@@ -1625,7 +1625,7 @@ mod tests {
             let route_now: i32 = db
                 .client()
                 .query_one(
-                    "SELECT route_id FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                    "SELECT route_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                     &[&id],
                 )
                 .await
@@ -1635,7 +1635,7 @@ mod tests {
             let suspect_now: i16 = db
                 .client()
                 .query_one(
-                    "SELECT wake_up_suspect_count FROM horsies_workflow_runs \
+                    "SELECT wake_up_suspect_count FROM horsies.horsies_workflow_runs \
                      WHERE id = $1 AND retention_class_id = $2",
                     &[&id, &rc_id],
                 )

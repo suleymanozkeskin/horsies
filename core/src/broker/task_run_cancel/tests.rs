@@ -20,7 +20,7 @@ async fn fixture() -> TaskSendFixture {
     let fx = TaskSendFixture::new().await;
     for (id, code) in [(3001_i32, "TASK_CANCELLED"), (3002_i32, "CANCELLED_BY_RUN")] {
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(id)
@@ -72,12 +72,12 @@ async fn run(fx: &TaskSendFixture, cancel: &TaskRunCancel) -> CancelTaskRunOutco
 /// claim generation, and returns the generation.
 async fn claim_entry(fx: &TaskSendFixture, task_run_id: Uuid, state: i16) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies_attempt_queue \
+        "UPDATE horsies.horsies_attempt_queue \
          SET state = $3, worker_id = $2, \
-             claim_generation = nextval('horsies_claim_generation'), \
-             claimed_at = horsies_now(), \
-             begun_at = CASE WHEN $3 = 3 THEN horsies_now() ELSE NULL END, \
-             lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             begun_at = CASE WHEN $3 = 3 THEN horsies.horsies_now() ELSE NULL END, \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -91,7 +91,7 @@ async fn claim_entry(fx: &TaskSendFixture, task_run_id: Uuid, state: i16) -> i64
 /// The operator command row of a command id: its kind, answer and issuer.
 async fn command_row(fx: &TaskSendFixture, command_id: Uuid) -> Option<(i16, i16, Option<Uuid>)> {
     sql::query_as::<(i16, i16, Option<Uuid>)>(
-        "SELECT kind, answer, issued_by_run_id FROM horsies_operator_commands WHERE command_id = $1",
+        "SELECT kind, answer, issued_by_run_id FROM horsies.horsies_operator_commands WHERE command_id = $1",
     )
     .bind(command_id)
     .fetch_optional(&fx.pool)
@@ -135,8 +135,8 @@ async fn a_cancel_by_a_run_of_a_claimed_task_run_ends_it_with_the_run_cause() {
         }
     ));
     let code: String = sql::query_scalar(
-        "SELECT c.code FROM horsies_task_run_ends e \
-         JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+        "SELECT c.code FROM horsies.horsies_task_run_ends e \
+         JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
     )
     .bind(claimed)
@@ -163,7 +163,7 @@ async fn a_cancel_of_a_running_task_run_requests_its_stop_owes_the_notice_and_it
         AttemptEndedBy::TaskRunCancel.to_db_code()
     );
     let notices: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_notice_outbox WHERE channel = $1 AND payload = $2",
+        "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1 AND payload = $2",
     )
     .bind(CANCEL_CHANNEL)
     .bind(&payload)
@@ -213,7 +213,7 @@ async fn the_scope_decides_a_running_cancel_and_a_stop_request_writes_its_comman
     );
     assert_eq!(command_row(&fx, refused.command_id).await, None);
     let state: i16 =
-        sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
             .bind(running)
             .fetch_one(&fx.pool)
             .await
@@ -300,8 +300,8 @@ async fn a_task_runs_cancel_of_itself_is_refused_and_a_cancel_older_than_the_swe
     ));
 
     sql::query(
-        "INSERT INTO horsies_sweep_marks (deleted_below, record_kind) \
-         VALUES (horsies_now() + interval '1 day', 2) \
+        "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
+         VALUES (horsies.horsies_now() + interval '1 day', 2) \
          ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
     )
     .execute(&fx.pool)

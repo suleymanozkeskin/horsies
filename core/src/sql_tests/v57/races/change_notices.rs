@@ -93,8 +93,8 @@ async fn end_code(h: &GraphTestHarness, task_run: Uuid) -> Option<String> {
     let observer = h.db.connect().await;
     observer
         .query_one(
-            "SELECT c.code FROM horsies_task_run_ends e \
-             LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+            "SELECT c.code FROM horsies.horsies_task_run_ends e \
+             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1",
             &[&task_run],
         )
@@ -110,7 +110,7 @@ async fn until_deadline_passed(h: &GraphTestHarness, task_run: Uuid) {
     loop {
         let passed: bool = observer
             .query_one(
-                "SELECT deadline <= now() FROM horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT deadline <= now() FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
                 &[&task_run],
             )
             .await
@@ -213,7 +213,7 @@ async fn gate_on_wake_up_entry(h: &GraphTestHarness, run: Uuid) -> Holder {
     gate.begin().await;
     let held = gate
         .query(
-            "SELECT 1 FROM horsies_wake_up_queue WHERE workflow_run_id = $1 FOR KEY SHARE",
+            "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR KEY SHARE",
             &[&run],
         )
         .await;
@@ -225,7 +225,7 @@ async fn waiter_rows_of(h: &GraphTestHarness, waiter: Uuid) -> i64 {
     let observer = h.db.connect().await;
     count(
         &observer,
-        "SELECT count(*) FROM horsies_run_change_waiters WHERE waiter_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1",
         &[&waiter],
     )
     .await
@@ -279,7 +279,7 @@ async fn a_change_waiter_pass_that_waits_for_the_waiters_end_writes_no_item_and_
     );
     let items = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 5",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 5",
         &[&waiter],
     )
     .await;

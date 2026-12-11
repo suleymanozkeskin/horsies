@@ -59,8 +59,8 @@ static READ_KEY_ROW: TypedStatement = TypedStatement::new(
             CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) THEN expires_at END \
                 AS expires_at, \
             (state = 1 OR (state = 2 AND expires_at IS NOT NULL \
-                           AND horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies_idempotency_keys WHERE key_digest = $1 AND subject_kind = 2",
+                           AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies.horsies_idempotency_keys WHERE key_digest = $1 AND subject_kind = 2",
     &[ParameterType::Uuid],
 );
 
@@ -70,8 +70,8 @@ static LOCK_KEY_ROW: TypedStatement = TypedStatement::new(
             CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) THEN expires_at END \
                 AS expires_at, \
             (state = 1 OR (state = 2 AND expires_at IS NOT NULL \
-                           AND horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies_idempotency_keys WHERE key_digest = $1 AND subject_kind = 2 FOR UPDATE",
+                           AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies.horsies_idempotency_keys WHERE key_digest = $1 AND subject_kind = 2 FOR UPDATE",
     &[ParameterType::Uuid],
 );
 

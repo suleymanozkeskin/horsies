@@ -44,22 +44,22 @@ BEGIN
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
 
-    IF EXISTS (SELECT 1 FROM horsies_notice_overflow) THEN
-        IF NOT EXISTS (SELECT 1 FROM horsies_notice_overflow AS f WHERE f.channel = p_channel) THEN
-            INSERT INTO horsies_notice_overflow (channel) VALUES (p_channel);
+    IF EXISTS (SELECT 1 FROM horsies.horsies_notice_overflow) THEN
+        IF NOT EXISTS (SELECT 1 FROM horsies.horsies_notice_overflow AS f WHERE f.channel = p_channel) THEN
+            INSERT INTO horsies.horsies_notice_overflow (channel) VALUES (p_channel);
         END IF;
         RETURN;
     END IF;
 
-    v_id := nextval('horsies_notice_outbox_id');
+    v_id := nextval('horsies.horsies_notice_outbox_id');
     IF v_id % c_stride = 0 THEN
-        SELECT o.id INTO v_oldest FROM horsies_notice_outbox AS o ORDER BY o.id LIMIT 1;
+        SELECT o.id INTO v_oldest FROM horsies.horsies_notice_outbox AS o ORDER BY o.id LIMIT 1;
         IF v_id - v_oldest >= c_bound THEN
-            INSERT INTO horsies_notice_overflow (channel) VALUES (p_channel);
+            INSERT INTO horsies.horsies_notice_overflow (channel) VALUES (p_channel);
             RETURN;
         END IF;
     END IF;
-    INSERT INTO horsies_notice_outbox (id, channel, payload) VALUES (v_id, p_channel, p_payload);
+    INSERT INTO horsies.horsies_notice_outbox (id, channel, payload) VALUES (v_id, p_channel, p_payload);
 END
 $$;
 
@@ -72,6 +72,7 @@ $$;
 CREATE FUNCTION horsies_send_owed_notices(p_limit integer)
     RETURNS TABLE(notices_sent integer, gap_rows_taken integer)
     LANGUAGE plpgsql VOLATILE
+    SET search_path = horsies, pg_temp
     AS $$
 DECLARE
     v_notice record;

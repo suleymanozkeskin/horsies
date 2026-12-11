@@ -234,7 +234,7 @@ pub(super) async fn install_lock_census(observer: &Client, tables: &[&str]) {
         observer
             .batch_execute(&format!(
                 "CREATE CONSTRAINT TRIGGER bench_note_locks \
-                 AFTER INSERT OR UPDATE OR DELETE ON {table} \
+                 AFTER INSERT OR UPDATE OR DELETE ON horsies.{table} \
                  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION bench_note_locks()"
             ))
             .await

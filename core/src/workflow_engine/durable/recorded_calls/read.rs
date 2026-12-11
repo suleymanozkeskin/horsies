@@ -54,7 +54,7 @@ const TASK_READ: &str = "durable_recorded_read_task";
 
 static LEAF_PRESENT: TypedStatement = TypedStatement::new(
     "durable_recorded_read_leaf_present",
-    "SELECT to_regclass($1) IS NOT NULL AS present",
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
     &[ParameterType::Text],
 );
 
@@ -409,10 +409,10 @@ async fn read_task_run(
     };
     let sql = format!(
         "SELECT tn.name AS task_name, q.state AS entry_state, e.outcome AS end_outcome \
-         FROM {runs} t \
-         JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies_attempt_queue q ON q.task_run_id = t.id \
-         LEFT JOIN {ends} e ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
+         FROM horsies.{runs} t \
+         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+         LEFT JOIN horsies.{ends} e ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
          WHERE t.id = $1 AND t.retention_class_id = $2",
         runs = leaves.runs,
         ends = leaves.ends
@@ -483,7 +483,7 @@ async fn read_task_published(
     deadline: WorkDeadline,
 ) -> Result<RecordedRead, DurableBodyError> {
     let sql = format!(
-        "SELECT publish_count, value FROM {} \
+        "SELECT publish_count, value FROM horsies.{} \
          WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
         leaves.published
     );

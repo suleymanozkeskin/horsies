@@ -47,11 +47,11 @@ static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              s.seats_shared_thread, \
              s.seats_down, \
              s.queue_ids \
-         FROM horsies_worker_states s \
-         JOIN horsies_workers w \
+         FROM horsies.horsies_worker_states s \
+         JOIN horsies.horsies_workers w \
            ON w.worker_id = s.worker_id \
           AND w.dead_at IS NULL \
-         WHERE s.snapshot_at >= horsies_now() - make_interval(secs => $1::double precision) \
+         WHERE s.snapshot_at >= horsies.horsies_now() - make_interval(secs => $1::double precision) \
          ORDER BY s.snapshot_at DESC \
          LIMIT $2 \
      ), \
@@ -65,7 +65,7 @@ static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              r.seats_down, \
              coalesce( \
                  (SELECT array_agg(q.name ORDER BY q.name) \
-                  FROM horsies_queues q \
+                  FROM horsies.horsies_queues q \
                   WHERE q.queue_id = ANY(r.queue_ids)), \
                  '{}'::text[] \
              ) AS queues \
@@ -74,16 +74,16 @@ static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
      ), \
      streams AS ( \
          SELECT DISTINCT q.name AS queue_name, r.execution_mode \
-         FROM horsies_attempt_queue e \
-         JOIN horsies_claim_routes r ON r.route_id = e.route_id \
-         JOIN horsies_queues q ON q.queue_id = r.queue_id \
+         FROM horsies.horsies_attempt_queue e \
+         JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
+         JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
          WHERE e.claimed_at IS NULL \
            AND e.parked_at IS NULL \
          ORDER BY q.name, r.execution_mode \
          LIMIT $3 \
      ) \
      SELECT \
-         horsies_now() AS checked_at, \
+         horsies.horsies_now() AS checked_at, \
          (SELECT count(*) FROM recent) AS recent_rows, \
          (SELECT coalesce(jsonb_agg(jsonb_build_object( \
              'worker_id', l.worker_id, \
@@ -116,11 +116,11 @@ static CLASS_REPORT_STMT: TypedStatement = TypedStatement::new(
              s.seats_shared_thread, \
              s.seats_down, \
              s.queue_ids \
-         FROM horsies_worker_states s \
-         JOIN horsies_workers w \
+         FROM horsies.horsies_worker_states s \
+         JOIN horsies.horsies_workers w \
            ON w.worker_id = s.worker_id \
           AND w.dead_at IS NULL \
-         WHERE s.snapshot_at >= horsies_now() - make_interval(secs => $1::double precision) \
+         WHERE s.snapshot_at >= horsies.horsies_now() - make_interval(secs => $1::double precision) \
          ORDER BY s.snapshot_at DESC \
          LIMIT $2 \
      ), \
@@ -134,7 +134,7 @@ static CLASS_REPORT_STMT: TypedStatement = TypedStatement::new(
              r.seats_down, \
              coalesce( \
                  (SELECT array_agg(q.name ORDER BY q.name) \
-                  FROM horsies_queues q \
+                  FROM horsies.horsies_queues q \
                   WHERE q.queue_id = ANY(r.queue_ids)), \
                  '{}'::text[] \
              ) AS queues \
@@ -147,9 +147,9 @@ static CLASS_REPORT_STMT: TypedStatement = TypedStatement::new(
              r.execution_mode, \
              e.priority, \
              min(e.due_at) AS min_due_at \
-         FROM horsies_attempt_queue e \
-         JOIN horsies_claim_routes r ON r.route_id = e.route_id \
-         JOIN horsies_queues q ON q.queue_id = r.queue_id \
+         FROM horsies.horsies_attempt_queue e \
+         JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
+         JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
          WHERE e.claimed_at IS NULL \
            AND e.parked_at IS NULL \
          GROUP BY q.name, r.execution_mode, e.priority \
@@ -161,15 +161,15 @@ static CLASS_REPORT_STMT: TypedStatement = TypedStatement::new(
              e.worker_id, \
              r.execution_mode, \
              count(*)::bigint AS held \
-         FROM horsies_attempt_queue e \
-         JOIN horsies_claim_routes r ON r.route_id = e.route_id \
+         FROM horsies.horsies_attempt_queue e \
+         JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
          WHERE e.worker_id IS NOT NULL \
            AND e.state IN (2, 3, 5) \
-           AND (e.state IN (3, 5) OR e.lease_until > horsies_now()) \
+           AND (e.state IN (3, 5) OR e.lease_until > horsies.horsies_now()) \
          GROUP BY e.worker_id, r.execution_mode \
      ) \
      SELECT \
-         horsies_now() AS checked_at, \
+         horsies.horsies_now() AS checked_at, \
          (SELECT count(*) FROM recent) AS recent_rows, \
          (SELECT coalesce(jsonb_agg(jsonb_build_object( \
              'worker_id', l.worker_id, \
@@ -200,7 +200,7 @@ static CLASS_REPORT_STMT: TypedStatement = TypedStatement::new(
 static PARTITION_RANGE_COVERAGE_STMT: TypedStatement = TypedStatement::new(
     "class_coverage_partition_ranges",
     "SELECT \
-         horsies_now() AS checked_at, \
+         horsies.horsies_now() AS checked_at, \
          c.retention_class_id, \
          c.family, \
          c.kind, \
@@ -213,8 +213,8 @@ static PARTITION_RANGE_COVERAGE_STMT: TypedStatement = TypedStatement::new(
          r.closed_at, \
          r.purged_at, \
          r.dropped_at \
-     FROM horsies_retention_classes c \
-     LEFT JOIN horsies_partition_ranges r \
+     FROM horsies.horsies_retention_classes c \
+     LEFT JOIN horsies.horsies_partition_ranges r \
        ON r.retention_class_id = c.retention_class_id \
      ORDER BY c.retention_class_id, r.lower_id NULLS FIRST",
     &[],

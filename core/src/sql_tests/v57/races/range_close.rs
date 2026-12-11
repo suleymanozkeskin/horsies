@@ -140,8 +140,8 @@ async fn assert_held_open(h: &GraphTestHarness, range: &CoveredWorkflowRange, wh
 async fn hold_the_hook_limit_key(gate: &Holder) {
     let _locked = gate
         .query(
-            "SELECT pg_advisory_xact_lock($1, horsies_run_limit_lock_key( \
-                 (SELECT run_limit_id FROM horsies_run_limits WHERE name = $2), $3))",
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key( \
+                 (SELECT run_limit_id FROM horsies.horsies_run_limits WHERE name = $2), $3))",
             &[
                 &LOCK_NS_LIMIT_KEY,
                 &HOOK_LIMIT,
@@ -184,7 +184,7 @@ async fn a_range_close_beside_a_run_end_that_starts_its_run_hook_finds_the_range
     assert_held_open(&h, &range, "after the run end").await;
     let hook_entries = count(
         &observer,
-        "SELECT count(*) FROM horsies_attempt_queue q JOIN horsies_task_runs t ON t.id = q.task_run_id \
+        "SELECT count(*) FROM horsies.horsies_attempt_queue q JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
          WHERE t.workflow_run_id = $1 AND t.origin = 6 AND q.task_run_id >= $2 AND q.task_run_id < $3",
         &[&run, &range.lower_id, &range.upper_id],
     )

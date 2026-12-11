@@ -84,7 +84,7 @@ async fn signal_rows(h: &GraphTestHarness, run: Uuid) -> i64 {
     let observer = h.db.connect().await;
     count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
         &[&run],
     )
     .await

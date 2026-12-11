@@ -126,10 +126,10 @@ fn row(version: i64, run: RecordedRun, checksum: &[u8]) -> AppliedMigration {
 }
 
 /// Each bookkeeping state gives its own outcome: a version above the
-/// newest of this build is newer; a ledger with no baseline row or with a
-/// version this build does not ship is foreign; a failed baseline row is
-/// incomplete; a baseline row of another checksum is edited; the baseline
-/// row of this build is current with its recorded family.
+/// newest of this build is newer; a ledger with no row or with a version
+/// this build does not ship is not this build's chain; a failed baseline
+/// row is incomplete; a baseline row of another checksum is edited; the
+/// baseline row of this build is current with its recorded family.
 #[test]
 fn each_bookkeeping_state_is_classified_by_its_own_cause() {
     let baseline = embedded_baseline(BaselineForm::Compact);
@@ -140,15 +140,19 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
     let cases = [
         (
             bookkeeping(vec![], RecordedFamily::NotRecorded),
-            DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations { versions: vec![] }),
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions { versions: vec![] },
+            }),
         ),
         (
             bookkeeping(
                 vec![row(own - 1, RecordedRun::Succeeded, &own_checksum)],
                 rust,
             ),
-            DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations {
-                versions: vec![own - 1],
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: vec![own - 1],
+                },
             }),
         ),
         (
@@ -185,6 +189,109 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
         let text = format!("{stored:?}");
         assert_eq!(classify_bookkeeping(stored, baseline), state, "{text}");
     }
+}
+
+/// No schema is the install target whatever the table columns say; a
+/// schema with no ledger table holds no chain; a schema with a ledger table
+/// reads the ledger, with or without the family table.
+#[test]
+fn the_catalog_columns_give_the_state_of_the_schema() {
+    for migrations in [false, true] {
+        for family in [false, true] {
+            assert_eq!(
+                schema_catalog_of(false, migrations, family),
+                SchemaCatalog::NoSchema
+            );
+            assert_eq!(
+                schema_catalog_of(true, false, family),
+                SchemaCatalog::NoChainTable
+            );
+        }
+    }
+    assert_eq!(
+        schema_catalog_of(true, true, true),
+        SchemaCatalog::ChainTable {
+            family: FamilyTable::Present
+        }
+    );
+    assert_eq!(
+        schema_catalog_of(true, true, false),
+        SchemaCatalog::ChainTable {
+            family: FamilyTable::Absent
+        }
+    );
+}
+
+/// The schema that the install creates and binds is [`HORSIES_SCHEMA`],
+/// then `pg_temp`.
+#[test]
+fn the_install_creates_and_binds_the_horsies_schema() {
+    assert_eq!(HORSIES_SCHEMA, "horsies");
+    assert_eq!(
+        CREATE_HORSIES_SCHEMA.sql(),
+        format!("CREATE SCHEMA {HORSIES_SCHEMA}")
+    );
+    assert_eq!(install_search_path(), "horsies, pg_temp");
+}
+
+/// A schema that is not this build's chain maps to
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, a newer chain to
+/// `DATABASE_SCHEMA_NEWER_THAN_CLIENT`; an edited version, a failed row and
+/// another client family have no API deploy code.
+#[test]
+fn each_refusal_of_the_target_rule_has_its_deploy_code() {
+    use crate::catalog::DeployCode;
+    let own = BASELINE_MIGRATION_VERSION;
+    let cases = [
+        (
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable,
+            }),
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: vec![own - 1],
+                },
+            }),
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
+                stored: own + 1,
+                own,
+            }),
+            Some(DeployCode::DatabaseSchemaNewerThanClient),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
+                version: own,
+                stored_checksum: vec![0],
+                own_checksum: vec![1],
+            }),
+            None,
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::MigrationIncomplete { version: own }),
+            None,
+        ),
+        (
+            SchemaInstallError::OtherFamily {
+                stored: ClientFamily::Python,
+                own: ClientFamily::Rust,
+            },
+            None,
+        ),
+    ];
+    for (error, code) in cases {
+        assert_eq!(error.deploy_code(), code, "{error:?}");
+        assert!(!error.is_retryable(), "{error:?}");
+    }
+    assert_eq!(
+        DeployCode::DatabaseSchemaNotOwnChain.as_str(),
+        "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+    );
 }
 
 #[test]
@@ -235,7 +342,7 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     let row = database
         .client()
         .query_one(
-            "SELECT version, success, checksum, execution_time FROM horsies_migrations",
+            "SELECT version, success, checksum, execution_time FROM horsies.horsies_migrations",
             &[],
         )
         .await
@@ -251,7 +358,7 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     // Client family row.
     let family: String = database
         .client()
-        .query_one("SELECT family FROM horsies_client_family", &[])
+        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
         .await
         .expect("read horsies_client_family")
         .get(0);
@@ -260,7 +367,10 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     // Installation id row (v4 UUID).
     let installation_id: Uuid = database
         .client()
-        .query_one("SELECT installation_id FROM horsies_installation", &[])
+        .query_one(
+            "SELECT installation_id FROM horsies.horsies_installation",
+            &[],
+        )
         .await
         .expect("read horsies_installation")
         .get(0);
@@ -272,7 +382,7 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
         .query(
             "SELECT c.relname::text FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = current_schema() AND c.relkind = 'r' \
+             WHERE n.nspname = 'horsies' AND c.relkind = 'r' \
                AND c.relname IN ('horsies_migrations', 'horsies_client_family', \
                    'horsies_installation', 'horsies_schema_version', 'horsies_release_line') \
              ORDER BY 1",
@@ -337,7 +447,7 @@ async fn fresh_readable_install_omits_compact_checks_and_differs_from_compact_ch
     let checksum: Vec<u8> = database
         .client()
         .query_one(
-            "SELECT checksum FROM horsies_migrations WHERE version = $1",
+            "SELECT checksum FROM horsies.horsies_migrations WHERE version = $1",
             &[&BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -418,8 +528,8 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
         let row = database
             .client()
             .query_one(
-                "SELECT (SELECT installed_on FROM horsies_migrations WHERE version = $1),
-                        (SELECT installation_id FROM horsies_installation)",
+                "SELECT (SELECT installed_on FROM horsies.horsies_migrations WHERE version = $1),
+                        (SELECT installation_id FROM horsies.horsies_installation)",
                 &[&BASELINE_MIGRATION_VERSION],
             )
             .await
@@ -441,8 +551,8 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
         let row = database
             .client()
             .query_one(
-                "SELECT (SELECT installed_on FROM horsies_migrations WHERE version = $1),
-                        (SELECT installation_id FROM horsies_installation)",
+                "SELECT (SELECT installed_on FROM horsies.horsies_migrations WHERE version = $1),
+                        (SELECT installation_id FROM horsies.horsies_installation)",
                 &[&BASELINE_MIGRATION_VERSION],
             )
             .await
@@ -473,7 +583,7 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     database
         .client()
         .execute(
-            "UPDATE horsies_migrations SET checksum = $1 WHERE version = $2",
+            "UPDATE horsies.horsies_migrations SET checksum = $1 WHERE version = $2",
             &[&mutated, &BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -504,7 +614,7 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     let still_mutated: Vec<u8> = database
         .client()
         .query_one(
-            "SELECT checksum FROM horsies_migrations WHERE version = $1",
+            "SELECT checksum FROM horsies.horsies_migrations WHERE version = $1",
             &[&BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -535,7 +645,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies_migrations \
+            "INSERT INTO horsies.horsies_migrations \
                  (version, description, installed_on, success, checksum, execution_time) \
              VALUES ($1, 'a later version', now(), true, '\\x00'::bytea, 0)",
             &[&newer],
@@ -563,7 +673,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     assert!(!error.is_retryable());
     let rows: i64 = database
         .client()
-        .query_one("SELECT count(*) FROM horsies_migrations", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_migrations", &[])
         .await
         .expect("read the bookkeeping")
         .get(0);
@@ -573,46 +683,211 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     database.drop().await;
 }
 
-/// A database with no migration chain that holds an object of the name of
-/// a baseline object is a target of the install, whose transaction fails on
-/// that name (SQLSTATE `42P07`) and writes nothing.
+/// The relations of the schema `horsies` with the rows of its ledger (none
+/// when it has no ledger table), for a check that an install wrote nothing.
+async fn horsies_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i64>) {
+    let relations: Vec<String> = database
+        .client()
+        .query(
+            "SELECT c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'horsies' ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the relations of the schema horsies")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    let ledger: Vec<i64> = match relations.iter().any(|name| name == MIGRATIONS_TABLE) {
+        true => database
+            .client()
+            .query(
+                "SELECT version FROM horsies.horsies_migrations ORDER BY version",
+                &[],
+            )
+            .await
+            .expect("read the ledger")
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect(),
+        false => Vec::new(),
+    };
+    (relations, ledger)
+}
+
+/// Installs into `database` and returns the refusal.
+async fn refused_install(pool: &CorePool) -> SchemaInstallError {
+    install_schema_on(
+        pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("the install must be refused")
+}
+
+/// A schema `horsies` that holds no `horsies_migrations` table (here an
+/// object of a baseline name, made outside horsies) is not this build's
+/// chain: the install is refused as `DATABASE_SCHEMA_NOT_OWN_CHAIN`, not
+/// retryable, and writes nothing.
 #[tokio::test]
-async fn an_object_of_a_baseline_name_with_no_chain_fails_the_install_and_writes_nothing() {
+async fn a_schema_horsies_with_no_chain_table_is_refused_as_not_own_chain_and_nothing_is_written() {
     let database = TestDatabase::create_empty().await;
     database
         .client()
-        .batch_execute("CREATE TABLE horsies_client_family (only_row boolean)")
+        .batch_execute(
+            "CREATE SCHEMA horsies; \
+             CREATE TABLE horsies.horsies_client_family (only_row boolean)",
+        )
         .await
-        .expect("create a table of a baseline name");
+        .expect("create a schema horsies of another origin");
+    let before = horsies_schema_contents(&database).await;
     let pool = core_pool_for_test_url(database.url());
 
-    let error = install_schema_on(
+    let error = refused_install(&pool).await;
+
+    assert!(
+        matches!(
+            &error,
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable
+            })
+        ),
+        "expected NotOwnChain with no chain table, got {error:?}"
+    );
+    assert!(!error.is_retryable());
+    assert_eq!(
+        error.deploy_code(),
+        Some(crate::catalog::DeployCode::DatabaseSchemaNotOwnChain)
+    );
+    assert_eq!(horsies_schema_contents(&database).await, before);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A schema `horsies` whose ledger holds no version of this build's chain
+/// (here an installed chain whose ledger row was deleted) is refused as
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and the install writes nothing.
+#[tokio::test]
+async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_written() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
         &pool,
         ClientFamily::Rust,
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
     .await
-    .expect_err("a held baseline name must fail the install");
+    .expect("initial install");
+    database
+        .client()
+        .execute("DELETE FROM horsies.horsies_migrations", &[])
+        .await
+        .expect("empty the ledger");
+    let before = horsies_schema_contents(&database).await;
+
+    let error = refused_install(&pool).await;
 
     assert!(
         matches!(
             &error,
-            SchemaInstallError::InMigration {
-                version,
-                failure: StatementFailure::StatementRefused { cause, .. },
-            } if *version == BASELINE_MIGRATION_VERSION
-                && cause.server_error().code().code() == "42P07"
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions { versions }
+            }) if versions.is_empty()
         ),
-        "expected the refused baseline transaction, got {error:?}"
+        "expected NotOwnChain with no version, got {error:?}"
     );
-    let chain: bool = database
+    assert_eq!(horsies_schema_contents(&database).await, before);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A ledger row recorded as failed is refused as such, not retryable, and
+/// the install writes nothing.
+#[tokio::test]
+async fn a_failed_ledger_row_is_refused_and_nothing_is_written() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("initial install");
+    database
         .client()
-        .query_one("SELECT to_regclass('horsies_migrations') IS NOT NULL", &[])
+        .execute(
+            "UPDATE horsies.horsies_migrations SET success = false WHERE version = $1",
+            &[&BASELINE_MIGRATION_VERSION],
+        )
         .await
-        .expect("read the catalog")
+        .expect("record the baseline row as failed");
+    let before = horsies_schema_contents(&database).await;
+
+    let error = refused_install(&pool).await;
+
+    assert!(
+        matches!(
+            &error,
+            SchemaInstallError::Refused(SchemaRefusal::MigrationIncomplete { version })
+                if *version == BASELINE_MIGRATION_VERSION
+        ),
+        "expected MigrationIncomplete, got {error:?}"
+    );
+    assert!(!error.is_retryable());
+    assert_eq!(horsies_schema_contents(&database).await, before);
+    let success: bool = database
+        .client()
+        .query_one("SELECT success FROM horsies.horsies_migrations", &[])
+        .await
+        .expect("read the ledger row")
         .get(0);
-    assert!(!chain);
+    assert!(!success);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// An object of a baseline name in another schema (`public`) is not a
+/// horsies object: the install runs, and the object stays as it was.
+#[tokio::test]
+async fn an_object_of_a_baseline_name_outside_the_schema_does_not_stop_the_install() {
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute("CREATE TABLE public.horsies_client_family (only_row boolean)")
+        .await
+        .expect("create a table of a baseline name in public");
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("the install runs");
+
+    assert_eq!(ran, InstallRan::Migrations);
+    let public_columns: i64 = database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'horsies_client_family'",
+            &[],
+        )
+        .await
+        .expect("read the public table")
+        .get(0);
+    assert_eq!(public_columns, 1);
 
     pool.close();
     database.drop().await;
@@ -656,7 +931,7 @@ async fn other_client_family_is_refused_without_modifying_database() {
 
         let recorded: String = database
             .client()
-            .query_one("SELECT family FROM horsies_client_family", &[])
+            .query_one("SELECT family FROM horsies.horsies_client_family", &[])
             .await
             .expect("read client family")
             .get(0);
@@ -766,7 +1041,10 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
 
     let row = database
         .client()
-        .query_one("SELECT horsies_now(), horsies_clock_timestamp()", &[])
+        .query_one(
+            "SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp()",
+            &[],
+        )
         .await
         .expect("call horsies clock wrappers");
     let now_ts: DateTime<Utc> = row.get(0);
@@ -776,7 +1054,7 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
     let plan_lines: Vec<String> = database
         .client()
         .query(
-            "EXPLAIN (VERBOSE, COSTS OFF) SELECT horsies_now(), horsies_clock_timestamp()",
+            "EXPLAIN (VERBOSE, COSTS OFF) SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp()",
             &[],
         )
         .await
@@ -797,6 +1075,99 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
         !plan.contains("horsies_now") && !plan.contains("horsies_clock_timestamp"),
         "planner output must not retain wrapper function calls: {plan}"
     );
+
+    pool.close();
+    database.drop().await;
+}
+
+/// The functions that name the schema in their bodies instead of binding
+/// their search path: the planner inlines them, or a statement calls them
+/// once per row.
+const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
+    "horsies_clock_timestamp",
+    "horsies_crash_limit_event_data",
+    "horsies_feed_event",
+    "horsies_now",
+    "horsies_owe_notice",
+    "horsies_run_limit_lock_key",
+    "horsies_task_fact_leaf_name",
+    "horsies_uuid_time",
+    "horsies_workflow_fact_leaf_name",
+    "horsies_workflow_run_lock_key",
+];
+
+/// The search path setting of a bound function.
+const BOUND_SEARCH_PATH: &str = "search_path=horsies, pg_temp";
+
+/// Every object of the install is in the schema `horsies` and none is in
+/// `public`; each function binds its search path, except the functions of
+/// [`QUALIFIED_BODY_FUNCTIONS`]; and those bodies, with a bound function,
+/// run on a session whose search path is empty.
+#[tokio::test]
+async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install baseline");
+    let client = database.client();
+
+    let outside: i64 = client
+        .query_one(
+            "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname <> 'horsies' AND c.relname LIKE 'horsies\\_%') \
+                  + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                     WHERE n.nspname <> 'horsies' AND p.proname LIKE 'horsies\\_%')",
+            &[],
+        )
+        .await
+        .expect("read the objects outside the schema")
+        .get(0);
+    assert_eq!(outside, 0);
+
+    let functions = client
+        .query(
+            "SELECT p.proname::text, coalesce(p.proconfig, '{}') FROM pg_proc p \
+             JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'horsies' ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the functions of the schema");
+    assert_eq!(functions.len(), 43);
+    for function in &functions {
+        let name: String = function.get(0);
+        let config: Vec<String> = function.get(1);
+        let expected: Vec<String> = match QUALIFIED_BODY_FUNCTIONS.contains(&name.as_str()) {
+            true => Vec::new(),
+            false => vec![BOUND_SEARCH_PATH.to_owned()],
+        };
+        assert_eq!(config, expected, "{name}");
+    }
+
+    client
+        .batch_execute(
+            "BEGIN; SET LOCAL search_path = ''; \
+             SELECT horsies.horsies_owe_notice('horsies_schema_probe', 'payload'); \
+             SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', 1::smallint, gen_random_uuid()); \
+             SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', 1::smallint, gen_random_uuid()); \
+             SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp(), \
+                    horsies.horsies_uuid_time(gen_random_uuid()), \
+                    horsies.horsies_workflow_run_lock_key(gen_random_uuid()), \
+                    horsies.horsies_run_limit_lock_key(1, gen_random_uuid()), \
+                    horsies.horsies_crash_limit_detail(1::smallint, 3::smallint), \
+                    horsies.horsies_crash_limit_event_data(1::smallint, 3::smallint), \
+                    horsies.horsies_feed_event(1::smallint, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL), \
+                    horsies.horsies_id_range_admit(ARRAY[1]); \
+             ROLLBACK;",
+        )
+        .await
+        .expect("the functions run with an empty search path");
 
     pool.close();
     database.drop().await;
@@ -855,7 +1226,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
                 "SELECT p.proname::text
                  FROM pg_proc p
                  JOIN pg_namespace n ON n.oid = p.pronamespace
-                 WHERE n.nspname = 'public'
+                 WHERE n.nspname = 'horsies'
                    AND p.proname = ANY($1)
                  ORDER BY p.proname",
                 &[&EXPECTED_FUNCTIONS],

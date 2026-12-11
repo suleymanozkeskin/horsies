@@ -564,7 +564,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let sql = format!(
-            "UPDATE {} SET open_steps = $3, next_ended_rank = $4 WHERE id = $1 AND retention_class_id = $2",
+            "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
         crate::broker::core_rows::execute_unnamed_in(
@@ -687,7 +687,7 @@ impl DurableContext {
         let mut conn = checkout_batch(&self.pool, &WAIT_CHECKOUT, deadline).await?;
         let sql = format!(
             "SELECT s.payload, s.match_key_text, s.match_key_digest, s.arrived_at, s.dedup_digest, n.name \
-             FROM {} s JOIN horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
+             FROM horsies.{} s JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
              WHERE s.workflow_run_id = $1 AND s.signal_seq = $2 AND s.retention_class_id = $3",
             self.leaves.signals_leaf
         );

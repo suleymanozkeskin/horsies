@@ -30,6 +30,7 @@ CREATE FUNCTION horsies_return_attempt_permits(
     p_cluster_stripe smallint
 ) RETURNS void
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_rec record;
@@ -72,6 +73,7 @@ CREATE FUNCTION horsies_run_limit_next_place(
     p_key uuid
 ) RETURNS integer
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_next integer;
@@ -118,6 +120,7 @@ CREATE FUNCTION horsies_run_limit_grow_key(
     p_key uuid
 ) RETURNS integer
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_limit horsies_run_limits%ROWTYPE;
@@ -213,6 +216,7 @@ CREATE FUNCTION horsies_run_limit_shrink_free(
     p_key uuid
 ) RETURNS integer
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_limit horsies_run_limits%ROWTYPE;
@@ -290,6 +294,7 @@ CREATE FUNCTION horsies_run_limit_arrive_locked(
     wait_seq bigint
 )
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 #variable_conflict use_column
 DECLARE
@@ -444,6 +449,7 @@ CREATE FUNCTION horsies_run_limit_move_place_locked(
     p_holder uuid
 ) RETURNS void
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_limit horsies_run_limits%ROWTYPE;
@@ -621,6 +627,7 @@ CREATE FUNCTION horsies_run_limit_remove_waiter_locked(
     p_subject uuid
 ) RETURNS void
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_removed integer;
@@ -688,7 +695,7 @@ DECLARE
 BEGIN
     SELECT rc.kind, rc.leaf_days
     INTO v_kind, v_leaf_days
-    FROM horsies_retention_classes rc
+    FROM horsies.horsies_retention_classes rc
     WHERE rc.retention_class_id = p_retention_class_id;
 
     IF NOT FOUND THEN
@@ -700,7 +707,7 @@ BEGIN
     END IF;
 
     BEGIN
-        v_birth_date := (horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
+        v_birth_date := (horsies.horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
     EXCEPTION WHEN datetime_field_overflow THEN
         RETURN NULL;
     END;
@@ -758,6 +765,7 @@ CREATE FUNCTION horsies_end_task_run_batch(
     retry_due_at timestamptz
 )
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 #variable_conflict use_column
 DECLARE
@@ -2067,6 +2075,7 @@ CREATE FUNCTION horsies_end_task_run(
     retry_due_at timestamptz
 )
 LANGUAGE sql
+SET search_path = horsies, pg_temp
 AS $horsies$
     SELECT b.write_status, b.ended_at, b.next_attempt, b.retry_due_at
     FROM horsies_end_task_run_batch(
@@ -2106,6 +2115,7 @@ CREATE FUNCTION horsies_run_limit_arrive_attempt_locked(
     p_task_run_id uuid
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_entry horsies_attempt_queue%ROWTYPE;
@@ -2177,6 +2187,7 @@ CREATE FUNCTION horsies_release_attempt(
     p_delay interval DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -2240,6 +2251,7 @@ CREATE FUNCTION horsies_renew_attempt_leases(
     p_lease interval
 ) RETURNS integer
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -2288,6 +2300,7 @@ CREATE FUNCTION horsies_lease_expiry_pass(
     p_batch integer
 ) RETURNS integer
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();

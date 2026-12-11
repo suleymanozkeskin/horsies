@@ -30,7 +30,7 @@ async fn insert_worker_state(
     let empty_i16: Vec<i16> = Vec::new();
     client
         .execute(
-            "INSERT INTO horsies_worker_states ( \
+            "INSERT INTO horsies.horsies_worker_states ( \
                  worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
                  pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
@@ -38,7 +38,7 @@ async fn insert_worker_state(
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
-                 $1, horsies_now(), horsies_now(), NULL, NULL, \
+                 $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
                  $2, $3, $4, $5, \
                  0, 0, 1, $6, \
@@ -116,7 +116,7 @@ async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams(
     // Claim the isolated task on `default` and read the detailed report -> in_flight = 1, free = 1.
     let default_iso_route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&default_qid],
         )
         .await
@@ -166,7 +166,7 @@ async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams(
     // Marking worker 1 dead excludes it from live workers even though its snapshot is fresh.
     client
         .execute(
-            "UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at) WHERE worker_id = $1",
+            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await
@@ -214,8 +214,8 @@ async fn partition_range_coverage_reads_horsies_partition_ranges_for_all_classes
     let target_range_id = c14.ranges[0].range_id;
     client
         .execute(
-            "UPDATE horsies_partition_ranges \
-             SET state = 5, purged_at = horsies_now() \
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 5, purged_at = horsies.horsies_now() \
              WHERE range_id = $1",
             &[&target_range_id],
         )

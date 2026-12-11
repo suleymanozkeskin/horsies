@@ -35,7 +35,7 @@ async fn seed_retry_codes(fx: &TaskSendFixture) {
     .enumerate()
     {
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(8400 + idx as i32)
@@ -74,13 +74,13 @@ async fn send_task_with(
 
 async fn begin_attempt(fx: &TaskSendFixture, task_run_id: Uuid, expected_attempt: i16) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies_attempt_queue \
+        "UPDATE horsies.horsies_attempt_queue \
          SET state = 3, \
              worker_id = $2, \
-             claim_generation = nextval('horsies_claim_generation'), \
-             claimed_at = horsies_now(), \
-             begun_at = horsies_now(), \
-             lease_until = horsies_now() + interval '60 seconds', \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', \
              claims = 1 \
          WHERE task_run_id = $1 AND state = 1 AND attempt = $3 \
          RETURNING claim_generation",
@@ -102,7 +102,7 @@ async fn retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling() {
     let id = send_task_with(&fx, MAX_TASK_ATTEMPTS, None).await;
 
     // Advance attempt counter on queue row to 32,766 (second-to-last attempt).
-    sql::query("UPDATE horsies_attempt_queue SET attempt = 32766 WHERE task_run_id = $1")
+    sql::query("UPDATE horsies.horsies_attempt_queue SET attempt = 32766 WHERE task_run_id = $1")
         .bind(id)
         .execute(&fx.pool)
         .await
@@ -111,7 +111,7 @@ async fn retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling() {
 
     // Failing attempt 32,766 with p_retry = true MUST enqueue attempt 32,767!
     let (st1, next1): (String, Option<i16>) = sql::query_as(
-        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+        "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 32766::smallint, \
@@ -133,7 +133,7 @@ async fn retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling() {
     // it MUST end terminally in horsies_task_run_ends with final_attempt = 32,767!
     let gen_32767 = begin_attempt(&fx, id, MAX_TASK_ATTEMPTS).await;
     let (st2, next2): (String, Option<i16>) = sql::query_as(
-        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+        "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 32767::smallint, \
@@ -152,7 +152,7 @@ async fn retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling() {
     assert!(next2.is_none());
 
     let (outcome, final_attempt): (i16, Option<i16>) = sql::query_as(
-        "SELECT outcome, final_attempt FROM horsies_task_run_ends \
+        "SELECT outcome, final_attempt FROM horsies.horsies_task_run_ends \
          WHERE task_run_id = $1 AND retention_class_id = $2",
     )
     .bind(id)
@@ -165,7 +165,7 @@ async fn retry_attempts_span_1_to_32767_and_exhaust_terminally_at_ceiling() {
 
     // Schema CHECK refuses max_attempts = 0.
     let bad_zero = sql::query(
-        "UPDATE horsies_task_runs SET max_attempts = 0 \
+        "UPDATE horsies.horsies_task_runs SET max_attempts = 0 \
          WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(id)
@@ -189,7 +189,7 @@ async fn monotonic_retry_progression_and_exhaustion_at_max_attempts() {
     for attempt in 1_i16..=3 {
         let gen = begin_attempt(&fx, id, attempt).await;
         let (st, next): (String, Option<i16>) = sql::query_as(
-            "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+            "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 2::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => $5, \
@@ -214,7 +214,7 @@ async fn monotonic_retry_progression_and_exhaustion_at_max_attempts() {
     }
 
     let superseded: Vec<i16> = sql::query_scalar(
-        "SELECT attempt FROM horsies_task_run_superseded_attempts \
+        "SELECT attempt FROM horsies.horsies_task_run_superseded_attempts \
          WHERE task_run_id = $1 AND retention_class_id = $2 \
          ORDER BY attempt ASC",
     )
@@ -226,7 +226,7 @@ async fn monotonic_retry_progression_and_exhaustion_at_max_attempts() {
     assert_eq!(superseded, vec![1, 2]);
 
     let final_attempt: Option<i16> = sql::query_scalar(
-        "SELECT final_attempt FROM horsies_task_run_ends \
+        "SELECT final_attempt FROM horsies.horsies_task_run_ends \
          WHERE task_run_id = $1 AND retention_class_id = $2",
     )
     .bind(id)
@@ -255,7 +255,7 @@ async fn deadline_guard_and_non_retryable_seat_end_codes_force_terminal_end() {
     .await;
     let gen_dl = begin_attempt(&fx, id_dl, 1).await;
     let (st_dl, next_dl): (String, Option<i16>) = sql::query_as(
-        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+        "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -278,7 +278,7 @@ async fn deadline_guard_and_non_retryable_seat_end_codes_force_terminal_end() {
     let id_erased = send_task_with(&fx, 5, None).await;
     let gen_erased = begin_attempt(&fx, id_erased, 1).await;
     let (st_erased, next_erased): (String, Option<i16>) = sql::query_as(
-        "SELECT write_status, next_attempt FROM horsies_end_task_run( \
+        "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \

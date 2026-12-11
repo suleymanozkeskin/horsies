@@ -497,7 +497,7 @@ async fn a_worker_relays_a_held_task_send_and_a_held_workflow_start_from_its_sep
     let client = world.h.db.client();
     let task_runs: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&send.task_run_id],
         )
         .await
@@ -505,7 +505,7 @@ async fn a_worker_relays_a_held_task_send_and_a_held_workflow_start_from_its_sep
         .get(0);
     let wake_ups: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&start.workflow_run_id],
         )
         .await
@@ -530,11 +530,11 @@ async fn refuse_rows(h: &GraphTestHarness, task_runs: &[Uuid], workflow_run: Uui
     let sql = format!(
         "CREATE FUNCTION relay_test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN RAISE EXCEPTION 'relay test refuses this row of %', TG_TABLE_NAME; END $$; \
-         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies_attempt_queue FOR EACH ROW \
+         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies.horsies_attempt_queue FOR EACH ROW \
          WHEN (NEW.task_run_id IN ('{}')) EXECUTE FUNCTION relay_test_refuse(); \
-         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies_wake_up_queue FOR EACH ROW \
+         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies.horsies_wake_up_queue FOR EACH ROW \
          WHEN (NEW.workflow_run_id = '{workflow_run}') EXECUTE FUNCTION relay_test_refuse(); \
-         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies_workflow_run_signals \
+         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies.horsies_workflow_run_signals \
          FOR EACH ROW WHEN (NEW.request_id = '{request}') EXECUTE FUNCTION relay_test_refuse();",
         tasks.join("', '"),
     );

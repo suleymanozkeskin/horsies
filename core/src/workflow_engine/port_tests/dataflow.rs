@@ -266,8 +266,8 @@ async fn a_node_that_publishes_under_an_undeclared_name_refuses_the_build() {
     let row = client
         .query_one(
             "SELECT quarantine_detail, \
-                    (SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1) \
-             FROM horsies_workflow_runs WHERE id = $1",
+                    (SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1) \
+             FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run_id],
         )
         .await
@@ -324,8 +324,8 @@ async fn publish_as_records_published_value_atomically_on_step_success() {
     let row = client
         .query_one(
             "SELECT p.step_seq, vn.name \
-             FROM horsies_workflow_run_published_values p \
-             JOIN horsies_value_names vn ON vn.value_name_id = p.value_name_id \
+             FROM horsies.horsies_workflow_run_published_values p \
+             JOIN horsies.horsies_value_names vn ON vn.value_name_id = p.value_name_id \
              WHERE p.workflow_run_id = $1",
             &[&run_id],
         )

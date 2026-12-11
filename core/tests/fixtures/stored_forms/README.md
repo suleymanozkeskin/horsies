@@ -241,7 +241,6 @@ made, and the core writer is the only writer.
 | `WORKER_CRASHED`, killed child | `task_id`, `worker_id` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:212` (`killed_child_write`) |
 | `WORKER_CRASHED`, stale | `stale_threshold_ms`, `stale_threshold_seconds`, `worker_pid`, `worker_hostname`, `worker_id`, `started_at`, `detected_at` | removed in 0.8.0 | `core/src/worker/recovery.rs:1450` (`stale_attempt_command`) |
 | `START_REFUSED`, a start refused for good | `task_id`, `worker_id` | none: the core is the only writer | `core/src/worker/executor/slots/outcome.rs` (`refused_start_write`) |
-| `UPSTREAM_SKIPPED` | `dependency_index` | `clients/python/horsies/core/workflows/engine.py:2496-2499` | `core/src/workflow_engine/args_merge.rs:330`; SQL `horsies_task_error_envelope` |
 | `RESULT_DESERIALIZATION_ERROR`, dependency without a result (2 vectors: an ASCII and a non-ASCII task name in the message) | `dependency_index` | `clients/python/horsies/core/workflows/engine.py:186-193` | `core/src/workflow_engine/args_merge.rs:345` |
 | `RUN_OUTPUT_SKIPPED` (2 vectors: an ASCII and a non-ASCII `output_task_name`) | `workflow_id`, `output_node_id`, `output_task_index`, `output_task_name` | `clients/python/horsies/core/workflows/engine.py:3398-3420` | SQL `horsies_run_output_error_data` (`core/baseline/0005_workflow_functions.sql:1309`) |
 | `RUN_ENQUEUE_FAILED`, `args_from` conflict | `workflow_id`, `task_index` | `clients/python/horsies/core/workflows/engine.py:545-551` | `core/src/workflow_engine/args_merge.rs:111` (`node_error`); SQL |
@@ -258,7 +257,7 @@ The SQL writer is `horsies_task_error_envelope`
 (`core/baseline/0005_workflow_functions.sql:99`); a DB test
 calls it with the code, the message and the data text of each engine vector.
 The core's tests call `timeout_write`, `killed_child_write`, `refused_start_write`,
-`stale_attempt_command`, `upstream_skipped_error`, `missing_result_error`,
+`stale_attempt_command`, `missing_result_error`,
 `node_error` and `refusal_end`; the other core writers build their data
 with `json!` in the key order of the table, and the generic test pins the
 encoding of each vector.

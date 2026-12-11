@@ -1823,7 +1823,7 @@ mod tests {
         let route_id: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies_claim_routes \
+                "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
                 &[&v_id],
             )
@@ -1915,7 +1915,7 @@ mod tests {
         let wu_count: i64 = db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_workflow_run_wake_ups \
+                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1 AND ended_how = 1 AND steps_recorded = 4",
                 &[&run_id],
             )

@@ -98,7 +98,7 @@ async fn answer(fx: &TaskSendFixture, call: &DeferredCallRecord) -> CallAnswerOu
 async fn queued_commands(observer: &Client) -> i64 {
     count(
         observer,
-        "SELECT count(*) FROM horsies_caller_commands WHERE state = 1",
+        "SELECT count(*) FROM horsies.horsies_caller_commands WHERE state = 1",
         &[],
     )
     .await

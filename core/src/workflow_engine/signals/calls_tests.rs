@@ -126,15 +126,15 @@ fn end_member(h: &GraphTestHarness, run: Uuid) -> WaitMember {
 /// resume writes it (the pause and resume commands are not part of these tests).
 async fn set_paused(h: &GraphTestHarness, run: Uuid, paused: bool) {
     let set = if paused {
-        "UPDATE horsies_workflow_runs SET state = 2, pause_reason = 1, pause_event_seq = 1 WHERE id = $1"
+        "UPDATE horsies.horsies_workflow_runs SET state = 2, pause_reason = 1, pause_event_seq = 1 WHERE id = $1"
     } else {
-        "UPDATE horsies_workflow_runs SET state = 1, pause_reason = NULL, pause_event_seq = NULL WHERE id = $1"
+        "UPDATE horsies.horsies_workflow_runs SET state = 1, pause_reason = NULL, pause_event_seq = NULL WHERE id = $1"
     };
     execute(h, set, run).await;
     execute(
         h,
-        "INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind) \
-         SELECT DISTINCT w.target_id, now(), 0, 2, 2 FROM horsies_run_change_waiters w \
+        "INSERT INTO horsies.horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind) \
+         SELECT DISTINCT w.target_id, now(), 0, 2, 2 FROM horsies.horsies_run_change_waiters w \
          WHERE w.target_id = $1 AND w.fact_kind = 2 ON CONFLICT DO NOTHING",
         run,
     )
@@ -192,7 +192,7 @@ async fn a_change_member_answered_and_then_changed_back_still_counts_its_row_goe
     let seen = Arc::new(Mutex::new(Vec::new()));
     park(&h, all_turn(&members, &seen)).await;
     let answers =
-        "SELECT count(*) FROM horsies_workflow_run_wait_answers WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM horsies.horsies_workflow_run_wait_answers WHERE workflow_run_id = $1";
     assert_eq!(count(&h, answers, waiter).await, 0);
 
     set_paused(&h, target, true).await;
@@ -366,7 +366,7 @@ async fn a_live_published_value_wait_on_a_workflow_run_is_answered_by_its_publis
     let client = crate::test_support::connect(h.db.url()).await;
     let value_name_id: i32 = client
         .query_one(
-            "SELECT value_name_id FROM horsies_value_names WHERE owner_kind = 2 AND name = 'progress'",
+            "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 2 AND name = 'progress'",
             &[],
         )
         .await
@@ -420,7 +420,7 @@ async fn a_change_wait_on_the_task_run_of_an_inline_step_is_refused_as_running_i
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT id, retention_class_id FROM horsies_task_runs WHERE workflow_run_id = $1 AND invocation = 2",
+            "SELECT id, retention_class_id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND invocation = 2",
             &[&owner],
         )
         .await
@@ -465,7 +465,7 @@ async fn running_task_with_value(h: &GraphTestHarness) -> (RunningTestAttempt, i
     let client = crate::test_support::connect(h.db.url()).await;
     let _named = client
         .execute(
-            "INSERT INTO horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+            "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
              VALUES (9101, 1, $1, 'progress')",
             &[&running.claimed.task_name_id],
         )
@@ -577,14 +577,14 @@ async fn registration_first_then_publish(
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
             &[&running.claimed.task_run_id],
         )
         .await
         .expect("for share");
     let _row = client
         .execute(
-            "INSERT INTO horsies_run_change_waiters VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3, NULL)",
+            "INSERT INTO horsies.horsies_run_change_waiters VALUES ($1, $2, 1, $3, NULL, 0, $4, 1, 3, NULL)",
             &[
                 &running.claimed.task_run_id,
                 &waiter.workflow_run_id,
@@ -627,14 +627,14 @@ async fn publish_first_then_registration(
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1 FOR NO KEY UPDATE",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR NO KEY UPDATE",
             &[&running.claimed.task_run_id],
         )
         .await
         .expect("for no key update");
     let _bumped = client
         .execute(
-            "UPDATE horsies_task_run_published_values SET publish_count = publish_count + 1 \
+            "UPDATE horsies.horsies_task_run_published_values SET publish_count = publish_count + 1 \
              WHERE task_run_id = $1",
             &[&running.claimed.task_run_id],
         )
@@ -767,7 +767,7 @@ async fn a_held_start_writes_one_queued_command_and_the_relay_starts_the_run_aft
     crate::broker::core_rows::roll_back(tx, deadline)
         .await
         .expect("rollback");
-    let commands = "SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1";
+    let commands = "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1";
     assert_eq!(
         count(&h, commands, rolled.call.command_id).await,
         0,
@@ -787,7 +787,7 @@ async fn a_held_start_writes_one_queued_command_and_the_relay_starts_the_run_aft
     )
     .await
     .expect("held");
-    let runs = "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
     assert_eq!(
         count(&h, runs, run).await,
         0,
@@ -921,10 +921,10 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
     let seen = Arc::new(Mutex::new(Vec::new()));
     let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"sent\"".to_vec());
     park(&h, send_turn(&item, &seen)).await;
-    let sent_rows = "SELECT count(*) FROM horsies_task_runs \
+    let sent_rows = "SELECT count(*) FROM horsies.horsies_task_runs \
                      WHERE sent_by_workflow_run_id = $1 AND origin = 7 AND sent_by_step_seq IS NOT NULL";
     assert_eq!(count(&h, sent_rows, sender).await, 1);
-    let step = "SELECT task_run_id FROM horsies_workflow_run_steps \
+    let step = "SELECT task_run_id FROM horsies.horsies_workflow_run_steps \
                 WHERE workflow_run_id = $1 AND kind = 18 AND state = 4";
     let recorded_run = scalar_uuid(&h, step, sender)
         .await
@@ -978,13 +978,13 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
         keyed_start(&h, "dur.peer", "rec-start", b"{\"other\":1}"),
     );
     park(&h, start_turn(&items, &seen)).await;
-    let started_rows = "SELECT count(*) FROM horsies_workflow_runs \
+    let started_rows = "SELECT count(*) FROM horsies.horsies_workflow_runs \
                         WHERE started_by_workflow_run_id = $1 AND origin = 5";
     assert_eq!(count(&h, started_rows, starter).await, 1);
-    let failed = "SELECT count(*) FROM horsies_workflow_run_steps s \
-                  JOIN horsies_workflow_run_step_outcomes o \
+    let failed = "SELECT count(*) FROM horsies.horsies_workflow_run_steps s \
+                  JOIN horsies.horsies_workflow_run_step_outcomes o \
                     ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-                  JOIN horsies_error_codes c ON c.error_code_id = o.error_code_id \
+                  JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
                   WHERE s.workflow_run_id = $1 AND s.kind = 19 AND s.state = 5 AND c.code = 'KEY_CONFLICT'";
     assert_eq!(count(&h, failed, starter).await, 1);
     send(&h, request(&h, starter, "dur.sig", "approval", b"1"))
@@ -1086,7 +1086,7 @@ async fn a_recorded_read_records_a_state_a_refusal_and_an_unpublished_value_once
         ]
     );
     let reads =
-        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 11";
+        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 11";
     assert_eq!(count(&h, reads, reader).await, 3);
 }
 
@@ -1181,7 +1181,7 @@ async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_
     let start = keyed_start(&h, "dur.peer", "rec-sos", b"{}");
     let seen = Arc::new(Mutex::new(Vec::new()));
     park(&h, signal_or_start_turn(&start, &seen)).await;
-    let started = "SELECT count(*) FROM horsies_workflow_runs \
+    let started = "SELECT count(*) FROM horsies.horsies_workflow_runs \
                    WHERE started_by_workflow_run_id = $1 AND origin = 5";
     assert_eq!(count(&h, started, caller).await, 1);
     send(&h, request(&h, caller, "dur.sig", "approval", b"1"))
@@ -1211,7 +1211,8 @@ async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_
         panic!("expected a start then a signal, got {:?}", seen[0]);
     };
     assert_eq!(started_run, signalled_run);
-    let signals = "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    let signals =
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, *started_run).await, 2);
 }
 
@@ -1234,13 +1235,13 @@ async fn a_recorded_send_of_a_task_that_is_not_registered_quarantines_the_run_an
         quarantined.outcome
     );
     let steps =
-        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 18";
+        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 18";
     assert_eq!(count(&h, steps, sender).await, 0);
     assert!(seen.lock().expect("seen").is_empty());
 }
 
 const STEP_ROWS: &str =
-    "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
 
 /// `dur.blind` observes only `dur.seen`; `dur.unseen` is outside its list.
 async fn blind_fixture() -> GraphTestHarness {

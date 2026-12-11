@@ -31,7 +31,7 @@ pub(super) async fn seed_codes(fx: &TaskSendFixture) {
     codes.push("CUSTOM_ERR");
     for (i, code) in codes.iter().enumerate() {
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(5200 + i as i32)
@@ -69,11 +69,11 @@ pub(super) async fn make_claimed_task(
 
     let gen: i64 = if state == 2 {
         sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
         .bind(task_id)
@@ -83,11 +83,11 @@ pub(super) async fn make_claimed_task(
         .unwrap()
     } else {
         sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
         .bind(task_id)
@@ -126,7 +126,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
 
     let queue_id = fx.ids.queues["default"];
     let isolated_route_id: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies_claim_routes \
+        "SELECT route_id FROM horsies.horsies_claim_routes \
          WHERE queue_id = $1 AND execution_mode = 1",
     )
     .bind(queue_id)
@@ -157,7 +157,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         .await;
     assert_eq!(s_rel, Settlement::Written(WrittenEnd::ClaimReleased));
     let rel_state: i16 =
-        sql::query_scalar("SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1")
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
             .bind(t_rel.task_id)
             .fetch_one(&fx.pool)
             .await
@@ -205,7 +205,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         Settlement::Written(WrittenEnd::RetryScheduled { retry_count: 1, .. })
     ));
     let (next_state, next_attempt, next_route): (i16, i16, i32) = sql::query_as(
-        "SELECT state, attempt, route_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT state, attempt, route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
     )
     .bind(t_loop.task_id)
     .fetch_one(&fx.pool)
@@ -219,9 +219,9 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
     // 4. State-5 stop request overrides worker completion to Cancelled in DB.
     let t_cancel = make_claimed_task(&fx, 3, 1, None).await;
     sql::query(
-        "UPDATE horsies_attempt_queue \
+        "UPDATE horsies.horsies_attempt_queue \
          SET state = 5, stop_cause = 3, \
-             stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+             stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
          WHERE task_run_id = $1",
     )
     .bind(t_cancel.task_id)
@@ -243,7 +243,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         )
         .await;
     let outcome_code: i16 = sql::query_scalar(
-        "SELECT outcome FROM horsies_task_run_ends \
+        "SELECT outcome FROM horsies.horsies_task_run_ends \
          WHERE task_run_id = $1 AND retention_class_id = $2",
     )
     .bind(t_cancel.task_id)
@@ -304,9 +304,9 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
     ] {
         let task = make_claimed_task(&fx, 3, 3, None).await;
         sql::query(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 5, stop_cause = $2, \
-                 stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+                 stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
         )
         .bind(task.task_id)
@@ -323,8 +323,8 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         );
         let (outcome, ended_by, ended_how, code): (i16, i16, Option<i16>, String) = sql::query_as(
             "SELECT e.outcome, e.ended_by, e.ended_how, c.code \
-                 FROM horsies_task_run_ends e \
-                 JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(task.task_id)
@@ -340,12 +340,13 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
             _ => "TASK_CANCELLED",
         };
         assert_eq!(code, expected_code, "{label}");
-        let left: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = $1")
-                .bind(task.task_id)
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
+        let left: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task.task_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
         assert_eq!(left, 0, "{label}: the stopped entry is gone");
     }
     let _closed = writer

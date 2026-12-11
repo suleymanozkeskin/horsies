@@ -375,12 +375,13 @@ async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_send
     }
 
     let direct = direct_pool(&urls.direct).await;
-    let stored: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = ANY($1::uuid[])")
-            .bind(&task_run_ids)
-            .fetch_one(&direct)
-            .await
-            .expect("count the sent rows");
+    let stored: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+    )
+    .bind(&task_run_ids)
+    .fetch_one(&direct)
+    .await
+    .expect("count the sent rows");
     assert_eq!(stored, REPEATED_SENDS as i64);
     direct.close().await;
     let _closed = connection.close().await;
@@ -446,11 +447,12 @@ async fn a_session_pooled_url_installs_delivers_a_notify_and_sends() {
     let task_run_id = send_probe(&connection, retention_class).await;
 
     let direct = direct_pool(&urls.direct).await;
-    let stored: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = $1")
-        .bind(task_run_id)
-        .fetch_one(&direct)
-        .await
-        .expect("count the sent row");
+    let stored: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(task_run_id)
+            .fetch_one(&direct)
+            .await
+            .expect("count the sent row");
     assert_eq!(stored, 1);
     direct.close().await;
     let _closed = connection.close().await;

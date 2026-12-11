@@ -121,12 +121,12 @@ fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
         "SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, o.envelope AS reply_value, \
                 sg.signal_seq, sg.consumed_by_step_seq \
-         FROM {runs} r \
-         LEFT JOIN {signals} sg \
+         FROM horsies.{runs} r \
+         LEFT JOIN horsies.{signals} sg \
            ON sg.workflow_run_id = r.id AND sg.dedup_digest = $2 AND sg.retention_class_id = $3 \
-         LEFT JOIN {replies} rep \
+         LEFT JOIN horsies.{replies} rep \
            ON rep.workflow_run_id = r.id AND rep.dedup_digest = $2 AND rep.retention_class_id = $3 \
-         LEFT JOIN {outcomes} o \
+         LEFT JOIN horsies.{outcomes} o \
            ON o.workflow_run_id = r.id AND o.step_seq = rep.step_seq AND o.retention_class_id = $3 \
          WHERE r.id = $1 AND r.retention_class_id = $3",
         runs = leaves.run,

@@ -92,7 +92,7 @@ fn notice_bound() -> Duration {
 async fn database_now(database: &TestDatabase) -> DateTime<Utc> {
     database
         .client()
-        .query_one("SELECT horsies_now()", &[])
+        .query_one("SELECT horsies.horsies_now()", &[])
         .await
         .expect("read the database clock")
         .get(0)
@@ -104,7 +104,7 @@ async fn claim_delay(database: &TestDatabase, task_run_id: Uuid, from: DateTime<
     let claimed_at: DateTime<Utc> = database
         .client()
         .query_one(
-            "SELECT claimed_at FROM horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT claimed_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -182,7 +182,7 @@ async fn attempt_entry(database: &TestDatabase, task_run_id: Uuid) -> (i16, Opti
     let row = database
         .client()
         .query_one(
-            "SELECT state, claimed_at FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, claimed_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -309,7 +309,7 @@ async fn applied_at(database: &TestDatabase, command_id: Uuid) -> DateTime<Utc> 
     database
         .client()
         .query_one(
-            "SELECT applied_at FROM horsies_caller_commands WHERE command_id = $1",
+            "SELECT applied_at FROM horsies.horsies_caller_commands WHERE command_id = $1",
             &[&command_id],
         )
         .await

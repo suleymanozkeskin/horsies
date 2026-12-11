@@ -79,18 +79,18 @@ fn read_sql(leaves: &RunLeaves) -> String {
     format!(
         "SELECT r.root_workflow_run_id, vn.value_name_id, pv.step_seq, s.kind AS step_kind, \
                 coalesce(o.envelope, sg.payload) AS stored_value \
-         FROM {runs} r \
-         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-         LEFT JOIN horsies_value_names vn \
+         FROM horsies.{runs} r \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+         LEFT JOIN horsies.horsies_value_names vn \
            ON vn.owner_kind = 2 AND vn.workflow_id = wv.workflow_id AND vn.name = $3 \
-         LEFT JOIN {published} pv \
+         LEFT JOIN horsies.{published} pv \
            ON pv.workflow_run_id = r.id AND pv.value_name_id = vn.value_name_id \
           AND pv.retention_class_id = $2 \
-         LEFT JOIN {steps} s \
+         LEFT JOIN horsies.{steps} s \
            ON s.workflow_run_id = r.id AND s.step_seq = pv.step_seq AND s.retention_class_id = $2 \
-         LEFT JOIN {outcomes} o \
+         LEFT JOIN horsies.{outcomes} o \
            ON o.workflow_run_id = r.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
-         LEFT JOIN {signals} sg \
+         LEFT JOIN horsies.{signals} sg \
            ON sg.workflow_run_id = r.id AND sg.signal_seq = o.signal_seq \
           AND sg.retention_class_id = $2 \
          WHERE r.id = $1 AND r.retention_class_id = $2",

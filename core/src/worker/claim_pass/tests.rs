@@ -42,7 +42,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     let capped_qid = fx.ids.queues["capped"];
     let default_route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&default_qid],
         )
         .await
@@ -50,7 +50,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
         .get(0);
     let capped_route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&capped_qid],
         )
         .await
@@ -150,7 +150,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     // Unhosted task was released back to state = 1 with future due_at delay (5s).
     let row = client
         .query_one(
-            "SELECT state, due_at > horsies_now() FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, due_at > horsies.horsies_now() FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&unhosted_id],
         )
         .await
@@ -161,7 +161,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     // Hosted task is in state = 3 (begun).
     let hosted_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&hosted_id],
         )
         .await
@@ -178,7 +178,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     let default_qid = fx.ids.queues["default"];
     let default_route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&default_qid],
         )
         .await
@@ -239,7 +239,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     assert!(out_refused.ready_to_dispatch.is_empty());
     let state_after_refusal: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&t_refused],
         )
         .await
@@ -250,7 +250,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     // Move due_at back to now so we can re-claim and test ErasingCodec (ValueErased).
     client
         .execute(
-            "UPDATE horsies_attempt_queue SET due_at = horsies_now() WHERE task_run_id = $1",
+            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() WHERE task_run_id = $1",
             &[&t_refused],
         )
         .await
@@ -275,7 +275,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     assert!(out_erased.erased_input_begun[0].decoded_input.is_none());
     let state_after_erased: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&t_refused],
         )
         .await
@@ -369,7 +369,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     let default_qid = fx.ids.queues["default"];
     let default_route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&default_qid],
         )
         .await

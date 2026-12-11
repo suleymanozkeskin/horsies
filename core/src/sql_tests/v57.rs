@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::harness::{describe, Session};
+use crate::db::HORSIES_SCHEMA;
 use crate::test_support::TestDatabase;
 
 mod races;
@@ -650,6 +651,12 @@ async fn prepare_v57_database(mode: SetupMode) -> (TestDatabase, Session) {
     ensure_uuidv7(&session).await;
 
     session
+        .run_script(
+            "the schema horsies",
+            &format!("CREATE SCHEMA {HORSIES_SCHEMA};"),
+        )
+        .await;
+    session
         .run_script("core/baseline/0001_schema.sql", SCHEMA_SQL)
         .await;
     let apply_compact = match mode {
@@ -747,6 +754,14 @@ async fn v57_compact_checks_equivalence_proof() {
         .run_script(
             "create rd and cp schemas",
             "CREATE SCHEMA rd; CREATE SCHEMA cp;",
+        )
+        .await;
+    // The functions bind their search path to the schema horsies, which
+    // these two schemas are not: their bodies are not checked at creation.
+    session
+        .run_script(
+            "check_function_bodies=off",
+            "SET check_function_bodies = off;",
         )
         .await;
     session

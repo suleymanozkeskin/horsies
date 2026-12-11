@@ -201,7 +201,7 @@ async fn a_step_end_item_that_commits_while_the_wake_up_waits_for_the_run_lock_i
     let observer = h.db.connect().await;
     let left = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
         &[&race.run],
     )
     .await;
@@ -251,7 +251,7 @@ async fn two_copies_of_one_wake_up_record_one_end_and_start_one_set_of_run_hooks
     assert_eq!(end.run.state, WorkflowRunState::Completed);
     let hook_runs = count(
         &observer,
-        "SELECT count(*) FROM horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6",
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6",
         &[&run],
     )
     .await;

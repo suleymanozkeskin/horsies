@@ -33,19 +33,19 @@ pub(crate) async fn write_hook_not_started_in(
     };
     let sql = format!(
         "WITH ev AS ( \
-             INSERT INTO {leaf} ( \
+             INSERT INTO horsies.{leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, \
                  operator_reason \
              ) VALUES ( \
-                 $1, nextval('horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, \
+                 $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, \
                  int2send($7), NULL \
              ) \
              RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
          ), feed AS ( \
-             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                     1::smallint, \
-                    horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
+                    horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
                                        ev.code, ev.seq, ev.at, ev.data, ev.operator_reason) \
              FROM ev \
          ) \

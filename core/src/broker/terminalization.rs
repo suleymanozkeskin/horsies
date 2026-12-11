@@ -57,14 +57,14 @@ static PEEK_END_BATCH_METADATA: TypedStatement = TypedStatement::new(
          q.route_id, \
          q.priority, \
          CASE WHEN q.origin = 4 AND q.workflow_run_id IS NOT NULL \
-              THEN horsies_workflow_run_lock_key(q.workflow_run_id) \
+              THEN horsies.horsies_workflow_run_lock_key(q.workflow_run_id) \
               ELSE NULL \
          END AS wf_lock_key, \
          CASE WHEN q.run_limit_id IS NOT NULL AND q.limit_key_digest IS NOT NULL \
-              THEN horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) \
+              THEN horsies.horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) \
               ELSE NULL \
          END AS limit_lock_key \
-     FROM horsies_attempt_queue q \
+     FROM horsies.horsies_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
@@ -82,14 +82,14 @@ static ACQUIRE_WORKFLOW_SHARED_LOCKS: TypedStatement = TypedStatement::new(
 
 static CHECK_LEAVES_EXIST: TypedStatement = TypedStatement::new(
     "terminalization_check_leaves_exist",
-    "SELECT leaf_name, to_regclass(leaf_name) IS NOT NULL AS exists \
+    "SELECT leaf_name, to_regclass('horsies.' || leaf_name) IS NOT NULL AS exists \
      FROM unnest($1::text[]) AS u(leaf_name)",
     &[ParameterType::TextArray],
 );
 
 static PREINSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     "terminalization_preinsert_route_priorities",
-    "INSERT INTO horsies_route_priorities (route_id, priority) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
      SELECT r, p \
      FROM unnest($1::integer[], $2::smallint[]) AS t(r, p) \
      ORDER BY r, p \
@@ -100,7 +100,7 @@ static PREINSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_task_run_batch",
     "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at \
-     FROM horsies_end_task_run_batch( \
+     FROM horsies.horsies_end_task_run_batch( \
          p_task_run_ids => $1, \
          p_retention_class_ids => $2, \
          p_ended_bys => $3, \
@@ -149,7 +149,7 @@ static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
 static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_direct_step_task_batch",
     "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at \
-     FROM horsies_end_task_run_batch( \
+     FROM horsies.horsies_end_task_run_batch( \
          p_task_run_ids => $1, \
          p_retention_class_ids => $2, \
          p_ended_bys => $3, \
@@ -207,7 +207,7 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "terminalization_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
@@ -1534,7 +1534,7 @@ mod tests {
         for (idx, code) in codes.iter().enumerate() {
             let id = 2000 + idx as i32;
             sql::query(
-                "INSERT INTO horsies_error_codes (error_code_id, code) \
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(id)
@@ -1577,13 +1577,13 @@ mod tests {
         };
 
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 AND state = 1 \
              RETURNING claim_generation",
@@ -1605,7 +1605,7 @@ mod tests {
 
         let queue_id = fx.ids.queues["default"];
         let isolated_route_id: i32 = sql::query_scalar(
-            "SELECT route_id FROM horsies_claim_routes \
+            "SELECT route_id FROM horsies.horsies_claim_routes \
              WHERE queue_id = $1 AND execution_mode = 1",
         )
         .bind(queue_id)
@@ -1633,9 +1633,9 @@ mod tests {
         // Mark item 30 as stop-requested (state = 5) so state-5 cancel override triggers.
         let state5_id = fences[30].task_run_id;
         sql::query(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 5, stop_cause = 3, \
-                 stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+                 stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
         )
         .bind(state5_id)
@@ -1740,7 +1740,7 @@ mod tests {
 
         // Verify item 0 result decoded through XorCodec matches plaintext.
         let stored_res: Vec<u8> = sql::query_scalar(
-            "SELECT result FROM horsies_task_run_ends \
+            "SELECT result FROM horsies.horsies_task_run_ends \
              WHERE task_run_id = $1 AND retention_class_id = $2",
         )
         .bind(fences[0].task_run_id)
@@ -1759,7 +1759,7 @@ mod tests {
         // Verify item 20 moved onto ISOLATED route with suspect_count = 1.
         let (state, attempt, route_id, suspect_count): (i16, i16, i32, i16) = sql::query_as(
             "SELECT state, attempt, route_id, suspect_count \
-             FROM horsies_attempt_queue WHERE task_run_id = $1",
+             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
         .bind(fences[20].task_run_id)
         .fetch_one(&fx.pool)
@@ -1774,8 +1774,8 @@ mod tests {
         let (outcome_code, ended_by_code, err_code, res_opt): (i16, i16, String, Option<Vec<u8>>) =
             sql::query_as(
                 "SELECT e.outcome, e.ended_by, c.code, e.result \
-                 FROM horsies_task_run_ends e \
-                 JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
             )
             .bind(state5_id)
@@ -1791,7 +1791,7 @@ mod tests {
         // Verify Once.forever keys have expires_at = 'infinity' and Once(timed) have finite expires_at.
         let forever_inf: bool = sql::query_scalar(
             "SELECT expires_at = 'infinity'::timestamptz AND state = 2 AND end_kind = 1 \
-             FROM horsies_idempotency_keys WHERE subject_id = $1",
+             FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
         )
         .bind(fences[60].task_run_id)
         .fetch_one(&fx.pool)
@@ -1801,7 +1801,7 @@ mod tests {
 
         let timed_finite: bool = sql::query_scalar(
             "SELECT expires_at < 'infinity'::timestamptz AND state = 2 AND end_kind = 1 \
-             FROM horsies_idempotency_keys WHERE subject_id = $1",
+             FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
         )
         .bind(fences[62].task_run_id)
         .fetch_one(&fx.pool)
@@ -1876,8 +1876,8 @@ mod tests {
 
         let (outcome_code, err_code, res_opt): (i16, String, Option<Vec<u8>>) = sql::query_as(
             "SELECT e.outcome, c.code, e.result \
-             FROM horsies_task_run_ends e \
-             JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(f0.task_run_id)
@@ -1891,7 +1891,7 @@ mod tests {
 
         let (msg_len, err_data): (i32, Option<Vec<u8>>) = sql::query_as(
             "SELECT octet_length(error_message), error_data \
-             FROM horsies_task_run_ends \
+             FROM horsies.horsies_task_run_ends \
              WHERE task_run_id = $1 AND retention_class_id = $2",
         )
         .bind(f1.task_run_id)

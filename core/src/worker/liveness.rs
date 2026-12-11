@@ -67,8 +67,8 @@ pub const CHILD_KILL_WAIT: Duration = Duration::from_millis(CHILD_KILL_WAIT_MS);
 /// `drain_requested_at`.
 static WRITE_WORKER_BEAT: TypedStatement = TypedStatement::new(
     "write_worker_beat",
-    "UPDATE horsies_workers \
-     SET beat_count = $2, alive_at = horsies_now() \
+    "UPDATE horsies.horsies_workers \
+     SET beat_count = $2, alive_at = horsies.horsies_now() \
      WHERE worker_id = $1 AND dead_at IS NULL \
      RETURNING drain_requested_at",
     &[ParameterType::Int4, ParameterType::Int8],

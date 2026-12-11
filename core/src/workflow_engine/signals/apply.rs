@@ -45,31 +45,31 @@ const NEW_SIGNAL_SEQ: i64 = i64::MAX;
 
 static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
     "signals_lookup_signal_name",
-    "SELECT signal_name_id, buffer_limit FROM horsies_signal_names \
+    "SELECT signal_name_id, buffer_limit FROM horsies.horsies_signal_names \
      WHERE workflow_id = $1 AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
 static READ_CLOCK_AND_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "signals_read_clock_and_stored_limit",
-    "SELECT horsies_clock_timestamp() AS arrived_at, \
-            (SELECT stored_value_limit FROM horsies_cluster_settings LIMIT 1) AS stored_value_limit",
+    "SELECT horsies.horsies_clock_timestamp() AS arrived_at, \
+            (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
     &[],
 );
 
 static INSERT_SIGNAL_INBOX_ITEM: TypedStatement = TypedStatement::new(
     "signals_insert_inbox_item",
-    "INSERT INTO horsies_workflow_run_inbox ( \
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), NULL, $2, NULL, \
+     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, $2, NULL, \
                2::smallint, NULL, NULL, NULL, NULL)",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "signals_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
@@ -274,7 +274,7 @@ async fn probe_dedup_row(
     let sql = format!(
         "SELECT request_id, signal_seq, accept_answer, signal_name_id, match_key_digest, \
                 payload_digest, arrived_at \
-         FROM {} WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
+         FROM horsies.{} WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
         leaves.signals
     );
     let rows = query_unnamed_in(
@@ -530,21 +530,21 @@ async fn insert_signal_row(
 fn insert_signal_sql(signals_leaf: &str) -> String {
     format!(
         "WITH ins AS ( \
-             INSERT INTO {signals_leaf} ( \
+             INSERT INTO horsies.{signals_leaf} ( \
                  workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, \
                  match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, \
                  sent_by_step_seq, retention_class_id, accept_answer, payload, match_key_text \
              ) VALUES ( \
-                 $1, $2, $3, $4, $5, $6, nextval('horsies_workflow_run_signal_seq'), $7, $8, NULL, \
+                 $1, $2, $3, $4, $5, $6, nextval('horsies.horsies_workflow_run_signal_seq'), $7, $8, NULL, \
                  $9, $10, $11, $12, $13 \
              ) \
              RETURNING workflow_run_id, sent_by_workflow_run_id, accept_answer, signal_seq, \
                        arrived_at \
          ), feed AS ( \
-             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                     1::smallint, \
-                    horsies_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
+                    horsies.horsies_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
                         ins.accept_answer, NULL::smallint, ins.signal_seq, ins.arrived_at, \
                         NULL::bytea, $14::text) \
              FROM ins \

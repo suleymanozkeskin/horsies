@@ -106,7 +106,7 @@ pub(super) async fn workflow_class(database: &TestDatabase) -> i16 {
             let row = database
                 .client()
                 .query_opt(
-                    "SELECT retention_class_id FROM horsies_retention_classes WHERE family = $1",
+                    "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = $1",
                     &[&RetentionFamily::Workflow.as_i16()],
                 )
                 .await;
@@ -175,7 +175,7 @@ pub(super) async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i1
     database
         .client()
         .query(
-            "SELECT kind, state, task_run_id FROM horsies_workflow_run_steps \
+            "SELECT kind, state, task_run_id FROM horsies.horsies_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -195,7 +195,7 @@ pub(super) async fn wake_up_records(
     database
         .client()
         .query(
-            "SELECT ended_how, exit_kind FROM horsies_workflow_run_wake_ups \
+            "SELECT ended_how, exit_kind FROM horsies.horsies_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
             &[&run],
         )
@@ -320,7 +320,7 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
     let placement: i16 = database
         .client()
         .query_one(
-            "SELECT wake_up_placement FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT wake_up_placement FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -329,7 +329,10 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
     assert_eq!(placement, 2, "a blamed wake-up runs isolated for life");
     let incidents: i64 = database
         .client()
-        .query_one("SELECT count(*) FROM horsies_child_process_incidents", &[])
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_child_process_incidents",
+            &[],
+        )
         .await
         .expect("count the incidents")
         .get(0);
@@ -347,18 +350,20 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
 
 /// The trigger of the engine panic test: the first insert of a wake-up
 /// record of a run that ended (seat end code 4) raises, every later one
-/// passes. A sequence counts across the rolled-back transaction.
+/// passes. A sequence counts across the rolled-back transaction. The test
+/// objects are in `public`, named with it: the insert runs in a baseline
+/// function, whose search path is the schema `horsies`.
 const REFUSE_FIRST_RUN_END: &str = "\
-    CREATE SEQUENCE test_run_end_inserts; \
-    CREATE FUNCTION test_refuse_first_run_end() RETURNS trigger LANGUAGE plpgsql AS $$ \
+    CREATE SEQUENCE public.test_run_end_inserts; \
+    CREATE FUNCTION public.test_refuse_first_run_end() RETURNS trigger LANGUAGE plpgsql AS $$ \
     BEGIN \
-        IF NEW.ended_how = 4 AND nextval('test_run_end_inserts') = 1 THEN \
+        IF NEW.ended_how = 4 AND nextval('public.test_run_end_inserts') = 1 THEN \
             RAISE EXCEPTION 'the test refuses the first end of a run'; \
         END IF; \
         RETURN NEW; \
     END $$; \
-    CREATE TRIGGER test_refuse_first_run_end BEFORE INSERT ON horsies_workflow_run_wake_ups \
-        FOR EACH ROW EXECUTE FUNCTION test_refuse_first_run_end();";
+    CREATE TRIGGER test_refuse_first_run_end BEFORE INSERT ON horsies.horsies_workflow_run_wake_ups \
+        FOR EACH ROW EXECUTE FUNCTION public.test_refuse_first_run_end();";
 
 /// The workflow engine of a wake-up that panics outside the body (its end
 /// write fails with a permanent error, which the engine does not own)
@@ -391,7 +396,7 @@ async fn a_panic_of_the_engine_ends_its_child_and_is_settled_by_the_exit_of_the_
     let client = database.client();
     let first = client
         .query(
-            "SELECT ended_how, exit_kind, exit_value FROM horsies_workflow_run_wake_ups \
+            "SELECT ended_how, exit_kind, exit_value FROM horsies.horsies_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
             &[&run],
         )

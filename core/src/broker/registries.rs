@@ -1454,7 +1454,7 @@ async fn next_smallint_id(
     table: &str,
     column: &str,
 ) -> Result<i16, RegistrationError> {
-    let sql = format!("SELECT COALESCE(MAX({column})::integer, 0) + 1 FROM {table}");
+    let sql = format!("SELECT COALESCE(MAX({column})::integer, 0) + 1 FROM horsies.{table}");
     let next: i32 = tx.query_one(&sql, &[]).await?.get(0);
     i16::try_from(next).map_err(|_| {
         RegistrationError::InvalidDeclaration(format!(
@@ -1468,7 +1468,7 @@ async fn next_int_id(
     table: &str,
     column: &str,
 ) -> Result<i32, RegistrationError> {
-    let sql = format!("SELECT COALESCE(MAX({column})::bigint, 0) + 1 FROM {table}");
+    let sql = format!("SELECT COALESCE(MAX({column})::bigint, 0) + 1 FROM horsies.{table}");
     let next: i64 = tx.query_one(&sql, &[]).await?.get(0);
     i32::try_from(next).map_err(|_| {
         RegistrationError::InvalidDeclaration(format!(
@@ -1490,7 +1490,7 @@ async fn ensure_retention_class(
         RetentionKind::Period { days } => {
             tx.query_opt(
                 "SELECT retention_class_id \
-                 FROM horsies_retention_classes \
+                 FROM horsies.horsies_retention_classes \
                  WHERE family = $1 AND kind = 1 AND period_days = $2",
                 &[&family, &days],
             )
@@ -1499,7 +1499,7 @@ async fn ensure_retention_class(
         RetentionKind::Forever => {
             tx.query_opt(
                 "SELECT retention_class_id \
-                 FROM horsies_retention_classes \
+                 FROM horsies.horsies_retention_classes \
                  WHERE family = $1 AND kind = 2",
                 &[&family],
             )
@@ -1515,7 +1515,7 @@ async fn ensure_retention_class(
             let period_days = decl.kind.period_days();
             let leaf_days = decl.kind.leaf_days()?;
             tx.execute(
-                "INSERT INTO horsies_retention_classes \
+                "INSERT INTO horsies.horsies_retention_classes \
                      (retention_class_id, family, kind, period_days, leaf_days) \
                  VALUES ($1, $2, $3, $4, $5)",
                 &[&new_id, &family, &kind_code, &period_days, &leaf_days],
@@ -1545,7 +1545,7 @@ async fn ensure_permit_pool(
             })?;
             tx.query_opt(
                 "SELECT pool_id, permit_limit, stripe_count \
-                 FROM horsies_queue_permit_pools \
+                 FROM horsies.horsies_queue_permit_pools \
                  WHERE kind = 1 AND queue_id = $1",
                 &[&qid],
             )
@@ -1554,7 +1554,7 @@ async fn ensure_permit_pool(
         PermitPoolKind::Cluster => {
             tx.query_opt(
                 "SELECT pool_id, permit_limit, stripe_count \
-                 FROM horsies_queue_permit_pools \
+                 FROM horsies.horsies_queue_permit_pools \
                  WHERE kind = 2",
                 &[],
             )
@@ -1567,7 +1567,7 @@ async fn ensure_permit_pool(
             let pool_id = next_smallint_id(tx, "horsies_queue_permit_pools", "pool_id").await?;
             let kind_code = kind.as_i16();
             tx.execute(
-                "INSERT INTO horsies_queue_permit_pools \
+                "INSERT INTO horsies.horsies_queue_permit_pools \
                      (pool_id, permit_limit, queue_id, kind, stripe_count) \
                  VALUES ($1, $2, $3, $4, $5)",
                 &[
@@ -1581,7 +1581,7 @@ async fn ensure_permit_pool(
             .await?;
             for (stripe, capacity) in distribute_permits(permit_limit, stripe_count) {
                 tx.execute(
-                    "INSERT INTO horsies_queue_permit_stripes \
+                    "INSERT INTO horsies.horsies_queue_permit_stripes \
                          (pool_id, stripe, capacity, free) \
                      VALUES ($1, $2, $3, $3)",
                     &[&pool_id, &stripe, &capacity],
@@ -1601,7 +1601,7 @@ async fn ensure_permit_pool(
             let locked_rows = tx
                 .query(
                     "SELECT stripe, capacity, free \
-                     FROM horsies_queue_permit_stripes \
+                     FROM horsies.horsies_queue_permit_stripes \
                      WHERE pool_id = $1 \
                      ORDER BY stripe ASC \
                      FOR UPDATE",
@@ -1617,7 +1617,7 @@ async fn ensure_permit_pool(
             }
 
             tx.execute(
-                "UPDATE horsies_queue_permit_pools \
+                "UPDATE horsies.horsies_queue_permit_pools \
                  SET permit_limit = $2, stripe_count = $3 \
                  WHERE pool_id = $1",
                 &[&pool_id, &permit_limit, &stripe_count],
@@ -1630,7 +1630,7 @@ async fn ensure_permit_pool(
                     let effective_cap = new_cap.max(held);
                     let new_free = effective_cap - held;
                     tx.execute(
-                        "UPDATE horsies_queue_permit_stripes \
+                        "UPDATE horsies.horsies_queue_permit_stripes \
                          SET capacity = $3, free = $4 \
                          WHERE pool_id = $1 AND stripe = $2",
                         &[&pool_id, &stripe, &effective_cap, &new_free],
@@ -1638,7 +1638,7 @@ async fn ensure_permit_pool(
                     .await?;
                 } else {
                     tx.execute(
-                        "INSERT INTO horsies_queue_permit_stripes \
+                        "INSERT INTO horsies.horsies_queue_permit_stripes \
                              (pool_id, stripe, capacity, free) \
                          VALUES ($1, $2, $3, $3)",
                         &[&pool_id, &stripe, &new_cap],
@@ -1649,7 +1649,7 @@ async fn ensure_permit_pool(
 
             if stripe_count < old_stripes {
                 tx.execute(
-                    "DELETE FROM horsies_queue_permit_stripes \
+                    "DELETE FROM horsies.horsies_queue_permit_stripes \
                      WHERE pool_id = $1 AND stripe > $2 AND free = capacity",
                     &[&pool_id, &stripe_count],
                 )
@@ -1671,7 +1671,7 @@ async fn ensure_task_options(
     }
     let existing = tx
         .query_opt(
-            "SELECT options_id FROM horsies_task_options WHERE options_digest = $1",
+            "SELECT options_id FROM horsies.horsies_task_options WHERE options_digest = $1",
             &[&spec.digest],
         )
         .await?;
@@ -1680,7 +1680,7 @@ async fn ensure_task_options(
         None => {
             let new_id = next_int_id(tx, "horsies_task_options", "options_id").await?;
             tx.execute(
-                "INSERT INTO horsies_task_options (options_id, options_digest, options) \
+                "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
                  VALUES ($1, $2, $3)",
                 &[&new_id, &spec.digest, &spec.encoded],
             )
@@ -1705,7 +1705,7 @@ async fn ensure_attempt_route(
     let existing = tx
         .query_opt(
             "SELECT route_id \
-             FROM horsies_claim_routes \
+             FROM horsies.horsies_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
             &[&queue_id, &mode_code],
         )
@@ -1715,7 +1715,7 @@ async fn ensure_attempt_route(
         None => {
             let new_id = next_int_id(tx, "horsies_claim_routes", "route_id").await?;
             tx.execute(
-                "INSERT INTO horsies_claim_routes \
+                "INSERT INTO horsies.horsies_claim_routes \
                      (route_id, workflow_version_id, queue_id, kind, execution_mode) \
                  VALUES ($1, NULL, $2, 1, $3)",
                 &[&new_id, &queue_id, &mode_code],
@@ -1744,7 +1744,7 @@ async fn ensure_wake_up_route(
         let existing = tx
             .query_opt(
                 "SELECT route_id \
-                 FROM horsies_claim_routes \
+                 FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND queue_id = $1 AND workflow_version_id = $2 AND execution_mode = $3",
                 &[&queue_id, &workflow_version_id, &mode_code],
             )
@@ -1754,7 +1754,7 @@ async fn ensure_wake_up_route(
             None => {
                 let new_id = next_int_id(tx, "horsies_claim_routes", "route_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_claim_routes \
+                    "INSERT INTO horsies.horsies_claim_routes \
                          (route_id, workflow_version_id, queue_id, kind, execution_mode) \
                      VALUES ($1, $2, $3, 2, $4)",
                     &[&new_id, &workflow_version_id, &queue_id, &mode_code],
@@ -1768,7 +1768,7 @@ async fn ensure_wake_up_route(
     };
 
     tx.execute(
-        "INSERT INTO horsies_route_priorities (route_id, priority) \
+        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
          VALUES ($1, $2) \
          ON CONFLICT (route_id, priority) DO NOTHING",
         &[&route_id, &priority],
@@ -1788,7 +1788,7 @@ async fn lookup_queue_id(
     }
     let Some(row) = tx
         .query_opt(
-            "SELECT queue_id FROM horsies_queues WHERE name = $1",
+            "SELECT queue_id FROM horsies.horsies_queues WHERE name = $1",
             &[&queue_name],
         )
         .await?
@@ -1810,7 +1810,7 @@ async fn lookup_run_limit_id(
     }
     let Some(row) = tx
         .query_opt(
-            "SELECT run_limit_id FROM horsies_run_limits WHERE name = $1",
+            "SELECT run_limit_id FROM horsies.horsies_run_limits WHERE name = $1",
             &[&limit_name],
         )
         .await?
@@ -1828,7 +1828,7 @@ async fn lookup_task_info(
 ) -> Result<(i32, TaskKind), RegistrationError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT task_name_id, kind FROM horsies_task_names WHERE name = $1",
+            "SELECT task_name_id, kind FROM horsies.horsies_task_names WHERE name = $1",
             &[&task_name],
         )
         .await?
@@ -1848,7 +1848,7 @@ async fn lookup_workflow_info(
 ) -> Result<(i32, WorkflowForm), RegistrationError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT workflow_id, form FROM horsies_workflows WHERE name = $1",
+            "SELECT workflow_id, form FROM horsies.horsies_workflows WHERE name = $1",
             &[&workflow_name],
         )
         .await?
@@ -1874,8 +1874,8 @@ async fn lookup_workflow_version_id(
     let Some(row) = tx
         .query_opt(
             "SELECT wv.workflow_version_id \
-             FROM horsies_workflow_versions AS wv \
-             JOIN horsies_workflows AS w ON w.workflow_id = wv.workflow_id \
+             FROM horsies.horsies_workflow_versions AS wv \
+             JOIN horsies.horsies_workflows AS w ON w.workflow_id = wv.workflow_id \
              WHERE w.name = $1 AND wv.version = $2",
             &[&workflow_name, &version],
         )
@@ -1944,7 +1944,7 @@ async fn version_signal_name_ids(
     }
     let rows = tx
         .query(
-            "SELECT signal_name_id, name FROM horsies_signal_names \
+            "SELECT signal_name_id, name FROM horsies.horsies_signal_names \
              WHERE workflow_id = $1 AND name = ANY($2::text[]) \
              ORDER BY signal_name_id",
             &[&workflow_id, &names],
@@ -1971,7 +1971,7 @@ async fn ensure_signal_name(
     let existing = tx
         .query_opt(
             "SELECT signal_name_id, buffer_limit \
-             FROM horsies_signal_names \
+             FROM horsies.horsies_signal_names \
              WHERE workflow_id = $1 AND name = $2",
             &[&workflow_id, &signal_name],
         )
@@ -1982,7 +1982,7 @@ async fn ensure_signal_name(
             let stored_limit: i32 = row.get(1);
             if update_existing && stored_limit != buffer_limit {
                 tx.execute(
-                    "UPDATE horsies_signal_names SET buffer_limit = $2 WHERE signal_name_id = $1",
+                    "UPDATE horsies.horsies_signal_names SET buffer_limit = $2 WHERE signal_name_id = $1",
                     &[&id, &buffer_limit],
                 )
                 .await?;
@@ -1992,7 +1992,7 @@ async fn ensure_signal_name(
         None => {
             let new_id = next_int_id(tx, "horsies_signal_names", "signal_name_id").await?;
             tx.execute(
-                "INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
+                "INSERT INTO horsies.horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
                  VALUES ($1, $2, $3, $4)",
                 &[&new_id, &workflow_id, &buffer_limit, &signal_name],
             )
@@ -2013,7 +2013,7 @@ async fn ensure_value_name(
         1 => {
             tx.query_opt(
                 "SELECT value_name_id \
-                 FROM horsies_value_names \
+                 FROM horsies.horsies_value_names \
                  WHERE owner_kind = 1 AND workflow_id IS NULL AND task_name_id = $1 AND name = $2",
                 &[&task_name_id, &name],
             )
@@ -2022,7 +2022,7 @@ async fn ensure_value_name(
         2 => {
             tx.query_opt(
                 "SELECT value_name_id \
-                 FROM horsies_value_names \
+                 FROM horsies.horsies_value_names \
                  WHERE owner_kind = 2 AND workflow_id = $1 AND task_name_id IS NULL AND name = $2",
                 &[&workflow_id, &name],
             )
@@ -2039,7 +2039,7 @@ async fn ensure_value_name(
         None => {
             let new_id = next_int_id(tx, "horsies_value_names", "value_name_id").await?;
             tx.execute(
-                "INSERT INTO horsies_value_names \
+                "INSERT INTO horsies.horsies_value_names \
                      (value_name_id, workflow_id, task_name_id, owner_kind, name) \
                  VALUES ($1, $2, $3, $4, $5)",
                 &[&new_id, &workflow_id, &task_name_id, &owner_kind, &name],
@@ -2215,9 +2215,9 @@ async fn register_worker_in_tx(
     let _locked_states = tx
         .query(
             "SELECT s.schedule_name_id, n.name \
-             FROM horsies_schedule_state AS s \
-             JOIN horsies_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
-             LEFT JOIN horsies_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
+             FROM horsies.horsies_schedule_state AS s \
+             JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
+             LEFT JOIN horsies.horsies_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
              WHERE d.owner = 1 OR n.name = ANY($1::text[]) \
              ORDER BY n.name ASC \
              FOR UPDATE OF s",
@@ -2230,8 +2230,8 @@ async fn register_worker_in_tx(
         if let Some(conflict_row) = tx
             .query_opt(
                 "SELECT n.name \
-                 FROM horsies_schedule_definitions AS d \
-                 JOIN horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
+                 FROM horsies.horsies_schedule_definitions AS d \
+                 JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
                  WHERE d.owner = 2 AND n.name = ANY($1::text[]) \
                  ORDER BY n.name ASC \
                  LIMIT 1",
@@ -2246,14 +2246,14 @@ async fn register_worker_in_tx(
 
     // 3. Seed singleton bookkeeping rows once on first registration.
     tx.execute(
-        "INSERT INTO horsies_sweep_marks (deleted_below, record_kind) \
+        "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
          VALUES ('-infinity'::timestamptz, 1), ('-infinity'::timestamptz, 2) \
          ON CONFLICT (record_kind) DO NOTHING",
         &[],
     )
     .await?;
     tx.execute(
-        "INSERT INTO horsies_feed_counter (next_position, dropped_below) \
+        "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
          VALUES (1, 1) \
          ON CONFLICT ((true)) DO NOTHING",
         &[],
@@ -2263,11 +2263,11 @@ async fn register_worker_in_tx(
     // 4. Allocate worker_id and insert the worker process row.
     let worker_id: i32 = tx
         .query_one(
-            "INSERT INTO horsies_workers ( \
+            "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities \
              ) VALUES ( \
-                 nextval('horsies_worker_id')::integer, 0, horsies_now(), horsies_now(), \
+                 nextval('horsies.horsies_worker_id')::integer, 0, horsies.horsies_now(), horsies.horsies_now(), \
                  NULL, NULL, NULL, NULL, $1, $2, $3, $4 \
              ) \
              RETURNING worker_id",
@@ -2315,7 +2315,7 @@ async fn register_worker_in_tx(
         }
         let existing = tx
             .query_opt(
-                "SELECT error_code_id FROM horsies_error_codes WHERE code = $1",
+                "SELECT error_code_id FROM horsies.horsies_error_codes WHERE code = $1",
                 &[code],
             )
             .await?;
@@ -2324,7 +2324,7 @@ async fn register_worker_in_tx(
             None => {
                 let new_id = next_int_id(tx, "horsies_error_codes", "error_code_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_error_codes (error_code_id, code) VALUES ($1, $2)",
+                    "INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES ($1, $2)",
                     &[&new_id, code],
                 )
                 .await?;
@@ -2343,7 +2343,7 @@ async fn register_worker_in_tx(
         let cap_kind_code = permit_cap_kind.as_i16();
         let existing = tx
             .query_opt(
-                "SELECT queue_id, priority, permit_cap_kind FROM horsies_queues WHERE name = $1",
+                "SELECT queue_id, priority, permit_cap_kind FROM horsies.horsies_queues WHERE name = $1",
                 &[&q.name],
             )
             .await?;
@@ -2354,7 +2354,7 @@ async fn register_worker_in_tx(
                 let old_cap_kind: i16 = row.get(2);
                 if old_priority != q.priority || old_cap_kind != cap_kind_code {
                     tx.execute(
-                        "UPDATE horsies_queues \
+                        "UPDATE horsies.horsies_queues \
                          SET priority = $2, permit_cap_kind = $3 \
                          WHERE queue_id = $1",
                         &[&qid, &q.priority, &cap_kind_code],
@@ -2366,7 +2366,7 @@ async fn register_worker_in_tx(
             None => {
                 let new_id = next_smallint_id(tx, "horsies_queues", "queue_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_queues (queue_id, priority, permit_cap_kind, name) \
+                    "INSERT INTO horsies.horsies_queues (queue_id, priority, permit_cap_kind, name) \
                      VALUES ($1, $2, $3, $4)",
                     &[&new_id, &q.priority, &cap_kind_code, &q.name],
                 )
@@ -2419,7 +2419,7 @@ async fn register_worker_in_tx(
                             ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint \
                         END AS place_reuse_after_us, \
                         when_full \
-                 FROM horsies_run_limits \
+                 FROM horsies.horsies_run_limits \
                  WHERE name = $1",
                 &[&limit.name],
             )
@@ -2461,7 +2461,7 @@ async fn register_worker_in_tx(
             None => {
                 let new_id = next_int_id(tx, "horsies_run_limits", "run_limit_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_run_limits ( \
+                    "INSERT INTO horsies.horsies_run_limits ( \
                          run_limit_id, max_open, place_reuse_after, when_full, name \
                      ) VALUES ( \
                          $1, $2, \
@@ -2505,7 +2505,7 @@ async fn register_worker_in_tx(
         let existing = tx
             .query_opt(
                 "SELECT task_name_id, run_limit_id, run_limit_scope \
-                 FROM horsies_task_names \
+                 FROM horsies.horsies_task_names \
                  WHERE name = $1",
                 &[&task.name],
             )
@@ -2527,7 +2527,7 @@ async fn register_worker_in_tx(
                     });
                 }
                 tx.execute(
-                    "UPDATE horsies_task_names \
+                    "UPDATE horsies.horsies_task_names \
                      SET options_id = $2, \
                          registered_by = $3, \
                          queue_id = $4, \
@@ -2549,7 +2549,7 @@ async fn register_worker_in_tx(
             None => {
                 let new_id = next_int_id(tx, "horsies_task_names", "task_name_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_task_names ( \
+                    "INSERT INTO horsies.horsies_task_names ( \
                          task_name_id, options_id, registered_by, run_limit_id, \
                          queue_id, kind, execution_mode, run_limit_scope, name \
                      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -2595,7 +2595,7 @@ async fn register_worker_in_tx(
         let form_code = wf.form.as_i16();
         let existing = tx
             .query_opt(
-                "SELECT workflow_id, form FROM horsies_workflows WHERE name = $1",
+                "SELECT workflow_id, form FROM horsies.horsies_workflows WHERE name = $1",
                 &[&wf.name],
             )
             .await?;
@@ -2615,7 +2615,7 @@ async fn register_worker_in_tx(
             None => {
                 let new_id = next_int_id(tx, "horsies_workflows", "workflow_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_workflows (workflow_id, form, name) VALUES ($1, $2, $3)",
+                    "INSERT INTO horsies.horsies_workflows (workflow_id, form, name) VALUES ($1, $2, $3)",
                     &[&new_id, &form_code, &wf.name],
                 )
                 .await?;
@@ -2643,7 +2643,7 @@ async fn register_worker_in_tx(
                 let reserved_present = tx
                     .query_opt(
                         "SELECT signal_name_id \
-                         FROM horsies_signal_names \
+                         FROM horsies.horsies_signal_names \
                          WHERE workflow_id = $1 AND name = $2",
                         &[&workflow_id, &RESERVED_END_REQUEST_SIGNAL],
                     )
@@ -2709,7 +2709,7 @@ async fn register_worker_in_tx(
                         run_deadline_kind, \
                         (EXTRACT(EPOCH FROM run_deadline_length) * 1000000)::int8, \
                         signal_name_ids \
-                 FROM horsies_workflow_versions \
+                 FROM horsies.horsies_workflow_versions \
                  WHERE workflow_id = $1 AND version = $2",
                 &[&workflow_id, &wv.version],
             )
@@ -2801,7 +2801,7 @@ async fn register_worker_in_tx(
                 let new_id =
                     next_int_id(tx, "horsies_workflow_versions", "workflow_version_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_workflow_versions ( \
+                    "INSERT INTO horsies.horsies_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
                          run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids \
@@ -2864,7 +2864,7 @@ async fn register_worker_in_tx(
         if state.is_new {
             if let Some(ref hook_ids) = resolved_opt {
                 tx.execute(
-                    "UPDATE horsies_workflow_versions \
+                    "UPDATE horsies.horsies_workflow_versions \
                      SET hook_target_ids = $2 \
                      WHERE workflow_version_id = $1",
                     &[&state.workflow_version_id, hook_ids],
@@ -2929,7 +2929,7 @@ async fn register_worker_in_tx(
                     let max_ver: i16 = tx
                         .query_one(
                             "SELECT COALESCE(MAX(version), 1::smallint) \
-                             FROM horsies_workflow_versions \
+                             FROM horsies.horsies_workflow_versions \
                              WHERE workflow_id = $1",
                             &[&target_id],
                         )
@@ -2940,7 +2940,7 @@ async fn register_worker_in_tx(
                     None
                 };
                 tx.execute(
-                    "INSERT INTO horsies_workflow_version_waits ( \
+                    "INSERT INTO horsies.horsies_workflow_version_waits ( \
                          workflow_version_id, target_id, edge_kind, target_kind, \
                          lowest_target_version \
                      ) VALUES ($1, $2, $3, $4, $5)",
@@ -2958,7 +2958,7 @@ async fn register_worker_in_tx(
             let rows = tx
                 .query(
                     "SELECT edge_kind, target_kind, target_id \
-                     FROM horsies_workflow_version_waits \
+                     FROM horsies.horsies_workflow_version_waits \
                      WHERE workflow_version_id = $1 \
                      ORDER BY edge_kind, target_kind, target_id",
                     &[&state.workflow_version_id],
@@ -2983,7 +2983,7 @@ async fn register_worker_in_tx(
 
     for workflow_version_id in served_version_ids {
         tx.execute(
-            "INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) \
+            "INSERT INTO horsies.horsies_worker_workflow_versions (workflow_version_id, worker_id) \
              VALUES ($1, $2) \
              ON CONFLICT (workflow_version_id, worker_id) DO NOTHING",
             &[&workflow_version_id, &worker_id],
@@ -2993,7 +2993,7 @@ async fn register_worker_in_tx(
 
     // 15. Verify run-limit wait acyclicity across all active source versions.
     let cycle: Option<String> = tx
-        .query_one("SELECT horsies_limit_wait_cycle()", &[])
+        .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
         .await?
         .get(0);
     if let Some(cycle) = cycle {
@@ -3009,7 +3009,7 @@ async fn register_worker_in_tx(
 
         let existing_name = tx
             .query_opt(
-                "SELECT schedule_name_id FROM horsies_schedule_names WHERE name = $1",
+                "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = $1",
                 &[&sched.name],
             )
             .await?;
@@ -3018,7 +3018,7 @@ async fn register_worker_in_tx(
             None => {
                 let new_id = next_int_id(tx, "horsies_schedule_names", "schedule_name_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+                    "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
                     &[&new_id, &sched.name],
                 )
                 .await?;
@@ -3028,7 +3028,7 @@ async fn register_worker_in_tx(
 
         if let Some(owner_row) = tx
             .query_opt(
-                "SELECT owner FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+                "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
                 &[&schedule_name_id],
             )
             .await?
@@ -3073,12 +3073,12 @@ async fn register_worker_in_tx(
         };
 
         tx.execute(
-            "INSERT INTO horsies_schedule_definitions ( \
+            "INSERT INTO horsies.horsies_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, deadline_after, \
                  task_name_id, workflow_id, catch_up, priority, retention_class_id, \
                  owner, target_kind, input, pattern, time_zone \
              ) VALUES ( \
-                 $1, NULL, $2, horsies_now(), \
+                 $1, NULL, $2, horsies.horsies_now(), \
                  CASE WHEN $3::bigint IS NULL THEN NULL \
                       ELSE ($3::bigint || ' microseconds')::interval \
                  END, \
@@ -3118,21 +3118,21 @@ async fn register_worker_in_tx(
         let config_hash_slice: &[u8] = &sched.config_hash;
         let existing_state = tx
             .query_opt(
-                "SELECT config_hash FROM horsies_schedule_state WHERE schedule_name_id = $1",
+                "SELECT config_hash FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
                 &[&schedule_name_id],
             )
             .await?;
         match existing_state {
             None => {
                 tx.execute(
-                    "INSERT INTO horsies_schedule_state ( \
+                    "INSERT INTO horsies.horsies_schedule_state ( \
                          schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                          last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
                          firing_state, config_hash, updated_at \
                      ) VALUES ( \
                          $1, $2, NULL, NULL, NULL, \
                          NULL, NULL, 0, 0, \
-                         1, $3, horsies_now() \
+                         1, $3, horsies.horsies_now() \
                      )",
                     &[&schedule_name_id, &sched.next_fire_at, &config_hash_slice],
                 )
@@ -3142,8 +3142,8 @@ async fn register_worker_in_tx(
                 let stored_hash: Vec<u8> = row.get(0);
                 if stored_hash.as_slice() != config_hash_slice {
                     tx.execute(
-                        "UPDATE horsies_schedule_state \
-                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies_now() \
+                        "UPDATE horsies.horsies_schedule_state \
+                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now() \
                          WHERE schedule_name_id = $1",
                         &[&schedule_name_id, &sched.next_fire_at, &config_hash_slice],
                     )
@@ -3158,8 +3158,8 @@ async fn register_worker_in_tx(
     }
 
     tx.execute(
-        "DELETE FROM horsies_schedule_state AS s \
-         USING horsies_schedule_definitions AS d \
+        "DELETE FROM horsies.horsies_schedule_state AS s \
+         USING horsies.horsies_schedule_definitions AS d \
          WHERE s.schedule_name_id = d.schedule_name_id \
            AND d.owner = 1 \
            AND d.schedule_name_id <> ALL($1::int4[])",
@@ -3167,7 +3167,7 @@ async fn register_worker_in_tx(
     )
     .await?;
     tx.execute(
-        "DELETE FROM horsies_schedule_definitions AS d \
+        "DELETE FROM horsies.horsies_schedule_definitions AS d \
          WHERE d.owner = 1 \
            AND d.schedule_name_id <> ALL($1::int4[])",
         &[&listed_schedule_ids],
@@ -3176,11 +3176,11 @@ async fn register_worker_in_tx(
 
     // 17. Singleton cluster settings (newest registration wins).
     tx.execute(
-        "INSERT INTO horsies_cluster_settings ( \
+        "INSERT INTO horsies.horsies_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
              worker_snapshot_days, incident_record_days, request_record_days, batches_at_once \
          ) VALUES ( \
-             horsies_now(), $1, $2, $3, $4, $5, $6, $7 \
+             horsies.horsies_now(), $1, $2, $3, $4, $5, $6, $7 \
          ) \
          ON CONFLICT ((true)) DO UPDATE SET \
              registered_at = EXCLUDED.registered_at, \
@@ -3222,7 +3222,7 @@ async fn ensure_worker_is_live(
 ) -> Result<(), RegistrationError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT dead_at IS NULL FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at IS NULL FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&worker_id],
         )
         .await?
@@ -3253,8 +3253,8 @@ async fn takeover_dead_task_registrations_in_tx(
         let Some(existing) = tx
             .query_opt(
                 "SELECT t.run_limit_id, t.run_limit_scope, (w.dead_at IS NOT NULL) AS registrant_dead \
-                 FROM horsies_task_names AS t \
-                 JOIN horsies_workers AS w ON w.worker_id = t.registered_by \
+                 FROM horsies.horsies_task_names AS t \
+                 JOIN horsies.horsies_workers AS w ON w.worker_id = t.registered_by \
                  WHERE t.name = $1",
                 &[&task.name],
             )
@@ -3311,13 +3311,13 @@ async fn takeover_dead_task_registrations_in_tx(
 
         if let Some(updated_row) = tx
             .query_opt(
-                "UPDATE horsies_task_names AS t \
+                "UPDATE horsies.horsies_task_names AS t \
                  SET options_id = $2, \
                      registered_by = $3, \
                      queue_id = $4, \
                      kind = $5, \
                      execution_mode = $6 \
-                 FROM horsies_workers AS w \
+                 FROM horsies.horsies_workers AS w \
                  WHERE t.name = $1 \
                    AND t.registered_by = w.worker_id \
                    AND w.dead_at IS NOT NULL \
@@ -3352,8 +3352,8 @@ async fn takeover_dead_cluster_settings_in_tx(
 
     let updated = tx
         .query_opt(
-            "UPDATE horsies_cluster_settings AS cs \
-             SET registered_at = horsies_now(), \
+            "UPDATE horsies.horsies_cluster_settings AS cs \
+             SET registered_at = horsies.horsies_now(), \
                  stored_value_limit = $1, \
                  registered_by = $2, \
                  cluster_cap = $3, \
@@ -3361,7 +3361,7 @@ async fn takeover_dead_cluster_settings_in_tx(
                  incident_record_days = $5, \
                  request_record_days = $6, \
                  batches_at_once = $7 \
-             FROM horsies_workers AS w \
+             FROM horsies.horsies_workers AS w \
              WHERE cs.registered_by = w.worker_id \
                AND w.dead_at IS NOT NULL \
                AND ( \

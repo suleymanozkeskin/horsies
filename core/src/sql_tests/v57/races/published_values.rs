@@ -107,7 +107,7 @@ async fn progress_of(h: &GraphTestHarness, publisher: Uuid) -> WatchedFact {
     let observer = h.db.connect().await;
     let value_name_id: i32 = observer
         .query_one(
-            "SELECT value_name_id FROM horsies_value_names WHERE owner_kind = 2 AND name = $1",
+            "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 2 AND name = $1",
             &[&PROGRESS],
         )
         .await
@@ -124,7 +124,7 @@ async fn published_step(h: &GraphTestHarness, publisher: Uuid) -> i32 {
     let observer = h.db.connect().await;
     observer
         .query_one(
-            "SELECT step_seq FROM horsies_workflow_run_published_values WHERE workflow_run_id = $1",
+            "SELECT step_seq FROM horsies.horsies_workflow_run_published_values WHERE workflow_run_id = $1",
             &[&publisher],
         )
         .await

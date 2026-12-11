@@ -64,17 +64,17 @@ use crate::workflow_engine::start::{
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "wf_start_read_clock_and_settings",
     "SELECT \
-         horsies_now() AS db_now, \
+         horsies.horsies_now() AS db_now, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_cluster_settings cs ON true",
+     LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
 
 static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "wf_start_load_retention_classes",
     "SELECT retention_class_id, family, kind \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE retention_class_id = ANY($1::smallint[])",
     &[ParameterType::Int2Array],
 );
@@ -84,7 +84,7 @@ static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     "SELECT u.item_index, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.workflow_run_id \
       AND p.upper_id > u.workflow_run_id",
@@ -112,10 +112,10 @@ static LOAD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
-     FROM horsies_workflows w \
-     JOIN horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-     LEFT JOIN horsies_run_limits l ON l.run_limit_id = wv.run_limit_id \
-     LEFT JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflows w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+     LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = wv.run_limit_id \
+     LEFT JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.execution_mode = wv.execution_mode \
@@ -127,7 +127,7 @@ static LOAD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
 static ACQUIRE_ROOT_START_ID_LOCKS: TypedStatement = TypedStatement::new(
     "wf_start_acquire_root_start_id_locks",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies_workflow_run_lock_key(u.id) AS k \
+         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(u.id) AS k \
          FROM unnest($2::uuid[]) AS u(id) \
          ORDER BY k \
      ) \
@@ -137,14 +137,14 @@ static ACQUIRE_ROOT_START_ID_LOCKS: TypedStatement = TypedStatement::new(
 
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "wf_start_admit_id_ranges",
-    "SELECT horsies_id_range_admit($1::integer[]) AS not_open",
+    "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 
 static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
     "wf_start_acquire_limit_key_locks",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
+         SELECT DISTINCT horsies.horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
          FROM unnest($2::integer[], $3::uuid[]) AS u(limit_id, key_digest) \
          ORDER BY k \
      ) \
@@ -158,7 +158,7 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     "wf_start_upsert_route_priorities",
-    "INSERT INTO horsies_route_priorities (route_id, priority) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
      SELECT DISTINCT p.route_id, p.priority \
      FROM unnest($1::integer[], $2::smallint[]) AS p(route_id, priority) \
      ORDER BY 1, 2 \
@@ -168,7 +168,7 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 
 static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
     "wf_start_insert_idempotency_keys",
-    "INSERT INTO horsies_idempotency_keys ( \
+    "INSERT INTO horsies.horsies_idempotency_keys ( \
          key_digest, subject_id, request_digest, expires_at, keep, \
          subject_kind, state, end_kind \
      ) \
@@ -206,8 +206,8 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
               THEN expires_at \
               ELSE NULL \
          END AS expires_at, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies.horsies_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[]) \
      ORDER BY key_digest \
      FOR UPDATE",
@@ -216,7 +216,7 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
 
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "wf_start_move_expired_keys",
-    "UPDATE horsies_idempotency_keys AS k \
+    "UPDATE horsies.horsies_idempotency_keys AS k \
      SET subject_id = u.subject_id, \
          request_digest = u.request_digest, \
          expires_at = NULL, \
@@ -237,7 +237,7 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
 static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
     "wf_start_arrive_run_limit_locked",
     "SELECT status, due_at, wait_seq \
-     FROM horsies_run_limit_arrive_locked($1, $2, $3, 2::smallint, $4)",
+     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, 2::smallint, $4)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -249,7 +249,7 @@ static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
 static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
     "wf_start_insert_workflow_runs_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies_workflow_runs ( \
+         INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -300,13 +300,13 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ORDER BY u.id \
          RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies_feed_event( \
+             horsies.horsies_feed_event( \
                  4::smallint, \
                  i.id, \
                  i.rerun_of_workflow_run_id, \
@@ -351,7 +351,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
 
 static INSERT_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     "wf_start_insert_wake_up_queue",
-    "INSERT INTO horsies_wake_up_queue ( \
+    "INSERT INTO horsies.horsies_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
          parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
          worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -390,14 +390,14 @@ static INSERT_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
 
 static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "wf_start_owe_route_notices",
-    "SELECT horsies_owe_notice('horsies_route_' || r.route_id::text, 'start') \
+    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id::text, 'start') \
      FROM unnest($1::integer[]) AS r(route_id)",
     &[ParameterType::Int4Array],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wf_start_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 

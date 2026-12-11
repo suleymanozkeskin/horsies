@@ -36,7 +36,7 @@ const STORED_ANSWER_MAGIC: &[u8; 4] = b"HWR1";
 
 static INSERT_WAIT_ANSWER: TypedStatement = TypedStatement::new(
     "durable_waits_insert_member_answer",
-    "INSERT INTO horsies_workflow_run_wait_answers \
+    "INSERT INTO horsies.horsies_workflow_run_wait_answers \
          (workflow_run_id, answered_at, step_seq, member, answer) \
      VALUES ($1, $2, $3, $4, $5)",
     &[
@@ -50,14 +50,14 @@ static INSERT_WAIT_ANSWER: TypedStatement = TypedStatement::new(
 
 static LOAD_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_load_member_answers",
-    "SELECT member, answer FROM horsies_workflow_run_wait_answers \
+    "SELECT member, answer FROM horsies.horsies_workflow_run_wait_answers \
      WHERE workflow_run_id = $1 AND step_seq = $2 ORDER BY member",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 static DELETE_WAIT_ANSWERS_OF_STEPS: TypedStatement = TypedStatement::new(
     "durable_waits_delete_member_answers",
-    "DELETE FROM horsies_workflow_run_wait_answers \
+    "DELETE FROM horsies.horsies_workflow_run_wait_answers \
      WHERE workflow_run_id = $1 AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
 );

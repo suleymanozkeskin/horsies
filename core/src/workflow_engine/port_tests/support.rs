@@ -1214,7 +1214,7 @@ impl GraphTestHarness {
         self.db
             .client()
             .query_one(
-                "SELECT horsies_test_clock_advance(make_interval(secs => $1::float8))",
+                "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::float8))",
                 &[&(seconds as f64)],
             )
             .await
@@ -1228,8 +1228,8 @@ impl GraphTestHarness {
             .client()
             .query_one(
                 "SELECT q.state = 1 AND q.due_at = w.due_at \
-                 FROM horsies_wake_up_queue q \
-                 JOIN horsies_workflow_run_open_waits w ON w.workflow_run_id = q.workflow_run_id \
+                 FROM horsies.horsies_wake_up_queue q \
+                 JOIN horsies.horsies_workflow_run_open_waits w ON w.workflow_run_id = q.workflow_run_id \
                  WHERE q.workflow_run_id = $1 AND w.step_seq = $2",
                 &[&run, &step_seq],
             )

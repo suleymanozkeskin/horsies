@@ -191,8 +191,8 @@ async fn place_holder(h: &GraphTestHarness) -> (Uuid, i16) {
     let observer = h.db.connect().await;
     let row = observer
         .query_one(
-            "SELECT p.holder_id, p.holder_kind FROM horsies_run_limit_places p \
-             JOIN horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
+            "SELECT p.holder_id, p.holder_kind FROM horsies.horsies_run_limit_places p \
+             JOIN horsies.horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
              WHERE l.name = $1 AND p.holder_id IS NOT NULL",
             &[&ONE_PLACE],
         )

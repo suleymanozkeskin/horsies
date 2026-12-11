@@ -234,13 +234,13 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
     let payload = plain_stored(br#"{"approved":true,"by":"alice"}"#);
     let sig_seq: i64 = client
         .query_one(
-            "INSERT INTO horsies_workflow_run_signals ( \
+            "INSERT INTO horsies.horsies_workflow_run_signals ( \
                  workflow_run_id, dedup_digest, request_id, payload_digest, \
                  signal_seq, arrived_at, signal_name_id, retention_class_id, \
                  accept_answer, payload \
              ) VALUES ( \
                  $1, $2, $3, $4, \
-                 nextval('horsies_workflow_run_signal_seq'), horsies_now(), $5, $6, \
+                 nextval('horsies.horsies_workflow_run_signal_seq'), horsies.horsies_now(), $5, $6, \
                  1, $7 \
              ) RETURNING signal_seq",
             &[
@@ -258,9 +258,9 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
         .get(0);
     client
         .execute(
-            "INSERT INTO horsies_workflow_run_inbox ( \
+            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
                  workflow_run_id, seq, kind, signal_seq \
-             ) VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), 2, $2)",
+             ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 2, $2)",
             &[&run_id, &sig_seq],
         )
         .await
@@ -377,7 +377,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     let end_row = client
         .query_one(
             "SELECT outcome, result IS NULL AS res_null, error_data IS NULL AS err_null \
-             FROM horsies_task_run_ends WHERE task_run_id = $1",
+             FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
             &[&running.claimed.task_run_id],
         )
         .await
@@ -394,7 +394,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     // 2. Step outcome written once to `horsies_workflow_run_step_outcomes`!
     let out_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_run_step_outcomes \
+            "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
              WHERE workflow_run_id = $1 AND step_seq = 0 AND outcome_kind = 1",
             &[&run_id],
         )
@@ -406,7 +406,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     // 3. Atomic inbox item (kind = 1) + armed wake-up row in same commit!
     let inbox_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_run_inbox \
+            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
              WHERE workflow_run_id = $1 AND kind = 1 AND step_seq = 0 AND outcome_kind = 1",
             &[&run_id],
         )
@@ -417,7 +417,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
 
     let wake_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_wake_up_queue \
+            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run_id],
         )

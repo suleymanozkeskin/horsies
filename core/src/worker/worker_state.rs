@@ -315,7 +315,7 @@ impl WorkerStateSnapshot {
 
 static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
     "insert_worker_state_snapshot",
-    "INSERT INTO horsies_worker_states ( \
+    "INSERT INTO horsies.horsies_worker_states ( \
          worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
          pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
          seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
@@ -323,7 +323,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name \
      ) VALUES ( \
-         $1, COALESCE($2, horsies_now()), $3, $4, $5, \
+         $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
          $11, $12, $13, $14, \
          $15, $16, $17, $18, \
@@ -370,7 +370,7 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name \
-     FROM horsies_worker_states \
+     FROM horsies.horsies_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
 );

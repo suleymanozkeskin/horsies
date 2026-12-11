@@ -123,7 +123,7 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
         let client = crate::test_support::connect(h.db.url()).await;
         let row = client
             .query_one(
-                "SELECT state, stop_cause FROM horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT state, stop_cause FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
                 &[&running.claimed.task_run_id],
             )
             .await

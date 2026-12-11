@@ -38,11 +38,11 @@ static NODE_DEFINITIONS_NOT_LISTED: TypedStatement = TypedStatement::new(
     "SELECT n.target_kind, n.name \
      FROM unnest($2::smallint[], $3::text[]) AS n(target_kind, name) \
      WHERE NOT EXISTS ( \
-         SELECT 1 FROM horsies_workflow_version_waits e \
+         SELECT 1 FROM horsies.horsies_workflow_version_waits e \
          WHERE e.workflow_version_id = $1 AND e.edge_kind = $4 AND e.target_kind = n.target_kind \
            AND e.target_id = CASE n.target_kind \
-               WHEN 1 THEN (SELECT t.task_name_id FROM horsies_task_names t WHERE t.name = n.name) \
-               ELSE (SELECT w.workflow_id FROM horsies_workflows w WHERE w.name = n.name) END \
+               WHEN 1 THEN (SELECT t.task_name_id FROM horsies.horsies_task_names t WHERE t.name = n.name) \
+               ELSE (SELECT w.workflow_id FROM horsies.horsies_workflows w WHERE w.name = n.name) END \
      ) \
      ORDER BY n.target_kind, n.name",
     &[
@@ -204,7 +204,7 @@ mod tests {
         let client = crate::test_support::connect(h.db.url()).await;
         let steps: i64 = client
             .query_one(
-                "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(steps, 0, "a refused build writes no step");
         let stored: Vec<u8> = client
             .query_one(
-                "SELECT quarantine_detail FROM horsies_workflow_runs WHERE id = $1",
+                "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await

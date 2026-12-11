@@ -248,12 +248,13 @@ async fn a_held_signal_writes_one_queued_command_and_the_relay_delivers_it_after
         .await
         .expect("held");
     roll_back(tx, deadline).await.expect("rollback");
-    let commands = "SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1";
+    let commands = "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1";
     assert_eq!(count(&h, commands, rolled.call.command_id).await, 0);
 
     let call = hold_signal(&h, None, &signal).await;
     assert_eq!(answer_of(&h, &call).await, CallAnswerOutcome::NotYetApplied);
-    let signals = "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    let signals =
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 0, "the signal is held");
     let report = relay(&h, None).await;
     assert_eq!((report.applied, report.refused), (1, 0));
@@ -318,7 +319,8 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
             signal_seq: keyed_seq
         })
     );
-    let signals = "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    let signals =
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 2, "neither wrote a signal");
 }
 
@@ -393,7 +395,7 @@ async fn a_held_signal_stores_the_refusal_of_its_receiving_run_for_each_cause() 
     let client = crate::test_support::connect(h.db.url()).await;
     let _lowered = client
         .execute(
-            "UPDATE horsies_cluster_settings SET stored_value_limit = 1024",
+            "UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024",
             &[],
         )
         .await
@@ -493,7 +495,7 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
     let client = crate::test_support::connect(h.db.url()).await;
     let stored: Vec<u8> = client
         .query_one(
-            "SELECT payload FROM horsies_caller_commands WHERE command_id = $1",
+            "SELECT payload FROM horsies.horsies_caller_commands WHERE command_id = $1",
             &[&id],
         )
         .await
@@ -515,7 +517,7 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
     );
     let row = client
         .query_one(
-            "SELECT payload, match_key_text FROM horsies_workflow_run_signals \
+            "SELECT payload, match_key_text FROM horsies.horsies_workflow_run_signals \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -603,9 +605,10 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
             })
         );
     }
-    let signals = "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    let signals =
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 0);
-    let runs = "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
     assert_eq!(count(&h, runs, erased_start.command_id).await, 0);
     assert_eq!(count(&h, runs, unreadable_start.command_id).await, 0);
 }
@@ -662,7 +665,7 @@ async fn a_held_signal_or_start_starts_one_run_then_signals_the_open_run_and_a_d
         ),
         "got {duplicate:?}"
     );
-    let runs = "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
     assert_eq!(count(&h, runs, second.command_id).await, 0);
     assert_eq!(count(&h, runs, third.command_id).await, 0);
 }
@@ -776,7 +779,7 @@ async fn id_range_closed_before_the_apply_is_stored(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
-            "UPDATE horsies_partition_ranges SET state = 2, closed_at = horsies_now() \
+            "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &held.command_id],
         )
@@ -807,7 +810,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &first_run],
         )
         .await
@@ -822,7 +825,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
     );
     let _moved_key = client
         .execute(
-            "UPDATE horsies_idempotency_keys SET subject_id = $2 \
+            "UPDATE horsies.horsies_idempotency_keys SET subject_id = $2 \
              WHERE subject_kind = 2 AND subject_id = $1",
             &[&first_run, &second_run],
         )
@@ -840,7 +843,8 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
         ),
         "got {answer:?}"
     );
-    let signals = "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    let signals =
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(
         count(&h, signals, first_run).await,
         1,

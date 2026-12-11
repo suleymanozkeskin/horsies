@@ -85,7 +85,7 @@ fn moving_deploy() -> RegistrationRequest {
 async fn route_and_options(observer: &Client, task_run_id: Uuid) -> (i32, i32) {
     let row = observer
         .query_one(
-            "SELECT route_id, options_id FROM horsies_task_runs WHERE id = $1",
+            "SELECT route_id, options_id FROM horsies.horsies_task_runs WHERE id = $1",
             &[&task_run_id],
         )
         .await

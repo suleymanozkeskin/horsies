@@ -26,7 +26,7 @@ static LOCK_LIMIT_KEYS_ASCENDING: TypedStatement = TypedStatement::new(
     "end_hooks_lock_limit_keys_ascending",
     "SELECT pg_advisory_xact_lock($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies_run_limit_lock_key(lim_id, key_digest) AS k \
+         SELECT DISTINCT horsies.horsies_run_limit_lock_key(lim_id, key_digest) AS k \
          FROM unnest($2::int4[], $3::uuid[]) AS u(lim_id, key_digest) \
          ORDER BY 1 \
      ) s",

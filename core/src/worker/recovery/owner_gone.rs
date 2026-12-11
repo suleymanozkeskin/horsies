@@ -49,7 +49,7 @@ const MAX_TRACKED_WORKERS: usize = 100_000;
 static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     "read_live_workers",
     "SELECT worker_id, beat_count \
-     FROM horsies_workers \
+     FROM horsies.horsies_workers \
      WHERE dead_at IS NULL \
      ORDER BY worker_id",
     &[],
@@ -57,8 +57,8 @@ static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
 
 static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
     "declare_worker_dead_cas",
-    "UPDATE horsies_workers \
-     SET dead_at = greatest(horsies_now(), alive_at) \
+    "UPDATE horsies.horsies_workers \
+     SET dead_at = greatest(horsies.horsies_now(), alive_at) \
      WHERE worker_id = $1 AND dead_at IS NULL AND beat_count = $2 \
      RETURNING dead_at",
     &[ParameterType::Int4, ParameterType::Int8],
@@ -67,7 +67,7 @@ static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
 static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
     "select_unreaped_workers",
     "SELECT worker_id \
-     FROM horsies_workers \
+     FROM horsies.horsies_workers \
      WHERE dead_at IS NOT NULL AND reaped_at IS NULL \
      ORDER BY worker_id \
      LIMIT $1",
@@ -80,10 +80,10 @@ static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
 static LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
     "lock_dead_worker_claimed_attempts",
     "SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
-     FROM horsies_attempt_queue q \
+     FROM horsies.horsies_attempt_queue q \
      WHERE q.task_run_id = ANY(ARRAY( \
          SELECT a.task_run_id \
-         FROM horsies_attempt_queue a \
+         FROM horsies.horsies_attempt_queue a \
          WHERE a.claimed_at IS NOT NULL \
            AND a.lease_until >= '-infinity'::timestamptz \
            AND a.lease_until <= 'infinity'::timestamptz \
@@ -101,7 +101,7 @@ static LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
 
 static RELEASE_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
     "release_dead_worker_claimed_attempts",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 1, \
          worker_id = NULL, \
          claimed_at = NULL, \
@@ -122,7 +122,7 @@ static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
     "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
             task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
             cluster_stripe, run_limit_id, limit_key_digest \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE claimed_at IS NOT NULL \
        AND lease_until >= '-infinity'::timestamptz \
        AND lease_until <= 'infinity'::timestamptz \
@@ -140,7 +140,7 @@ static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "scan_dead_worker_claimed_wake_ups",
     "SELECT workflow_run_id, retention_class_id, claim_generation, \
             route_id, queue_stripe, cluster_stripe \
-     FROM horsies_wake_up_queue \
+     FROM horsies.horsies_wake_up_queue \
      WHERE worker_id = $1 AND state = 2 \
      ORDER BY workflow_run_id \
      LIMIT $2",
@@ -149,7 +149,7 @@ static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
 
 static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "reaper_release_wake_up",
-    "SELECT horsies_release_wake_up($1, $2, $3, $4, 10::smallint) AS status",
+    "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, 10::smallint) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -160,7 +160,7 @@ static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "release_dead_worker_claimed_wake_ups",
-    "UPDATE horsies_wake_up_queue \
+    "UPDATE horsies.horsies_wake_up_queue \
      SET state = 1, \
          worker_id = NULL, \
          claimed_at = NULL, \
@@ -183,14 +183,14 @@ static AGGREGATE_PERMIT_RETURNS: TypedStatement = TypedStatement::new(
      raw_returns AS ( \
          SELECT p.pool_id, h.queue_stripe AS stripe, count(*)::int4 AS returned \
          FROM held h \
-         JOIN horsies_claim_routes r ON r.route_id = h.route_id \
-         JOIN horsies_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
+         JOIN horsies.horsies_claim_routes r ON r.route_id = h.route_id \
+         JOIN horsies.horsies_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
          WHERE h.queue_stripe IS NOT NULL \
          GROUP BY p.pool_id, h.queue_stripe \
          UNION ALL \
          SELECT p.pool_id, h.cluster_stripe AS stripe, count(*)::int4 AS returned \
          FROM held h \
-         JOIN horsies_queue_permit_pools p ON p.kind = 2 \
+         JOIN horsies.horsies_queue_permit_pools p ON p.kind = 2 \
          WHERE h.cluster_stripe IS NOT NULL \
          GROUP BY p.pool_id, h.cluster_stripe \
      ) \
@@ -207,7 +207,7 @@ static AGGREGATE_PERMIT_RETURNS: TypedStatement = TypedStatement::new(
 
 static RETURN_PERMIT_STRIPE: TypedStatement = TypedStatement::new(
     "return_permit_stripe",
-    "UPDATE horsies_queue_permit_stripes \
+    "UPDATE horsies.horsies_queue_permit_stripes \
      SET free = free + $3 \
      WHERE pool_id = $1 AND stripe = $2",
     &[
@@ -219,17 +219,17 @@ static RETURN_PERMIT_STRIPE: TypedStatement = TypedStatement::new(
 
 static MARK_WORKER_REAPED_IF_EMPTY: TypedStatement = TypedStatement::new(
     "mark_worker_reaped_if_empty",
-    "UPDATE horsies_workers \
-     SET reaped_at = greatest(horsies_now(), dead_at) \
+    "UPDATE horsies.horsies_workers \
+     SET reaped_at = greatest(horsies.horsies_now(), dead_at) \
      WHERE worker_id = $1 \
        AND dead_at IS NOT NULL \
        AND reaped_at IS NULL \
        AND NOT EXISTS ( \
-           SELECT 1 FROM horsies_attempt_queue \
+           SELECT 1 FROM horsies.horsies_attempt_queue \
            WHERE claimed_at IS NOT NULL AND worker_id = $1 \
        ) \
        AND NOT EXISTS ( \
-           SELECT 1 FROM horsies_wake_up_queue \
+           SELECT 1 FROM horsies.horsies_wake_up_queue \
            WHERE worker_id = $1 \
        ) \
      RETURNING reaped_at",
@@ -238,7 +238,7 @@ static MARK_WORKER_REAPED_IF_EMPTY: TypedStatement = TypedStatement::new(
 
 static DELETE_REAPED_WORKER_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
     "delete_reaped_worker_workflow_versions",
-    "DELETE FROM horsies_worker_workflow_versions \
+    "DELETE FROM horsies.horsies_worker_workflow_versions \
      WHERE worker_id = $1",
     &[ParameterType::Int4],
 );

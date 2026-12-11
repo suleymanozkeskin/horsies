@@ -339,7 +339,6 @@ mod tests {
             "RUN_EXPIRED",
             "RUN_FAILED",
             "RUN_CANCELLED",
-            "UPSTREAM_SKIPPED",
             "CHILD_RUN_FAILED",
             "RUN_SUCCESS_CASE_NOT_MET",
             "RUN_OUTPUT_SKIPPED",

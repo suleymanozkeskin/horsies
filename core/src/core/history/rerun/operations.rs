@@ -41,11 +41,11 @@ const RERUN_OPERATOR_DETAIL_VERSION: u8 = 1;
 
 static INSERT_RERUN_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "rerun_insert_operator_command",
-    "INSERT INTO horsies_operator_commands ( \
+    "INSERT INTO horsies.horsies_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, \
          subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
-     VALUES ($1, $2, NULL, horsies_now(), NULL, NULL, 10::smallint, 3::smallint, $3, $4)",
+     VALUES ($1, $2, NULL, horsies.horsies_now(), NULL, NULL, 10::smallint, 3::smallint, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,

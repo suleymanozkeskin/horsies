@@ -34,7 +34,7 @@ const EDGE_KIND_STEP: i16 = 1;
 static STEP_LISTED: TypedStatement = TypedStatement::new(
     "durable_step_definition_listed",
     "SELECT EXISTS ( \
-         SELECT 1 FROM horsies_workflow_version_waits e \
+         SELECT 1 FROM horsies.horsies_workflow_version_waits e \
          WHERE e.workflow_version_id = $1 AND e.edge_kind = $2 AND e.target_kind = $3 \
            AND e.target_id = $4 \
      ) AS listed",

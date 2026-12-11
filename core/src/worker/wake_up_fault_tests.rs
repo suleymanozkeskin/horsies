@@ -294,11 +294,13 @@ fn faults_the_end(
 }
 
 const WAKE_UP_RECORDS: &str =
-    "SELECT count(*) FROM horsies_workflow_run_wake_ups WHERE workflow_run_id = $1";
-const STEPS: &str = "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1";
-const COMPLETED: &str = "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1 AND state = 7";
+    "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1";
+const STEPS: &str =
+    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
+const COMPLETED: &str =
+    "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1 AND state = 7";
 const RUN_HOOK_TASK_RUNS: &str =
-    "SELECT count(*) FROM horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6";
+    "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6";
 
 #[tokio::test]
 async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_begin_of_a_wake_up_begin_it_once() {
@@ -494,7 +496,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
         assert_eq!(
             count(
                 &h,
-                "SELECT count(*) FROM horsies_workflow_runs WHERE id = $1",
+                "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
                 run
             )
             .await,
@@ -518,7 +520,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
 }
 
 const REPLIES: &str =
-    "SELECT count(*) FROM horsies_workflow_run_signal_replies WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM horsies.horsies_workflow_run_signal_replies WHERE workflow_run_id = $1";
 
 /// A caller's signal [`ASK`] to `run`; returns the reference of its reply.
 async fn asked(h: &GraphTestHarness, run: Uuid) -> SentSignalRef {
@@ -662,7 +664,7 @@ async fn entry_state(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

@@ -67,12 +67,12 @@ static PROBE_INLINE_WORKFLOW_RERUN: TypedStatement = TypedStatement::new(
          p.purged_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
-     LEFT JOIN horsies_workflow_runs w \
+     LEFT JOIN horsies.horsies_workflow_runs w \
        ON w.retention_class_id = $1 \
       AND w.id = $2 \
-     LEFT JOIN horsies_retention_classes rc \
+     LEFT JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.workflow_run_id \
       AND p.upper_id > u.workflow_run_id \

@@ -93,7 +93,7 @@ async fn lineage(h: &GraphTestHarness, run: Uuid) -> Option<(i16, Option<Uuid>, 
     client
         .query_opt(
             "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id \
-             FROM horsies_workflow_runs WHERE id = $1",
+             FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -195,8 +195,8 @@ async fn an_unkeyed_rerun_in_a_callers_transaction_writes_its_run_inline_and_com
     let commands: i64 = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies_caller_commands) \
-                  + (SELECT count(*) FROM horsies_operator_commands)",
+            "SELECT (SELECT count(*) FROM horsies.horsies_caller_commands) \
+                  + (SELECT count(*) FROM horsies.horsies_operator_commands)",
             &[],
         )
         .await

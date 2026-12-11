@@ -114,8 +114,8 @@ pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 /// after it).
 static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_first_queued_caller_command",
-    "SELECT command_id, queued_at, kind, payload, horsies_now() AS read_at \
-     FROM horsies_caller_commands \
+    "SELECT command_id, queued_at, kind, payload, horsies.horsies_now() AS read_at \
+     FROM horsies.horsies_caller_commands \
      WHERE applied_at IS NULL \
        AND kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
      ORDER BY queued_at ASC, command_id ASC \
@@ -130,7 +130,7 @@ static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
 static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_next_queued_caller_command",
     "SELECT command_id, queued_at, kind, payload \
-     FROM horsies_caller_commands \
+     FROM horsies.horsies_caller_commands \
      WHERE applied_at IS NULL \
        AND kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
        AND (queued_at, command_id) > ($1, $2) \
@@ -147,9 +147,9 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
 
 static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_complete_caller_command",
-    "UPDATE horsies_caller_commands \
+    "UPDATE horsies.horsies_caller_commands \
      SET state = 2::smallint, \
-         applied_at = horsies_now(), \
+         applied_at = horsies.horsies_now(), \
          answer = $2, \
          answer_detail = $3, \
          payload = NULL \
@@ -172,10 +172,10 @@ static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
     "WITH relay_lock AS ( \
          SELECT pg_try_advisory_xact_lock($3, hashtext($4)) AS held \
      ), claimed AS ( \
-         INSERT INTO horsies_caller_commands ( \
+         INSERT INTO horsies.horsies_caller_commands ( \
              command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
          ) \
-         SELECT $1, horsies_now(), NULL, $2, 1::smallint, NULL, '\\x00'::bytea, NULL \
+         SELECT $1, horsies.horsies_now(), NULL, $2, 1::smallint, NULL, '\\x00'::bytea, NULL \
          FROM relay_lock \
          WHERE relay_lock.held \
          ON CONFLICT (command_id) DO NOTHING \
@@ -195,7 +195,7 @@ static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
 static READ_EXISTING_COMMAND_STATE: TypedStatement = TypedStatement::new(
     "relay_read_existing_command_state",
     "SELECT state \
-     FROM horsies_caller_commands \
+     FROM horsies.horsies_caller_commands \
      WHERE command_id = $1 \
      FOR SHARE",
     &[ParameterType::Uuid],
@@ -224,14 +224,14 @@ static ROLLBACK_SAVEPOINT_RELAY_LEAF: SqlScript = SqlScript::new(
 
 static RELAY_CHECK_RERUN_SOURCE_LIVE: TypedStatement = TypedStatement::new(
     "relay_check_rerun_source_live",
-    "SELECT 1 AS live FROM horsies_attempt_queue WHERE task_run_id = $1",
+    "SELECT 1 AS live FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
     "relay_load_family_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE family = $1 \
        AND ($2::smallint IS NULL OR retention_class_id = $2) \
      ORDER BY retention_class_id ASC",
@@ -241,8 +241,8 @@ static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
 static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "relay_probe_covering_ranges",
     "SELECT p.retention_class_id, p.state, p.purged_at \
-     FROM horsies_partition_ranges p \
-     JOIN horsies_retention_classes rc \
+     FROM horsies.horsies_partition_ranges p \
+     JOIN horsies.horsies_retention_classes rc \
        ON rc.retention_class_id = p.retention_class_id \
      WHERE rc.family = $1 \
        AND rc.kind = 1 \
@@ -665,7 +665,7 @@ async fn verify_rerun_source_in_tx(
 
         let ends_leaf = retention_leaf_name("horsies_task_run_ends", source_id, class_id, meta)?;
         let sql = format!(
-            "SELECT outcome FROM {ends_leaf} WHERE task_run_id = $1 AND retention_class_id = $2"
+            "SELECT outcome FROM horsies.{ends_leaf} WHERE task_run_id = $1 AND retention_class_id = $2"
         );
         log.log_script(&SAVEPOINT_RELAY_LEAF);
         tx.run_script(&SAVEPOINT_RELAY_LEAF, deadline)
@@ -976,7 +976,7 @@ mod tests {
 
         // Verify relay notice was owed.
         let owed_count: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies_notice_outbox \
+            "SELECT count(*) FROM horsies.horsies_notice_outbox \
              WHERE channel = 'horsies_relay' AND payload = 'command'",
         )
         .fetch_one(&fx.pool)
@@ -1012,7 +1012,7 @@ mod tests {
             })
         );
         let key_keep_is_null: bool = sql::query_scalar(
-            "SELECT keep IS NULL FROM horsies_idempotency_keys WHERE subject_id = $1",
+            "SELECT keep IS NULL FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
         )
         .bind(run_id)
         .fetch_one(&fx.pool)
@@ -1287,12 +1287,13 @@ mod tests {
         }
 
         // Neither refused command created a task run.
-        let leaked: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = ANY($1::uuid[])")
-                .bind(vec![conflict_id, full_id])
-                .fetch_one(&fx.pool)
-                .await
-                .expect("count leaked runs");
+        let leaked: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+        )
+        .bind(vec![conflict_id, full_id])
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count leaked runs");
         assert_eq!(leaked, 0);
     }
 
@@ -1492,12 +1493,13 @@ mod tests {
         assert!(remaining.is_empty());
 
         // Exact single copy of every task run in horsies DB (zero duplicates!).
-        let total_runs: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_task_runs WHERE id = ANY($1::uuid[])")
-                .bind(vec![id1, id2, id3a, id3b])
-                .fetch_one(&fx.pool)
-                .await
-                .expect("count applied runs");
+        let total_runs: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+        )
+        .bind(vec![id1, id2, id3a, id3b])
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count applied runs");
         assert_eq!(total_runs, 4);
 
         // call_answer_outbox returns exact applied outcomes for all 3 calls.

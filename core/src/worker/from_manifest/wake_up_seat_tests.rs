@@ -418,7 +418,7 @@ async fn wake_up_lengths(database: &TestDatabase, run: Uuid) -> Vec<Duration> {
         .client()
         .query(
             "SELECT extract(epoch FROM ended_at - began_at)::float8 FROM \
-             horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 \
+             horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 \
              ORDER BY wake_up_generation",
             &[&run],
         )
@@ -577,7 +577,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     let incident = client
         .query_one(
             "SELECT count(*), coalesce(sum(suspect_count), 0)::int8 \
-             FROM horsies_child_process_incidents",
+             FROM horsies.horsies_child_process_incidents",
             &[],
         )
         .await
@@ -589,8 +589,8 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     );
     let attempt_codes: Vec<Option<i16>> = client
         .query(
-            "SELECT e.ended_how FROM horsies_task_run_ends e \
-             JOIN horsies_workflow_run_steps s ON s.task_run_id = e.task_run_id \
+            "SELECT e.ended_how FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_workflow_run_steps s ON s.task_run_id = e.task_run_id \
              WHERE s.workflow_run_id = $1",
             &[&run],
         )
@@ -605,7 +605,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     );
     let suspect: i16 = client
         .query_one(
-            "SELECT wake_up_suspect_count FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT wake_up_suspect_count FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

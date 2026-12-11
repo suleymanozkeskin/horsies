@@ -44,6 +44,7 @@ mod notice;
 mod payload;
 mod pool;
 mod pooling_check;
+mod schema;
 mod server_writes;
 mod session_lock;
 mod statement;
@@ -67,6 +68,7 @@ pub use environment::{
     PasswordFileMatch, PasswordFileRead, PasswordLookup, VariableRule, LIBPQ_VARIABLES,
     PASSWORD_VARIABLE,
 };
+pub use schema::HORSIES_SCHEMA;
 // The name of the password file in the home directory, for the tests of a
 // plan that no longer loads.
 #[cfg(test)]

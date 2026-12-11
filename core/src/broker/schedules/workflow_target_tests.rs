@@ -120,7 +120,7 @@ async fn make_due(h: &GraphTestHarness, schedule_name_id: i32, at: DateTime<Utc>
     let client = crate::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
-            "UPDATE horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
             &[&schedule_name_id, &at],
         )
         .await
@@ -144,7 +144,7 @@ async fn fire_facts(h: &GraphTestHarness, run: Uuid) -> FireFacts {
     let row = client
         .query_one(
             "SELECT origin, schedule_name_id, fired_by, fire_command_id, skipped_before \
-             FROM horsies_workflow_runs WHERE id = $1",
+             FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -390,7 +390,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
     let client = crate::test_support::connect(h.db.url()).await;
     let refusals: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_schedule_fire_refusals \
+            "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals \
              WHERE schedule_name_id = $1 AND fire_time = $2 AND refusal_cause = 5",
             &[&schedule, &fire_time],
         )

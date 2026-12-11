@@ -55,17 +55,17 @@ use crate::db::{
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
     "SELECT \
-         horsies_now() AS db_now, \
+         horsies.horsies_now() AS db_now, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_cluster_settings cs ON true",
+     LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
 
 static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "enqueue_load_retention_classes",
     "SELECT retention_class_id, family, kind \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE retention_class_id = ANY($1::smallint[])",
     &[ParameterType::Int2Array],
 );
@@ -75,7 +75,7 @@ static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     "SELECT u.item_index, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.task_run_id \
       AND p.upper_id > u.task_run_id",
@@ -88,7 +88,7 @@ static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
 
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "enqueue_admit_id_ranges",
-    "SELECT horsies_id_range_admit($1::integer[]) AS not_open",
+    "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 
@@ -104,8 +104,8 @@ static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
          t.run_limit_id, \
          t.run_limit_scope, \
          l.name AS run_limit_name \
-     FROM horsies_task_names t \
-     LEFT JOIN horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
+     FROM horsies.horsies_task_names t \
+     LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
      WHERE t.name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
@@ -113,7 +113,7 @@ static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
 static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
     "enqueue_load_queues_by_name",
     "SELECT name, queue_id \
-     FROM horsies_queues \
+     FROM horsies.horsies_queues \
      WHERE name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
@@ -121,7 +121,7 @@ static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
 static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
     "enqueue_load_attempt_routes",
     "SELECT DISTINCT r.queue_id, r.execution_mode, r.route_id \
-     FROM horsies_claim_routes r \
+     FROM horsies.horsies_claim_routes r \
      JOIN unnest($1::smallint[], $2::smallint[]) AS p(queue_id, execution_mode) \
        ON r.kind = 1 \
       AND r.queue_id = p.queue_id \
@@ -132,7 +132,7 @@ static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
 static ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND: TypedStatement = TypedStatement::new(
     "enqueue_acquire_limit_key_locks",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
+         SELECT DISTINCT horsies.horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
          FROM unnest($2::integer[], $3::uuid[]) AS u(limit_id, key_digest) \
          ORDER BY k \
      ) \
@@ -146,7 +146,7 @@ static ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND: TypedStatement = TypedStatement::new(
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     "enqueue_upsert_route_priorities",
-    "INSERT INTO horsies_route_priorities (route_id, priority) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
      SELECT DISTINCT p.route_id, p.priority \
      FROM unnest($1::integer[], $2::smallint[]) AS p(route_id, priority) \
      ORDER BY 1, 2 \
@@ -156,7 +156,7 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 
 static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_insert_idempotency_keys",
-    "INSERT INTO horsies_idempotency_keys ( \
+    "INSERT INTO horsies.horsies_idempotency_keys ( \
          key_digest, subject_id, request_digest, expires_at, keep, \
          subject_kind, state, end_kind \
      ) \
@@ -194,8 +194,8 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
               THEN expires_at \
               ELSE NULL \
          END AS expires_at, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
+     FROM horsies.horsies_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[]) \
      ORDER BY key_digest \
      FOR UPDATE",
@@ -204,7 +204,7 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
 
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_move_expired_keys",
-    "UPDATE horsies_idempotency_keys AS k \
+    "UPDATE horsies.horsies_idempotency_keys AS k \
      SET subject_id = u.subject_id, \
          request_digest = u.request_digest, \
          expires_at = NULL, \
@@ -225,7 +225,7 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
 static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
     "enqueue_arrive_run_limit_locked",
     "SELECT status, due_at, wait_seq \
-     FROM horsies_run_limit_arrive_locked($1, $2, $3, 1::smallint, $4)",
+     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, 1::smallint, $4)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -237,7 +237,7 @@ static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
 static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
     "enqueue_insert_task_runs_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies_task_runs ( \
+         INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -274,13 +274,13 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies_feed_event( \
+             horsies.horsies_feed_event( \
                  1::smallint, \
                  i.id, \
                  NULL::uuid, \
@@ -329,7 +329,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
 
 static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
     "enqueue_insert_attempt_queue_batch",
-    "INSERT INTO horsies_attempt_queue ( \
+    "INSERT INTO horsies.horsies_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -376,7 +376,7 @@ static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
 
 static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "enqueue_owe_route_notices",
-    "SELECT horsies_owe_notice('horsies_route_' || r.route_id, 'send') \
+    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'send') \
      FROM ( \
          SELECT DISTINCT route_id \
          FROM unnest($1::integer[]) AS u(route_id) \
@@ -387,7 +387,7 @@ static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "enqueue_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
@@ -2361,7 +2361,7 @@ mod tests {
         // Verify horsies_task_runs row.
         let run_row = sql::query(
             "SELECT origin, invocation, priority, max_attempts, trace_id, trace_carrier, input \
-             FROM horsies_task_runs \
+             FROM horsies.horsies_task_runs \
              WHERE id = $1 AND retention_class_id = $2",
         )
         .bind(task_run_id)
@@ -2381,7 +2381,7 @@ mod tests {
         // Verify horsies_attempt_queue row.
         let q_row = sql::query(
             "SELECT state, route_id, priority, attempt, claims \
-             FROM horsies_attempt_queue WHERE task_run_id = $1",
+             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -2394,7 +2394,7 @@ mod tests {
         assert_eq!(q_row.get::<_, i16>("claims"), 0);
 
         // Verify packed feed event kind 1 in horsies_feed_pending.
-        let feed_row = sql::query("SELECT event_count, events FROM horsies_feed_pending")
+        let feed_row = sql::query("SELECT event_count, events FROM horsies.horsies_feed_pending")
             .fetch_one(&fx.pool)
             .await
             .expect("feed pending row exists");
@@ -2406,18 +2406,19 @@ mod tests {
 
         // Verify owed notice on horsies_route_<route_id>.
         let expected_channel = format!("horsies_route_{route_id}");
-        let notice_payload: String =
-            sql::query_scalar("SELECT payload FROM horsies_notice_outbox WHERE channel = $1")
-                .bind(&expected_channel)
-                .fetch_one(&fx.pool)
-                .await
-                .expect("owed route notice exists");
+        let notice_payload: String = sql::query_scalar(
+            "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = $1",
+        )
+        .bind(&expected_channel)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("owed route notice exists");
         assert_eq!(notice_payload, "send");
 
         // Verify horsies_route_priorities pair upserted.
         let pair_exists: bool = sql::query_scalar(
             "SELECT EXISTS ( \
-                 SELECT 1 FROM horsies_route_priorities WHERE route_id = $1 AND priority = 37 \
+                 SELECT 1 FROM horsies.horsies_route_priorities WHERE route_id = $1 AND priority = 37 \
              )",
         )
         .bind(route_id)
@@ -2696,22 +2697,23 @@ mod tests {
             .expect("1,000-item batch commits");
         assert_eq!(ans.items.len(), 1_000);
 
-        let task_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
+        let task_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
             .fetch_one(&fx.pool)
             .await
             .expect("count task runs");
         assert_eq!(task_count, 1_000);
 
-        let queue_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies_attempt_queue")
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count attempt queue");
+        let queue_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_attempt_queue")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("count attempt queue");
         assert_eq!(queue_count, 1_000);
 
         let feed_row = sql::query(
             "SELECT count(*) AS rows, sum(event_count)::bigint AS events, \
                     sum(octet_length(events))::bigint AS bytes \
-             FROM horsies_feed_pending",
+             FROM horsies.horsies_feed_pending",
         )
         .fetch_one(&fx.pool)
         .await
@@ -2760,10 +2762,11 @@ mod tests {
         .await
         .expect("fill refuse_whole limit");
 
-        let baseline_runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let baseline_runs: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(baseline_runs, 2);
 
         // Batch of 5 where item 3 triggers KeyConflict -> 0 rows added.
@@ -2800,13 +2803,14 @@ mod tests {
             } if existing_task_run_id == existing_id
         ));
 
-        let runs_after_conflict: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let runs_after_conflict: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(runs_after_conflict, baseline_runs);
         let keys_after_conflict: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies_idempotency_keys")
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
@@ -2844,13 +2848,14 @@ mod tests {
             } if limit_name == "refuse_whole"
         ));
 
-        let runs_after_refuse: i64 = sql::query_scalar("SELECT count(*) FROM horsies_task_runs")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let runs_after_refuse: i64 =
+            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(runs_after_refuse, baseline_runs);
         let wait_keys: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies_run_limit_keys WHERE run_limit_id = $1",
+            "SELECT count(*) FROM horsies.horsies_run_limit_keys WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_whole"])
         .fetch_one(&fx.pool)
@@ -3062,7 +3067,7 @@ mod tests {
         // Open key row has keep IS NULL and expires_at IS NULL.
         let open_row = sql::query(
             "SELECT state, keep IS NULL AS keep_is_null, expires_at IS NULL AS exp_is_null \
-             FROM horsies_idempotency_keys WHERE key_digest = $1",
+             FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
         )
         .bind(forever_digest)
         .fetch_one(&fx.pool)
@@ -3079,7 +3084,7 @@ mod tests {
         let closed_row = sql::query(
             "SELECT state, end_kind, keep IS NULL AS keep_is_null, \
                     expires_at = 'infinity'::timestamptz AS exp_is_inf \
-             FROM horsies_idempotency_keys WHERE key_digest = $1",
+             FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
         )
         .bind(forever_digest)
         .fetch_one(&fx.pool)

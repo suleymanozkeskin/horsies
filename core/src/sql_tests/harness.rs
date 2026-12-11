@@ -1,10 +1,14 @@
 //! The databases, the sessions and the case-file runner of the SQL tests.
 //!
 //! - [`BaselineDatabase::create`] creates an empty database for the test
-//!   and applies the text of every migration of the chain, then each setup
-//!   text, in one transaction that commits.
-//! - A [`Session`] is one connection to that database. It keeps the notices
-//!   and the notifications that the server sends to it, in arrival order.
+//!   and, in one transaction that commits, creates the schema `horsies`,
+//!   sets it as the search path of the transaction, and applies the text of
+//!   every migration of the chain, then each setup text: what the installer
+//!   does.
+//! - A [`Session`] is one connection to that database. Its search path is
+//!   `horsies, public` (this test connection only), so the case files name
+//!   the objects of the schema with no qualifier. It keeps the notices and
+//!   the notifications that the server sends to it, in arrival order.
 //! - [`Session::run_script`] sends a text as one simple-query message, so
 //!   every statement of the text runs, in order, as psql runs a file.
 
@@ -13,10 +17,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
 
+use crate::broker::migrations::install_search_path;
 use crate::broker::owed_notices::DRAIN_ROW_LIMIT;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS,
+    DEFAULT_SOCKET_SETTINGS, HORSIES_SCHEMA,
 };
 use crate::migration_sql_file_texts;
 use crate::test_support::TestDatabase;
@@ -32,9 +37,25 @@ pub(super) const PASSED_PREFIX: &str = "ok: ";
 /// The setting that names the database for the peer sessions of a case file.
 const PEER_CONNECTION_SQL: &str = "SELECT set_config('horsies_test.peer_connstr', $1, false)";
 
+/// The search path of a test session: the schema of the horsies objects,
+/// then `public` (the extensions and the objects of an app database).
+pub(super) fn session_search_path_sql() -> String {
+    format!("SET search_path = {HORSIES_SCHEMA}, public")
+}
+
+/// The first statements of the install transaction, as the installer runs
+/// them: `CREATE SCHEMA` and the schema as the search path of the
+/// transaction.
+pub(super) fn enter_new_schema_sql() -> String {
+    format!(
+        "CREATE SCHEMA {HORSIES_SCHEMA}; SET LOCAL search_path = {};",
+        install_search_path()
+    )
+}
+
 /// One drain of the owed notices: `$1` the most rows to take.
 const DRAIN_OWED_NOTICES_SQL: &str =
-    "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)";
+    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)";
 
 /// The text of the migration chain: every file in `core/baseline/` in
 /// apply order, concatenated with no separator.
@@ -97,6 +118,7 @@ impl BaselineDatabase {
     async fn install(database: TestDatabase, setup: &[&str]) -> BaselineDatabase {
         let client = database.client();
         run(client, "BEGIN", "BEGIN").await;
+        run(client, "the schema horsies", &enter_new_schema_sql()).await;
         run(client, "the migration chain", &chain_sql()).await;
         for text in setup {
             run(client, "a setup text", text).await;
@@ -198,6 +220,12 @@ impl Session {
                 }
             }
         }));
+        run(
+            &client,
+            "the session search path",
+            &session_search_path_sql(),
+        )
+        .await;
         let backend_pid: i32 = client
             .query_one("SELECT pg_backend_pid()", &[])
             .await

@@ -195,7 +195,7 @@ async fn a_stop_request_that_waits_for_a_held_worker_end_answers_the_completed_e
     assert_eq!((end.outcome, end.ended_by, end.result_stored), (1, 1, true));
     let commands = count(
         &observer,
-        "SELECT count(*) FROM horsies_operator_commands WHERE command_id = $1",
+        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE command_id = $1",
         &[&cancel.command_id],
     )
     .await;
@@ -215,7 +215,7 @@ async fn a_reaper_that_waits_for_a_held_stop_request_ends_the_task_run_cancelled
     }
     let declared = observer
         .execute(
-            "UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1 AND dead_at IS NULL",
             &[&fx.ids.worker_id],
         )
@@ -246,7 +246,7 @@ async fn a_reaper_that_waits_for_a_held_stop_request_ends_the_task_run_cancelled
     );
     let retried = count(
         &observer,
-        "SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = $1 AND attempt = 2",
+        "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND attempt = 2",
         &[&lost.task_run_id],
     )
     .await;

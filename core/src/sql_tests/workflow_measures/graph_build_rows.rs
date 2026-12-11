@@ -224,7 +224,7 @@ impl BuiltStep {
 async fn built_steps(observer: &Client, run: Uuid) -> Vec<BuiltStep> {
     observer
         .query(
-            "SELECT * FROM horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq",
+            "SELECT * FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
         .await
@@ -248,8 +248,8 @@ async fn numbers_of(observer: &Client, sql: &str, run: Uuid) -> Vec<i32> {
 async fn approval_id(observer: &Client) -> i32 {
     observer
         .query_one(
-            "SELECT s.signal_name_id FROM horsies_signal_names s \
-             JOIN horsies_workflows w ON w.workflow_id = s.workflow_id \
+            "SELECT s.signal_name_id FROM horsies.horsies_signal_names s \
+             JOIN horsies.horsies_workflows w ON w.workflow_id = s.workflow_id \
              WHERE w.name = $1 AND s.name = $2",
             &[&GRAPH, &SIGNAL],
         )
@@ -329,7 +329,7 @@ async fn assert_side_rows(observer: &Client, run: Uuid, steps: &[BuiltStep]) {
     let task_runs: Vec<Uuid> = steps.iter().filter_map(|step| step.task_run_id).collect();
     let entries: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies_task_runs t JOIN horsies_attempt_queue q \
+            "SELECT count(*) FROM horsies.horsies_task_runs t JOIN horsies.horsies_attempt_queue q \
              ON q.task_run_id = t.id WHERE t.id = ANY($1) AND t.workflow_run_id = $2",
             &[&task_runs, &run],
         )
@@ -344,25 +344,25 @@ async fn assert_side_rows(observer: &Client, run: Uuid, steps: &[BuiltStep]) {
         .iter()
         .find_map(|step| step.child_workflow_run_id)
         .expect("the child step names its run");
-    let child_entry = "SELECT r.build_stage::int4 FROM horsies_workflow_runs r \
-                       JOIN horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+    let child_entry = "SELECT r.build_stage::int4 FROM horsies.horsies_workflow_runs r \
+                       JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
                        WHERE r.id = $1";
     assert_eq!(numbers_of(observer, child_entry, child).await, vec![2]);
-    let waits = "SELECT step_seq FROM horsies_workflow_run_open_waits \
+    let waits = "SELECT step_seq FROM horsies.horsies_workflow_run_open_waits \
                  WHERE workflow_run_id = $1 ORDER BY step_seq";
     assert_eq!(
         numbers_of(observer, waits, run).await,
         vec![SLEEP, SIGNAL_WAIT]
     );
-    let ready = "SELECT step_seq FROM horsies_workflow_run_ready_steps \
+    let ready = "SELECT step_seq FROM horsies.horsies_workflow_run_ready_steps \
                  WHERE workflow_run_id = $1 ORDER BY step_seq";
     let expected_ready = vec![READY_TASKS[0], READY_TASKS[1], AFTER_PAST_SLEEP];
     assert_eq!(numbers_of(observer, ready, run).await, expected_ready);
-    let outcomes = "SELECT step_seq FROM horsies_workflow_run_step_outcomes \
+    let outcomes = "SELECT step_seq FROM horsies.horsies_workflow_run_step_outcomes \
                     WHERE workflow_run_id = $1 AND outcome_kind = 1";
     assert_eq!(numbers_of(observer, outcomes, run).await, vec![PAST_SLEEP]);
     let counters = "SELECT unnest(ARRAY[open_steps, failed_steps, next_ended_rank]) \
-                    FROM horsies_workflow_runs WHERE id = $1";
+                    FROM horsies.horsies_workflow_runs WHERE id = $1";
     assert_eq!(
         numbers_of(observer, counters, run).await,
         vec![OPEN_STEPS, 0, FIRST_ENDED_RANK + 1]
@@ -468,7 +468,7 @@ async fn a_graph_build_updates_its_run_row_once_with_its_counters_and_its_shape(
     let observer = h.db.connect().await;
     let frozen = observer
         .query_one(
-            "SELECT build_stage::int4, shape_id IS NOT NULL FROM horsies_workflow_runs \
+            "SELECT build_stage::int4, shape_id IS NOT NULL FROM horsies.horsies_workflow_runs \
              WHERE form = 1 AND parent_workflow_run_id IS NULL",
             &[],
         )
@@ -504,8 +504,8 @@ async fn a_build_whose_open_wait_row_already_exists_fails_on_the_key_and_writes_
     let observer = h.db.connect().await;
     let _inserted = observer
         .execute(
-            "INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
-             VALUES ($1, horsies_now() + interval '1 hour', $2, 5)",
+            "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+             VALUES ($1, horsies.horsies_now() + interval '1 hour', $2, 5)",
             &[&run, &SLEEP],
         )
         .await
@@ -523,9 +523,10 @@ async fn a_build_whose_open_wait_row_already_exists_fails_on_the_key_and_writes_
         &SqlState::UNIQUE_VIOLATION,
         "{refused}"
     );
-    let steps = "SELECT step_seq FROM horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    let steps =
+        "SELECT step_seq FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
     assert_eq!(numbers_of(&observer, steps, run).await, Vec::<i32>::new());
-    let stage = "SELECT build_stage::int4 FROM horsies_workflow_runs WHERE id = $1";
+    let stage = "SELECT build_stage::int4 FROM horsies.horsies_workflow_runs WHERE id = $1";
     assert_eq!(numbers_of(&observer, stage, run).await, vec![2]);
     h.teardown().await;
 }

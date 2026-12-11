@@ -11,20 +11,27 @@
 //! [`BaselineForm::Readable`] omits the compact CHECK layer for dual-form
 //! verification tests.
 //!
+//! Every object lives in the schema [`HORSIES_SCHEMA`]. The target rule:
+//! - no schema [`HORSIES_SCHEMA`]: the install runs;
+//! - the schema holds this build's chain (each bookkeeping row a version and
+//!   checksum of this build, and the client family of this build): nothing
+//!   is installed;
+//! - otherwise the install writes nothing and is refused with one cause per
+//!   state ([`SchemaRefusal`], [`SchemaInstallError::OtherFamily`]).
+//!
 //! Install flow ([`install_schema_on`]):
 //! 1. Read the catalog and the bookkeeping with no lock. A database that
-//!    holds this build's chain (each row a version and checksum of this
-//!    build, and the client family of this build) takes no install lock,
-//!    confirms synchronous replication
-//!    (`horsies_commit_waits_for_replication()`), and returns
-//!    [`InstallRan::NoMigration`]. A refused database ([`SchemaRefusal`])
-//!    and another client family are refused without the lock and without a
-//!    write.
+//!    holds this build's chain takes no install lock, confirms synchronous
+//!    replication (`horsies_commit_waits_for_replication()`), and returns
+//!    [`InstallRan::NoMigration`]. A refused database is refused without the
+//!    lock and without a write.
 //! 2. Otherwise take the exclusive session install advisory lock
-//!    ([`InstallLockPlan`]), read the state again under the lock, apply the
-//!    baseline in one `READ COMMITTED` transaction (the schema DDL, the
-//!    bookkeeping row of version `1` and the client family row), and release
-//!    the lock.
+//!    ([`InstallLockPlan`]), read the state again under the lock, and apply
+//!    the baseline in one `READ COMMITTED` transaction: `CREATE SCHEMA`, the
+//!    schema as the search path of the transaction (`SET LOCAL`, so the
+//!    baseline files name their objects with no schema), the baseline text,
+//!    the bookkeeping row of version `1` and the client family row. Then
+//!    release the lock.
 //! 3. A deadlock (`40P01`) or lock timeout (`55P03`) retries up to
 //!    [`INSTALL_MAX_ATTEMPTS`] times with jittered backoff.
 
@@ -45,14 +52,15 @@ use crate::broker::core_rows::{
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
-    RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, TypedStatement, WorkDeadline,
+    RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline, HORSIES_SCHEMA,
 };
 
 pub(crate) mod proof;
 mod schema_refusal;
 
 use proof::{InstallLockHeld, SchemaChange};
-pub use schema_refusal::SchemaRefusal;
+pub use schema_refusal::{SchemaContent, SchemaRefusal};
 
 /// Name of the horsies-owned migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "horsies_migrations";
@@ -239,6 +247,13 @@ pub(crate) fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockW
     MigrationLockWait::within_bounds(caller_work_bound)
 }
 
+/// Lock wait of a handle that waits for the install lock in share mode
+/// before it reads the family: one unit of caller work
+/// (`caller_work_bound`).
+pub(crate) fn shared_install_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {
+    MigrationLockWait::within_bounds(caller_work_bound)
+}
+
 // ---- Install lock ----
 
 /// Name hashed into the advisory install lock key across all horsies clients.
@@ -302,23 +317,37 @@ pub(crate) enum InstallRan {
 
 static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
     "confirm_ready_install",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
+/// `$1` the schema name ([`HORSIES_SCHEMA`]).
 static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
     "read_schema_catalog",
     "SELECT
-         to_regclass('horsies_migrations') IS NOT NULL AS migrations_table,
-         to_regclass('horsies_client_family') IS NOT NULL AS family_table",
-    &[],
+         to_regnamespace($1) IS NOT NULL AS schema_present,
+         to_regclass('horsies.horsies_migrations') IS NOT NULL AS migrations_table,
+         to_regclass('horsies.horsies_client_family') IS NOT NULL AS family_table",
+    &[ParameterType::Text],
+);
+
+/// Creates the schema of every horsies object. The text names
+/// [`HORSIES_SCHEMA`]; a test pins the two together.
+static CREATE_HORSIES_SCHEMA: TypedStatement =
+    TypedStatement::new("create_horsies_schema", "CREATE SCHEMA horsies", &[]);
+
+/// `$1` the search path of the install transaction ([`install_search_path`]).
+static SET_LOCAL_SEARCH_PATH: TypedStatement = TypedStatement::new(
+    "set_local_search_path",
+    "SELECT set_config('search_path', $1, true)",
+    &[ParameterType::Text],
 );
 
 static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
     "read_bookkeeping_with_family",
     "SELECT m.version, m.success, m.checksum,
-            (SELECT f.family FROM horsies_client_family f) AS family
-     FROM horsies_migrations m
+            (SELECT f.family FROM horsies.horsies_client_family f) AS family
+     FROM horsies.horsies_migrations m
      ORDER BY m.version DESC
      LIMIT $1",
     &[ParameterType::Int8],
@@ -327,7 +356,7 @@ static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
 static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
     "read_bookkeeping",
     "SELECT m.version, m.success, m.checksum, NULL::text AS family
-     FROM horsies_migrations m
+     FROM horsies.horsies_migrations m
      ORDER BY m.version DESC
      LIMIT $1",
     &[ParameterType::Int8],
@@ -335,7 +364,7 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
 
 static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
     "record_migration",
-    "INSERT INTO horsies_migrations
+    "INSERT INTO horsies.horsies_migrations
          (version, description, installed_on, success, checksum, execution_time)
      VALUES ($1, $2, now(), TRUE, $3, $4)",
     &[
@@ -385,19 +414,30 @@ struct Bookkeeping {
     family: RecordedFamily,
 }
 
-/// Which bookkeeping tables the database has.
-struct CatalogRow {
-    migrations_table: bool,
-    family_table: bool,
+/// Whether the schema holds the `horsies_client_family` table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FamilyTable {
+    Present,
+    Absent,
+}
+
+/// What the catalog holds for the schema [`HORSIES_SCHEMA`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SchemaCatalog {
+    /// The database has no schema [`HORSIES_SCHEMA`].
+    NoSchema,
+    /// The schema exists and holds no `horsies_migrations` table.
+    NoChainTable,
+    /// The schema holds `horsies_migrations`.
+    ChainTable { family: FamilyTable },
 }
 
 /// The state of a database for this build's chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DatabaseState {
-    /// No `horsies_migrations` table: the install applies the chain. An
-    /// object of the same name as a baseline object makes the install
-    /// transaction fail, and it writes nothing.
-    NoChain,
+    /// No schema [`HORSIES_SCHEMA`]: the install creates it and applies the
+    /// chain.
+    NoSchema,
     /// The bookkeeping is this build's chain; `family` is the recorded
     /// client family.
     Current { family: RecordedFamily },
@@ -410,7 +450,8 @@ pub(crate) enum DatabaseState {
 /// Why a schema install failed.
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaInstallError {
-    /// The database holds objects or migrations this build refuses. Nothing changed.
+    /// The schema holds what this build does not install into. Nothing
+    /// changed.
     #[error("schema install refused: {0}")]
     Refused(SchemaRefusal),
     /// The database was installed by another client family. Nothing changed.
@@ -474,6 +515,22 @@ impl SchemaInstallError {
             | SchemaInstallError::LockWaitExhausted { failure, .. } => {
                 crate::broker::error::is_retryable_statement_failure(failure)
             }
+        }
+    }
+
+    /// The API deploy code of the error: the code of a refusal
+    /// ([`SchemaRefusal::deploy_code`]); `None` for every other cause, also
+    /// for another client family (the API has no deploy code for it). Pure.
+    pub(crate) const fn deploy_code(&self) -> Option<crate::catalog::DeployCode> {
+        match self {
+            SchemaInstallError::Refused(refusal) => refusal.deploy_code(),
+            SchemaInstallError::OtherFamily { .. }
+            | SchemaInstallError::UnknownStoredFamily(_)
+            | SchemaInstallError::Lock(_)
+            | SchemaInstallError::Statement(_)
+            | SchemaInstallError::RowDecode(_)
+            | SchemaInstallError::InMigration { .. }
+            | SchemaInstallError::LockWaitExhausted { .. } => None,
         }
     }
 
@@ -558,9 +615,9 @@ impl From<SchemaInstallError> for BrokerError {
 /// `bookkeeping`, for `baseline`. Pure.
 ///
 /// - a version above this build's newest: [`SchemaRefusal::SchemaNewer`];
-/// - versions that are not the chain of this build (no baseline row, or a
-///   version below the newest that this build does not ship):
-///   [`SchemaRefusal::ForeignMigrations`];
+/// - versions that are not the chain of this build (no row, or a version
+///   below the newest that this build does not ship):
+///   [`SchemaRefusal::NotOwnChain`] with [`SchemaContent::OtherVersions`];
 /// - the baseline row recorded as failed:
 ///   [`SchemaRefusal::MigrationIncomplete`];
 /// - the baseline row of another checksum:
@@ -573,11 +630,16 @@ fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -
     if let Some(&stored) = versions.last().filter(|stored| **stored > own) {
         return DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own });
     }
+    let not_own_chain = |versions: Vec<i64>| {
+        DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+            content: SchemaContent::OtherVersions { versions },
+        })
+    };
     let [row] = applied.as_slice() else {
-        return DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations { versions });
+        return not_own_chain(versions);
     };
     if row.version != own {
-        return DatabaseState::Unsupported(SchemaRefusal::ForeignMigrations { versions });
+        return not_own_chain(versions);
     }
     match (
         row.run,
@@ -616,18 +678,42 @@ async fn checkout(
         })
 }
 
+/// The catalog of the three presence columns. A relation of the schema
+/// exists only when the schema does, so no table column counts without the
+/// schema. Pure.
+fn schema_catalog_of(schema: bool, migrations: bool, family: bool) -> SchemaCatalog {
+    match (schema, migrations, family) {
+        (false, _, _) => SchemaCatalog::NoSchema,
+        (true, false, _) => SchemaCatalog::NoChainTable,
+        (true, true, true) => SchemaCatalog::ChainTable {
+            family: FamilyTable::Present,
+        },
+        (true, true, false) => SchemaCatalog::ChainTable {
+            family: FamilyTable::Absent,
+        },
+    }
+}
+
 async fn read_catalog(
     connection: &mut PooledConnection,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<CatalogRow, SchemaInstallError> {
+) -> Result<SchemaCatalog, SchemaInstallError> {
     let statement = &READ_SCHEMA_CATALOG;
-    let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
+    let schema = HORSIES_SCHEMA;
+    let rows = query_on(
+        connection,
+        log,
+        &statement.bind().value(&schema).finish(),
+        deadline,
+    )
+    .await?;
     let row = one_row(rows, statement)?;
-    Ok(CatalogRow {
-        migrations_table: column(&row, statement, "migrations_table")?,
-        family_table: column(&row, statement, "family_table")?,
-    })
+    Ok(schema_catalog_of(
+        column(&row, statement, "schema_present")?,
+        column(&row, statement, "migrations_table")?,
+        column(&row, statement, "family_table")?,
+    ))
 }
 
 fn applied_migration(
@@ -649,13 +735,13 @@ fn applied_migration(
 
 async fn read_bookkeeping(
     connection: &mut PooledConnection,
-    family_table: bool,
+    family_table: FamilyTable,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<Bookkeeping, SchemaInstallError> {
     let statement = match family_table {
-        true => &READ_BOOKKEEPING_WITH_FAMILY,
-        false => &READ_BOOKKEEPING,
+        FamilyTable::Present => &READ_BOOKKEEPING_WITH_FAMILY,
+        FamilyTable::Absent => &READ_BOOKKEEPING,
     };
     let limit = CATALOG_ROW_LIMIT;
     let rows = query_on(
@@ -684,12 +770,13 @@ async fn read_state_on(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<DatabaseState, SchemaInstallError> {
-    let catalog = read_catalog(connection, log, deadline).await?;
-    match catalog.migrations_table {
-        false => Ok(DatabaseState::NoChain),
-        true => {
-            let bookkeeping =
-                read_bookkeeping(connection, catalog.family_table, log, deadline).await?;
+    match read_catalog(connection, log, deadline).await? {
+        SchemaCatalog::NoSchema => Ok(DatabaseState::NoSchema),
+        SchemaCatalog::NoChainTable => Ok(DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+            content: SchemaContent::NoChainTable,
+        })),
+        SchemaCatalog::ChainTable { family } => {
+            let bookkeeping = read_bookkeeping(connection, family, log, deadline).await?;
             Ok(classify_bookkeeping(bookkeeping, baseline))
         }
     }
@@ -814,7 +901,7 @@ async fn run_install_once(
         DatabaseState::Unsupported(refusal) => {
             return Err(RunFailure::Install(SchemaInstallError::Refused(refusal)));
         }
-        DatabaseState::NoChain
+        DatabaseState::NoSchema
         | DatabaseState::Current {
             family: RecordedFamily::NotRecorded,
         } => {
@@ -849,7 +936,7 @@ async fn install_under_lock(
     let deadline = session.held.step_deadline();
     let state = read_state_on(&mut session.attempt.connection, baseline, log, deadline).await?;
     match state {
-        DatabaseState::NoChain => {
+        DatabaseState::NoSchema => {
             apply_baseline_transaction(
                 &mut session.attempt.connection,
                 &session.held,
@@ -910,18 +997,7 @@ async fn apply_baseline_transaction(
         .await
         .map_err(|failure| migration_failure(baseline.version, lock_wait, failure))?;
 
-    let lock_timeout_text = lock_wait.setting();
-    if let Err(failure) = query_in(
-        &mut transaction,
-        log,
-        &SET_LOCAL_LOCK_TIMEOUT
-            .bind()
-            .value(&lock_timeout_text)
-            .finish(),
-        deadline,
-    )
-    .await
-    {
+    if let Err(failure) = enter_new_schema(&mut transaction, lock_wait, log, deadline).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(baseline.version, lock_wait, failure));
     }
@@ -973,6 +1049,56 @@ async fn apply_baseline_transaction(
         .commit(held.step_deadline())
         .await
         .map_err(|failure| migration_failure(baseline.version, lock_wait, failure))?;
+    Ok(())
+}
+
+/// The search path of an install transaction: [`HORSIES_SCHEMA`], then
+/// `pg_temp`, so a temporary relation never takes the place of a baseline
+/// name. Pure.
+pub(crate) fn install_search_path() -> String {
+    format!("{HORSIES_SCHEMA}, pg_temp")
+}
+
+/// The first statements of the baseline transaction: its `lock_timeout`
+/// (`lock_wait`), `CREATE SCHEMA` of [`HORSIES_SCHEMA`], and the schema as
+/// the search path of the transaction (`SET LOCAL`: the baseline files name
+/// their objects with no schema). Writes the schema in the open
+/// transaction; it does not commit.
+///
+/// Errors: the [`StatementFailure`] of the first statement that failed; a
+/// schema of the same name created since the read is SQLSTATE `42P06`.
+async fn enter_new_schema(
+    transaction: &mut Transaction<'_>,
+    lock_wait: MigrationLockWait,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    let lock_timeout_text = lock_wait.setting();
+    let _set = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_LOCK_TIMEOUT
+            .bind()
+            .value(&lock_timeout_text)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let _created = execute_in(
+        transaction,
+        log,
+        &CREATE_HORSIES_SCHEMA.bind().finish(),
+        deadline,
+    )
+    .await?;
+    let search_path = install_search_path();
+    let _path = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_SEARCH_PATH.bind().value(&search_path).finish(),
+        deadline,
+    )
+    .await?;
     Ok(())
 }
 

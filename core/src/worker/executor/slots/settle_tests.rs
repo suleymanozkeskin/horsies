@@ -255,7 +255,7 @@ fn a_seat_timeout_out_of_its_bounds_cannot_be_built() {
 /// The `ISOLATED` route of the `default` queue of the fixture.
 async fn isolated_route(fx: &TaskSendFixture) -> i32 {
     sql::query_scalar(
-        "SELECT route_id FROM horsies_claim_routes WHERE queue_id = $1 AND execution_mode = 1",
+        "SELECT route_id FROM horsies.horsies_claim_routes WHERE queue_id = $1 AND execution_mode = 1",
     )
     .bind(fx.ids.queues["default"])
     .fetch_one(&fx.pool)
@@ -285,8 +285,8 @@ async fn writer(fx: &TaskSendFixture) -> OutcomeWriter {
 /// The outcome and the error code of the end row of a task run.
 async fn end_row(fx: &TaskSendFixture, task_id: uuid::Uuid) -> (i16, Option<String>) {
     sql::query_as(
-        "SELECT e.outcome, c.code FROM horsies_task_run_ends e \
-         LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+        "SELECT e.outcome, c.code FROM horsies.horsies_task_run_ends e \
+         LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1",
     )
     .bind(task_id)
@@ -298,7 +298,7 @@ async fn end_row(fx: &TaskSendFixture, task_id: uuid::Uuid) -> (i16, Option<Stri
 /// The queue entry of a task run: state, attempt and route.
 async fn queue_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Option<(i16, i16, i32)> {
     sql::query_as(
-        "SELECT state, attempt, route_id FROM horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT state, attempt, route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_id)
     .fetch_optional(&fx.pool)
@@ -309,8 +309,8 @@ async fn queue_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Option<(i16, 
 /// The superseded attempts of a task run: attempt and error code.
 async fn superseded(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Vec<(i16, String)> {
     sql::query_as(
-        "SELECT s.attempt, c.code FROM horsies_task_run_superseded_attempts s \
-         JOIN horsies_error_codes c ON c.error_code_id = s.error_code_id \
+        "SELECT s.attempt, c.code FROM horsies.horsies_task_run_superseded_attempts s \
+         JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
          WHERE s.task_run_id = $1 ORDER BY s.attempt",
     )
     .bind(task_id)
@@ -542,12 +542,13 @@ async fn a_task_that_reached_no_child_goes_back_to_the_queue() {
         .await;
 
     assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
-    let (state, worker): (i16, Option<i32>) =
-        sql::query_as("SELECT state, worker_id FROM horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(claimed.task_id)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("the entry stays");
+    let (state, worker): (i16, Option<i32>) = sql::query_as(
+        "SELECT state, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the entry stays");
     assert_eq!((state, worker), (1, None));
 }
 
@@ -588,11 +589,12 @@ async fn a_result_of_a_run_whose_claim_moved_on_is_refused_by_the_fence() {
         .await;
 
     assert_eq!(settled, Settlement::NotHeld);
-    let ends: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_task_run_ends WHERE task_run_id = $1")
-            .bind(stale.task_id)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count the end rows");
+    let ends: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+    )
+    .bind(stale.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the end rows");
     assert_eq!(ends, 0);
 }

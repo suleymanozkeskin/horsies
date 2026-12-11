@@ -150,7 +150,7 @@ fn fired_one(outcome: &FireScheduleSlotOutcome) -> bool {
 async fn runs_of(observer: &Client, schedule: i32) -> i64 {
     count(
         observer,
-        "SELECT count(*) FROM horsies_task_runs WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1",
         &[&schedule],
     )
     .await
@@ -199,7 +199,7 @@ async fn behind_a_gate_in_order<A, B>(
     gate.begin().await;
     let held = gate
         .query(
-            "SELECT 1 FROM horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE",
+            "SELECT 1 FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE",
             &[&schedule],
         )
         .await;
@@ -271,7 +271,7 @@ async fn a_create_that_waits_for_a_registration_of_the_same_name_is_refused_as_t
     gate.begin().await;
     let _held = gate
         .query(
-            "SELECT 1 FROM horsies_schedule_state WHERE schedule_name_id = $1 FOR KEY SHARE",
+            "SELECT 1 FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1 FOR KEY SHARE",
             &[&kept],
         )
         .await;
@@ -310,7 +310,7 @@ async fn a_registration_that_waits_for_a_create_of_the_same_name_is_refused_as_o
     gate.begin().await;
     let _gated_name = gate
         .execute(
-            "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+            "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
             &[&GATE_NAME_ID, &"shared.name"],
         )
         .await;

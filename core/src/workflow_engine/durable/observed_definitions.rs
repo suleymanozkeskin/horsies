@@ -43,11 +43,11 @@ const EDGE_KIND_OBSERVED: i16 = 2;
 static OBSERVED_BY_NAME: TypedStatement = TypedStatement::new(
     "durable_observed_definition_by_name",
     "SELECT EXISTS ( \
-         SELECT 1 FROM horsies_workflow_version_waits e \
+         SELECT 1 FROM horsies.horsies_workflow_version_waits e \
          WHERE e.workflow_version_id = $1 AND e.edge_kind = $2 AND e.target_kind = $3 \
            AND e.target_id = CASE $3 \
-               WHEN 1 THEN (SELECT t.task_name_id FROM horsies_task_names t WHERE t.name = $4) \
-               ELSE (SELECT w.workflow_id FROM horsies_workflows w WHERE w.name = $4) END \
+               WHEN 1 THEN (SELECT t.task_name_id FROM horsies.horsies_task_names t WHERE t.name = $4) \
+               ELSE (SELECT w.workflow_id FROM horsies.horsies_workflows w WHERE w.name = $4) END \
      ) AS listed",
     &[
         ParameterType::Int4,
@@ -150,7 +150,7 @@ pub(crate) fn not_observed(step_seq: i32, definition: ObservedDefinition<'_>) ->
 
 static LEAF_PRESENT: TypedStatement = TypedStatement::new(
     "durable_observed_task_leaf_present",
-    "SELECT to_regclass($1) IS NOT NULL AS present",
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
     &[ParameterType::Text],
 );
 
@@ -248,7 +248,7 @@ async fn task_name_of(
         return Ok(TargetName::NoRow);
     }
     let sql = format!(
-        "SELECT tn.name FROM {leaf} r JOIN horsies_task_names tn ON tn.task_name_id = r.task_name_id \
+        "SELECT tn.name FROM horsies.{leaf} r JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
          WHERE r.id = $1 AND r.retention_class_id = $2"
     );
     let rows = query_unnamed_in(

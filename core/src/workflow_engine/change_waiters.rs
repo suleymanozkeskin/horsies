@@ -339,12 +339,12 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
         "SELECT w.state, w.root_workflow_run_id, w.result_or_error, pv.step_seq AS published_step, \
                 coalesce(o.envelope, sg.payload) AS published_value \
-         FROM {runs} w \
-         LEFT JOIN {published} pv \
+         FROM horsies.{runs} w \
+         LEFT JOIN horsies.{published} pv \
            ON pv.workflow_run_id = w.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
-         LEFT JOIN {outcomes} o \
+         LEFT JOIN horsies.{outcomes} o \
            ON o.workflow_run_id = w.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
-         LEFT JOIN {signals} sg \
+         LEFT JOIN horsies.{signals} sg \
            ON sg.workflow_run_id = w.id AND sg.signal_seq = o.signal_seq AND sg.retention_class_id = $2 \
          WHERE w.id = $1 AND w.retention_class_id = $2",
         runs = leaves.run,
@@ -452,13 +452,13 @@ const TASK_FACT: &str = "change_waiters_read_task_fact";
 
 static LEAF_PRESENT: TypedStatement = TypedStatement::new(
     "change_waiters_task_leaf_present",
-    "SELECT to_regclass($1) IS NOT NULL AS present",
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
     &[ParameterType::Text],
 );
 
 static LOCK_TASK_ENTRY_FOR_SHARE: TypedStatement = TypedStatement::new(
     "change_waiters_lock_task_entry",
-    "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+    "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
     &[ParameterType::Uuid],
 );
 
@@ -515,7 +515,7 @@ async fn read_task_fact(
         return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     }
     let invocation_sql = format!(
-        "SELECT invocation FROM {} WHERE id = $1 AND retention_class_id = $2",
+        "SELECT invocation FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.runs
     );
     let rows = query_unnamed_in(
@@ -573,7 +573,7 @@ async fn read_task_end(
 ) -> Result<MemberFactRead, BrokerError> {
     let sql = format!(
         "SELECT e.outcome, c.code AS error_code, e.result \
-         FROM {} e LEFT JOIN horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         FROM horsies.{} e LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         leaves.ends
     );
@@ -610,7 +610,7 @@ async fn read_task_published(
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
     let sql = format!(
-        "SELECT publish_count, value FROM {} \
+        "SELECT publish_count, value FROM horsies.{} \
          WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
         leaves.published
     );
@@ -668,7 +668,7 @@ pub(crate) struct ChangeWaiterRegistration {
 
 static REGISTER_WAITER: TypedStatement = TypedStatement::new(
     "change_waiters_register",
-    "INSERT INTO horsies_run_change_waiters ( \
+    "INSERT INTO horsies.horsies_run_change_waiters ( \
          target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_step_seq, \
          seen_publish_count, waiter_retention_class_id, target_kind, fact_kind, seen_state \
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
@@ -791,7 +791,7 @@ pub(crate) async fn register_change_waiter_in_tx(
 
 static DELETE_WAITER_ROWS_OF_STEP: TypedStatement = TypedStatement::new(
     "change_waiters_delete_of_step",
-    "DELETE FROM horsies_run_change_waiters WHERE waiter_run_id = $1 AND waiter_step_seq = $2",
+    "DELETE FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1 AND waiter_step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
@@ -818,14 +818,14 @@ pub(crate) async fn delete_waiter_rows_of_step_in_tx(
 
 static OLDEST_NOTICES: TypedStatement = TypedStatement::new(
     "change_waiters_oldest_notices",
-    "SELECT target_id, fact_kind, value_name_id FROM horsies_run_change_notices \
+    "SELECT target_id, fact_kind, value_name_id FROM horsies.horsies_run_change_notices \
      ORDER BY noticed_at, target_id LIMIT $1",
     &[ParameterType::Int8],
 );
 
 static WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
     "change_waiters_of_notice",
-    "SELECT waiter_run_id, waiter_retention_class_id FROM horsies_run_change_waiters \
+    "SELECT waiter_run_id, waiter_retention_class_id FROM horsies.horsies_run_change_waiters \
      WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
      ORDER BY waiter_run_id LIMIT $4",
     &[
@@ -838,7 +838,7 @@ static WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
 
 static DELETE_WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
     "change_waiters_delete_of_notice",
-    "DELETE FROM horsies_run_change_waiters \
+    "DELETE FROM horsies.horsies_run_change_waiters \
      WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
        AND waiter_run_id = ANY($4::uuid[]) \
      RETURNING waiter_run_id, waiter_retention_class_id",
@@ -852,10 +852,10 @@ static DELETE_WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
 
 static INSERT_CHANGE_ITEM: TypedStatement = TypedStatement::new(
     "change_waiters_insert_inbox_item",
-    "INSERT INTO horsies_workflow_run_inbox ( \
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), $2, NULL, NULL, \
+     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), $2, NULL, NULL, \
                5::smallint, NULL, NULL, $3, NULL)",
     &[
         ParameterType::Uuid,
@@ -866,9 +866,9 @@ static INSERT_CHANGE_ITEM: TypedStatement = TypedStatement::new(
 
 static DELETE_SPENT_NOTICE: TypedStatement = TypedStatement::new(
     "change_waiters_delete_spent_notice",
-    "DELETE FROM horsies_run_change_notices n \
+    "DELETE FROM horsies.horsies_run_change_notices n \
      WHERE n.target_id = $1 AND n.fact_kind = $2 AND n.value_name_id = $3 \
-       AND NOT EXISTS (SELECT 1 FROM horsies_run_change_waiters w \
+       AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
                        WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
                          AND w.value_name_id = n.value_name_id)",
     &[

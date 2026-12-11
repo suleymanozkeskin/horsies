@@ -47,14 +47,14 @@ use crate::workflow_engine::quarantine::{
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static COUNT_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "durable_segments_count_open_waits",
     "SELECT count(*)::integer AS cnt \
-     FROM horsies_workflow_run_open_waits \
+     FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -62,14 +62,14 @@ static COUNT_OPEN_WAITS: TypedStatement = TypedStatement::new(
 static RESOLVE_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
     "durable_segments_resolve_workflow_version",
     "SELECT workflow_version_id \
-     FROM horsies_workflow_versions \
+     FROM horsies.horsies_workflow_versions \
      WHERE workflow_id = $1 AND version = $2",
     &[ParameterType::Int4, ParameterType::Int2],
 );
 
 static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
     "durable_segments_release_wake_up_new_segment",
-    "SELECT horsies_release_wake_up( \
+    "SELECT horsies.horsies_release_wake_up( \
          $1, $2, $3, $4, $5, NULL, NULL, $6, NULL, NULL, NULL \
      ) AS status",
     &[
@@ -84,7 +84,7 @@ static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
 
 static READ_DB_NOW: TypedStatement = TypedStatement::new(
     "durable_segments_read_db_now",
-    "SELECT horsies_now() AS db_now",
+    "SELECT horsies.horsies_now() AS db_now",
     &[],
 );
 
@@ -290,7 +290,7 @@ async fn commit_new_segment_in_tx(
              state, open_steps, segment, segment_first_seq, \
              workflow_version_id, pending_version_id, \
              wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM {run_leaf} \
+         FROM horsies.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
          FOR UPDATE"
     );
@@ -424,7 +424,7 @@ async fn commit_new_segment_in_tx(
 
     // 4. Advance segment, segment_first_seq, carry input, and optional version atomically.
     let update_sql = format!(
-        "UPDATE {run_leaf} \
+        "UPDATE horsies.{run_leaf} \
          SET segment = $3, \
              segment_first_seq = $4, \
              input = $5, \

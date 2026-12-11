@@ -198,7 +198,7 @@ async fn relayed_runs(w: &World) -> i64 {
     crate::test_support::connect(w.fx.pool.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies_task_runs t JOIN horsies_task_names n \
+            "SELECT count(*) FROM horsies.horsies_task_runs t JOIN horsies.horsies_task_names n \
              ON n.task_name_id = t.task_name_id WHERE n.name = $1",
             &[&ROW_TASK],
         )
@@ -214,7 +214,7 @@ async fn commands_in_apply_order(w: &World, ids: &[Uuid]) -> Vec<Uuid> {
     crate::test_support::connect(w.fx.pool.url())
         .await
         .query(
-            "SELECT command_id FROM horsies_caller_commands \
+            "SELECT command_id FROM horsies.horsies_caller_commands \
              WHERE command_id = ANY($1) AND state = 2 ORDER BY xmin::text::bigint",
             &[&ids],
         )

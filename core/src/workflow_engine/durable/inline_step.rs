@@ -65,20 +65,20 @@ use crate::workflow_engine::quarantine::{
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_inline_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static READ_DB_NOW: TypedStatement = TypedStatement::new(
     "durable_inline_read_db_now",
-    "SELECT horsies_now() AS db_now",
+    "SELECT horsies.horsies_now() AS db_now",
     &[],
 );
 
 static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
     "durable_inline_lookup_task_name",
     "SELECT task_name_id, options_id \
-     FROM horsies_task_names \
+     FROM horsies.horsies_task_names \
      WHERE name = $1",
     &[ParameterType::Text],
 );
@@ -86,7 +86,7 @@ static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
 static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_inline_insert_task_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies_task_runs ( \
+         INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -106,12 +106,12 @@ static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::n
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          1::smallint, \
-         horsies_feed_event( \
+         horsies.horsies_feed_event( \
              1::smallint, \
              ins.id, \
              ins.workflow_run_id, \
@@ -667,7 +667,7 @@ async fn begin_inline_attempt_tx(
     let res = async {
         let lock_sql = format!(
             "SELECT state, wake_up_state, wake_up_worker_id, wake_up_generation \
-             FROM {run_leaf} \
+             FROM horsies.{run_leaf} \
              WHERE id = $1 AND retention_class_id = $2 \
              FOR UPDATE"
         );
@@ -727,7 +727,7 @@ async fn begin_inline_attempt_tx(
         // Count prior superseded attempts (0 for attempt 1).
         let sup_count_sql = format!(
             "SELECT count(*)::smallint AS cnt \
-             FROM {sup_leaf} \
+             FROM horsies.{sup_leaf} \
              WHERE task_run_id = $1 AND retention_class_id = $2"
         );
         let prior_attempts: i16 = match query_unnamed_in(
@@ -753,7 +753,7 @@ async fn begin_inline_attempt_tx(
 
         // Check whether step row already exists (e.g. retrying attempt k > 1).
         let check_step_sql = format!(
-            "SELECT state FROM {steps_leaf} \
+            "SELECT state FROM horsies.{steps_leaf} \
              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
         );
         let existing_step = query_unnamed_in(
@@ -795,7 +795,7 @@ async fn begin_inline_attempt_tx(
 
             let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
             let ins_step_sql = format!(
-                "INSERT INTO {steps_leaf} ( \
+                "INSERT INTO horsies.{steps_leaf} ( \
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, inline_attempt_claimed_at, inline_attempt_began_at, \
                      inline_attempt_claim_generation, step_seq, segment, \
@@ -843,7 +843,7 @@ async fn begin_inline_attempt_tx(
             .await?;
 
             let bump_open_sql = format!(
-                "UPDATE {run_leaf} \
+                "UPDATE horsies.{run_leaf} \
                  SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2"
             );
@@ -860,7 +860,7 @@ async fn begin_inline_attempt_tx(
         } else {
             // Retry attempt k > 1: set live inline_attempt_* columns on the started step.
             let upd_live_sql = format!(
-                "UPDATE {steps_leaf} \
+                "UPDATE horsies.{steps_leaf} \
                  SET inline_attempt_claimed_at = $4, \
                      inline_attempt_began_at = $5, \
                      inline_attempt_claim_generation = $6 \
@@ -934,7 +934,7 @@ async fn finish_inline_success_tx(
     let res = async {
         let lock_sql = format!(
             "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-             FROM {run_leaf} \
+             FROM horsies.{run_leaf} \
              WHERE id = $1 AND retention_class_id = $2 \
              FOR UPDATE"
         );
@@ -1016,7 +1016,7 @@ async fn finish_inline_success_tx(
         };
 
         let ins_out_sql = format!(
-            "INSERT INTO {outcomes_leaf} ( \
+            "INSERT INTO horsies.{outcomes_leaf} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
@@ -1046,7 +1046,7 @@ async fn finish_inline_success_tx(
         .await?;
 
         let upd_step_sql = format!(
-            "UPDATE {steps_leaf} \
+            "UPDATE horsies.{steps_leaf} \
              SET state = 4::smallint, \
                  ended_at = $4, \
                  ended_rank = $5, \
@@ -1080,7 +1080,7 @@ async fn finish_inline_success_tx(
         .await?;
 
         let upd_run_sql = format!(
-            "UPDATE {run_leaf} \
+            "UPDATE horsies.{run_leaf} \
              SET open_steps = greatest(open_steps - 1, 0), \
                  next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2"
@@ -1167,7 +1167,7 @@ async fn finish_inline_failure_tx(
     let res = async {
         let lock_sql = format!(
             "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-             FROM {run_leaf} \
+             FROM horsies.{run_leaf} \
              WHERE id = $1 AND retention_class_id = $2 \
              FOR UPDATE"
         );
@@ -1272,7 +1272,7 @@ async fn finish_inline_failure_tx(
         if let (Some(next_att), Some(due_at)) = (next_attempt, retry_due_at) {
             // Superseded attempt: clear live inline_attempt_* columns, keep step state = 3.
             let clear_live_sql = format!(
-                "UPDATE {steps_leaf} \
+                "UPDATE horsies.{steps_leaf} \
                  SET inline_attempt_claimed_at = NULL, \
                      inline_attempt_began_at = NULL, \
                      inline_attempt_claim_generation = NULL \
@@ -1318,7 +1318,7 @@ async fn finish_inline_failure_tx(
             encode_step_error_envelope(error_code, error_message, encoded_err_data.as_deref());
 
         let ins_out_sql = format!(
-            "INSERT INTO {outcomes_leaf} ( \
+            "INSERT INTO horsies.{outcomes_leaf} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
@@ -1350,7 +1350,7 @@ async fn finish_inline_failure_tx(
         .await?;
 
         let upd_step_sql = format!(
-            "UPDATE {steps_leaf} \
+            "UPDATE horsies.{steps_leaf} \
              SET state = 5::smallint, \
                  ended_at = $4, \
                  ended_rank = $5, \
@@ -1384,7 +1384,7 @@ async fn finish_inline_failure_tx(
         .await?;
 
         let upd_run_sql = format!(
-            "UPDATE {run_leaf} \
+            "UPDATE horsies.{run_leaf} \
              SET open_steps = greatest(open_steps - 1, 0), \
                  failed_steps = failed_steps + 1, \
                  next_ended_rank = next_ended_rank + 1 \
@@ -1495,7 +1495,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
         // Read the ended wake-up row for `older_gen`.
         let wu_sql = format!(
             "SELECT worker_id, ended_how \
-             FROM {wake_ups_leaf} \
+             FROM horsies.{wake_ups_leaf} \
              WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3"
         );
         let wu_rows = match query_unnamed_in(
@@ -1548,7 +1548,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
         // Read task_name_id and max_attempts from horsies_task_runs_<leaf>.
         let tr_sql = format!(
             "SELECT task_name_id, max_attempts \
-             FROM {task_runs_leaf} \
+             FROM horsies.{task_runs_leaf} \
              WHERE id = $1 AND retention_class_id = $2"
         );
         let tr_rows = query_unnamed_in(
@@ -1571,7 +1571,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
 
         let sup_sql = format!(
             "SELECT count(*)::smallint AS cnt \
-             FROM {sup_leaf} \
+             FROM horsies.{sup_leaf} \
              WHERE task_run_id = $1 AND retention_class_id = $2"
         );
         let prior_sup: i16 = match query_unnamed_in(
@@ -1660,7 +1660,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
 
         if will_retry {
             let clear_sql = format!(
-                "UPDATE {steps_leaf} \
+                "UPDATE horsies.{steps_leaf} \
                  SET inline_attempt_claimed_at = NULL, \
                      inline_attempt_began_at = NULL, \
                      inline_attempt_claim_generation = NULL \
@@ -1689,7 +1689,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             *failed_steps += 1;
 
             let ins_out_sql = format!(
-                "INSERT INTO {outcomes_leaf} ( \
+                "INSERT INTO horsies.{outcomes_leaf} ( \
                      workflow_run_id, recorded_at, signal_seq, step_seq, \
                      error_code_id, outcome_kind, retention_class_id, envelope \
                  ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
@@ -1721,7 +1721,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             .await?;
 
             let upd_step_sql = format!(
-                "UPDATE {steps_leaf} \
+                "UPDATE horsies.{steps_leaf} \
                  SET state = 5::smallint, \
                      ended_at = $4, \
                      ended_rank = $5, \
@@ -1754,7 +1754,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             .await?;
 
             let upd_run_sql = format!(
-                "UPDATE {run_leaf} \
+                "UPDATE horsies.{run_leaf} \
                  SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
                  WHERE id = $1 AND retention_class_id = $2"
             );

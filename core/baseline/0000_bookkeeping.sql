@@ -6,7 +6,11 @@
 --
 -- Rules:
 -- - No database column defaults: every insert names every value.
--- - Objects are created in the current schema (no schema qualifier).
+-- - Objects are created in the schema horsies with no schema qualifier: the installer creates the schema and sets it
+--   as the search path of the install transaction.
+-- - Each function binds its search path (SET search_path = horsies, pg_temp), so it reads the same objects for every
+--   caller. A function that the planner inlines, or that a statement calls once per row, has no SET clause (the clause
+--   stops inlining and costs a setting change per call): it names every object with the schema in its body.
 -- - Plain DDL with no transaction control.
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -48,6 +52,7 @@ CREATE TABLE horsies_client_family (
 -- assigns a transaction id and emits WAL without touching any table or taking any lock.
 CREATE FUNCTION horsies_commit_waits_for_replication() RETURNS void
     LANGUAGE plpgsql VOLATILE
+    SET search_path = horsies, pg_temp
     AS $$
 BEGIN
     PERFORM pg_logical_emit_message(true, 'horsies', ''::text);
@@ -84,6 +89,7 @@ VALUES (true, gen_random_uuid(), statement_timestamp());
 CREATE FUNCTION horsies_reset_installation(p_current uuid)
 RETURNS TABLE(outcome text, installation_id uuid)
     LANGUAGE plpgsql VOLATILE
+    SET search_path = horsies, pg_temp
     AS $$
 #variable_conflict use_column
 DECLARE

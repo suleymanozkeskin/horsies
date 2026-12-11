@@ -104,7 +104,7 @@ async fn two_schedulers_that_fire_one_fire_time_of_a_graph_schedule_make_one_run
     let due = next_fire_at - chrono::Duration::minutes(10);
     let changed = observer
         .execute(
-            "UPDATE horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
             &[&schedule, &due],
         )
         .await
@@ -114,7 +114,7 @@ async fn two_schedulers_that_fire_one_fire_time_of_a_graph_schedule_make_one_run
     gate.begin().await;
     let _locked = gate
         .query(
-            "SELECT 1 FROM horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE",
+            "SELECT 1 FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE",
             &[&schedule],
         )
         .await;
@@ -135,15 +135,15 @@ async fn two_schedulers_that_fire_one_fire_time_of_a_graph_schedule_make_one_run
     );
     let runs = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_runs WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE schedule_name_id = $1",
         &[&schedule],
     )
     .await;
     assert_eq!(runs, 1);
     let entries = count(
         &observer,
-        "SELECT count(*) FROM horsies_wake_up_queue q \
-         JOIN horsies_workflow_runs w ON w.id = q.workflow_run_id \
+        "SELECT count(*) FROM horsies.horsies_wake_up_queue q \
+         JOIN horsies.horsies_workflow_runs w ON w.id = q.workflow_run_id \
          WHERE w.schedule_name_id = $1",
         &[&schedule],
     )
@@ -191,7 +191,7 @@ async fn a_cancel_that_commits_before_the_first_wake_up_begins_leaves_the_graph_
     assert_eq!(end.run.state, WorkflowRunState::Cancelled);
     let steps = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
         &[&run],
     )
     .await;
@@ -389,7 +389,7 @@ async fn a_cancel_that_waits_for_a_held_graph_build_ends_the_built_run_cancelled
     let observer = h.db.connect().await;
     let steps = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
         &[&run],
     )
     .await;

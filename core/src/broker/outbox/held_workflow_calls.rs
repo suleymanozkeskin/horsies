@@ -92,8 +92,8 @@ impl StartClass {
 
 static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_held_start_read_clock",
-    "SELECT horsies_now() AS db_now, cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe LEFT JOIN horsies_cluster_settings cs ON true",
+    "SELECT horsies.horsies_now() AS db_now, cs.stored_value_limit \
+     FROM (SELECT 1) AS _probe LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
 
@@ -102,8 +102,8 @@ static RESOLVE_WORKFLOW_RANGES: TypedStatement = TypedStatement::new(
     "SELECT u.item_index, c.family, c.kind, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
-     LEFT JOIN horsies_retention_classes c ON c.retention_class_id = u.retention_class_id \
-     LEFT JOIN horsies_partition_ranges p \
+     LEFT JOIN horsies.horsies_retention_classes c ON c.retention_class_id = u.retention_class_id \
+     LEFT JOIN horsies.horsies_partition_ranges p \
        ON p.retention_class_id = u.retention_class_id \
       AND p.lower_id <= u.workflow_run_id \
       AND p.upper_id > u.workflow_run_id \

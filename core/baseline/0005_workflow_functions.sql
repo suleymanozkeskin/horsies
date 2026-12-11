@@ -61,7 +61,7 @@ BEGIN
 
     SELECT rc.kind, rc.leaf_days
     INTO v_kind, v_leaf_days
-    FROM horsies_retention_classes rc
+    FROM horsies.horsies_retention_classes rc
     WHERE rc.retention_class_id = p_retention_class_id
       AND rc.family = 2;
 
@@ -74,7 +74,7 @@ BEGIN
     END IF;
 
     BEGIN
-        v_birth_date := (horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
+        v_birth_date := (horsies.horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
     EXCEPTION WHEN datetime_field_overflow THEN
         RETURN NULL;
     END;
@@ -96,6 +96,7 @@ CREATE FUNCTION horsies_return_wake_up_permits(
     p_cluster_stripe smallint
 ) RETURNS void
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_rec record;
@@ -143,6 +144,7 @@ CREATE FUNCTION horsies_arm_wake_up(
     p_limit_key_digest uuid DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_entry horsies_wake_up_queue%ROWTYPE;
@@ -244,6 +246,7 @@ CREATE FUNCTION horsies_insert_version_move_refused_at_ending(
     p_xact_id bigint
 ) RETURNS void
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 BEGIN
     EXECUTE format(
@@ -294,6 +297,7 @@ $horsies$;
 
 CREATE FUNCTION horsies_crash_limit_detail(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
 LANGUAGE sql IMMUTABLE STRICT
+SET search_path = horsies, pg_temp
 AS $horsies$
     SELECT convert_to(
         json_build_object(
@@ -338,6 +342,7 @@ CREATE FUNCTION horsies_begin_wake_up(
     had_older_running_defect boolean
 )
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -939,6 +944,7 @@ CREATE FUNCTION horsies_release_wake_up(
     p_crash_limit smallint DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -1379,6 +1385,7 @@ CREATE FUNCTION horsies_keep_wake_up_for_fresh_confirmation(
     new_claim_generation bigint
 )
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -1548,6 +1555,7 @@ CREATE FUNCTION horsies_release_unreached_confirmation(
     p_claim_generation bigint
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_run_leaf text;
@@ -1684,6 +1692,7 @@ CREATE FUNCTION horsies_end_workflow_run(
     ended_at timestamptz
 )
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -2214,6 +2223,7 @@ CREATE FUNCTION horsies_quarantine_workflow_run(
     quarantined_at timestamptz
 )
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -2504,6 +2514,7 @@ CREATE FUNCTION horsies_enter_workflow_ending(
     p_event_data bytea DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_now timestamptz := horsies_now();
@@ -2679,6 +2690,7 @@ CREATE FUNCTION horsies_run_limit_arrive_wake_up_locked(
     p_can_end_workflow boolean DEFAULT false
 ) RETURNS text
 LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_entry horsies_wake_up_queue%ROWTYPE;

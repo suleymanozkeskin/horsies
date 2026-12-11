@@ -10,10 +10,11 @@ use crate::broker::owed_notices::{NoticePump, DRAIN_ROW_LIMIT};
 use crate::test_support::sql::{self, TestPool};
 
 /// One drain of the owed notices: `$1` the most rows to take.
-const DRAIN_SQL: &str = "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)";
+const DRAIN_SQL: &str =
+    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)";
 
 /// The owed rows that committed and that no committed drain took.
-const OWED_ROWS_SQL: &str = "SELECT count(*) FROM horsies_notice_outbox";
+const OWED_ROWS_SQL: &str = "SELECT count(*) FROM horsies.horsies_notice_outbox";
 
 /// The longest [`send_every_owed_notice`] drains: drains times interval.
 const OUTBOX_EMPTY_DRAINS: u32 = 500;

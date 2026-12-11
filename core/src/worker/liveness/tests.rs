@@ -199,7 +199,7 @@ async fn register_worker_allocates_fresh_worker_id_per_start() {
 
     let beat_counts: Vec<i64> = client
         .query(
-            "SELECT beat_count FROM horsies_workers WHERE worker_id = ANY($1) ORDER BY worker_id",
+            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = ANY($1) ORDER BY worker_id",
             &[&vec![first.worker_id, second.worker_id]],
         )
         .await
@@ -243,7 +243,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
 
     let stored_count: i64 = client
         .query_one(
-            "SELECT beat_count FROM horsies_workers WHERE worker_id = $1",
+            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -255,8 +255,8 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
     let drain_cmd_id = uuid::Uuid::new_v4();
     client
         .execute(
-            "UPDATE horsies_workers \
-             SET drain_requested_at = horsies_now(), drain_command_id = $2 \
+            "UPDATE horsies.horsies_workers \
+             SET drain_requested_at = horsies.horsies_now(), drain_command_id = $2 \
              WHERE worker_id = $1",
             &[&ids.worker_id, &drain_cmd_id],
         )
@@ -276,8 +276,8 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
     // Reaper marks worker dead: next beat returns DeclaredDead (0 rows).
     client
         .execute(
-            "UPDATE horsies_workers \
-             SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers \
+             SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1",
             &[&ids.worker_id],
         )
@@ -347,7 +347,7 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
     loop {
         let count: i64 = client
             .query_one(
-                "SELECT beat_count FROM horsies_workers WHERE worker_id = $1",
+                "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
                 &[&ids.worker_id],
             )
             .await
@@ -374,8 +374,8 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
     let drain_cmd_id = uuid::Uuid::new_v4();
     client
         .execute(
-            "UPDATE horsies_workers \
-             SET drain_requested_at = horsies_now(), drain_command_id = $2 \
+            "UPDATE horsies.horsies_workers \
+             SET drain_requested_at = horsies.horsies_now(), drain_command_id = $2 \
              WHERE worker_id = $1",
             &[&ids.worker_id, &drain_cmd_id],
         )
@@ -464,7 +464,7 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
     let mut blocker = db.connect().await;
     let blocker_tx = blocker.transaction().await.expect("start lock tx");
     blocker_tx
-        .execute("LOCK TABLE horsies_workers IN EXCLUSIVE MODE", &[])
+        .execute("LOCK TABLE horsies.horsies_workers IN EXCLUSIVE MODE", &[])
         .await
         .expect("acquire exclusive lock on horsies_workers");
 
@@ -593,8 +593,8 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
     // Reaper marks this worker dead.
     client
         .execute(
-            "UPDATE horsies_workers \
-             SET dead_at = greatest(horsies_now(), alive_at) \
+            "UPDATE horsies.horsies_workers \
+             SET dead_at = greatest(horsies.horsies_now(), alive_at) \
              WHERE worker_id = $1",
             &[&ids.worker_id],
         )

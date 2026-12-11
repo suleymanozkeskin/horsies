@@ -174,7 +174,6 @@ pub enum OutcomeCode {
     RunExpired,
     RunFailed,
     RunCancelled,
-    UpstreamSkipped,
     ChildRunFailed,
     RunSuccessCaseNotMet,
     /// A COMPLETED workflow has no output: its output node is SKIPPED.
@@ -182,14 +181,13 @@ pub enum OutcomeCode {
 }
 
 impl OutcomeCode {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::TaskCancelled,
         Self::TaskExpired,
         Self::TaskTimeout,
         Self::RunExpired,
         Self::RunFailed,
         Self::RunCancelled,
-        Self::UpstreamSkipped,
         Self::ChildRunFailed,
         Self::RunSuccessCaseNotMet,
         Self::RunOutputSkipped,

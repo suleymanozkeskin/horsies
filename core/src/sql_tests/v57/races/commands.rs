@@ -114,7 +114,7 @@ async fn a_repeat_of_a_command_id_that_waits_for_the_first_answers_already_appli
     );
     let rows = count(
         &observer,
-        "SELECT count(*) FROM horsies_operator_commands WHERE command_id = $1",
+        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE command_id = $1",
         &[&pause.command_id],
     )
     .await;
@@ -252,7 +252,7 @@ async fn a_recorded_cancel_that_waits_for_an_operator_pause_cancels_the_paused_r
     );
     let cancels = count(
         &observer,
-        "SELECT count(*) FROM horsies_operator_commands \
+        "SELECT count(*) FROM horsies.horsies_operator_commands \
          WHERE subject_id = $1 AND issued_by_run_id = $2",
         &[&peer, &boss],
     )
@@ -437,7 +437,7 @@ async fn a_version_move_that_waits_for_a_frontier_of_a_running_wake_up_is_record
     );
     let steps = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_steps WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
         &[&run],
     )
     .await;
@@ -446,7 +446,7 @@ async fn a_version_move_that_waits_for_a_frontier_of_a_running_wake_up_is_record
     assert_eq!(record.pending_version_id, Some(version_id(&h, 3)));
     let move_items = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_inbox \
+        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
          WHERE workflow_run_id = $1 AND kind = 4 AND command = 6",
         &[&run],
     )

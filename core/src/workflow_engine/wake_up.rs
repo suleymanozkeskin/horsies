@@ -53,7 +53,7 @@ pub const DEFAULT_WAKE_UP_CANCEL_GRACE_MS: u64 = 5_000;
 
 static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_arm_wake_up",
-    "SELECT horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
+    "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -81,7 +81,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
          deadline, \
          end_window_ends_at, \
          had_older_running_defect \
-     FROM horsies_begin_wake_up($1, $2, $3, $4, $5, $6)",
+     FROM horsies.horsies_begin_wake_up($1, $2, $3, $4, $5, $6)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -94,7 +94,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",
-    "SELECT horsies_release_wake_up( \
+    "SELECT horsies.horsies_release_wake_up( \
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 \
      ) AS status",
     &[
@@ -114,7 +114,7 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_UNREACHED_CONFIRMATION: TypedStatement = TypedStatement::new(
     "wake_up_call_release_unreached_confirmation",
-    "SELECT horsies_release_unreached_confirmation($1, $2, $3, $4) AS status",
+    "SELECT horsies.horsies_release_unreached_confirmation($1, $2, $3, $4) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -126,7 +126,7 @@ static CALL_RELEASE_UNREACHED_CONFIRMATION: TypedStatement = TypedStatement::new
 static CALL_KEEP_FOR_FRESH_CONFIRMATION: TypedStatement = TypedStatement::new(
     "wake_up_call_keep_for_fresh_confirmation",
     "SELECT keep_status, new_claim_generation \
-     FROM horsies_keep_wake_up_for_fresh_confirmation($1, $2, $3, $4, $5, $6, $7)",
+     FROM horsies.horsies_keep_wake_up_for_fresh_confirmation($1, $2, $3, $4, $5, $6, $7)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -150,7 +150,7 @@ static LOAD_WORKFLOW_INBOX: TypedStatement = TypedStatement::new(
          ending_task_policy, \
          other_run_id, \
          fact_kind \
-     FROM horsies_workflow_run_inbox \
+     FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
      ORDER BY seq ASC",
     &[ParameterType::Uuid],
@@ -159,7 +159,7 @@ static LOAD_WORKFLOW_INBOX: TypedStatement = TypedStatement::new(
 static LOAD_WORKFLOW_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "wake_up_load_workflow_open_waits",
     "SELECT step_seq, kind, due_at \
-     FROM horsies_workflow_run_open_waits \
+     FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -168,7 +168,7 @@ static LOAD_WORKFLOW_OPEN_WAITS: TypedStatement = TypedStatement::new(
 static LOAD_WORKFLOW_READY_STEPS: TypedStatement = TypedStatement::new(
     "wake_up_load_workflow_ready_steps",
     "SELECT step_seq \
-     FROM horsies_workflow_run_ready_steps \
+     FROM horsies.horsies_workflow_run_ready_steps \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -176,14 +176,14 @@ static LOAD_WORKFLOW_READY_STEPS: TypedStatement = TypedStatement::new(
 
 static CALL_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wake_up_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication() AS waited",
+    "SELECT horsies.horsies_commit_waits_for_replication() AS waited",
     &[],
 );
 
 static PROBE_WAKE_UP_QUEUE_ROW: TypedStatement = TypedStatement::new(
     "wake_up_probe_queue_row",
     "SELECT state, worker_id, claim_generation \
-     FROM horsies_wake_up_queue \
+     FROM horsies.horsies_wake_up_queue \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -191,7 +191,7 @@ static PROBE_WAKE_UP_QUEUE_ROW: TypedStatement = TypedStatement::new(
 static LIST_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "wake_up_list_worker_claimed",
     "SELECT workflow_run_id, retention_class_id, claim_generation \
-     FROM horsies_wake_up_queue \
+     FROM horsies.horsies_wake_up_queue \
      WHERE worker_id = $1 \
      ORDER BY workflow_run_id",
     &[ParameterType::Int4],
@@ -1006,7 +1006,7 @@ pub async fn load_wake_up_context(
              deadline, \
              end_window_ends_at, \
              ended_at \
-         FROM {leaf_name} \
+         FROM horsies.{leaf_name} \
          WHERE id = $1 \
            AND retention_class_id = $2"
     );
@@ -1519,7 +1519,7 @@ pub async fn reconcile_lost_wake_up_reply(
     let run_sql = format!(
         "SELECT state, wake_up_state, wake_up_generation, wake_up_began_at, \
                 wake_up_worker_id, ended_at \
-         FROM {run_leaf} \
+         FROM horsies.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2"
     );
     let run_rows = match query_unnamed_in(
@@ -1582,7 +1582,7 @@ pub async fn reconcile_lost_wake_up_reply(
     // Probe the wake-up fact leaf for this exact `(workflow_run_id, claim_generation, retention_class_id)`.
     let wake_sql = format!(
         "SELECT ended_how \
-         FROM {wake_leaf} \
+         FROM horsies.{wake_leaf} \
          WHERE workflow_run_id = $1 \
            AND wake_up_generation = $2 \
            AND retention_class_id = $3"
@@ -1812,7 +1812,7 @@ mod tests {
     ) -> i32 {
         let row = client
             .query_one(
-                "SELECT route_id FROM horsies_claim_routes \
+                "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = $2",
                 &[&vid, &mode.as_i16()],
             )
@@ -2177,8 +2177,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "INSERT INTO horsies_queue_pauses (command_id, paused_at, queue_id) \
-                 VALUES ($1, horsies_now(), $2)",
+                "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
+                 VALUES ($1, horsies.horsies_now(), $2)",
                 &[&mint_task_id().unwrap(), &fx.fast_queue_id],
             )
             .await
@@ -2246,8 +2246,8 @@ mod tests {
             .client()
             .query_one(
                 "SELECT coalesce(sum(s.free), 0) \
-                 FROM horsies_queue_permit_stripes s \
-                 JOIN horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                 FROM horsies.horsies_queue_permit_stripes s \
+                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&fx.capped_queue_id],
             )
@@ -2277,7 +2277,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "DELETE FROM horsies_queue_pauses WHERE queue_id = $1",
+                "DELETE FROM horsies.horsies_queue_pauses WHERE queue_id = $1",
                 &[&fx.fast_queue_id],
             )
             .await
@@ -2307,12 +2307,12 @@ mod tests {
                  SET plan_cache_mode = force_generic_plan; \
                  PREPARE wake_up_claim_plan(int4, int2, uuid[], int4) AS \
                  SELECT e.workflow_run_id, e.due_at \
-                 FROM horsies_wake_up_queue e \
+                 FROM horsies.horsies_wake_up_queue e \
                  WHERE e.route_id = $1 \
                    AND e.priority = $2 \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies_now() \
+                   AND e.due_at <= horsies.horsies_now() \
                    AND NOT coalesce(e.workflow_run_id = ANY($3), false) \
                  ORDER BY e.due_at, e.workflow_run_id \
                  LIMIT $4 \
@@ -2489,7 +2489,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2532,9 +2532,9 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "INSERT INTO horsies_workflow_run_inbox \
+                "INSERT INTO horsies.horsies_workflow_run_inbox \
                  (workflow_run_id, seq, other_run_id, signal_seq, step_seq, kind, outcome_kind, command, fact_kind, ending_task_policy) \
-                 VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, 4, NULL, 1, NULL, NULL)",
+                 VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, 4, NULL, 1, NULL, NULL)",
                 &[&run_id],
             )
             .await
@@ -2578,7 +2578,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "DELETE FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+                "DELETE FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2726,7 +2726,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2739,8 +2739,8 @@ mod tests {
             .client()
             .query_one(
                 "SELECT sum(s.free) \
-                 FROM horsies_queue_permit_stripes s \
-                 JOIN horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                 FROM horsies.horsies_queue_permit_stripes s \
+                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&fx.capped_queue_id],
             )
@@ -2863,7 +2863,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT state, wake_up_crash_count, wake_up_placement \
-                 FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&run_id, &fx.period_class_id],
             )
             .await
@@ -2927,7 +2927,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT route_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2990,7 +2990,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT state, quarantine_reason, wake_up_crash_count, wake_up_placement, deadline \
-                 FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&run_id, &fx.period_class_id],
             )
             .await
@@ -3013,7 +3013,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT state, route_id, due_at \
-                 FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -3182,7 +3182,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_orphan],
             )
             .await
@@ -3193,7 +3193,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_rolled_back],
             )
             .await
@@ -3227,7 +3227,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state, route_id, claim_generation FROM horsies_wake_up_queue \
+                "SELECT state, route_id, claim_generation FROM horsies.horsies_wake_up_queue \
                  WHERE workflow_run_id = $1",
                 &[&run_rolled_back],
             )
@@ -3249,7 +3249,7 @@ mod tests {
         fx.db
             .client()
             .query(
-                "SELECT wake_up_generation, ended_how FROM horsies_workflow_run_wake_ups \
+                "SELECT wake_up_generation, ended_how FROM horsies.horsies_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
                 &[&run],
             )
@@ -3305,7 +3305,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT r.wake_up_state, r.wake_up_generation, q.state \
-                 FROM horsies_workflow_runs r JOIN horsies_wake_up_queue q \
+                 FROM horsies.horsies_workflow_runs r JOIN horsies.horsies_wake_up_queue q \
                    ON q.workflow_run_id = r.id WHERE r.id = $1",
                 &[&run],
             )
@@ -3372,7 +3372,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&waiter],
             )
             .await
@@ -3384,8 +3384,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_wake_up_queue \
-                 SET deadline = horsies_now() - interval '1 second' \
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET deadline = horsies.horsies_now() - interval '1 second' \
                  WHERE workflow_run_id = $1",
                 &[&waiter],
             )
@@ -3403,7 +3403,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&waiter, &fx.period_class_id],
             )
             .await
@@ -3414,7 +3414,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_run_limit_waiters WHERE subject_id = $1",
+                "SELECT count(*) FROM horsies.horsies_run_limit_waiters WHERE subject_id = $1",
                 &[&waiter],
             )
             .await
@@ -3425,7 +3425,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_run_limit_places WHERE holder_id = $1",
+                "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE holder_id = $1",
                 &[&holder],
             )
             .await
@@ -3437,9 +3437,9 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies_wake_up_queue \
-                 SET due_at = horsies_now() - interval '1 second', \
-                     arrives_at = horsies_now() - interval '1 second' \
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET due_at = horsies.horsies_now() - interval '1 second', \
+                     arrives_at = horsies.horsies_now() - interval '1 second' \
                  WHERE workflow_run_id = $1",
                 &[&delayed],
             )
@@ -3454,7 +3454,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&delayed],
             )
             .await

@@ -220,7 +220,7 @@ async fn run_turn_set(
 async fn sent_task_runs(observer: &Client) -> i64 {
     observer
         .query_one(
-            "SELECT count(*) FROM horsies_task_runs WHERE origin = 7 AND sent_by_step_seq IS NOT NULL",
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7 AND sent_by_step_seq IS NOT NULL",
             &[],
         )
         .await

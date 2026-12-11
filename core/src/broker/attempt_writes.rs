@@ -184,7 +184,7 @@ mod tests {
     async fn attempt_writes_facade_completes_retries_and_releases() {
         let fx = TaskSendFixture::new().await;
         sql::query(
-            "INSERT INTO horsies_error_codes (error_code_id, code) \
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES (2501, 'CUSTOM_RETRYABLE') ON CONFLICT (code) DO NOTHING",
         )
         .execute(&fx.pool)
@@ -212,11 +212,11 @@ mod tests {
         };
 
         let rel_gen: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '30 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '30 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
@@ -258,11 +258,11 @@ mod tests {
         };
 
         let gen1: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
         .bind(run_id)
@@ -306,11 +306,11 @@ mod tests {
         ));
 
         let gen2: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 AND attempt = 2 RETURNING claim_generation",
         )
         .bind(run_id)

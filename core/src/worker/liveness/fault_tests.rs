@@ -433,7 +433,7 @@ async fn seed_claimed_entries_for_worker(
 
     client
         .execute(
-            "UPDATE horsies_queue_permit_stripes SET free = free - 1 \
+            "UPDATE horsies.horsies_queue_permit_stripes SET free = free - 1 \
              WHERE (pool_id = $1 AND stripe IN (1, 2)) OR (pool_id = $2 AND stripe IN (1, 2))",
             &[&queue_pool_id, &cluster_pool_id],
         )
@@ -445,16 +445,16 @@ async fn seed_claimed_entries_for_worker(
 
     client
         .execute(
-            "INSERT INTO horsies_attempt_queue ( \
+            "INSERT INTO horsies.horsies_attempt_queue ( \
                  task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
                  lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
                  begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
                  run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
                  stop_cause, retention_class_id, queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, NULL, horsies_now(), NULL, \
-                 horsies_now() + interval '60 seconds', horsies_now(), NULL, \
-                 nextval('horsies_claim_generation'), NULL, \
+                 $1, NULL, NULL, horsies.horsies_now(), NULL, \
+                 horsies.horsies_now() + interval '60 seconds', horsies.horsies_now(), NULL, \
+                 nextval('horsies.horsies_claim_generation'), NULL, \
                  NULL, NULL, NULL, $2, $3, $4, \
                  NULL, 50, 2, 1, 1, 1, 0, \
                  NULL, $5, 1, 1 \
@@ -472,14 +472,14 @@ async fn seed_claimed_entries_for_worker(
 
     client
         .execute(
-            "INSERT INTO horsies_wake_up_queue ( \
+            "INSERT INTO horsies.horsies_wake_up_queue ( \
                  workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
                  parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
                  worker_id, run_limit_id, priority, state, retention_class_id, \
                  queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, horsies_now(), NULL, horsies_now(), \
-                 NULL, nextval('horsies_claim_generation'), NULL, NULL, $2, \
+                 $1, NULL, horsies.horsies_now(), NULL, horsies.horsies_now(), \
+                 NULL, nextval('horsies.horsies_claim_generation'), NULL, NULL, $2, \
                  $3, NULL, 50, 2, $4, \
                  2, 2 \
              )",
@@ -501,7 +501,7 @@ async fn wait_for_db_beat_count(
     loop {
         let count: i64 = client
             .query_one(
-                "SELECT beat_count FROM horsies_workers WHERE worker_id = $1",
+                "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
                 &[&worker_id],
             )
             .await
@@ -737,7 +737,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let attempt_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -747,7 +747,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let wake_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -757,7 +757,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let wv_remaining: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -767,7 +767,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -870,7 +870,10 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     let mut blocker = db.connect().await;
     let blocker_tx = blocker.transaction().await.expect("start lock transaction");
     blocker_tx
-        .execute("LOCK TABLE horsies_workers IN ACCESS EXCLUSIVE MODE", &[])
+        .execute(
+            "LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE",
+            &[],
+        )
         .await
         .expect("acquire ACCESS EXCLUSIVE lock on horsies_workers");
 
@@ -985,7 +988,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let attempt_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -995,7 +998,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let wake_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -1005,7 +1008,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let wv_after: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1015,7 +1018,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1266,7 +1269,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
     // DB-committed value as retries attempted and failed without reusing counters.
     let db_beat_after_stop: i64 = client
         .query_one(
-            "SELECT beat_count FROM horsies_workers WHERE worker_id = $1",
+            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1324,7 +1327,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let attempt_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -1334,7 +1337,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let wake_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -1344,7 +1347,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let wv_after: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1354,7 +1357,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1542,23 +1545,23 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     // Install controllable test clock matching the schema's test clock helpers.
     client
         .batch_execute(
-            "CREATE TABLE horsies_test_clock ( \
+            "CREATE TABLE horsies.horsies_test_clock ( \
                  only_row boolean NOT NULL, \
                  offset_by interval NOT NULL, \
                  CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
                  CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
                  CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
              ); \
-             INSERT INTO horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-             CREATE OR REPLACE FUNCTION horsies_now() RETURNS timestamptz \
+             INSERT INTO horsies.horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
+             CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
              LANGUAGE sql STABLE PARALLEL SAFE \
-             AS 'SELECT now() + (SELECT offset_by FROM horsies_test_clock)'; \
-             CREATE OR REPLACE FUNCTION horsies_clock_timestamp() RETURNS timestamptz \
+             AS 'SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
+             CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
              LANGUAGE sql VOLATILE PARALLEL SAFE \
-             AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies_test_clock)'; \
-             CREATE FUNCTION horsies_test_clock_advance(p_by interval) RETURNS timestamptz \
+             AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
+             CREATE FUNCTION horsies.horsies_test_clock_advance(p_by interval) RETURNS timestamptz \
              LANGUAGE sql AS $$ \
-                 UPDATE horsies_test_clock \
+                 UPDATE horsies.horsies_test_clock \
                  SET offset_by = offset_by + p_by \
                  WHERE only_row \
                  RETURNING now() + offset_by \
@@ -1623,7 +1626,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     // Jump horsies_now() forward by +2 hours while the worker keeps beating.
     let jumped: bool = client
         .query_one(
-            "SELECT horsies_test_clock_advance(interval '2 hours') > now() + interval '1 hour 55 minutes'",
+            "SELECT horsies.horsies_test_clock_advance(interval '2 hours') > now() + interval '1 hour 55 minutes'",
             &[],
         )
         .await
@@ -1653,7 +1656,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     let row = client
         .query_one(
             "SELECT beat_count, dead_at, alive_at > now() + interval '1 hour' \
-             FROM horsies_workers WHERE worker_id = $1",
+             FROM horsies.horsies_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await

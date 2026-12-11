@@ -94,7 +94,7 @@ static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "
 fn read_linger_sql(steps_leaf: &str) -> String {
     format!(
         "WITH waiter AS ( \
-             SELECT kind, step_seq, wait_member_step_seqs FROM {steps_leaf} \
+             SELECT kind, step_seq, wait_member_step_seqs FROM horsies.{steps_leaf} \
              WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = $3), \
          awaited AS ( \
              SELECT member AS step_seq \
@@ -105,17 +105,17 @@ fn read_linger_sql(steps_leaf: &str) -> String {
          open_awaited AS ( \
              SELECT s.kind, q.state AS entry_state, q.due_at \
              FROM awaited a \
-             JOIN {steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+             JOIN horsies.{steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
                                 AND s.step_seq = a.step_seq \
-             LEFT JOIN horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
              WHERE s.state = $5) \
-         SELECT EXISTS (SELECT 1 FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1) \
+         SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1) \
                     AS has_inbox_items, \
                 (SELECT count(*) FROM open_awaited) AS open_awaited, \
                 (SELECT count(*) FROM open_awaited \
                  WHERE kind = $6 \
                    AND (entry_state = ANY ($7) \
-                        OR (entry_state = $8 AND due_at <= horsies_now()))) AS in_flight"
+                        OR (entry_state = $8 AND due_at <= horsies.horsies_now()))) AS in_flight"
     )
 }
 

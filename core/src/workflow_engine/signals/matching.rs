@@ -198,8 +198,8 @@ fn matching_inputs_sql(leaves: &WorkflowRunLeaves) -> String {
                 s.wait_member_step_seqs AS members, s.change_target_ids AS targets, \
                 s.remaining_members AS remaining, NULL::integer AS name_id, \
                 NULL::uuid AS key_digest, NULL::uuid AS other_run_id \
-         FROM horsies_workflow_run_open_waits ow \
-         JOIN {steps} s \
+         FROM horsies.horsies_workflow_run_open_waits ow \
+         JOIN horsies.{steps} s \
            ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
           AND s.retention_class_id = $2 \
          WHERE ow.workflow_run_id = $1 AND ow.kind IN (6, 13, 14) \
@@ -207,15 +207,15 @@ fn matching_inputs_sql(leaves: &WorkflowRunLeaves) -> String {
          UNION ALL \
          SELECT 2::smallint, sg.signal_seq, NULL, sg.arrived_at, NULL, NULL, NULL, NULL, NULL, \
                 sg.signal_name_id, sg.match_key_digest, NULL \
-         FROM {signals} sg \
+         FROM horsies.{signals} sg \
          WHERE sg.workflow_run_id = $1 AND sg.retention_class_id = $2 \
            AND sg.consumed_by_step_seq IS NULL \
          UNION ALL \
          SELECT 3::smallint, i.seq, i.kind, NULL, NULL, NULL, NULL, NULL, NULL, i.step_seq, NULL, \
                 i.other_run_id \
-         FROM horsies_workflow_run_inbox i \
+         FROM horsies.horsies_workflow_run_inbox i \
          WHERE i.workflow_run_id = $1 AND i.kind IN (1, 3, 5, 6) \
-           AND EXISTS (SELECT 1 FROM horsies_workflow_run_open_waits w \
+           AND EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits w \
                        WHERE w.workflow_run_id = $1 AND w.kind IN (13, 14))",
         steps = leaves.steps,
         signals = leaves.signals,

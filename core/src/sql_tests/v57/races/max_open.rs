@@ -81,8 +81,8 @@ fn raised(outcome: &SetMaxOpenOutcome, from: i32, to: i32) -> bool {
 async fn holders(observer: &Client) -> Vec<Uuid> {
     let rows = observer
         .query(
-            "SELECT p.holder_id FROM horsies_run_limit_places p \
-             JOIN horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
+            "SELECT p.holder_id FROM horsies.horsies_run_limit_places p \
+             JOIN horsies.horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
              WHERE l.name = $1 AND p.holder_id IS NOT NULL ORDER BY p.holder_id",
             &[&LIMIT],
         )
@@ -95,8 +95,8 @@ async fn holders(observer: &Client) -> Vec<Uuid> {
 async fn waiters(observer: &Client) -> Vec<Uuid> {
     let rows = observer
         .query(
-            "SELECT w.subject_id FROM horsies_run_limit_waiters w \
-             JOIN horsies_run_limits l ON l.run_limit_id = w.run_limit_id \
+            "SELECT w.subject_id FROM horsies.horsies_run_limit_waiters w \
+             JOIN horsies.horsies_run_limits l ON l.run_limit_id = w.run_limit_id \
              WHERE l.name = $1 ORDER BY w.arrival_seq",
             &[&LIMIT],
         )
@@ -108,8 +108,8 @@ async fn waiters(observer: &Client) -> Vec<Uuid> {
 async fn growth_rows(observer: &Client) -> i64 {
     count(
         observer,
-        "SELECT count(*) FROM horsies_run_limit_growths g \
-         JOIN horsies_run_limits l ON l.run_limit_id = g.run_limit_id WHERE l.name = $1",
+        "SELECT count(*) FROM horsies.horsies_run_limit_growths g \
+         JOIN horsies.horsies_run_limits l ON l.run_limit_id = g.run_limit_id WHERE l.name = $1",
         &[&LIMIT],
     )
     .await
@@ -126,9 +126,9 @@ async fn gate_on_key_lock(fx: &TaskSendFixture) -> Holder {
     gate.begin().await;
     let locked = gate
         .query(
-            "SELECT pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key(k.run_limit_id, k.key_digest)) \
-             FROM horsies_run_limit_keys k \
-             JOIN horsies_run_limits l ON l.run_limit_id = k.run_limit_id WHERE l.name = $1",
+            "SELECT pg_advisory_xact_lock(1213354828, horsies.horsies_run_limit_lock_key(k.run_limit_id, k.key_digest)) \
+             FROM horsies.horsies_run_limit_keys k \
+             JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id WHERE l.name = $1",
             &[&LIMIT],
         )
         .await;

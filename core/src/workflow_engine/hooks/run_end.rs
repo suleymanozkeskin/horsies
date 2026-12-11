@@ -26,7 +26,7 @@ use crate::workflow_engine::signals::workflow_run_leaves_in;
 
 static READ_VERSION_HOOKS: TypedStatement = TypedStatement::new(
     "end_hooks_read_version_hooks",
-    "SELECT hook_target_ids, wake_up_priority FROM horsies_workflow_versions \
+    "SELECT hook_target_ids, wake_up_priority FROM horsies.horsies_workflow_versions \
      WHERE workflow_version_id = $1",
     &[ParameterType::Int4],
 );
@@ -34,7 +34,7 @@ static READ_VERSION_HOOKS: TypedStatement = TypedStatement::new(
 static END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_end_workflow_run",
     "SELECT write_status, ended_at \
-     FROM horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+     FROM horsies.horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
                                    $16)",
     &[
         ParameterType::Uuid,
@@ -119,7 +119,7 @@ async fn read_run_facts_in(
         return Ok(None);
     };
     let sql = format!(
-        "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at FROM {} \
+        "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at FROM horsies.{} \
          WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );

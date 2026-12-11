@@ -52,7 +52,7 @@ async fn deadline_fixture() -> GraphTestHarness {
 async fn wake_up_entry(observer: &Client, run: Uuid) -> (i16, DateTime<Utc>) {
     let row = observer
         .query_one(
-            "SELECT state, due_at FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -64,7 +64,7 @@ async fn wake_up_entry(observer: &Client, run: Uuid) -> (i16, DateTime<Utc>) {
 async fn end_window_end(observer: &Client, run: Uuid) -> Option<DateTime<Utc>> {
     observer
         .query_one(
-            "SELECT end_window_ends_at FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT end_window_ends_at FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -83,7 +83,7 @@ async fn request_end_beside_a_held_release(h: &GraphTestHarness, run: Uuid) -> E
     release.begin().await;
     let status: String = release
         .query(
-            "SELECT horsies_release_wake_up($1, $2, $3, $4, 2::smallint, NULL, NULL, 0, $5)",
+            "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, 2::smallint, NULL, NULL, 0, $5)",
             &[
                 &run,
                 &begun.retention_class_id,
@@ -133,7 +133,7 @@ async fn an_end_request_that_waits_for_a_held_release_makes_the_wake_up_due_and_
     };
     let observer = h.db.connect().await;
     let now: DateTime<Utc> = observer
-        .query_one("SELECT horsies_now()", &[])
+        .query_one("SELECT horsies.horsies_now()", &[])
         .await
         .expect("the database time")
         .get(0);
@@ -146,7 +146,7 @@ async fn an_end_request_that_waits_for_a_held_release_makes_the_wake_up_due_and_
     assert_eq!(end_window_end(&observer, run).await, Some(window_ends_at));
     let items = count(
         &observer,
-        "SELECT count(*) FROM horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
         &[&run],
     )
     .await;

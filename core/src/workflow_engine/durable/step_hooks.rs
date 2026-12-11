@@ -198,7 +198,7 @@ async fn read_hook_lists_in(
     }
     let seqs: Vec<i32> = open.iter().copied().collect();
     let sql = format!(
-        "SELECT step_seq, hook_target_ids FROM {steps_leaf} \
+        "SELECT step_seq, hook_target_ids FROM horsies.{steps_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = ANY($3) \
            AND hook_target_ids IS NOT NULL"
     );

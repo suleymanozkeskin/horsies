@@ -79,7 +79,10 @@ fn parsed(text: &[u8]) -> serde_json::Value {
 async fn task_input(h: &GraphTestHarness, id: Uuid) -> serde_json::Value {
     let client = crate::test_support::connect(h.db.url()).await;
     let stored: Vec<u8> = client
-        .query_one("SELECT input FROM horsies_task_runs WHERE id = $1", &[&id])
+        .query_one(
+            "SELECT input FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&id],
+        )
         .await
         .expect("task run")
         .get(0);
@@ -292,13 +295,13 @@ async fn fill_hook_targets_to_the_maximum(h: &GraphTestHarness) {
     let task_name_id = h.ids.task_names["t.hook"];
     let _filled = client
         .execute(
-            "INSERT INTO horsies_hook_targets ( \
+            "INSERT INTO horsies.horsies_hook_targets ( \
                  hook_target_id, task_name_id, workflow_version_id, deadline_length, kind, \
                  deadline_kind \
              ) \
-             SELECT nextval('horsies_hook_target_id'), $1, NULL, g * interval '1 microsecond', \
+             SELECT nextval('horsies.horsies_hook_target_id'), $1, NULL, g * interval '1 microsecond', \
                     1, 1 \
-             FROM generate_series(1, $2::int8 - (SELECT count(*) FROM horsies_hook_targets)) g",
+             FROM generate_series(1, $2::int8 - (SELECT count(*) FROM horsies.horsies_hook_targets)) g",
             &[&task_name_id, &HOOK_TARGET_ROWS_MAXIMUM],
         )
         .await
@@ -308,7 +311,7 @@ async fn fill_hook_targets_to_the_maximum(h: &GraphTestHarness) {
 async fn hook_target_count(h: &GraphTestHarness) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
-        .query_one("SELECT count(*) FROM horsies_hook_targets", &[])
+        .query_one("SELECT count(*) FROM horsies.horsies_hook_targets", &[])
         .await
         .expect("count")
         .get(0)
@@ -318,7 +321,7 @@ async fn quarantine_detail(h: &GraphTestHarness, run: Uuid) -> Vec<u8> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT quarantine_detail FROM horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

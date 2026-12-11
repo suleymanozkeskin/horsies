@@ -20,10 +20,10 @@ use crate::core::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 
 const SEED_PERIOD_RANGE_SQL: &str = r#"
-INSERT INTO horsies_retention_classes (retention_class_id, family, kind, period_days, leaf_days)
+INSERT INTO horsies.horsies_retention_classes (retention_class_id, family, kind, period_days, leaf_days)
 VALUES (1, 1, 1, 14, 1);
 
-INSERT INTO horsies_partition_ranges (
+INSERT INTO horsies.horsies_partition_ranges (
     range_id, retention_class_id, lower_id, upper_id, state
 ) VALUES (
     101,
@@ -33,7 +33,7 @@ INSERT INTO horsies_partition_ranges (
     1
 );
 
-INSERT INTO horsies_partition_ranges (
+INSERT INTO horsies.horsies_partition_ranges (
     range_id, retention_class_id, lower_id, upper_id, state, closed_at
 ) VALUES (
     102,
@@ -41,7 +41,7 @@ INSERT INTO horsies_partition_ranges (
     '80000000-0000-7000-8000-000000000000'::uuid,
     'ffffffff-ffff-7fff-bfff-ffffffffffff'::uuid,
     2,
-    horsies_now()
+    horsies.horsies_now()
 );
 "#;
 
@@ -54,7 +54,7 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     // Baseline horsies database must NEVER define horsies_app_outbox.
     let has_app_outbox: bool = client
         .query_one(
-            "SELECT to_regclass('horsies_app_outbox') IS NOT NULL AS present",
+            "SELECT to_regclass('horsies.horsies_app_outbox') IS NOT NULL AS present",
             &[],
         )
         .await
@@ -69,9 +69,9 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     // state = 1 with NULL payload must fail CHECK.
     let err = client
         .execute(
-            "INSERT INTO horsies_caller_commands \
+            "INSERT INTO horsies.horsies_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail) \
-             VALUES ($1, horsies_now(), NULL, 3, 1, NULL, NULL, NULL)",
+             VALUES ($1, horsies.horsies_now(), NULL, 3, 1, NULL, NULL, NULL)",
             &[&cmd1],
         )
         .await
@@ -81,9 +81,9 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     // state = 3 does not exist (only 1 queued and 2 applied).
     let err = client
         .execute(
-            "INSERT INTO horsies_caller_commands \
+            "INSERT INTO horsies.horsies_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail) \
-             VALUES ($1, horsies_now(), horsies_now(), 3, 3, 3, NULL, '\\x01'::bytea)",
+             VALUES ($1, horsies.horsies_now(), horsies.horsies_now(), 3, 3, 3, NULL, '\\x01'::bytea)",
             &[&cmd1],
         )
         .await
@@ -93,9 +93,9 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     // kind outside 1..=8 must fail CHECK.
     let err = client
         .execute(
-            "INSERT INTO horsies_caller_commands \
+            "INSERT INTO horsies.horsies_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail) \
-             VALUES ($1, horsies_now(), NULL, 9, 1, NULL, '\\x01'::bytea, NULL)",
+             VALUES ($1, horsies.horsies_now(), NULL, 9, 1, NULL, '\\x01'::bytea, NULL)",
             &[&cmd1],
         )
         .await
@@ -106,9 +106,9 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     let oversized_detail = vec![0xab_u8; 1_025];
     let err = client
         .execute(
-            "INSERT INTO horsies_caller_commands \
+            "INSERT INTO horsies.horsies_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail) \
-             VALUES ($1, horsies_now(), horsies_now(), 3, 2, 3, NULL, $2)",
+             VALUES ($1, horsies.horsies_now(), horsies.horsies_now(), 3, 2, 3, NULL, $2)",
             &[&cmd1, &oversized_detail],
         )
         .await
@@ -118,9 +118,9 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     // Valid state = 1 -> state = 2 transition succeeds.
     client
         .execute(
-            "INSERT INTO horsies_caller_commands \
+            "INSERT INTO horsies.horsies_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail) \
-             VALUES ($1, horsies_now(), NULL, 3, 1, NULL, '\\x0103'::bytea, NULL)",
+             VALUES ($1, horsies.horsies_now(), NULL, 3, 1, NULL, '\\x0103'::bytea, NULL)",
             &[&cmd1],
         )
         .await
@@ -128,8 +128,8 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
     let max_detail = vec![0xcd_u8; 1_024];
     client
         .execute(
-            "UPDATE horsies_caller_commands \
-             SET state = 2, applied_at = horsies_now(), answer = 3, payload = NULL, answer_detail = $2 \
+            "UPDATE horsies.horsies_caller_commands \
+             SET state = 2, applied_at = horsies.horsies_now(), answer = 3, payload = NULL, answer_detail = $2 \
              WHERE command_id = $1",
             &[&cmd1, &max_detail],
         )
@@ -191,7 +191,7 @@ async fn same_db_held_command_two_sessions_range_lock_notice_commit_and_rollback
     let visible_before: i64 = reader
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1",
+            "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1",
             &[&cmd_commit],
         )
         .await
@@ -230,7 +230,7 @@ async fn same_db_held_command_two_sessions_range_lock_notice_commit_and_rollback
     let state_after: i16 = reader
         .client()
         .query_one(
-            "SELECT state FROM horsies_caller_commands WHERE command_id = $1",
+            "SELECT state FROM horsies.horsies_caller_commands WHERE command_id = $1",
             &[&cmd_commit],
         )
         .await
@@ -301,7 +301,7 @@ async fn same_db_held_command_two_sessions_range_lock_notice_commit_and_rollback
     let leaked: i64 = reader
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies_caller_commands WHERE command_id = $1",
+            "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1",
             &[&cmd_rollback],
         )
         .await

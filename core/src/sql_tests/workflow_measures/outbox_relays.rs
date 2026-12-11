@@ -240,7 +240,7 @@ async fn two_workers_that_relay_one_outbox_take_turns_under_its_relay_lock() {
     let relayed: i64 = crate::test_support::connect(fx.pool.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies_task_runs t JOIN horsies_task_names n \
+            "SELECT count(*) FROM horsies.horsies_task_runs t JOIN horsies.horsies_task_names n \
              ON n.task_name_id = t.task_name_id WHERE n.name = $1",
             &[&ROW_TASK],
         )

@@ -130,7 +130,7 @@ async fn a_pause_that_waits_for_a_held_fire_applies_after_it_and_the_schedule_na
     );
     let runs = count(
         &observer,
-        "SELECT count(*) FROM horsies_task_runs WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1",
         &[&schedule],
     )
     .await;

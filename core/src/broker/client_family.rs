@@ -7,12 +7,25 @@
 //! retryable. A family row whose value is not a client family is corrupt
 //! stored data: it is refused with [`BrokerError::UnknownStoredFamily`], not
 //! retryable, and nothing is written. Reads are not checked.
+//!
+//! A handle that does not install reads the family only after it holds the
+//! install lock in share mode ([`admit_family_on`]): an install holds that
+//! lock in exclusive mode until after its commit, so a concurrent install is
+//! waited out, and a database with no schema `horsies` is a database that
+//! was never installed.
 
-use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
+use std::time::Duration;
+
+use crate::broker::core_rows::{column, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::migrations::{
+    install_lock_key, is_lock_wait_cause, shared_install_lock_wait, MigrationLockWait,
+    SET_LOCAL_LOCK_TIMEOUT,
+};
 use crate::broker::pools::PoolSettingsError;
 use crate::db::{
-    CheckoutClass, CorePool, ParameterType, StatementFailure, Transience, TypedStatement,
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, RollbackOutcome,
+    StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
 };
 
 /// The client library that installed a database.
@@ -151,27 +164,51 @@ impl From<FamilyCheckFailure> for BrokerError {
 }
 
 /// Why a handle may not write: the database is of another family, its family
-/// row holds a value that is not a client family, or the family row could
-/// not be read.
+/// row holds a value that is not a client family, the database holds no
+/// schema `horsies`, an install held the install lock for the whole wait, or
+/// the family row could not be read. Nothing was written.
 #[derive(Debug)]
 pub(crate) enum FamilyCheckError {
     Mismatch(FamilyMismatch),
     UnknownStoredFamily(UnknownStoredFamily),
+    /// No schema `horsies` once no install runs: the database was never
+    /// installed. Not retryable: an install must run first.
+    SchemaMissing,
+    /// An install held the install lock in exclusive mode for all of
+    /// `waited` (SQLSTATE `55P03`). Retryable: the install ends.
+    InstallLockWaitExpired {
+        waited: Duration,
+    },
     ReadFailed(FamilyCheckFailure),
 }
 
-pub(crate) const READ_FAMILY_SQL: &str = "SELECT family FROM horsies_client_family";
+pub(crate) const READ_FAMILY_SQL: &str = "SELECT family FROM horsies.horsies_client_family";
 
 /// The family row of the database ([`READ_FAMILY_SQL`]). No parameter; zero
 /// or one row (the table holds one row at most).
 pub(crate) static READ_CLIENT_FAMILY: TypedStatement =
     TypedStatement::new("read_client_family", READ_FAMILY_SQL, &[]);
 
+/// Waits for the install lock (`$1`, [`install_lock_key`]) in share mode,
+/// to the end of the transaction, bounded by its `lock_timeout`.
+static WAIT_FOR_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
+    "wait_for_install_lock_shared",
+    "SELECT pg_advisory_xact_lock_shared($1)",
+    &[ParameterType::Int8],
+);
+
+/// Whether the schema `$1` ([`HORSIES_SCHEMA`]) exists.
+static READ_SCHEMA_PRESENT: TypedStatement = TypedStatement::new(
+    "read_schema_present",
+    "SELECT to_regnamespace($1) IS NOT NULL AS schema_present",
+    &[ParameterType::Text],
+);
+
 /// Writes `$1` as the family row when the table has none (Python
 /// `_INSERT_FAMILY_SQL`). The schema install runs it.
 pub(crate) static RECORD_CLIENT_FAMILY: TypedStatement = TypedStatement::new(
     "record_client_family",
-    "INSERT INTO horsies_client_family (only_row, family, recorded_at)
+    "INSERT INTO horsies.horsies_client_family (only_row, family, recorded_at)
      VALUES (TRUE, $1, now())
      ON CONFLICT (only_row) DO NOTHING",
     &[ParameterType::Text],
@@ -207,14 +244,20 @@ pub(crate) fn admit_family(
     }
 }
 
-/// Reads the family row once on `pool` (caller work, with the pool's caller
-/// deadline) and admits a handle of family `own` ([`admit_family`]). Reads
-/// only.
+/// Reads the family row once on `pool` and admits a handle of family `own`
+/// ([`admit_family`]). In one `READ COMMITTED` transaction: waits for the
+/// install lock in share mode (at most one unit of caller work,
+/// [`shared_install_lock_wait`]), checks that the schema `horsies` exists,
+/// reads the family row, and rolls back (it writes nothing; the rollback
+/// releases the lock). Bounded by one unit of caller work after the lock
+/// wait ([`WorkDeadline::caller_work_after_lock_wait`]).
 ///
 /// Errors: [`FamilyCheckError::Mismatch`] for a database of another family
 /// or with no family row; [`FamilyCheckError::UnknownStoredFamily`] for a
-/// stored value that is not a family;
-/// [`FamilyCheckError::ReadFailed`] with
+/// stored value that is not a family; [`FamilyCheckError::SchemaMissing`]
+/// for a database with no schema `horsies`;
+/// [`FamilyCheckError::InstallLockWaitExpired`] for an install that held
+/// the lock for the whole wait; [`FamilyCheckError::ReadFailed`] with
 /// [`FamilyCheckFailure::Statement`] or
 /// [`FamilyCheckFailure::FamilyColumnUndecodable`] for a read that failed.
 pub(crate) async fn admit_family_on(
@@ -222,24 +265,118 @@ pub(crate) async fn admit_family_on(
     own: ClientFamily,
     log: StatementLog,
 ) -> Result<(), FamilyCheckError> {
-    let statement = &READ_CLIENT_FAMILY;
-    log.log(statement);
-    let rows = pool
-        .query(
-            CheckoutClass::Batch,
-            &statement.bind().finish(),
-            pool.caller_work_deadline(),
-        )
+    let lock_wait = shared_install_lock_wait(pool.caller_work_bound());
+    let deadline =
+        WorkDeadline::caller_work_after_lock_wait(lock_wait.duration(), pool.caller_work_bound());
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
         .await
-        .map_err(|failure| FamilyCheckError::ReadFailed(FamilyCheckFailure::Statement(failure)))?;
-    let stored: Option<String> = match rows.first() {
-        Some(row) => Some(column(row, statement, "family").map_err(|error| {
-            FamilyCheckError::ReadFailed(FamilyCheckFailure::FamilyColumnUndecodable(error))
-        })?),
-        None => None,
-    };
-    let recorded = recorded_family_from(stored).map_err(FamilyCheckError::UnknownStoredFamily)?;
+        .map_err(|cause| {
+            read_failed(StatementFailure::NotSent {
+                statement: WAIT_FOR_INSTALL_LOCK_SHARED.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(read_failed)?;
+    let read = read_family_after_installs(&mut transaction, lock_wait, log, deadline).await;
+    let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
+    let recorded = recorded_family_from(read?).map_err(FamilyCheckError::UnknownStoredFamily)?;
     admit_family(recorded, own).map_err(FamilyCheckError::Mismatch)
+}
+
+/// The statements of [`admit_family_on`] in its open `transaction`: the
+/// `lock_timeout` (`lock_wait`), the shared install lock, the schema check
+/// and the family read. Returns the stored family text (`None`: no row).
+/// Writes nothing; it does not end the transaction.
+async fn read_family_after_installs(
+    transaction: &mut Transaction<'_>,
+    lock_wait: MigrationLockWait,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Option<String>, FamilyCheckError> {
+    let lock_timeout_text = lock_wait.setting();
+    let _set = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_LOCK_TIMEOUT
+            .bind()
+            .value(&lock_timeout_text)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(read_failed)?;
+    let key = install_lock_key();
+    let _locked = query_in(
+        transaction,
+        log,
+        &WAIT_FOR_INSTALL_LOCK_SHARED.bind().value(&key).finish(),
+        deadline,
+    )
+    .await
+    .map_err(|failure| lock_wait_error(failure, lock_wait))?;
+    let schema = HORSIES_SCHEMA;
+    let present_rows = query_in(
+        transaction,
+        log,
+        &READ_SCHEMA_PRESENT.bind().value(&schema).finish(),
+        deadline,
+    )
+    .await
+    .map_err(read_failed)?;
+    let present: bool = match present_rows.first() {
+        Some(row) => column(row, &READ_SCHEMA_PRESENT, "schema_present").map_err(undecodable)?,
+        None => false,
+    };
+    match present {
+        true => read_family_in(transaction, log, deadline).await,
+        false => Err(FamilyCheckError::SchemaMissing),
+    }
+}
+
+/// The family row in `transaction` ([`READ_CLIENT_FAMILY`]): its text, or
+/// `None` for no row.
+async fn read_family_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Option<String>, FamilyCheckError> {
+    let statement = &READ_CLIENT_FAMILY;
+    let rows = query_in(transaction, log, &statement.bind().finish(), deadline)
+        .await
+        .map_err(read_failed)?;
+    match rows.first() {
+        Some(row) => Ok(Some(column(row, statement, "family").map_err(undecodable)?)),
+        None => Ok(None),
+    }
+}
+
+/// The error of a failed wait for the shared install lock: a lock wait that
+/// met its `lock_timeout` (`55P03`) is
+/// [`FamilyCheckError::InstallLockWaitExpired`]; any other failure is a
+/// failed read. Pure.
+fn lock_wait_error(failure: StatementFailure, lock_wait: MigrationLockWait) -> FamilyCheckError {
+    match &failure {
+        StatementFailure::StatementRefused { cause, .. } if is_lock_wait_cause(cause) => {
+            FamilyCheckError::InstallLockWaitExpired {
+                waited: lock_wait.duration(),
+            }
+        }
+        StatementFailure::StatementRefused { .. }
+        | StatementFailure::NotSent { .. }
+        | StatementFailure::OutcomeUnknown { .. } => read_failed(failure),
+    }
+}
+
+fn read_failed(failure: StatementFailure) -> FamilyCheckError {
+    FamilyCheckError::ReadFailed(FamilyCheckFailure::Statement(failure))
+}
+
+fn undecodable(error: RowDecodeError) -> FamilyCheckError {
+    FamilyCheckError::ReadFailed(FamilyCheckFailure::FamilyColumnUndecodable(error))
 }
 
 #[cfg(test)]

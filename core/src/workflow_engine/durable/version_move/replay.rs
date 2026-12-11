@@ -54,8 +54,8 @@ static VERSION_MOVE_CHECKOUT: TypedStatement =
 static READ_VERSION_META: TypedStatement = TypedStatement::new(
     "version_move_read_version_meta",
     "SELECT wf.workflow_id, wf.name AS workflow_name, wv.version \
-     FROM horsies_workflow_versions wv \
-     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     FROM horsies.horsies_workflow_versions wv \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
 );
@@ -63,8 +63,8 @@ static READ_VERSION_META: TypedStatement = TypedStatement::new(
 static RESOLVE_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
     "version_move_resolve_wake_up_route",
     "SELECT r.route_id \
-     FROM horsies_workflow_versions v \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = v.workflow_version_id \
       AND r.queue_id = v.wake_up_queue_id \
@@ -344,7 +344,7 @@ impl DurableContext {
             MoveSwap::Refuse => "pending_version_id = NULL",
         };
         let sql = format!(
-            "UPDATE {} SET {set} \
+            "UPDATE horsies.{} SET {set} \
              WHERE id = $1 AND retention_class_id = $2 AND pending_version_id = $3 \
              RETURNING id",
             self.leaves.run_leaf

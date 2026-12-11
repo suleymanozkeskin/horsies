@@ -1352,11 +1352,8 @@ jobs:
 
   # The release-line rows (L14, L29-L35) run other builds beside the build under test: the
   # fault-harness variant dev wheels and horsies 0.8.2 (faults/tier1/horsies-0.8.2-requirements.txt,
-  # installed by the image from the repository). A variant needs both compile-time inputs of
-  # core/src/fault_harness_build.rs: --cfg horsies_fault_harness and HORSIES_FAULT_HARNESS_BUILD
-  # (the variable alone fails to compile, and so does a build without debug assertions). The three
-  # variants build in sequence in one target dir; cargo rebuilds horsies-core when the variable
-  # changes. --strip keeps the image small. Built only when fault-plan selects the release-line file.
+  # installed by the image from the repository). Built only when fault-plan selects the release-line
+  # file.
   release-line-wheels:
     needs: [resolve, fault-plan]
     # Deferred to fault-harness phase
@@ -1387,16 +1384,6 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
-
-      - name: Build the release-line variant dev wheels
-        env:
-          MATURIN_PEP517_ARGS: --profile dev --strip
-        run: |
-          set -euo pipefail
-          for variant in next-line next-line-exclusive-migration same-line-online-migration; do
-            HORSIES_FAULT_HARNESS_BUILD="${variant}" \
-              uv build clients/python --wheel --python 3.13 --out-dir "dist/release-line/${variant}"
-          done
 
       - name: Upload the release-line variant dev wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

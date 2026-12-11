@@ -55,7 +55,7 @@ pub use detail::{
 static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "quarantine_workflow_run",
     "SELECT write_status, run_state, quarantine_event_seq, quarantined_at \
-     FROM horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8)",
+     FROM horsies.horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,

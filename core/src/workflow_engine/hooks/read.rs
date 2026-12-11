@@ -31,20 +31,20 @@ static READ_CHECKOUT: TypedStatement =
 
 static READ_VERSION_FACTS: TypedStatement = TypedStatement::new(
     "end_hooks_read_version_facts",
-    "SELECT hook_target_ids, wake_up_priority FROM horsies_workflow_versions \
+    "SELECT hook_target_ids, wake_up_priority FROM horsies.horsies_workflow_versions \
      WHERE workflow_version_id = $1",
     &[ParameterType::Int4],
 );
 
 static PROBE_TASK_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_read_probe_task_run",
-    "SELECT 1 FROM horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+    "SELECT 1 FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 
 static PROBE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_read_probe_workflow_run",
-    "SELECT 1 FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+    "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 
@@ -208,7 +208,7 @@ async fn read_run_row_in(
     let sql = format!(
         "SELECT root_workflow_run_id, depth, workflow_version_id, form, build_stage, shape_id, \
                 (ended_at IS NOT NULL) AS ended \
-         FROM {} WHERE id = $1 AND retention_class_id = $2",
+         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
     let rows = query_unnamed_in(
@@ -334,7 +334,7 @@ async fn read_step_row_in(
     deadline: WorkDeadline,
 ) -> Result<Option<(bool, Option<Vec<i32>>)>, BrokerError> {
     let sql = format!(
-        "SELECT state IN (4, 5, 6, 7, 8) AS ended, hook_target_ids FROM {} \
+        "SELECT state IN (4, 5, 6, 7, 8) AS ended, hook_target_ids FROM horsies.{} \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
         leaves.steps
     );

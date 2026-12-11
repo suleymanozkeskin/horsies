@@ -46,7 +46,7 @@ const LIMIT_SUBJECT_WORKFLOW_RUN: i16 = 2;
 static PROBE_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_probe_task_run",
     "SELECT workflow_run_id, origin, step_seq, hook_index \
-     FROM horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+     FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 
@@ -54,13 +54,13 @@ static PROBE_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_probe_workflow_run",
     "SELECT hook_of_workflow_run_id AS workflow_run_id, origin, hook_of_step_seq AS step_seq, \
             hook_index \
-     FROM horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+     FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 
 static ARRIVE_AT_LIMIT: TypedStatement = TypedStatement::new(
     "end_hooks_arrive_at_limit",
-    "SELECT status, due_at, wait_seq FROM horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+    "SELECT status, due_at, wait_seq FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -72,7 +72,7 @@ static ARRIVE_AT_LIMIT: TypedStatement = TypedStatement::new(
 
 static INSERT_ROUTE_PAIR: TypedStatement = TypedStatement::new(
     "end_hooks_insert_route_pair",
-    "INSERT INTO horsies_route_priorities (route_id, priority) VALUES ($1, $2) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, $2) \
      ON CONFLICT (route_id, priority) DO NOTHING",
     &[ParameterType::Int4, ParameterType::Int2],
 );
@@ -80,7 +80,7 @@ static INSERT_ROUTE_PAIR: TypedStatement = TypedStatement::new(
 static INSERT_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_insert_task_run",
     "WITH ins AS ( \
-         INSERT INTO horsies_task_runs ( \
+         INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, limit_key_digest, sent_at, due_at, deadline, task_name_id, \
              route_id, options_id, step_seq, run_limit_id, priority, max_attempts, \
              retention_class_id, origin, hook_index, deadline_scope, invocation, input \
@@ -91,10 +91,10 @@ static INSERT_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
      ), feed AS ( \
-         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                 1::smallint, \
-                horsies_feed_event(1::smallint, ins.id, ins.workflow_run_id, ins.origin, \
+                horsies.horsies_feed_event(1::smallint, ins.id, ins.workflow_run_id, ins.origin, \
                                    ins.invocation, ins.task_name_id::bigint, ins.sent_at, \
                                    NULL::bytea, NULL::text) \
          FROM ins \
@@ -124,7 +124,7 @@ static INSERT_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
 
 static INSERT_HOOK_ATTEMPT_ENTRY: TypedStatement = TypedStatement::new(
     "end_hooks_insert_attempt_entry",
-    "INSERT INTO horsies_attempt_queue ( \
+    "INSERT INTO horsies.horsies_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
          deadline, route_id, task_name_id, run_limit_id, priority, state, attempt, claims, \
          origin, suspect_count, retention_class_id \
@@ -154,7 +154,7 @@ static INSERT_HOOK_ATTEMPT_ENTRY: TypedStatement = TypedStatement::new(
 static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_insert_workflow_run",
     "WITH ins AS ( \
-         INSERT INTO horsies_workflow_runs ( \
+         INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, request_digest, limit_key_digest, hook_of_workflow_run_id, \
              started_at, due_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, \
              segment, segment_first_seq, run_limit_id, hook_of_step_seq, state, form, depth, \
@@ -168,10 +168,10 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at \
      ), feed AS ( \
-         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                 1::smallint, \
-                horsies_feed_event(4::smallint, ins.id, ins.hook_of_workflow_run_id, ins.origin, \
+                horsies.horsies_feed_event(4::smallint, ins.id, ins.hook_of_workflow_run_id, ins.origin, \
                                    ins.form, ins.workflow_version_id::bigint, ins.started_at, \
                                    NULL::bytea, NULL::text) \
          FROM ins \
@@ -202,7 +202,7 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
 
 static INSERT_HOOK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
     "end_hooks_insert_wake_up_entry",
-    "INSERT INTO horsies_wake_up_queue ( \
+    "INSERT INTO horsies.horsies_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, route_id, \
          run_limit_id, priority, state, retention_class_id, deadline \
      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
@@ -224,7 +224,7 @@ static INSERT_HOOK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
 
 static OWE_ROUTE_NOTICE: TypedStatement = TypedStatement::new(
     "end_hooks_owe_route_notice",
-    "SELECT horsies_owe_notice($1, $2)",
+    "SELECT horsies.horsies_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 

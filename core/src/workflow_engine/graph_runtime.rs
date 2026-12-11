@@ -61,7 +61,7 @@ const GRAPH_SHAPE_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:graph_shape:v1";
 
 static FIND_GRAPH_SHAPE_BY_DIGEST: TypedStatement = TypedStatement::new(
     "graph_shapes_find_by_digest",
-    "SELECT shape_id FROM horsies_graph_shapes WHERE shape_digest = $1",
+    "SELECT shape_id FROM horsies.horsies_graph_shapes WHERE shape_digest = $1",
     &[ParameterType::Uuid],
 );
 
@@ -79,24 +79,24 @@ static LOCK_SHAPE_ALLOC_EXCL: TypedStatement = TypedStatement::new(
 
 static VERIFY_GRAPH_SHAPE_EXISTS: TypedStatement = TypedStatement::new(
     "graph_shapes_verify_exists",
-    "SELECT shape_id FROM horsies_graph_shapes WHERE shape_id = $1",
+    "SELECT shape_id FROM horsies.horsies_graph_shapes WHERE shape_id = $1",
     &[ParameterType::Int4],
 );
 
 static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
     "graph_shapes_insert_next_id",
-    "INSERT INTO horsies_graph_shapes ( \
+    "INSERT INTO horsies.horsies_graph_shapes ( \
          shape_id, shape_digest, created_at, node_count, nodes, edges, policy \
      ) \
      SELECT \
          (coalesce(max(shape_id), 0) + 1)::integer, \
          $1, \
-         horsies_now(), \
+         horsies.horsies_now(), \
          $2, \
          $3, \
          $4, \
          $5 \
-     FROM horsies_graph_shapes \
+     FROM horsies.horsies_graph_shapes \
      ON CONFLICT (shape_digest) DO NOTHING \
      RETURNING shape_id",
     &[
@@ -111,7 +111,7 @@ static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
 static LOAD_GRAPH_SHAPE_BY_ID: TypedStatement = TypedStatement::new(
     "graph_shapes_load_by_id",
     "SELECT shape_id, shape_digest, created_at, node_count, nodes, edges, policy \
-     FROM horsies_graph_shapes \
+     FROM horsies.horsies_graph_shapes \
      WHERE shape_id = $1",
     &[ParameterType::Int4],
 );

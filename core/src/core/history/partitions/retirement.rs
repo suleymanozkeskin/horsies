@@ -57,10 +57,10 @@ const DEFAULT_MAX_FEED_LEAVES_PER_PASS: usize = 64;
 static CLOSE_CANDIDATES: TypedStatement = TypedStatement::new(
     "partition_close_candidates",
     "SELECT r.range_id, r.retention_class_id, r.lower_id, r.upper_id, c.family \
-     FROM horsies_partition_ranges r \
-     JOIN horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
+     FROM horsies.horsies_partition_ranges r \
+     JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
      WHERE r.state IN (1, 5) \
-       AND horsies_uuid_time(r.upper_id) + make_interval(secs => $1::double precision) <= horsies_now() \
+       AND horsies.horsies_uuid_time(r.upper_id) + make_interval(secs => $1::double precision) <= horsies.horsies_now() \
      ORDER BY r.range_id",
     &[ParameterType::Float8],
 );
@@ -75,13 +75,13 @@ static CLOSE_TASK_RANGE_ONE_STMT: TypedStatement = TypedStatement::new(
     "partition_close_task_range",
     "WITH live AS ( \
          SELECT EXISTS ( \
-             SELECT 1 FROM horsies_attempt_queue \
+             SELECT 1 FROM horsies.horsies_attempt_queue \
              WHERE task_run_id >= $1 AND task_run_id < $2 AND retention_class_id = $3 \
          ) AS attempts \
      ), \
      closed AS ( \
-         UPDATE horsies_partition_ranges p \
-         SET state = 2, closed_at = horsies_clock_timestamp() \
+         UPDATE horsies.horsies_partition_ranges p \
+         SET state = 2, closed_at = horsies.horsies_clock_timestamp() \
          FROM live \
          WHERE p.range_id = $4 AND p.state IN (1, 5) AND NOT live.attempts \
          RETURNING p.range_id \
@@ -101,21 +101,21 @@ static CLOSE_WORKFLOW_RANGE_FALLBACK: TypedStatement = TypedStatement::new(
     "partition_close_workflow_range_fallback",
     "WITH live AS ( \
          SELECT EXISTS ( \
-             SELECT 1 FROM horsies_attempt_queue \
+             SELECT 1 FROM horsies.horsies_attempt_queue \
              WHERE task_run_id >= $1 AND task_run_id < $2 AND retention_class_id = $3 \
          ) AS attempts, \
          EXISTS ( \
-             SELECT 1 FROM horsies_wake_up_queue \
+             SELECT 1 FROM horsies.horsies_wake_up_queue \
              WHERE workflow_run_id >= $1 AND workflow_run_id < $2 AND retention_class_id = $3 \
          ) AS wake_ups, \
          EXISTS ( \
-             SELECT 1 FROM horsies_workflow_runs \
+             SELECT 1 FROM horsies.horsies_workflow_runs \
              WHERE id >= $1 AND id < $2 AND retention_class_id = $3 AND ended_at IS NULL \
          ) AS open_runs \
      ), \
      closed AS ( \
-         UPDATE horsies_partition_ranges p \
-         SET state = 2, closed_at = horsies_clock_timestamp() \
+         UPDATE horsies.horsies_partition_ranges p \
+         SET state = 2, closed_at = horsies.horsies_clock_timestamp() \
          FROM live \
          WHERE p.range_id = $4 \
            AND p.state IN (1, 5) \
@@ -138,19 +138,19 @@ static CLOSE_WORKFLOW_RANGE_FALLBACK: TypedStatement = TypedStatement::new(
 static DROP_CANDIDATES: TypedStatement = TypedStatement::new(
     "partition_drop_candidates",
     "SELECT r.range_id, r.retention_class_id, r.lower_id, r.upper_id, r.state, c.family \
-     FROM horsies_partition_ranges r \
-     JOIN horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
+     FROM horsies.horsies_partition_ranges r \
+     JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
      WHERE r.state = 3 \
         OR (r.state = 2 \
             AND c.kind = 1 \
-            AND r.closed_at + make_interval(days => c.period_days) <= horsies_now()) \
+            AND r.closed_at + make_interval(days => c.period_days) <= horsies.horsies_now()) \
      ORDER BY (r.state = 3) DESC, r.range_id ASC",
     &[],
 );
 
 static MARK_RANGE_DETACHING: TypedStatement = TypedStatement::new(
     "partition_mark_range_detaching",
-    "UPDATE horsies_partition_ranges \
+    "UPDATE horsies.horsies_partition_ranges \
      SET state = 3 \
      WHERE range_id = $1 AND state = 2",
     &[ParameterType::Int4],
@@ -158,7 +158,7 @@ static MARK_RANGE_DETACHING: TypedStatement = TypedStatement::new(
 
 static REVERT_RANGE_OPEN: TypedStatement = TypedStatement::new(
     "partition_revert_range_open",
-    "UPDATE horsies_partition_ranges \
+    "UPDATE horsies.horsies_partition_ranges \
      SET state = CASE WHEN purged_at IS NULL THEN 1 ELSE 5 END, \
          closed_at = NULL \
      WHERE range_id = $1 AND state = 3",
@@ -167,8 +167,8 @@ static REVERT_RANGE_OPEN: TypedStatement = TypedStatement::new(
 
 static MARK_RANGE_DROPPED: TypedStatement = TypedStatement::new(
     "partition_mark_range_dropped",
-    "UPDATE horsies_partition_ranges \
-     SET state = 4, dropped_at = horsies_clock_timestamp() \
+    "UPDATE horsies.horsies_partition_ranges \
+     SET state = 4, dropped_at = horsies.horsies_clock_timestamp() \
      WHERE range_id = $1 AND state = 3",
     &[ParameterType::Int4],
 );
@@ -176,7 +176,7 @@ static MARK_RANGE_DROPPED: TypedStatement = TypedStatement::new(
 static PROBE_LIVE_TASK_RANGE: TypedStatement = TypedStatement::new(
     "partition_probe_live_task_range",
     "SELECT EXISTS ( \
-         SELECT 1 FROM horsies_attempt_queue \
+         SELECT 1 FROM horsies.horsies_attempt_queue \
          WHERE task_run_id >= $1 AND task_run_id < $2 AND retention_class_id = $3 \
      ) AS has_live",
     &[
@@ -190,10 +190,10 @@ static PROBE_LIVE_WORKFLOW_QUEUES: TypedStatement = TypedStatement::new(
     "partition_probe_live_workflow_queues",
     "SELECT ( \
          EXISTS ( \
-             SELECT 1 FROM horsies_attempt_queue \
+             SELECT 1 FROM horsies.horsies_attempt_queue \
              WHERE task_run_id >= $1 AND task_run_id < $2 AND retention_class_id = $3 \
          ) OR EXISTS ( \
-             SELECT 1 FROM horsies_wake_up_queue \
+             SELECT 1 FROM horsies.horsies_wake_up_queue \
              WHERE workflow_run_id >= $1 AND workflow_run_id < $2 AND retention_class_id = $3 \
          ) \
      ) AS has_live",
@@ -219,7 +219,7 @@ static RESET_SESSION_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
 static LIST_DETACHING_FEED_LEAVES: TypedStatement = TypedStatement::new(
     "partition_list_detaching_feed_leaves",
     "SELECT lower_position, upper_position \
-     FROM horsies_feed_leaves \
+     FROM horsies.horsies_feed_leaves \
      WHERE state = 2 \
      ORDER BY lower_position",
     &[],
@@ -227,14 +227,14 @@ static LIST_DETACHING_FEED_LEAVES: TypedStatement = TypedStatement::new(
 
 static FEED_DROP_DECISION: TypedStatement = TypedStatement::new(
     "partition_feed_drop_decision",
-    "SELECT horsies_feed_drop_decision(make_interval(secs => $1::double precision)) AS lower_position",
+    "SELECT horsies.horsies_feed_drop_decision(make_interval(secs => $1::double precision)) AS lower_position",
     &[ParameterType::Float8],
 );
 
 static MARK_FEED_LEAF_DROPPED: TypedStatement = TypedStatement::new(
     "partition_mark_feed_leaf_dropped",
-    "UPDATE horsies_feed_leaves \
-     SET state = 3, dropped_at = horsies_clock_timestamp() \
+    "UPDATE horsies.horsies_feed_leaves \
+     SET state = 3, dropped_at = horsies.horsies_clock_timestamp() \
      WHERE lower_position = $1 AND state = 2",
     &[ParameterType::Int8],
 );
@@ -386,20 +386,20 @@ async fn close_one_range(
                 let sql = format!(
                     "WITH live AS ( \
                          SELECT EXISTS ( \
-                             SELECT 1 FROM horsies_attempt_queue \
+                             SELECT 1 FROM horsies.horsies_attempt_queue \
                              WHERE task_run_id >= $1 AND task_run_id < $2 AND retention_class_id = $3 \
                          ) AS attempts, \
                          EXISTS ( \
-                             SELECT 1 FROM horsies_wake_up_queue \
+                             SELECT 1 FROM horsies.horsies_wake_up_queue \
                              WHERE workflow_run_id >= $1 AND workflow_run_id < $2 AND retention_class_id = $3 \
                          ) AS wake_ups, \
                          EXISTS ( \
-                             SELECT 1 FROM {wf_leaf} WHERE ended_at IS NULL \
+                             SELECT 1 FROM horsies.{wf_leaf} WHERE ended_at IS NULL \
                          ) AS open_runs \
                      ), \
                      closed AS ( \
-                         UPDATE horsies_partition_ranges p \
-                         SET state = 2, closed_at = horsies_clock_timestamp() \
+                         UPDATE horsies.horsies_partition_ranges p \
+                         SET state = 2, closed_at = horsies.horsies_clock_timestamp() \
                          FROM live \
                          WHERE p.range_id = $4 \
                            AND p.state IN (1, 5) \
@@ -750,7 +750,7 @@ async fn has_live_work_in_range(
                     relation_exists_in(&mut tx, log, wf_leaf.as_str(), deadline).await?;
                 if leaf_exists {
                     let sql = format!(
-                        "SELECT EXISTS (SELECT 1 FROM {wf_leaf} WHERE ended_at IS NULL) AS has_live"
+                        "SELECT EXISTS (SELECT 1 FROM horsies.{wf_leaf} WHERE ended_at IS NULL) AS has_live"
                     );
                     let stmt_name = "partition_probe_live_workflow_leaf";
                     let rows =

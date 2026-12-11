@@ -60,7 +60,7 @@ pub const QUEUE_PAUSE_NOTICE_CHANNEL: &str = "horsies_queue_pause";
 static LOCK_QUEUE_BY_NAME: TypedStatement = TypedStatement::new(
     "queue_pause_lock_queue_by_name",
     "SELECT queue_id \
-     FROM horsies_queues \
+     FROM horsies.horsies_queues \
      WHERE name = $1 \
      FOR UPDATE",
     &[ParameterType::Text],
@@ -78,25 +78,25 @@ static PROBE_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "queue_pause_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
 static INSERT_QUEUE_PAUSE: TypedStatement = TypedStatement::new(
     "queue_pause_insert",
-    "INSERT INTO horsies_queue_pauses (command_id, paused_at, queue_id) \
-     VALUES ($1, horsies_now(), $2) \
+    "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
+     VALUES ($1, horsies.horsies_now(), $2) \
      ON CONFLICT (queue_id) DO NOTHING \
      RETURNING paused_at",
     &[ParameterType::Uuid, ParameterType::Int2],
@@ -105,22 +105,22 @@ static INSERT_QUEUE_PAUSE: TypedStatement = TypedStatement::new(
 static READ_EXISTING_PAUSE_TIME: TypedStatement = TypedStatement::new(
     "queue_pause_read_existing_paused_at",
     "SELECT paused_at \
-     FROM horsies_queue_pauses \
+     FROM horsies.horsies_queue_pauses \
      WHERE queue_id = $1",
     &[ParameterType::Int2],
 );
 
 static DELETE_QUEUE_PAUSE: TypedStatement = TypedStatement::new(
     "queue_pause_delete",
-    "DELETE FROM horsies_queue_pauses \
+    "DELETE FROM horsies.horsies_queue_pauses \
      WHERE queue_id = $1 \
-     RETURNING horsies_now() AS resumed_at",
+     RETURNING horsies.horsies_now() AS resumed_at",
     &[ParameterType::Int2],
 );
 
 static INSERT_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "queue_pause_insert_operator_command",
-    "INSERT INTO horsies_operator_commands ( \
+    "INSERT INTO horsies.horsies_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
@@ -139,14 +139,14 @@ static INSERT_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
 
 static OWE_QUEUE_PAUSE_NOTICE: TypedStatement = TypedStatement::new(
     "queue_pause_owe_pause_notice",
-    "SELECT horsies_owe_notice($1, $2)",
+    "SELECT horsies.horsies_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static OWE_QUEUE_RESUME_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "queue_pause_owe_resume_route_notices",
-    "SELECT horsies_owe_notice('horsies_route_' || r.route_id, 'queue_resumed') \
-     FROM horsies_claim_routes r \
+    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'queue_resumed') \
+     FROM horsies.horsies_claim_routes r \
      WHERE r.queue_id = $1 \
      ORDER BY r.route_id",
     &[ParameterType::Int2],
@@ -158,8 +158,8 @@ static READ_QUEUE_PAUSE_STATE: TypedStatement = TypedStatement::new(
          q.queue_id, \
          qp.paused_at, \
          qp.command_id \
-     FROM horsies_queues q \
-     LEFT JOIN horsies_queue_pauses qp ON qp.queue_id = q.queue_id \
+     FROM horsies.horsies_queues q \
+     LEFT JOIN horsies.horsies_queue_pauses qp ON qp.queue_id = q.queue_id \
      WHERE q.name = $1",
     &[ParameterType::Text],
 );
@@ -171,8 +171,8 @@ static LIST_PAUSED_QUEUES: TypedStatement = TypedStatement::new(
          q.name AS queue_name, \
          qp.paused_at, \
          qp.command_id \
-     FROM horsies_queue_pauses qp \
-     JOIN horsies_queues q ON q.queue_id = qp.queue_id \
+     FROM horsies.horsies_queue_pauses qp \
+     JOIN horsies.horsies_queues q ON q.queue_id = qp.queue_id \
      ORDER BY q.name",
     &[],
 );
@@ -851,7 +851,7 @@ mod tests {
         let beta_id = reg.queues["beta"];
         let alpha_route_id: i32 = client
             .query_one(
-                "SELECT route_id FROM horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+                "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
                 &[&alpha_id],
             )
             .await
@@ -954,7 +954,7 @@ mod tests {
         let recorded_second: i64 = db
             .client
             .query_one(
-                "SELECT count(*) FROM horsies_operator_commands WHERE command_id = $1",
+                "SELECT count(*) FROM horsies.horsies_operator_commands WHERE command_id = $1",
                 &[&second_pause_cmd],
             )
             .await
@@ -964,7 +964,7 @@ mod tests {
 
         // Clear notice outbox so we can assert resume route notice emission cleanly.
         db.client
-            .execute("DELETE FROM horsies_notice_outbox", &[])
+            .execute("DELETE FROM horsies.horsies_notice_outbox", &[])
             .await
             .unwrap();
 
@@ -1024,7 +1024,7 @@ mod tests {
             .client
             .query(
                 "SELECT command_id, kind, subject_number, answer, operator_reason \
-                 FROM horsies_operator_commands \
+                 FROM horsies.horsies_operator_commands \
                  ORDER BY kind",
                 &[],
             )
@@ -1051,7 +1051,7 @@ mod tests {
         let route_notices: i64 = db
             .client
             .query_one(
-                "SELECT count(*) FROM horsies_notice_outbox WHERE channel = $1 AND payload = 'queue_resumed'",
+                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1 AND payload = 'queue_resumed'",
                 &[&expected_channel],
             )
             .await
@@ -1220,7 +1220,7 @@ mod tests {
         let future_mark = Utc::now() + ChronoDuration::hours(2);
         db.client
             .execute(
-                "UPDATE horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 2",
+                "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 2",
                 &[&future_mark],
             )
             .await

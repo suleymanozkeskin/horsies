@@ -117,7 +117,7 @@ async fn two_frontiers_that_signal_each_other_at_once_take_lock_x_in_key_order_a
     for run in [run_a, run_b] {
         let signals = super::harness::count(
             &observer,
-            "SELECT count(*) FROM horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
             &[&run],
         )
         .await;

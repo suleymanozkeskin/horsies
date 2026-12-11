@@ -620,24 +620,24 @@ pub enum DurablePublishOutcome {
 static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
     "durable_lookup_workflow_value_name",
     "SELECT value_name_id \
-     FROM horsies_value_names \
+     FROM horsies.horsies_value_names \
      WHERE owner_kind = 2 AND workflow_id = $1 AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
 static LOOKUP_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_lookup_error_code_id",
-    "SELECT error_code_id FROM horsies_error_codes WHERE code = $1",
+    "SELECT error_code_id FROM horsies.horsies_error_codes WHERE code = $1",
     &[ParameterType::Text],
 );
 
 static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
     "durable_emit_publish_change_notice",
-    "INSERT INTO horsies_run_change_notices ( \
+    "INSERT INTO horsies.horsies_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $2, w.value_name_id, 2::smallint, 3::smallint \
-     FROM horsies_run_change_waiters w \
+     FROM horsies.horsies_run_change_waiters w \
      WHERE w.target_id = $1 \
        AND w.target_kind = 2 \
        AND w.fact_kind = 3 \
@@ -652,15 +652,15 @@ static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
 
 static OWE_DURABLE_NOTICE: TypedStatement = TypedStatement::new(
     "durable_owe_notice",
-    "SELECT horsies_owe_notice($1, $2)",
+    "SELECT horsies.horsies_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_ensure_error_code_id",
-    "INSERT INTO horsies_error_codes (error_code_id, code) \
+    "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
      SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
-     FROM horsies_error_codes \
+     FROM horsies.horsies_error_codes \
      ON CONFLICT (code) DO NOTHING \
      RETURNING error_code_id",
     &[ParameterType::Text],
@@ -770,7 +770,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
     match encoded_res {
         Ok(stored_bytes) => {
             let insert_step_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
                      kind, state, segment, input_digest, \
                      started_at, ended_at, ended_rank, static_input \
@@ -811,7 +811,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             .await?;
 
             let insert_outcome_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, recorded_at, signal_seq, step_seq, \
                      error_code_id, outcome_kind, retention_class_id, envelope \
                  ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
@@ -841,7 +841,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             .await?;
 
             let upsert_pub_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, set_at, value_name_id, step_seq, retention_class_id \
                  ) VALUES ($1, $2, $3, $4, $5) \
                  ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
@@ -923,7 +923,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             let env = encode_step_error_envelope(code_str, Some(&msg), None);
 
             let insert_step_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
                      kind, state, segment, input_digest, \
                      started_at, ended_at, ended_rank, static_input \
@@ -964,7 +964,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             .await?;
 
             let insert_outcome_sql = format!(
-                "INSERT INTO {} ( \
+                "INSERT INTO horsies.{} ( \
                      workflow_run_id, recorded_at, signal_seq, step_seq, \
                      error_code_id, outcome_kind, retention_class_id, envelope \
                  ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
@@ -1032,20 +1032,20 @@ pub(crate) async fn insert_durable_workflow_event_in(
 ) -> Result<i64, BrokerError> {
     let sql = format!(
         "WITH ins AS ( \
-             INSERT INTO {events_leaf} ( \
+             INSERT INTO horsies.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
              ) VALUES ( \
-                 $1, nextval('horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
+                 $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
              ) \
              RETURNING workflow_run_id, seq, kind, code, at, data \
          ), \
          feed AS ( \
-             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
              SELECT \
                  pg_current_xact_id()::text::bigint, \
-                 nextval('horsies_feed_pending_seq'), \
+                 nextval('horsies.horsies_feed_pending_seq'), \
                  1::smallint, \
-                 horsies_feed_event( \
+                 horsies.horsies_feed_event( \
                      8::smallint, \
                      ins.workflow_run_id, \
                      NULL::uuid, \

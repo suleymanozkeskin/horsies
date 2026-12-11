@@ -5,12 +5,13 @@
 use std::time::Duration;
 
 use super::*;
-use crate::broker::client_family::FamilyCheckFailure;
 use crate::broker::client_family::RecordedFamily;
 use crate::broker::error::InstallLockFailure;
-use crate::broker::migrations::{SchemaRefusal, BASELINE_MIGRATION_VERSION};
+use crate::broker::migrations::{
+    install_lock_key, SchemaContent, SchemaRefusal, BASELINE_MIGRATION_VERSION,
+};
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
-use crate::db::{PayloadFilter, StatementFailure};
+use crate::db::PayloadFilter;
 use crate::test_support::TestDatabase;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -54,7 +55,10 @@ async fn connect_app(
 async fn stored_installation(database: &TestDatabase) -> InstallationId {
     let id: uuid::Uuid = database
         .client()
-        .query_one("SELECT installation_id FROM horsies_installation", &[])
+        .query_one(
+            "SELECT installation_id FROM horsies.horsies_installation",
+            &[],
+        )
         .await
         .expect("read the installation row")
         .get(0);
@@ -68,7 +72,7 @@ async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono
         .client()
         .query_one(
             "SELECT count(*), max(installed_on) FILTER (WHERE version = $1) \
-             FROM horsies_migrations",
+             FROM horsies.horsies_migrations",
             &[&BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -76,14 +80,49 @@ async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono
     (row.get(0), row.get(1))
 }
 
-/// Whether `database` holds the migration bookkeeping table.
-async fn holds_the_bookkeeping(database: &TestDatabase) -> bool {
+/// Whether `database` holds the schema `horsies`.
+async fn holds_the_schema(database: &TestDatabase) -> bool {
     database
         .client()
-        .query_one("SELECT to_regclass('horsies_migrations') IS NOT NULL", &[])
+        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
         .await
         .expect("read the catalog")
         .get(0)
+}
+
+/// The most reads of `pg_locks` while a test waits for a lock state.
+const LOCK_STATE_READS: u32 = 500;
+
+/// The pause between two reads of `pg_locks`.
+const LOCK_STATE_PAUSE: Duration = Duration::from_millis(20);
+
+/// Waits until `database` has an advisory lock on the install lock key in
+/// `mode` whose grant is `granted`.
+///
+/// # Panics
+///
+/// When no such lock appears within [`LOCK_STATE_READS`] reads.
+async fn wait_for_install_lock_state(database: &TestDatabase, mode: &str, granted: bool) {
+    let key = install_lock_key();
+    for _ in 0..LOCK_STATE_READS {
+        let present: bool = database
+            .client()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks \
+                     WHERE locktype = 'advisory' AND mode = $1 AND granted = $2 \
+                       AND classid::bigint = (($3::bigint >> 32) & 4294967295) \
+                       AND objid::bigint = ($3::bigint & 4294967295))",
+                &[&mode, &granted, &key],
+            )
+            .await
+            .expect("read pg_locks")
+            .get(0);
+        if present {
+            return;
+        }
+        tokio::time::sleep(LOCK_STATE_PAUSE).await;
+    }
+    panic!("no {mode} install lock with granted = {granted} appeared");
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +219,13 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
             }),
             false,
         ),
+        (ProcessConnectError::SchemaMissing, false),
+        (
+            ProcessConnectError::InstallLockWaitExpired {
+                waited: Duration::from_secs(1),
+            },
+            true,
+        ),
         (ProcessConnectError::InstallationNotRecorded, false),
         (ProcessConnectError::NoInstallationTable, false),
         (
@@ -192,6 +238,33 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
     for (error, retryable) in cases {
         assert_eq!(error.is_retryable(), retryable, "{error}");
     }
+}
+
+/// A database with no schema `horsies` is `DATABASE_SCHEMA_OBJECT_MISSING`;
+/// a schema that is not this build's chain at the install is
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a wait that expired has no deploy code.
+#[test]
+fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
+    assert_eq!(
+        ProcessConnectError::SchemaMissing.deploy_code(),
+        Some(DeployCode::DatabaseSchemaObjectMissing)
+    );
+    assert_eq!(
+        ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable,
+            }
+        ))
+        .deploy_code(),
+        Some(DeployCode::DatabaseSchemaNotOwnChain)
+    );
+    assert_eq!(
+        ProcessConnectError::InstallLockWaitExpired {
+            waited: Duration::from_secs(1)
+        }
+        .deploy_code(),
+        None
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +290,7 @@ async fn a_worker_connect_on_a_fresh_database_installs_admits_the_family_reads_t
     );
     let family: String = database
         .client()
-        .query_one("SELECT family FROM horsies_client_family", &[])
+        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
         .await
         .expect("read the family row")
         .get(0);
@@ -260,7 +333,7 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies_migrations \
+            "INSERT INTO horsies.horsies_migrations \
                  (version, description, installed_on, success, checksum, execution_time) \
              VALUES ($1, 'a later version', now(), true, '\\x00'::bytea, 0)",
             &[&newer],
@@ -296,7 +369,10 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
     let database = TestDatabase::create().await;
     database
         .client()
-        .execute("UPDATE horsies_client_family SET family = 'PYTHON'", &[])
+        .execute(
+            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            &[],
+        )
         .await
         .expect("record another family");
 
@@ -332,7 +408,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
     assert!(!installing.is_retryable() && !reading.is_retryable());
     let family: String = database
         .client()
-        .query_one("SELECT family FROM horsies_client_family", &[])
+        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
         .await
         .expect("read the family row")
         .get(0);
@@ -340,29 +416,109 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
     database.drop().await;
 }
 
-/// An app handle that does not install is refused on an empty database at
-/// its family read, by the server's refusal of the missing family table
-/// (SQLSTATE `42P01`), not retryable, and creates nothing.
+/// An app handle that does not install is refused on a database that was
+/// never installed (no schema `horsies`) as `DATABASE_SCHEMA_OBJECT_MISSING`,
+/// not retryable, and creates nothing.
 #[tokio::test]
-async fn an_app_that_does_not_install_is_refused_on_an_empty_database_and_creates_nothing() {
+async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_installed() {
     let database = TestDatabase::create_empty().await;
 
     let refused = connect_app(database.url(), SchemaMode::ObserveOnly)
         .await
         .err()
-        .expect("an empty database admits no reader");
+        .expect("a database that was never installed admits no reader");
+
+    assert!(
+        matches!(&refused, ProcessConnectError::SchemaMissing),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.deploy_code(),
+        Some(DeployCode::DatabaseSchemaObjectMissing)
+    );
+    assert!(!refused.is_retryable());
+    assert!(!holds_the_schema(&database).await);
+    database.drop().await;
+}
+
+/// An app handle that does not install, connecting while a worker installs,
+/// waits for the install lock in share mode until the install commits, and
+/// then admits the family of the installed database. The worker's install
+/// is held in its baseline transaction by an uncommitted `CREATE SCHEMA` of
+/// another session until the app handle waits.
+#[tokio::test]
+async fn an_app_that_does_not_install_waits_for_a_concurrent_install_and_then_connects() {
+    let database = TestDatabase::create_empty().await;
+    let blocker = crate::test_support::connect(database.url()).await;
+    blocker
+        .batch_execute("BEGIN; CREATE SCHEMA horsies")
+        .await
+        .expect("hold an uncommitted schema of the same name");
+    let url = database.url().to_owned();
+    let worker = tokio::spawn(async move { connect_worker(&url).await });
+    wait_for_install_lock_state(&database, "ExclusiveLock", true).await;
+
+    let url = database.url().to_owned();
+    let app = tokio::spawn(async move { connect_app(&url, SchemaMode::ObserveOnly).await });
+    wait_for_install_lock_state(&database, "ShareLock", false).await;
+    blocker
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("release the schema name");
+
+    let worker = worker
+        .await
+        .expect("the worker task ends")
+        .expect("the worker installs");
+    let app = app
+        .await
+        .expect("the app task ends")
+        .expect("the app connects after the install");
+    assert_eq!(worker.schema(), SchemaStepOutcome::Installed);
+    assert_eq!(app.schema(), SchemaStepOutcome::NotRun);
+    assert_eq!(app.installation(), stored_installation(&database).await);
+    let _closed = app.close().await;
+    let _closed = worker.close().await;
+    drop(blocker);
+    database.drop().await;
+}
+
+/// An app handle that does not install waits for an install lock that is
+/// held for longer than its caller work bound, and is refused as a lock
+/// wait that expired: retryable, and nothing is written.
+#[tokio::test]
+async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_past_its_wait() {
+    let database = TestDatabase::create().await;
+    let holder = crate::test_support::connect(database.url()).await;
+    let _held = holder
+        .query_one("SELECT pg_advisory_lock($1)", &[&install_lock_key()])
+        .await
+        .expect("hold the install lock");
+    let before = baseline_rows(&database).await;
+    let mut config = small_config(database.url());
+    config.pool_timeout_seconds = 1;
+
+    let refused = connect_process(
+        &config,
+        ClientFamily::Rust,
+        ConnectingProcess::App {
+            schema: SchemaMode::ObserveOnly,
+        },
+    )
+    .await
+    .err()
+    .expect("a held install lock refuses the reader");
 
     assert!(
         matches!(
             &refused,
-            ProcessConnectError::FamilyReadFailed(FamilyCheckFailure::Statement(
-                StatementFailure::StatementRefused { cause, .. }
-            )) if cause.server_error().code().code() == "42P01"
+            ProcessConnectError::InstallLockWaitExpired { waited } if *waited == Duration::from_secs(1)
         ),
         "{refused:?}"
     );
-    assert!(!refused.is_retryable());
-    assert!(!holds_the_bookkeeping(&database).await);
+    assert!(refused.is_retryable());
+    assert_eq!(baseline_rows(&database).await, before);
+    drop(holder);
     database.drop().await;
 }
 

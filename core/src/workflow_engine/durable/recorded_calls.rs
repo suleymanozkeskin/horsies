@@ -298,7 +298,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let step_sql = format!(
-            "INSERT INTO {} ( \
+            "INSERT INTO horsies.{} ( \
                  workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
                  target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id \
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)",
@@ -354,7 +354,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let sql = format!(
-            "INSERT INTO {} ( \
+            "INSERT INTO horsies.{} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
                  retention_class_id, envelope \
              ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
@@ -405,7 +405,7 @@ impl DurableContext {
             .await?;
         let failed_steps = self.failed_steps + i32::from(failed);
         let sql = format!(
-            "UPDATE {} SET next_ended_rank = $3, failed_steps = $4 WHERE id = $1 AND retention_class_id = $2",
+            "UPDATE horsies.{} SET next_ended_rank = $3, failed_steps = $4 WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
         crate::broker::core_rows::execute_unnamed_in(
@@ -761,7 +761,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<Option<WorkflowRunLocation>, DurableBodyError> {
         let sql = format!(
-            "SELECT sent_by_workflow_run_id FROM {} \
+            "SELECT sent_by_workflow_run_id FROM horsies.{} \
              WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
             self.leaves.signals_leaf
         );
@@ -815,12 +815,12 @@ impl DurableContext {
     ) -> Result<RecordedReply, DurableBodyError> {
         let sql = format!(
             "WITH ins AS ( \
-                 INSERT INTO {replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
+                 INSERT INTO horsies.{replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
                                         retention_class_id) \
                  VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING step_seq \
              ) \
              SELECT (SELECT step_seq FROM ins) AS inserted_step, \
-                    (SELECT replied_at FROM {replies} \
+                    (SELECT replied_at FROM horsies.{replies} \
                      WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $6) AS earlier_at",
             replies = self.leaves.replies_leaf
         );
@@ -929,10 +929,10 @@ impl DurableContext {
 
 static REPLY_ITEM: TypedStatement = TypedStatement::new(
     "durable_reply_insert_requester_item",
-    "INSERT INTO horsies_workflow_run_inbox ( \
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies_workflow_run_inbox_seq'), $2, $3, NULL, \
+     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), $2, $3, NULL, \
                6::smallint, NULL, NULL, NULL, NULL)",
     &[
         ParameterType::Uuid,

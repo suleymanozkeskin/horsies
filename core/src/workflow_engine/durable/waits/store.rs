@@ -41,7 +41,7 @@ use crate::workflow_engine::signals::{
 
 static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_insert_open_wait",
-    "INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+    "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
      VALUES ($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
@@ -53,13 +53,13 @@ static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
 
 static DELETE_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_delete_open_wait",
-    "DELETE FROM horsies_workflow_run_open_waits WHERE workflow_run_id = $1 AND step_seq = $2",
+    "DELETE FROM horsies.horsies_workflow_run_open_waits WHERE workflow_run_id = $1 AND step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 static LOOKUP_SIGNAL_NAME_ID: TypedStatement = TypedStatement::new(
     "durable_waits_lookup_signal_name",
-    "SELECT signal_name_id FROM horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+    "SELECT signal_name_id FROM horsies.horsies_signal_names WHERE workflow_id = $1 AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -236,7 +236,7 @@ pub(super) async fn insert_open_wait_step_in_tx(
     let static_input = step.stored.encode()?;
     let kind = step_kind_code(step.stored.kind);
     let sql = format!(
-        "INSERT INTO {} ( \
+        "INSERT INTO horsies.{} ( \
              workflow_run_id, step_seq, retention_class_id, kind, state, segment, input_digest, \
              started_at, due_at, signal_name_ids, signal_match_key_digests, wait_member_step_seqs, \
              change_target_ids, change_fact_kinds, change_value_name_ids, remaining_members, \
@@ -324,7 +324,7 @@ pub(super) async fn write_wait_answer_in_tx(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let step_sql = format!(
-        "UPDATE {} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
+        "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
              remaining_members = CASE WHEN $6 THEN 0 ELSE remaining_members END \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 AND state = 3 \
          RETURNING step_seq",
@@ -404,7 +404,7 @@ async fn insert_wait_outcome(
         ),
     };
     let sql = format!(
-        "INSERT INTO {} ( \
+        "INSERT INTO horsies.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
              retention_class_id, envelope \
          ) VALUES ($1, $2, $3, $4, NULL, 1::smallint, $5, $6)",
@@ -446,7 +446,7 @@ async fn consume_signal(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE {} SET consumed_by_step_seq = $4 \
+        "UPDATE horsies.{} SET consumed_by_step_seq = $4 \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3 \
            AND consumed_by_step_seq IS NULL \
          RETURNING signal_name_id, dedup_digest",
@@ -521,7 +521,7 @@ pub(super) async fn read_signal_facts_in_tx(
 ) -> Result<Option<SignalRowFacts>, BrokerError> {
     let sql = format!(
         "SELECT signal_name_id, match_key_digest, arrived_at, consumed_by_step_seq IS NOT NULL AS consumed \
-         FROM {} WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
+         FROM horsies.{} WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
         leaves.signals_leaf
     );
     let rows = query_unnamed_in(

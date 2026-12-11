@@ -131,7 +131,7 @@ impl Holder {
     pub(super) async fn lock_run_exclusive(&self, run: Uuid) {
         let _rows = self
             .query(
-                "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+                "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &run],
             )
             .await;
@@ -142,7 +142,7 @@ impl Holder {
     pub(super) async fn lock_run_shared(&self, run: Uuid) {
         let _rows = self
             .query(
-                "SELECT pg_advisory_xact_lock_shared($1, horsies_workflow_run_lock_key($2))",
+                "SELECT pg_advisory_xact_lock_shared($1, horsies.horsies_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &run],
             )
             .await;
@@ -153,7 +153,7 @@ impl Holder {
     pub(super) async fn lock_run_session(&self, run: Uuid) {
         let _rows = self
             .query(
-                "SELECT pg_advisory_lock($1, horsies_workflow_run_lock_key($2))",
+                "SELECT pg_advisory_lock($1, horsies.horsies_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &run],
             )
             .await;
@@ -164,7 +164,7 @@ impl Holder {
     pub(super) async fn unlock_run_session(&self, run: Uuid) {
         let released: bool = self
             .query(
-                "SELECT pg_advisory_unlock($1, horsies_workflow_run_lock_key($2))",
+                "SELECT pg_advisory_unlock($1, horsies.horsies_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &run],
             )
             .await
@@ -178,7 +178,7 @@ impl Holder {
 /// The lock key of a workflow run's lock X and S. Pure server function.
 pub(super) async fn run_lock_key(client: &Client, run: Uuid) -> i32 {
     client
-        .query_one("SELECT horsies_workflow_run_lock_key($1)", &[&run])
+        .query_one("SELECT horsies.horsies_workflow_run_lock_key($1)", &[&run])
         .await
         .expect("read the lock key of a run")
         .get(0)

@@ -80,11 +80,11 @@ static READ_SOURCE_CHECKOUT: TypedStatement =
 
 static INSERT_WORKFLOW_RERUN_COMMAND: TypedStatement = TypedStatement::new(
     "workflow_rerun_insert_operator_command",
-    "INSERT INTO horsies_operator_commands ( \
+    "INSERT INTO horsies.horsies_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, \
          subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
-     VALUES ($1, $2, NULL, horsies_now(), NULL, NULL, 12::smallint, 3::smallint, $3, $4)",
+     VALUES ($1, $2, NULL, horsies.horsies_now(), NULL, NULL, 12::smallint, 3::smallint, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -400,11 +400,11 @@ async fn read_source_row_in(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
                 rl.name AS run_limit_name, wv.run_limit_scope, sn.name AS schedule_name \
-         FROM {run_leaf} w \
-         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-         LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
-         LEFT JOIN horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
+         FROM horsies.{run_leaf} w \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     );
     let rows = query_unnamed_in(

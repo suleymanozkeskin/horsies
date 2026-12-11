@@ -22,8 +22,8 @@ pub const MAX_DUE_SCAN_BATCH: usize = 1_000;
 static SCAN_DUE_SCHEDULES: TypedStatement = TypedStatement::new(
     "scheduler_scan_due_schedules",
     "SELECT schedule_name_id, next_fire_at, firing_state \
-     FROM horsies_schedule_state \
-     WHERE next_fire_at <= horsies_now() \
+     FROM horsies.horsies_schedule_state \
+     WHERE next_fire_at <= horsies.horsies_now() \
        AND ($1::timestamptz IS NULL OR (next_fire_at, schedule_name_id) > ($1, $2)) \
      ORDER BY next_fire_at ASC, schedule_name_id ASC \
      LIMIT $3",

@@ -34,18 +34,18 @@ static READ_HOOK_TARGETS: TypedStatement = TypedStatement::new(
          wr.route_id AS wake_up_route_id, \
          wv.run_limit_id AS workflow_run_limit_id, wv.run_limit_scope AS workflow_run_limit_scope, \
          wrl.name AS workflow_run_limit_name \
-     FROM horsies_hook_targets t \
-     LEFT JOIN horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-     LEFT JOIN horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies_claim_routes ar \
+     FROM horsies.horsies_hook_targets t \
+     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+     LEFT JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
+     LEFT JOIN horsies.horsies_claim_routes ar \
        ON ar.kind = 1 AND ar.queue_id = tn.queue_id AND ar.execution_mode = tn.execution_mode \
-     LEFT JOIN horsies_run_limits trl ON trl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies_workflow_versions wv ON wv.workflow_version_id = t.workflow_version_id \
-     LEFT JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-     LEFT JOIN horsies_claim_routes wr \
+     LEFT JOIN horsies.horsies_run_limits trl ON trl.run_limit_id = tn.run_limit_id \
+     LEFT JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = t.workflow_version_id \
+     LEFT JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     LEFT JOIN horsies.horsies_claim_routes wr \
        ON wr.kind = 2 AND wr.workflow_version_id = wv.workflow_version_id \
       AND wr.queue_id = wv.wake_up_queue_id AND wr.execution_mode = wv.execution_mode \
-     LEFT JOIN horsies_run_limits wrl ON wrl.run_limit_id = wv.run_limit_id \
+     LEFT JOIN horsies.horsies_run_limits wrl ON wrl.run_limit_id = wv.run_limit_id \
      WHERE t.hook_target_id = ANY($1::int4[]) \
      ORDER BY t.hook_target_id",
     &[ParameterType::Int4Array],

@@ -29,11 +29,11 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
     "SELECT c.command_id, c.kind, c.subject_id, c.applied_at, c.answer, \
             CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
                  THEN m.deleted_below ELSE NULL END AS deleted_below, \
-            coalesce(horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
+            coalesce(horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
                      < m.deleted_below, false) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies_sweep_marks m ON m.record_kind = $3",
+     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = $3",
     &[
         ParameterType::Uuid,
         ParameterType::Int8,
@@ -43,7 +43,7 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
 
 static INSERT_COMMAND_ROW: TypedStatement = TypedStatement::new(
     "workflow_command_insert_operator_command",
-    "INSERT INTO horsies_operator_commands ( \
+    "INSERT INTO horsies.horsies_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, NULL, $8)",

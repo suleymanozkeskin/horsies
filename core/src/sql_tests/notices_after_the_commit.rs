@@ -17,27 +17,28 @@ use crate::test_support::commit_waits;
 const NOTIFYING_FUNCTIONS_SQL: &str = "
     SELECT p.oid::regprocedure::text
     FROM pg_proc AS p
-    WHERE p.pronamespace = current_schema()::regnamespace AND p.prosrc LIKE '%pg\\_notify(%'
+    WHERE p.pronamespace = 'horsies'::regnamespace AND p.prosrc LIKE '%pg\\_notify(%'
     ORDER BY 1
 ";
 
 /// Owe one notice: `$1` the channel, `$2` the payload.
-const OWE_SQL: &str = "SELECT horsies_owe_notice($1, $2)";
+const OWE_SQL: &str = "SELECT horsies.horsies_owe_notice($1, $2)";
 
 /// One drain: `$1` the most rows to take.
-const DRAIN_SQL: &str = "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)";
+const DRAIN_SQL: &str =
+    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)";
 
 /// The owed rows and the overflow rows.
 const OUTBOX_ROWS_SQL: &str = "
-    SELECT (SELECT count(*) FROM horsies_notice_outbox), (SELECT count(*) FROM horsies_notice_overflow)
+    SELECT (SELECT count(*) FROM horsies.horsies_notice_outbox), (SELECT count(*) FROM horsies.horsies_notice_overflow)
 ";
 
 /// Sets the outbox sequence so that its next id is `$1 + 1`.
-const SET_NEXT_ID_SQL: &str = "SELECT setval('horsies_notice_outbox_id', $1)";
+const SET_NEXT_ID_SQL: &str = "SELECT setval('horsies.horsies_notice_outbox_id', $1)";
 
 /// One owed row with the id `$1`, as an older write left it.
 const OLD_ROW_SQL: &str =
-    "INSERT INTO horsies_notice_outbox (id, channel, payload) VALUES ($1, 'chan_head', 'first')";
+    "INSERT INTO horsies.horsies_notice_outbox (id, channel, payload) VALUES ($1, 'chan_head', 'first')";
 
 /// The time a listener gets to receive the notices of a drain.
 const NOTIFY_WAIT: Duration = Duration::from_millis(300);

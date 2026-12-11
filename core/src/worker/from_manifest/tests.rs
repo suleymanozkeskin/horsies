@@ -191,7 +191,7 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
             let row = database
                 .client()
                 .query_opt(
-                    "SELECT retention_class_id FROM horsies_retention_classes \
+                    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
                      WHERE family = 1 AND kind = 1 AND period_days = 14",
                     &[],
                 )

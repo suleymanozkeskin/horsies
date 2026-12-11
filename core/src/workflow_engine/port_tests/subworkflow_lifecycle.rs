@@ -284,7 +284,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
     let client = crate::test_support::connect(h.db.url()).await;
     let inbox_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_run_inbox \
+            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
              WHERE workflow_run_id = $1 AND kind = 3 AND step_seq = 0 AND outcome_kind = 1",
             &[&root_id],
         )
@@ -297,7 +297,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
     );
     let armed_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_wake_up_queue \
+            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&root_id],
         )

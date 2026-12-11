@@ -44,8 +44,8 @@ async fn registrants(database: &TestDatabase) -> (i32, i32) {
     let row = database
         .client()
         .query_one(
-            "SELECT (SELECT registered_by FROM horsies_task_names WHERE name = $1), \
-                    (SELECT registered_by FROM horsies_cluster_settings)",
+            "SELECT (SELECT registered_by FROM horsies.horsies_task_names WHERE name = $1), \
+                    (SELECT registered_by FROM horsies.horsies_cluster_settings)",
             &[&ECHO_TASK],
         )
         .await
@@ -58,7 +58,7 @@ async fn serving_worker_id(database: &TestDatabase) -> i32 {
     database
         .client()
         .query_one(
-            "SELECT worker_id FROM horsies_workers WHERE dead_at IS NULL",
+            "SELECT worker_id FROM horsies.horsies_workers WHERE dead_at IS NULL",
             &[],
         )
         .await
@@ -145,7 +145,7 @@ async fn the_registry_refresh_takes_over_the_rows_of_a_dead_registrant_and_never
         .database
         .client()
         .execute(
-            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
             &[&other],
         )
         .await
@@ -160,7 +160,10 @@ async fn the_registry_refresh_takes_over_the_rows_of_a_dead_registrant_and_never
     let batches: i32 = worker
         .database
         .client()
-        .query_one("SELECT batches_at_once FROM horsies_cluster_settings", &[])
+        .query_one(
+            "SELECT batches_at_once FROM horsies.horsies_cluster_settings",
+            &[],
+        )
         .await
         .expect("read the cluster settings")
         .get(0);

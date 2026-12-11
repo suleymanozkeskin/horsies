@@ -380,8 +380,8 @@ mod tests {
             let row = database
                 .client()
                 .query_one(
-                    "SELECT (SELECT family FROM horsies_client_family), \
-                            (SELECT max(version) FROM horsies_migrations)",
+                    "SELECT (SELECT family FROM horsies.horsies_client_family), \
+                            (SELECT max(version) FROM horsies.horsies_migrations)",
                     &[],
                 )
                 .await
@@ -448,7 +448,10 @@ mod tests {
         let database = TestDatabase::create_empty().await;
         let row = database
             .client()
-            .query_one("SELECT to_regclass('horsies_migrations') IS NULL", &[])
+            .query_one(
+                "SELECT to_regclass('horsies.horsies_migrations') IS NULL",
+                &[],
+            )
             .await
             .expect("read the catalog");
         assert!(row.get::<_, bool>(0));

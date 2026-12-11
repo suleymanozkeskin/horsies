@@ -23,20 +23,20 @@ use crate::test_support::sql::{self, TestPool};
 /// clock plus a forward offset, which `horsies_test_clock_advance(interval)`
 /// moves. Install it before the first statement that reads the clock.
 pub(crate) const INSTALL_TEST_CLOCK_SQL: &str = "\
-CREATE TABLE horsies_test_clock ( \
+CREATE TABLE horsies.horsies_test_clock ( \
     only_row boolean NOT NULL, \
     offset_by interval NOT NULL, \
     CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
     CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
     CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
 ); \
-INSERT INTO horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-CREATE OR REPLACE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
-    AS 'SELECT now() + (SELECT offset_by FROM horsies_test_clock)'; \
-CREATE OR REPLACE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
-    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies_test_clock)'; \
-CREATE FUNCTION horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
-    UPDATE horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
+INSERT INTO horsies.horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
+CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
+    AS 'SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
+CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
+    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
+CREATE FUNCTION horsies.horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
+    UPDATE horsies.horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
 $$;";
 
 pub(crate) struct TaskSendFixture {
@@ -254,7 +254,7 @@ impl TaskSendFixture {
     }
 
     pub(crate) async fn db_now(&self) -> DateTime<Utc> {
-        sql::query_scalar("SELECT horsies_now()")
+        sql::query_scalar("SELECT horsies.horsies_now()")
             .fetch_one(&self.pool)
             .await
             .expect("read horsies_now()")
@@ -263,7 +263,7 @@ impl TaskSendFixture {
     pub(crate) async fn advance_clock(&self, by: Duration) -> DateTime<Utc> {
         let micros = i64::try_from(by.as_micros()).expect("advance micros fit i64");
         sql::query_scalar(
-            "SELECT horsies_test_clock_advance($1::bigint * interval '1 microsecond')",
+            "SELECT horsies.horsies_test_clock_advance($1::bigint * interval '1 microsecond')",
         )
         .bind(micros)
         .fetch_one(&self.pool)
@@ -293,13 +293,13 @@ impl TaskSendFixture {
     ) -> DateTime<Utc> {
         let worker_id = self.ids.worker_id;
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 \
                AND state = 1 \
@@ -313,7 +313,7 @@ impl TaskSendFixture {
 
         let row = sql::query(
             "SELECT write_status, ended_at \
-             FROM horsies_end_task_run( \
+             FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, \

@@ -26,9 +26,15 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 #[path = "../src/test_support/database.rs"]
 mod test_database;
 
-/// Installs the embedded 0.9.0 compact baseline into the test template.
+/// Installs the embedded 0.9.0 compact baseline into the test template, in
+/// the schema `horsies`, as the installer does: the schema is the search path
+/// of this test connection while the baseline files run.
 async fn install_template(url: &str) {
     let client = test_database::connect(url).await;
+    client
+        .batch_execute("CREATE SCHEMA horsies; SET search_path = horsies, pg_temp")
+        .await
+        .unwrap_or_else(|err| panic!("create the schema horsies: {err}"));
     for (name, sql) in horsies_core::BASELINE_SQL_FILE_TEXTS {
         client
             .batch_execute(sql)
@@ -51,14 +57,16 @@ fn strip_sql_line_comments(sql: &str) -> String {
     out
 }
 
-/// Normalize whitespace and ASCII case so SQL pattern checks cannot be bypassed
-/// by line breaks, extra spaces, or casing.
+/// Normalize whitespace, ASCII case and the schema qualifier `horsies.` so SQL
+/// pattern checks cannot be bypassed by line breaks, extra spaces, casing, or
+/// a name with or without its schema.
 fn compact_sql(sql: &str) -> String {
     strip_sql_line_comments(sql)
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect::<String>()
         .to_ascii_uppercase()
+        .replace("HORSIES.HORSIES_", "HORSIES_")
 }
 
 /// Split a SQL file into `(function_name, full_function_sql)` segments for each
@@ -322,6 +330,23 @@ fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
     collected
 }
 
+/// A write named with the schema compacts to the form of a write with no
+/// schema, so the scans below find it in core statements, which name the
+/// schema, and in baseline functions, which do not.
+#[test]
+fn a_write_with_or_without_the_schema_compacts_to_one_form() {
+    for sql in [
+        "INSERT INTO horsies.horsies_task_run_ends (task_run_id) VALUES (uuidv7())",
+        "insert  into\n  HORSIES.horsies_task_run_ends (task_run_id) VALUES (uuidv7())",
+        "INSERT INTO horsies_task_run_ends (task_run_id) VALUES (uuidv7())",
+    ] {
+        assert!(
+            compact_sql(sql).contains("INSERTINTOHORSIES_TASK_RUN_ENDS"),
+            "{sql}"
+        );
+    }
+}
+
 #[test]
 fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairing() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -529,12 +554,12 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
                     pg_get_functiondef(p.oid) AS definition
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'public' AND p.prokind = 'f'
+             WHERE n.nspname = 'horsies' AND p.prokind = 'f'
              ORDER BY p.proname",
             &[],
         )
         .await
-        .expect("read public functions from pg_proc");
+        .expect("read the functions of the schema horsies from pg_proc");
 
     let mut ends_writers = Vec::new();
     let mut superseded_writers = Vec::new();
@@ -569,7 +594,7 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         .query_one(
             "SELECT pg_get_constraintdef(oid) AS def
              FROM pg_constraint
-             WHERE conrelid = 'horsies_attempt_queue'::regclass
+             WHERE conrelid = 'horsies.horsies_attempt_queue'::regclass
                AND conname = 'horsies_attempt_queue_state_known'
                AND contype = 'c'",
             &[],
@@ -591,7 +616,7 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         .query_one(
             "SELECT pg_get_constraintdef(oid) AS def
              FROM pg_constraint
-             WHERE conrelid = 'horsies_wake_up_queue'::regclass
+             WHERE conrelid = 'horsies.horsies_wake_up_queue'::regclass
                AND conname = 'horsies_wake_up_queue_state_known'
                AND contype = 'c'",
             &[],

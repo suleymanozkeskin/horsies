@@ -977,15 +977,15 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
     "SELECT \
-         horsies_now() AS db_now, \
-         (SELECT stored_value_limit FROM horsies_cluster_settings LIMIT 1) AS stored_value_limit",
+         horsies.horsies_now() AS db_now, \
+         (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
     &[],
 );
 
 static LOCK_ALL_SCHEDULE_STATES_ASC: TypedStatement = TypedStatement::new(
     "schedules_lock_all_states_asc",
     "SELECT schedule_name_id \
-     FROM horsies_schedule_state \
+     FROM horsies.horsies_schedule_state \
      ORDER BY schedule_name_id ASC \
      FOR UPDATE",
     &[],
@@ -993,55 +993,55 @@ static LOCK_ALL_SCHEDULE_STATES_ASC: TypedStatement = TypedStatement::new(
 
 static LOOKUP_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
     "schedules_lookup_name",
-    "SELECT schedule_name_id FROM horsies_schedule_names WHERE name = $1",
+    "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_SCHEDULE_NAME_BY_ID: TypedStatement = TypedStatement::new(
     "schedules_lookup_name_by_id",
-    "SELECT name FROM horsies_schedule_names WHERE schedule_name_id = $1",
+    "SELECT name FROM horsies.horsies_schedule_names WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static NEXT_SCHEDULE_NAME_ID: TypedStatement = TypedStatement::new(
     "schedules_next_name_id",
-    "SELECT COALESCE(MAX(schedule_name_id), 0) + 1 AS next_id FROM horsies_schedule_names",
+    "SELECT COALESCE(MAX(schedule_name_id), 0) + 1 AS next_id FROM horsies.horsies_schedule_names",
     &[],
 );
 
 static INSERT_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
     "schedules_insert_name",
-    "INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+    "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
 static LOOKUP_SCHEDULE_OWNER: TypedStatement = TypedStatement::new(
     "schedules_lookup_owner",
-    "SELECT owner FROM horsies_schedule_definitions WHERE schedule_name_id = $1",
+    "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static LOOKUP_TASK_TARGET: TypedStatement = TypedStatement::new(
     "schedules_lookup_task_target",
-    "SELECT task_name_id, kind FROM horsies_task_names WHERE name = $1",
+    "SELECT task_name_id, kind FROM horsies.horsies_task_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_WORKFLOW_TARGET: TypedStatement = TypedStatement::new(
     "schedules_lookup_workflow_target",
-    "SELECT workflow_id FROM horsies_workflows WHERE name = $1",
+    "SELECT workflow_id FROM horsies.horsies_workflows WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static CHECK_RETENTION_CLASS_FAMILY: TypedStatement = TypedStatement::new(
     "schedules_check_retention_class_family",
-    "SELECT family FROM horsies_retention_classes WHERE retention_class_id = $1",
+    "SELECT family FROM horsies.horsies_retention_classes WHERE retention_class_id = $1",
     &[ParameterType::Int2],
 );
 
 static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_upsert_code_definition",
-    "INSERT INTO horsies_schedule_definitions ( \
+    "INSERT INTO horsies.horsies_schedule_definitions ( \
          schedule_name_id, command_id, request_digest, created_at, deadline_after, \
          task_name_id, workflow_id, catch_up, priority, retention_class_id, \
          owner, target_kind, input, pattern, time_zone \
@@ -1085,7 +1085,7 @@ static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
 
 static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_insert_data_definition",
-    "INSERT INTO horsies_schedule_definitions ( \
+    "INSERT INTO horsies.horsies_schedule_definitions ( \
          schedule_name_id, command_id, request_digest, created_at, deadline_after, \
          task_name_id, workflow_id, catch_up, priority, retention_class_id, \
          owner, target_kind, input, pattern, time_zone \
@@ -1117,7 +1117,7 @@ static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
 
 static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_update_data_definition",
-    "UPDATE horsies_schedule_definitions \
+    "UPDATE horsies.horsies_schedule_definitions \
      SET request_digest = $2, \
          deadline_after = CASE WHEN $3::bigint IS NULL THEN NULL \
                                ELSE ($3::bigint * interval '1 microsecond') \
@@ -1151,7 +1151,7 @@ static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
 
 static INSERT_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "schedules_insert_state",
-    "INSERT INTO horsies_schedule_state ( \
+    "INSERT INTO horsies.horsies_schedule_state ( \
          schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
          last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
          firing_state, config_hash, updated_at \
@@ -1170,13 +1170,13 @@ static INSERT_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
 
 static READ_SCHEDULE_CONFIG_HASH: TypedStatement = TypedStatement::new(
     "schedules_read_config_hash",
-    "SELECT config_hash FROM horsies_schedule_state WHERE schedule_name_id = $1",
+    "SELECT config_hash FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static UPDATE_SCHEDULE_STATE_CONFIG_CHANGE: TypedStatement = TypedStatement::new(
     "schedules_update_state_config_change",
-    "UPDATE horsies_schedule_state \
+    "UPDATE horsies.horsies_schedule_state \
      SET next_fire_at = $2, config_hash = $3, updated_at = $4 \
      WHERE schedule_name_id = $1",
     &[
@@ -1190,8 +1190,8 @@ static UPDATE_SCHEDULE_STATE_CONFIG_CHANGE: TypedStatement = TypedStatement::new
 static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
     "schedules_list_unlisted_code",
     "SELECT d.schedule_name_id, n.name \
-     FROM horsies_schedule_definitions d \
-     JOIN horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+     FROM horsies.horsies_schedule_definitions d \
+     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
      WHERE d.owner = 1 \
        AND d.schedule_name_id <> ALL($1::int4[]) \
      ORDER BY d.schedule_name_id ASC",
@@ -1200,14 +1200,14 @@ static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
 
 static DELETE_UNLISTED_CODE_STATES: TypedStatement = TypedStatement::new(
     "schedules_delete_unlisted_code_states",
-    "DELETE FROM horsies_schedule_state \
+    "DELETE FROM horsies.horsies_schedule_state \
      WHERE schedule_name_id = ANY($1::int4[])",
     &[ParameterType::Int4Array],
 );
 
 static DELETE_UNLISTED_CODE_DEFINITIONS: TypedStatement = TypedStatement::new(
     "schedules_delete_unlisted_code_definitions",
-    "DELETE FROM horsies_schedule_definitions \
+    "DELETE FROM horsies.horsies_schedule_definitions \
      WHERE owner = 1 \
        AND schedule_name_id = ANY($1::int4[])",
     &[ParameterType::Int4Array],
@@ -1227,8 +1227,8 @@ static LOCK_SCHEDULE_STATE_FOR_UPDATE: TypedStatement = TypedStatement::new(
          firing_state, \
          config_hash, \
          updated_at, \
-         horsies_now() AS db_now \
-     FROM horsies_schedule_state \
+         horsies.horsies_now() AS db_now \
+     FROM horsies.horsies_schedule_state \
      WHERE schedule_name_id = $1 \
      FOR UPDATE",
     &[ParameterType::Int4],
@@ -1256,33 +1256,33 @@ static READ_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
          d.time_zone, \
          d.command_id, \
          d.created_at \
-     FROM horsies_schedule_definitions d \
-     JOIN horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
-     LEFT JOIN horsies_task_names tn ON tn.task_name_id = d.task_name_id \
-     LEFT JOIN horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM horsies.horsies_schedule_definitions d \
+     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = d.task_name_id \
+     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
      WHERE d.schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static DELETE_SCHEDULE_STATE_BY_ID: TypedStatement = TypedStatement::new(
     "schedules_delete_state_by_id",
-    "DELETE FROM horsies_schedule_state WHERE schedule_name_id = $1",
+    "DELETE FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static DELETE_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
     "schedules_delete_definition_by_id",
-    "DELETE FROM horsies_schedule_definitions WHERE schedule_name_id = $1 AND owner = 2",
+    "DELETE FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1 AND owner = 2",
     &[ParameterType::Int4],
 );
 
 static PAUSE_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "schedules_pause_state",
-    "UPDATE horsies_schedule_state \
+    "UPDATE horsies.horsies_schedule_state \
      SET firing_state = 2::smallint, \
-         paused_at = horsies_now(), \
+         paused_at = horsies.horsies_now(), \
          pause_command_id = $2, \
-         updated_at = horsies_now() \
+         updated_at = horsies.horsies_now() \
      WHERE schedule_name_id = $1 \
      RETURNING paused_at",
     &[ParameterType::Int4, ParameterType::Uuid],
@@ -1290,12 +1290,12 @@ static PAUSE_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
 
 static RESUME_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "schedules_resume_state",
-    "UPDATE horsies_schedule_state \
+    "UPDATE horsies.horsies_schedule_state \
      SET firing_state = 1::smallint, \
          paused_at = NULL, \
          pause_command_id = NULL, \
-         resumed_at = horsies_clock_timestamp(), \
-         updated_at = horsies_now() \
+         resumed_at = horsies.horsies_clock_timestamp(), \
+         updated_at = horsies.horsies_now() \
      WHERE schedule_name_id = $1 \
      RETURNING resumed_at",
     &[ParameterType::Int4],
@@ -1315,18 +1315,18 @@ static PROBE_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static INSERT_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "schedules_insert_operator_command",
-    "INSERT INTO horsies_operator_commands ( \
+    "INSERT INTO horsies.horsies_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) VALUES ( \
@@ -1346,7 +1346,7 @@ static INSERT_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "schedules_commit_waits_for_replication",
-    "SELECT horsies_commit_waits_for_replication()",
+    "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
 
@@ -1381,11 +1381,11 @@ static READ_SCHEDULE_RECORD_BY_NAME: TypedStatement = TypedStatement::new(
          s.skipped_since_fire, \
          s.config_hash, \
          s.updated_at \
-     FROM horsies_schedule_names n \
-     JOIN horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
-     JOIN horsies_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
-     LEFT JOIN horsies_task_names tn ON tn.task_name_id = d.task_name_id \
-     LEFT JOIN horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM horsies.horsies_schedule_names n \
+     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
+     JOIN horsies.horsies_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
+     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = d.task_name_id \
+     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
      WHERE n.name = $1",
     &[ParameterType::Text],
 );
@@ -1421,11 +1421,11 @@ static LIST_SCHEDULES_PAGE: TypedStatement = TypedStatement::new(
          s.skipped_since_fire, \
          s.config_hash, \
          s.updated_at \
-     FROM horsies_schedule_names n \
-     JOIN horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
-     JOIN horsies_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
-     LEFT JOIN horsies_task_names tn ON tn.task_name_id = d.task_name_id \
-     LEFT JOIN horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM horsies.horsies_schedule_names n \
+     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
+     JOIN horsies.horsies_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
+     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = d.task_name_id \
+     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
      WHERE ($1::smallint IS NULL OR d.owner = $1) \
        AND ($2::smallint IS NULL OR s.firing_state = $2) \
        AND ($3::text IS NULL OR (n.name, n.schedule_name_id) > ($3, $4)) \
@@ -1449,10 +1449,10 @@ static LOAD_TASK_FIRE_METADATA: TypedStatement = TypedStatement::new(
          tn.run_limit_id, \
          tn.run_limit_scope, \
          rl.name AS run_limit_name \
-     FROM horsies_task_names tn \
-     JOIN horsies_queues q ON q.queue_id = tn.queue_id \
-     JOIN horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
+     FROM horsies.horsies_task_names tn \
+     JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
+     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
+     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
      WHERE tn.task_name_id = $1 \
        AND tn.kind = 1",
     &[ParameterType::Int4],
@@ -1461,7 +1461,7 @@ static LOAD_TASK_FIRE_METADATA: TypedStatement = TypedStatement::new(
 static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "schedules_load_family_retention_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies_retention_classes \
+     FROM horsies.horsies_retention_classes \
      WHERE family = $1 \
      ORDER BY retention_class_id ASC",
     &[ParameterType::Int2],
@@ -1470,19 +1470,19 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static INSERT_SCHEDULE_FIRE_REFUSAL_AND_FEED: TypedStatement = TypedStatement::new(
     "schedules_insert_fire_refusal_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies_schedule_fire_refusals ( \
+         INSERT INTO horsies.horsies_schedule_fire_refusals ( \
              fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause \
          ) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (schedule_name_id, fire_time) DO NOTHING \
          RETURNING fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies_feed_event( \
+             horsies.horsies_feed_event( \
                  10::smallint, \
                  NULL::uuid, \
                  NULL::uuid, \
@@ -1508,7 +1508,7 @@ static INSERT_SCHEDULE_FIRE_REFUSAL_AND_FEED: TypedStatement = TypedStatement::n
 
 static UPDATE_SCHEDULE_STATE_AFTER_SKIP: TypedStatement = TypedStatement::new(
     "schedules_update_state_after_skip",
-    "UPDATE horsies_schedule_state \
+    "UPDATE horsies.horsies_schedule_state \
      SET next_fire_at = $2, \
          skipped_since_fire = $3, \
          updated_at = $4 \
@@ -1523,7 +1523,7 @@ static UPDATE_SCHEDULE_STATE_AFTER_SKIP: TypedStatement = TypedStatement::new(
 
 static UPDATE_SCHEDULE_STATE_AFTER_FIRE: TypedStatement = TypedStatement::new(
     "schedules_update_state_after_fire",
-    "UPDATE horsies_schedule_state \
+    "UPDATE horsies.horsies_schedule_state \
      SET next_fire_at = $2, \
          last_fire_at = $3, \
          last_fire_subject_id = $4, \
@@ -3633,7 +3633,7 @@ async fn probe_existing_fire_run_in_tx(
         let leaf_name = retention_leaf_name(runs_table, fire_id, class_id, meta)?;
         let sql = format!(
             "SELECT origin, schedule_name_id, request_digest \
-             FROM {leaf_name} \
+             FROM horsies.{leaf_name} \
              WHERE id = $1 AND retention_class_id = $2"
         );
         log.log_script(&SAVEPOINT_LEAF_PROBE);

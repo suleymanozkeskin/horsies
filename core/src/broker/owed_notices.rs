@@ -77,7 +77,7 @@ pub(crate) const MAX_WATCHED_COMMITS: usize = 1_024;
 /// The drain: `$1` the most rows to take.
 static SEND_OWED_NOTICES: TypedStatement = TypedStatement::new(
     "send_owed_notices",
-    "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)",
+    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)",
     &[ParameterType::Int4],
 );
 

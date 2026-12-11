@@ -101,7 +101,7 @@ async fn lineage_of(h: &GraphTestHarness, run: Uuid) -> (i16, Option<Uuid>, Opti
     let row = client
         .query_one(
             "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
-                    workflow_version_id FROM horsies_workflow_runs WHERE id = $1",
+                    workflow_version_id FROM horsies.horsies_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -133,7 +133,7 @@ async fn a_rerun_of_a_failed_root_starts_a_root_run_of_its_version_and_input_on_
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT kind, answer, subject_id FROM horsies_operator_commands WHERE command_id = $1",
+            "SELECT kind, answer, subject_id FROM horsies.horsies_operator_commands WHERE command_id = $1",
             &[&first_run],
         )
         .await
@@ -186,7 +186,7 @@ async fn child_of(h: &GraphTestHarness, parent: Uuid) -> Uuid {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT id FROM horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&parent],
         )
         .await
@@ -235,7 +235,7 @@ async fn a_rerun_refuses_a_completed_an_open_a_child_and_an_absent_source_and_wr
     let client = crate::test_support::connect(h.db.url()).await;
     let reruns: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies_workflow_runs WHERE origin = 4",
+            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 4",
             &[],
         )
         .await

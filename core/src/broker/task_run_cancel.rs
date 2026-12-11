@@ -69,10 +69,10 @@ static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",
     "SELECT origin, workflow_run_id, \
          CASE WHEN run_limit_id IS NOT NULL AND limit_key_digest IS NOT NULL \
-              THEN horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
+              THEN horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
               ELSE NULL \
          END AS limit_lock_key \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE task_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -86,7 +86,7 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
     "lifecycle_lock_attempt_for_cancel",
     "SELECT state, retention_class_id, worker_id, claim_generation, \
             stop_cause, stop_requested_at \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE task_run_id = $1 \
      FOR NO KEY UPDATE",
     &[ParameterType::Uuid],
@@ -94,10 +94,10 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
 
 static REQUEST_STOP_RUNNING_ATTEMPT: TypedStatement = TypedStatement::new(
     "lifecycle_request_stop_running_attempt",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 5, \
          stop_cause = $2, \
-         stop_requested_at = greatest(horsies_clock_timestamp(), begun_at) \
+         stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
      WHERE task_run_id = $1 \
        AND state = 3 \
      RETURNING worker_id, claim_generation, stop_requested_at",
@@ -106,20 +106,20 @@ static REQUEST_STOP_RUNNING_ATTEMPT: TypedStatement = TypedStatement::new(
 
 static OWE_CANCEL_NOTICE: TypedStatement = TypedStatement::new(
     "lifecycle_owe_cancel_notice",
-    "SELECT horsies_owe_notice($1, $2)",
+    "SELECT horsies.horsies_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static CHECK_LEAF_EXISTS: TypedStatement = TypedStatement::new(
     "lifecycle_check_leaf_exists",
-    "SELECT to_regclass($1) IS NOT NULL AS exists",
+    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS exists",
     &[ParameterType::Text],
 );
 
 static PROBE_ENDED_WITH_CLASS: TypedStatement = TypedStatement::new(
     "lifecycle_probe_ended_with_class",
     "SELECT outcome, ended_at \
-     FROM horsies_task_run_ends \
+     FROM horsies.horsies_task_run_ends \
      WHERE task_run_id = $1 \
        AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
@@ -128,7 +128,7 @@ static PROBE_ENDED_WITH_CLASS: TypedStatement = TypedStatement::new(
 static PROBE_ENDED_ANY_CLASS: TypedStatement = TypedStatement::new(
     "lifecycle_probe_ended_any_class",
     "SELECT outcome, ended_at \
-     FROM horsies_task_run_ends \
+     FROM horsies.horsies_task_run_ends \
      WHERE task_run_id = $1 \
      LIMIT 1",
     &[ParameterType::Uuid],

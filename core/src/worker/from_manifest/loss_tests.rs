@@ -113,7 +113,7 @@ async fn a_shared_task_that_times_out_twice_ends_at_its_last_try_on_a_worker_of_
         .database
         .client()
         .query_one(
-            "SELECT ended_how FROM horsies_task_run_superseded_attempts \
+            "SELECT ended_how FROM horsies.horsies_task_run_superseded_attempts \
              WHERE task_run_id = $1 AND attempt = 1",
             &[&run],
         )
@@ -173,7 +173,7 @@ impl ProxiedWorker {
             loop {
                 let row = client
                     .query_opt(
-                        "SELECT worker_id FROM horsies_workers WHERE dead_at IS NULL",
+                        "SELECT worker_id FROM horsies.horsies_workers WHERE dead_at IS NULL",
                         &[],
                     )
                     .await;
@@ -198,7 +198,7 @@ impl ProxiedWorker {
             .client()
             .execute(
                 "SELECT pg_notify('horsies_route_' || route_id, '') \
-                 FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -223,9 +223,9 @@ async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: 
     let claimed = database
         .client()
         .execute(
-            "UPDATE horsies_wake_up_queue \
-             SET state = 2, worker_id = $2, claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now() \
+            "UPDATE horsies.horsies_wake_up_queue \
+             SET state = 2, worker_id = $2, claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now() \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run, &worker_id],
         )
@@ -238,10 +238,10 @@ async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: 
 async fn pause_the_default_queue(database: &TestDatabase, paused: bool) {
     let sql = match paused {
         true => {
-            "INSERT INTO horsies_queue_pauses (command_id, paused_at, queue_id) \
-             SELECT gen_random_uuid(), now(), queue_id FROM horsies_queues WHERE name = 'default'"
+            "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
+             SELECT gen_random_uuid(), now(), queue_id FROM horsies.horsies_queues WHERE name = 'default'"
         }
-        false => "DELETE FROM horsies_queue_pauses",
+        false => "DELETE FROM horsies.horsies_queue_pauses",
     };
     let changed = database
         .client()
@@ -290,7 +290,7 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
             .database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -321,7 +321,7 @@ async fn until_begun(database: &TestDatabase, run: Uuid) {
         database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies_attempt_queue WHERE task_run_id = $1 AND state = 3",
+                "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND state = 3",
                 &[&run],
             )
             .await
@@ -513,8 +513,8 @@ async fn entry_and_records(
     let entry = database
         .client()
         .query_opt(
-            "SELECT q.state, r.execution_mode FROM horsies_wake_up_queue q \
-             JOIN horsies_claim_routes r ON r.route_id = q.route_id \
+            "SELECT q.state, r.execution_mode FROM horsies.horsies_wake_up_queue q \
+             JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
              WHERE q.workflow_run_id = $1",
             &[&run],
         )
@@ -590,7 +590,7 @@ async fn run_the_confirmation_on_a_later_worker(
     let client = database.client();
     let held = client
         .execute(
-            "UPDATE horsies_wake_up_queue SET due_at = horsies_now() + interval '1 hour' \
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() + interval '1 hour' \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -608,7 +608,7 @@ async fn run_the_confirmation_on_a_later_worker(
     assert_eq!(recorded_child_pids(later_pids.path()).len(), 1);
     let due = client
         .execute(
-            "UPDATE horsies_wake_up_queue SET due_at = horsies_now() \
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )

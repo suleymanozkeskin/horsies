@@ -2751,7 +2751,7 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- versions make no new wait), and the reach of an edge only grows, so a start in flight across a registration cannot
 -- bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
 -- refuse a registration that no run could ever deadlock.
-CREATE FUNCTION horsies_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE AS $$
+CREATE FUNCTION horsies_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE SET search_path = horsies, pg_temp AS $$
 WITH RECURSIVE
 sources AS (
     (SELECT DISTINCT ON (workflow_id) workflow_version_id
@@ -2807,6 +2807,7 @@ $$;
 -- commit into it later.
 CREATE FUNCTION horsies_id_range_admit(p_range_ids integer[]) RETURNS integer[]
     LANGUAGE plpgsql VOLATILE STRICT
+    SET search_path = horsies, pg_temp
     AS $$
 DECLARE
     v_range_id integer;
@@ -2832,6 +2833,7 @@ END $$;
 -- a writer never makes it wait.
 CREATE FUNCTION horsies_feed_sequence(p_batch integer) RETURNS integer
     LANGUAGE plpgsql VOLATILE STRICT
+    SET search_path = horsies, pg_temp
     AS $$
 DECLARE
     v_moved integer;
@@ -2864,6 +2866,7 @@ END $$;
 -- lower position of the leaf it made, or NULL when enough leaves exist.
 CREATE FUNCTION horsies_feed_make_leaf(p_leaf_positions bigint, p_leaves_ahead integer) RETURNS bigint
     LANGUAGE plpgsql VOLATILE STRICT
+    SET search_path = horsies, pg_temp
     AS $$
 DECLARE
     v_next bigint;
@@ -2898,6 +2901,7 @@ END $$;
 -- also while the rows still exist (the safe side). Returns the lower position of the leaf to detach, or NULL.
 CREATE FUNCTION horsies_feed_drop_decision(p_keep interval) RETURNS bigint
     LANGUAGE plpgsql VOLATILE STRICT
+    SET search_path = horsies, pg_temp
     AS $$
 DECLARE
     v_lower bigint;

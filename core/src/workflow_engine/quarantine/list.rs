@@ -54,7 +54,7 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
         "SELECT ",
         page_columns!(),
         " FROM ( \
-             SELECT * FROM horsies_workflow_run_quarantines q \
+             SELECT * FROM horsies.horsies_workflow_run_quarantines q \
              WHERE q.quarantine_reason = ANY ($1::smallint[]) \
                AND q.workflow_version_id = ANY ($2::integer[]) \
                AND q.quarantined_at < coalesce($3::timestamptz, 'infinity'::timestamptz) \
@@ -63,10 +63,10 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
              ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id \
              LIMIT $8 \
          ) q \
-         LEFT JOIN horsies_workflow_runs w \
+         LEFT JOIN horsies.horsies_workflow_runs w \
            ON w.id = q.workflow_run_id AND w.retention_class_id = q.retention_class_id \
-         JOIN horsies_workflow_versions v ON v.workflow_version_id = q.workflow_version_id \
-         JOIN horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+         JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = q.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
          ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id"
     ),
     &[
@@ -87,7 +87,7 @@ static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
         "SELECT ",
         page_columns!(),
         " FROM ( \
-             SELECT * FROM horsies_workflow_run_quarantines q \
+             SELECT * FROM horsies.horsies_workflow_run_quarantines q \
              WHERE q.quarantine_reason = ANY ($1::smallint[]) \
                AND q.quarantined_at < coalesce($2::timestamptz, 'infinity'::timestamptz) \
                AND (q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id) \
@@ -95,10 +95,10 @@ static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
              ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id \
              LIMIT $7 \
          ) q \
-         LEFT JOIN horsies_workflow_runs w \
+         LEFT JOIN horsies.horsies_workflow_runs w \
            ON w.id = q.workflow_run_id AND w.retention_class_id = q.retention_class_id \
-         JOIN horsies_workflow_versions v ON v.workflow_version_id = q.workflow_version_id \
-         JOIN horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+         JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = q.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
          ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id"
     ),
     &[
@@ -115,8 +115,8 @@ static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
 static RESOLVE_VERSIONS: TypedStatement = TypedStatement::new(
     "quarantined_runs_resolve_versions",
     "SELECT v.workflow_version_id \
-     FROM horsies_workflow_versions v \
-     JOIN horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wf.name = $1 AND ($2::smallint IS NULL OR v.version = $2) \
      ORDER BY v.workflow_version_id",
     &[ParameterType::Text, ParameterType::Int2],
@@ -124,7 +124,7 @@ static RESOLVE_VERSIONS: TypedStatement = TypedStatement::new(
 
 static DATABASE_TIME: TypedStatement = TypedStatement::new(
     "quarantined_runs_database_time",
-    "SELECT horsies_now() AS database_time",
+    "SELECT horsies.horsies_now() AS database_time",
     &[],
 );
 

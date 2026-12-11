@@ -46,7 +46,7 @@ use crate::workflow_engine::signals::{
 
 static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
     "workflow_command_delete_current_quarantine",
-    "DELETE FROM horsies_workflow_run_quarantines \
+    "DELETE FROM horsies.horsies_workflow_run_quarantines \
      WHERE quarantine_reason = $1 AND workflow_version_id = $2 AND quarantined_at = $3 \
        AND workflow_run_id = $4 \
      RETURNING workflow_run_id",
@@ -60,11 +60,11 @@ static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
 
 static NOTICE_STATE_CHANGE: TypedStatement = TypedStatement::new(
     "workflow_command_notice_state_change",
-    "INSERT INTO horsies_run_change_notices ( \
+    "INSERT INTO horsies.horsies_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $2, 0, 2::smallint, 2::smallint \
-     FROM horsies_run_change_waiters w \
+     FROM horsies.horsies_run_change_waiters w \
      WHERE w.target_id = $1 AND w.target_kind = 2 AND w.fact_kind = 2 \
      ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
     &[ParameterType::Uuid, ParameterType::Timestamptz],
@@ -72,11 +72,11 @@ static NOTICE_STATE_CHANGE: TypedStatement = TypedStatement::new(
 
 static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
     "workflow_command_insert_inbox_command",
-    "INSERT INTO horsies_workflow_run_inbox ( \
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) VALUES ( \
-         $1, nextval('horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+         $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
          4::smallint, NULL, $2, NULL, $3 \
      )",
     &[
@@ -88,13 +88,13 @@ static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
 
 static READ_WAKE_UP_ENTRY_STATE: TypedStatement = TypedStatement::new(
     "workflow_command_read_wake_up_entry_state",
-    "SELECT state FROM horsies_wake_up_queue WHERE workflow_run_id = $1",
+    "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static LOCK_LIMIT_KEY: TypedStatement = TypedStatement::new(
     "workflow_command_lock_limit_key",
-    "SELECT pg_advisory_xact_lock($1, horsies_run_limit_lock_key($2, $3))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key($2, $3))",
     &[
         ParameterType::Int4,
         ParameterType::Int4,
@@ -104,13 +104,13 @@ static LOCK_LIMIT_KEY: TypedStatement = TypedStatement::new(
 
 static LOCK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
     "workflow_command_lock_wake_up_entry",
-    "SELECT state, route_id FROM horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
+    "SELECT state, route_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
     &[ParameterType::Uuid],
 );
 
 static REMOVE_LIMIT_WAITER: TypedStatement = TypedStatement::new(
     "workflow_command_remove_limit_waiter",
-    "SELECT horsies_run_limit_remove_waiter_locked($1, $2, $3)",
+    "SELECT horsies.horsies_run_limit_remove_waiter_locked($1, $2, $3)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -120,8 +120,8 @@ static REMOVE_LIMIT_WAITER: TypedStatement = TypedStatement::new(
 
 static ENTRY_LEAVES_WAIT_LINE: TypedStatement = TypedStatement::new(
     "workflow_command_entry_leaves_wait_line",
-    "UPDATE horsies_wake_up_queue \
-     SET state = 1::smallint, due_at = horsies_now(), parked_at = NULL, limit_wait_seq = NULL, \
+    "UPDATE horsies.horsies_wake_up_queue \
+     SET state = 1::smallint, due_at = horsies.horsies_now(), parked_at = NULL, limit_wait_seq = NULL, \
          deadline = NULL \
      WHERE workflow_run_id = $1 AND state = 6 \
      RETURNING route_id",
@@ -130,7 +130,7 @@ static ENTRY_LEAVES_WAIT_LINE: TypedStatement = TypedStatement::new(
 
 static OWE_ROUTE_NOTICE: TypedStatement = TypedStatement::new(
     "workflow_command_owe_route_notice",
-    "SELECT horsies_owe_notice('horsies_route_' || $1::int4, $2::text)",
+    "SELECT horsies.horsies_owe_notice('horsies_route_' || $1::int4, $2::text)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -295,9 +295,9 @@ async fn read_run_row_for_update(
                 w.ending_task_policy, w.pending_version_id, \
                 wv.run_limit_id AS version_run_limit_id, \
                 wv.run_limit_scope AS version_run_limit_scope \
-         FROM {} w \
-         JOIN horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM horsies.{} w \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2 FOR UPDATE OF w",
         leaves.run
     );
@@ -602,7 +602,7 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
     match transition {
         Transition::Pause => (
             "state = $4, pause_reason = $5, \
-             pause_event_seq = nextval('horsies_workflow_run_event_seq')"
+             pause_event_seq = nextval('horsies.horsies_workflow_run_event_seq')"
                 .to_owned(),
             vec![
                 to,
@@ -620,7 +620,7 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
         ),
         Transition::EnterEnding { end, policy, .. } => {
             let enter = format!(
-                "state = $4, intended_end = $5, ending_started_at = horsies_now(), \
+                "state = $4, intended_end = $5, ending_started_at = horsies.horsies_now(), \
                  ending_task_policy = $6, pause_reason = NULL, pause_event_seq = NULL, \
                  {lift_quarantine}, pending_version_id = NULL, wake_up_crash_count = 0"
             );
@@ -787,12 +787,12 @@ fn swap_statement(
         | Transition::EnterEnding { .. }
         | Transition::WidenEndingPolicy
         | Transition::CancelQuarantineWhileEnding { .. } => {
-            "nextval('horsies_workflow_run_event_seq')"
+            "nextval('horsies.horsies_workflow_run_event_seq')"
         }
     };
     let sql = format!(
-        "UPDATE {run_leaf} SET {set} WHERE id = $1 AND retention_class_id = $2 AND state = $3\
-         {quarantine_guard} RETURNING horsies_now() AS applied_at, {event_seq} AS event_seq"
+        "UPDATE horsies.{run_leaf} SET {set} WHERE id = $1 AND retention_class_id = $2 AND state = $3\
+         {quarantine_guard} RETURNING horsies.horsies_now() AS applied_at, {event_seq} AS event_seq"
     );
     SwapStatement {
         sql,
@@ -867,14 +867,14 @@ pub(crate) async fn insert_command_event_in(
     });
     let sql = format!(
         "WITH ev AS ( \
-             INSERT INTO {} ( \
+             INSERT INTO horsies.{} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, operator_reason \
              ) VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8) \
              RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
          ) \
-         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), 1::smallint, \
-                horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
+                horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
                                    ev.seq, ev.at, ev.data, ev.operator_reason) \
          FROM ev",
         target.leaves.events

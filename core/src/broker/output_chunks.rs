@@ -310,7 +310,7 @@ async fn append_output_row_inner(
     let sql = format!(
         "WITH fence AS ( \
              SELECT 1 \
-             FROM horsies_attempt_queue \
+             FROM horsies.horsies_attempt_queue \
              WHERE task_run_id = $1 \
                AND retention_class_id = $5 \
                AND worker_id = $2 \
@@ -321,7 +321,7 @@ async fn append_output_row_inner(
          ), \
          prev AS ( \
              SELECT bytes_through, kind \
-             FROM {leaf_name} \
+             FROM horsies.{leaf_name} \
              WHERE task_run_id = $1 \
                AND retention_class_id = $5 \
                AND attempt = $4 \
@@ -335,13 +335,13 @@ async fn append_output_row_inner(
              FROM fence \
          ), \
          ins AS ( \
-             INSERT INTO {leaf_name} ( \
+             INSERT INTO horsies.{leaf_name} ( \
                  task_run_id, written_at, bytes_through, seq, attempt, \
                  retention_class_id, kind, data \
              ) \
              SELECT \
                  $1, \
-                 horsies_now(), \
+                 horsies.horsies_now(), \
                  c.before_bytes + coalesce(octet_length($7)::bigint, 0::bigint), \
                  $6, \
                  $4, \
@@ -444,7 +444,7 @@ async fn append_output_row_inner(
     // committed row so idempotent retries return exact facts.
     let probe_sql = format!(
         "SELECT written_at, bytes_through, kind \
-         FROM {leaf_name} \
+         FROM horsies.{leaf_name} \
          WHERE task_run_id = $1 \
            AND retention_class_id = $2 \
            AND attempt = $3 \
@@ -575,7 +575,7 @@ pub async fn read_output_chunks(
     let upper_seq = request.after_seq.saturating_add(fetch_window);
     let read_sql = format!(
         "SELECT seq, written_at, bytes_through, kind, data \
-         FROM {output_leaf} \
+         FROM horsies.{output_leaf} \
          WHERE task_run_id = $1 \
            AND retention_class_id = $2 \
            AND attempt = $3 \
@@ -622,13 +622,13 @@ pub async fn read_output_chunks(
     let end_probe_sql = format!(
         "SELECT \
              EXISTS ( \
-                 SELECT 1 FROM {sup_leaf} \
+                 SELECT 1 FROM horsies.{sup_leaf} \
                  WHERE task_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND attempt = $3 \
              ) \
              OR EXISTS ( \
-                 SELECT 1 FROM {ends_leaf} \
+                 SELECT 1 FROM horsies.{ends_leaf} \
                  WHERE task_run_id = $1 \
                    AND retention_class_id = $2 \
              ) AS attempt_ended"
@@ -825,13 +825,13 @@ mod tests {
 
         let worker_id = fx.ids.worker_id;
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies_attempt_queue \
+            "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies_claim_generation'), \
-                 claimed_at = horsies_now(), \
-                 begun_at = horsies_now(), \
-                 lease_until = horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 AND state = 1 \
              RETURNING claim_generation",
@@ -1068,8 +1068,8 @@ mod tests {
 
         // Transition attempt to state 5 (stop requested): body may still flush trailing output.
         sql::query(
-            "UPDATE horsies_attempt_queue \
-             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies_now(), begun_at) \
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies.horsies_now(), begun_at) \
              WHERE task_run_id = $1 AND state = 3",
         )
         .bind(task_run_id)
@@ -1098,7 +1098,7 @@ mod tests {
 
         // End the task run via horsies_end_task_run.
         let end_status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies_end_task_run( \
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, \

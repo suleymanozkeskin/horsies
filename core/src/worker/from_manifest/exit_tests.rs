@@ -215,8 +215,8 @@ async fn a_shared_child_that_dies_with_two_occupants_records_one_incident_and_pu
     until_count(
         &database,
         "both runs wait solo on the ISOLATED route",
-        "SELECT count(*) FROM horsies_attempt_queue q \
-         JOIN horsies_claim_routes r ON r.route_id = q.route_id \
+        "SELECT count(*) FROM horsies.horsies_attempt_queue q \
+         JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
          WHERE q.task_run_id = ANY($1) AND q.state = 1 AND q.attempt = 2 \
            AND q.suspect_count = 1 AND r.execution_mode = 1",
         &ids,
@@ -227,8 +227,8 @@ async fn a_shared_child_that_dies_with_two_occupants_records_one_incident_and_pu
         .client()
         .query(
             "SELECT s.ended_how, s.exit_kind, s.exit_value, c.code \
-             FROM horsies_task_run_superseded_attempts s \
-             JOIN horsies_error_codes c ON c.error_code_id = s.error_code_id \
+             FROM horsies.horsies_task_run_superseded_attempts s \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
              WHERE s.task_run_id = ANY($1)",
             &[&ids],
         )
@@ -248,7 +248,7 @@ async fn a_shared_child_that_dies_with_two_occupants_records_one_incident_and_pu
         .client()
         .query(
             "SELECT suspect_count, execution_mode, exit_kind, exit_value \
-             FROM horsies_child_process_incidents",
+             FROM horsies.horsies_child_process_incidents",
             &[],
         )
         .await
@@ -339,9 +339,9 @@ async fn a_claim_ahead_worker_holds_waiting_tasks_up_to_its_budget() {
     let pool = session_core_pool_for_test_url(database.url(), 2);
     let ids = send_tasks(&pool, class, 5, 1).await;
     pool.close();
-    let begun = "SELECT count(*) FROM horsies_attempt_queue \
+    let begun = "SELECT count(*) FROM horsies.horsies_attempt_queue \
                  WHERE task_run_id = ANY($1) AND state = 3";
-    let waiting = "SELECT count(*) FROM horsies_attempt_queue \
+    let waiting = "SELECT count(*) FROM horsies.horsies_attempt_queue \
                    WHERE task_run_id = ANY($1) AND state = 1";
     until_count(
         &database,
@@ -390,7 +390,7 @@ async fn a_task_of_one_hundred_attempts_runs_and_ends_completed() {
     let max_attempts: i16 = database
         .client()
         .query_one(
-            "SELECT max_attempts FROM horsies_task_runs WHERE id = $1",
+            "SELECT max_attempts FROM horsies.horsies_task_runs WHERE id = $1",
             &[&ids[0]],
         )
         .await

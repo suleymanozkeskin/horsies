@@ -376,7 +376,7 @@ pub(super) async fn send_owed_notices(database: &TestDatabase) {
     let _sent = database
         .client()
         .query_one(
-            "SELECT notices_sent, gap_rows_taken FROM horsies_send_owed_notices($1)",
+            "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)",
             &[&crate::broker::owed_notices::DRAIN_ROW_LIMIT],
         )
         .await

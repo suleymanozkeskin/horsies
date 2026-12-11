@@ -52,11 +52,11 @@ use crate::workflow_engine::start_statement::{
 /// statements. A pair once written is never deleted.
 static ENSURE_RERUN_ROUTE_PRIORITY: TypedStatement = TypedStatement::new(
     "workflow_rerun_in_ensure_route_priority",
-    "INSERT INTO horsies_route_priorities (route_id, priority) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
      SELECT r.route_id, wv.wake_up_priority \
-     FROM horsies_workflows w \
-     JOIN horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflows w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.execution_mode = wv.execution_mode \

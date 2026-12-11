@@ -105,7 +105,7 @@ pub const DEFAULT_WAKE_UP_STARTS: usize = 64;
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "graph_steps_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -113,7 +113,7 @@ static LOCK_WORKFLOW_RUNS_SHARED_ASC: TypedStatement = TypedStatement::new(
     "graph_steps_lock_workflow_runs_shared_asc",
     "SELECT pg_advisory_xact_lock_shared($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies_workflow_run_lock_key(id) AS k \
+         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(id) AS k \
          FROM unnest($2::uuid[]) AS u(id) \
          ORDER BY 1 \
      ) s",
@@ -124,7 +124,7 @@ static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
     "graph_steps_lock_limit_keys_excl_asc",
     "SELECT pg_advisory_xact_lock($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies_run_limit_lock_key(lim_id, key_digest) AS k \
+         SELECT DISTINCT horsies.horsies_run_limit_lock_key(lim_id, key_digest) AS k \
          FROM unnest($2::int4[], $3::uuid[]) AS u(lim_id, key_digest) \
          ORDER BY 1 \
      ) s",
@@ -138,8 +138,8 @@ static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
 static READ_CLOCK_AND_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "graph_steps_read_clock_and_limit",
     "SELECT \
-         horsies_now() AS db_now, \
-         coalesce((SELECT stored_value_limit FROM horsies_cluster_settings LIMIT 1), $1::bigint) AS stored_value_limit",
+         horsies.horsies_now() AS db_now, \
+         coalesce((SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1), $1::bigint) AS stored_value_limit",
     &[ParameterType::Int8],
 );
 
@@ -154,8 +154,8 @@ static LOAD_WORKFLOW_VERSION_META: TypedStatement = TypedStatement::new(
          wv.wake_up_queue_id, \
          wv.wake_up_priority, \
          wv.execution_mode \
-     FROM horsies_workflow_versions wv \
-     JOIN horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     FROM horsies.horsies_workflow_versions wv \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
 );
@@ -163,7 +163,7 @@ static LOAD_WORKFLOW_VERSION_META: TypedStatement = TypedStatement::new(
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "graph_steps_load_inbox",
     "SELECT seq, kind, step_seq, outcome_kind, signal_seq, command, ending_task_policy, other_run_id, fact_kind \
-     FROM horsies_workflow_run_inbox \
+     FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
      ORDER BY seq ASC",
     &[ParameterType::Uuid],
@@ -171,7 +171,7 @@ static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_inbox",
-    "DELETE FROM horsies_workflow_run_inbox \
+    "DELETE FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[])",
     &[ParameterType::Uuid, ParameterType::Int8Array],
@@ -179,7 +179,7 @@ static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_inbox_by_steps",
-    "DELETE FROM horsies_workflow_run_inbox \
+    "DELETE FROM horsies.horsies_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND kind = 1 \
        AND step_seq = ANY($2::int4[])",
@@ -189,7 +189,7 @@ static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
 static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "graph_steps_load_open_waits",
     "SELECT step_seq, kind, due_at \
-     FROM horsies_workflow_run_open_waits \
+     FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -200,7 +200,7 @@ static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
 // lock and the workflow run lock.
 static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
     "graph_steps_insert_open_wait",
-    "INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+    "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
      VALUES ($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
@@ -212,7 +212,7 @@ static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
 
 static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_open_waits",
-    "DELETE FROM horsies_workflow_run_open_waits \
+    "DELETE FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -221,7 +221,7 @@ static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
 static LOAD_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_load_ready_steps",
     "SELECT step_seq \
-     FROM horsies_workflow_run_ready_steps \
+     FROM horsies.horsies_workflow_run_ready_steps \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -231,7 +231,7 @@ static LOAD_READY_STEPS: TypedStatement = TypedStatement::new(
 // the run's first wake-up and only a wake-up of the run writes them.
 static INSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_insert_ready_steps",
-    "INSERT INTO horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
+    "INSERT INTO horsies.horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
      SELECT $1, u.seq \
      FROM unnest($2::int4[]) AS u(seq) \
      ORDER BY u.seq",
@@ -242,7 +242,7 @@ static INSERT_READY_STEPS: TypedStatement = TypedStatement::new(
 // their rows, so a row of the key can exist.
 static UPSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_upsert_ready_steps",
-    "INSERT INTO horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
+    "INSERT INTO horsies.horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
      SELECT $1, u.seq \
      FROM unnest($2::int4[]) AS u(seq) \
      ORDER BY u.seq \
@@ -252,7 +252,7 @@ static UPSERT_READY_STEPS: TypedStatement = TypedStatement::new(
 
 static DELETE_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_ready_steps",
-    "DELETE FROM horsies_workflow_run_ready_steps \
+    "DELETE FROM horsies.horsies_workflow_run_ready_steps \
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -271,23 +271,23 @@ static LOAD_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
          q.priority AS queue_priority \
-     FROM horsies_task_names tn \
-     LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies_queues q ON q.queue_id = tn.queue_id \
+     FROM horsies.horsies_task_names tn \
+     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
+     LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
 static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
     "graph_steps_load_queues_by_name",
-    "SELECT name, queue_id, priority FROM horsies_queues WHERE name = ANY($1::text[])",
+    "SELECT name, queue_id, priority FROM horsies.horsies_queues WHERE name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
 static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
     "graph_steps_load_attempt_routes",
     "SELECT queue_id, execution_mode, route_id \
-     FROM horsies_claim_routes \
+     FROM horsies.horsies_claim_routes \
      WHERE kind = 1 \
        AND (queue_id, execution_mode) IN ( \
            SELECT q, m FROM unnest($1::int2[], $2::int2[]) AS p(q, m) \
@@ -311,14 +311,14 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
-     FROM horsies_workflows wf \
-     JOIN horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflows wf \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.queue_id = wv.wake_up_queue_id \
       AND r.execution_mode = wv.execution_mode \
-     LEFT JOIN horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE wf.name = ANY($1::text[]) \
      ORDER BY wf.name, wv.version DESC",
     &[ParameterType::TextArray],
@@ -327,7 +327,7 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
 static LOAD_SIGNAL_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
     "graph_steps_load_signal_names",
     "SELECT signal_name_id, name \
-     FROM horsies_signal_names \
+     FROM horsies.horsies_signal_names \
      WHERE workflow_id = $1",
     &[ParameterType::Int4],
 );
@@ -335,20 +335,20 @@ static LOAD_SIGNAL_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
 static LOAD_PUBLISHED_VALUE_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
     "graph_steps_load_published_value_names",
     "SELECT value_name_id, name \
-     FROM horsies_value_names \
+     FROM horsies.horsies_value_names \
      WHERE owner_kind = 2 AND workflow_id = $1",
     &[ParameterType::Int4],
 );
 
 static LOAD_ERROR_CODES_BY_NAME: TypedStatement = TypedStatement::new(
     "graph_steps_load_error_codes",
-    "SELECT code, error_code_id FROM horsies_error_codes WHERE code = ANY($1::text[])",
+    "SELECT code, error_code_id FROM horsies.horsies_error_codes WHERE code = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     "graph_steps_upsert_route_priorities",
-    "INSERT INTO horsies_route_priorities (route_id, priority) \
+    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
      SELECT DISTINCT r, p \
      FROM unnest($1::int4[], $2::int2[]) AS u(r, p) \
      ORDER BY 1, 2 \
@@ -359,7 +359,7 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     "graph_steps_call_run_limit_arrive_locked",
     "SELECT status, due_at, wait_seq \
-     FROM horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -375,7 +375,7 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
 static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "graph_steps_insert_step_task_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies_task_runs ( \
+         INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -394,12 +394,12 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
          ) \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          1::smallint, \
-         horsies_feed_event( \
+         horsies.horsies_feed_event( \
              1::smallint, \
              ins.id, \
              ins.workflow_run_id, \
@@ -433,7 +433,7 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 // before inserted in this transaction, and only that start writes its entry.
 static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     "graph_steps_insert_step_attempt_queue",
-    "INSERT INTO horsies_attempt_queue ( \
+    "INSERT INTO horsies.horsies_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -470,7 +470,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
 static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "graph_steps_insert_child_workflow_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies_workflow_runs ( \
+         INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -501,12 +501,12 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
          ) \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at \
      ) \
-     INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies_feed_pending_seq'), \
+         nextval('horsies.horsies_feed_pending_seq'), \
          1::smallint, \
-         horsies_feed_event( \
+         horsies.horsies_feed_event( \
              4::smallint, \
              ins.id, \
              ins.parent_workflow_run_id, \
@@ -544,7 +544,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
 // before inserted in this transaction, and only that start writes its entry.
 static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     "graph_steps_insert_child_wake_up_queue",
-    "INSERT INTO horsies_wake_up_queue ( \
+    "INSERT INTO horsies.horsies_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
          parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
          worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -572,21 +572,21 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
 
 static OWE_NOTICE: TypedStatement = TypedStatement::new(
     "graph_steps_owe_notice",
-    "SELECT horsies_owe_notice($1, $2)",
+    "SELECT horsies.horsies_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     "graph_steps_peek_open_task_attempts",
     "SELECT task_run_id, state, run_limit_id, limit_key_digest \
-     FROM horsies_attempt_queue \
+     FROM horsies.horsies_attempt_queue \
      WHERE task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
 
 static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
     "graph_steps_mark_running_tasks_stop_requested",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 5::smallint, \
          stop_cause = 4::smallint, \
          stop_requested_at = $2 \
@@ -597,7 +597,7 @@ static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "graph_steps_park_waiting_step_tasks",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 4::smallint, \
          parked_at = $2 \
      WHERE workflow_run_id = $1 \
@@ -608,7 +608,7 @@ static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "graph_steps_unpark_waiting_step_tasks",
-    "UPDATE horsies_attempt_queue \
+    "UPDATE horsies.horsies_attempt_queue \
      SET state = 1::smallint, \
          parked_at = NULL \
      WHERE workflow_run_id = $1 \
@@ -620,11 +620,11 @@ static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static EMIT_PUBLISH_CHANGE_NOTICES: TypedStatement = TypedStatement::new(
     "graph_steps_emit_publish_change_notices",
-    "INSERT INTO horsies_run_change_notices ( \
+    "INSERT INTO horsies.horsies_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $2, w.value_name_id, 2::smallint, 3::smallint \
-     FROM horsies_run_change_waiters w \
+     FROM horsies.horsies_run_change_waiters w \
      WHERE w.target_id = $1 \
        AND w.target_kind = 2 \
        AND w.fact_kind = 3 \
@@ -639,7 +639,7 @@ static EMIT_PUBLISH_CHANGE_NOTICES: TypedStatement = TypedStatement::new(
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "graph_steps_call_enter_workflow_ending",
-    "SELECT horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
+    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -655,7 +655,7 @@ static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
 static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "graph_steps_call_end_workflow_run",
     "SELECT write_status, ended_at \
-     FROM horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+     FROM horsies.horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -674,7 +674,7 @@ static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
 
 static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
     "graph_steps_call_arm_wake_up",
-    "SELECT horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
+    "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -688,11 +688,11 @@ static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
     "graph_steps_insert_inbox_command",
-    "INSERT INTO horsies_workflow_run_inbox ( \
+    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) VALUES ( \
-         $1, nextval('horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+         $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
          4::smallint, NULL, $2, NULL, $3 \
      )",
     &[
@@ -705,8 +705,8 @@ static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
 static RESOLVE_WORKFLOW_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
     "graph_steps_resolve_wake_up_route",
     "SELECT r.route_id, v.wake_up_priority \
-     FROM horsies_workflow_versions v \
-     JOIN horsies_claim_routes r \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = v.workflow_version_id \
       AND r.queue_id = v.wake_up_queue_id \
@@ -1483,7 +1483,7 @@ async fn apply_stage2_commands_in(
             (None, None)
         };
         let upd_sql = format!(
-            "UPDATE {run_leaf} \
+            "UPDATE horsies.{run_leaf} \
              SET state = $3, pause_reason = $4, pause_event_seq = $5 \
              WHERE id = $1 AND retention_class_id = $2"
         );
@@ -2224,7 +2224,7 @@ async fn execute_stage1_slice_in(
                     )
                     .await?;
                     let upd_sql = format!(
-                        "UPDATE {run_leaf} \
+                        "UPDATE horsies.{run_leaf} \
                          SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
                          WHERE id = $1 AND retention_class_id = $2"
                     );
@@ -2294,7 +2294,7 @@ async fn execute_stage1_slice_in(
                     )
                     .await?;
                     let upd_sql = format!(
-                        "UPDATE {run_leaf} \
+                        "UPDATE horsies.{run_leaf} \
                          SET state = 1::smallint, pause_reason = NULL, pause_event_seq = NULL \
                          WHERE id = $1 AND retention_class_id = $2"
                     );
@@ -4549,9 +4549,9 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
              state, form, depth, build_stage, origin, wake_up_state, wake_up_generation, \
              wake_up_worker_id, wake_up_placement, intended_end, ending_task_policy, \
              run_limit_id, limit_key_digest, input, result_or_error, \
-             (SELECT sn.name FROM horsies_schedule_names sn \
+             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM {leaf} r \
+         FROM horsies.{leaf} r \
          WHERE id = $1 AND retention_class_id = $2{lock_suffix}"
     )
 }
@@ -4625,7 +4625,8 @@ async fn load_root_origin_on(
     retention_class_id: i16,
     deadline: WorkDeadline,
 ) -> Result<Option<WorkflowOrigin>, BrokerError> {
-    let sql = format!("SELECT origin FROM {leaf} WHERE id = $1 AND retention_class_id = $2");
+    let sql =
+        format!("SELECT origin FROM horsies.{leaf} WHERE id = $1 AND retention_class_id = $2");
     let rows = match crate::broker::core_rows::query_unnamed_on(
         conn,
         log,
@@ -4858,7 +4859,7 @@ async fn load_all_steps_in(
              started_at, ended_at, ended_rank, input_rank_bound, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
              static_input, signal_name_ids, signal_match_key_digests \
-         FROM {steps_leaf} \
+         FROM horsies.{steps_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
          ORDER BY step_seq ASC"
     );
@@ -4943,7 +4944,7 @@ async fn load_all_outcomes_in(
 ) -> Result<HashMap<i32, StepOutcomeRow>, BrokerError> {
     let sql = format!(
         "SELECT step_seq, outcome_kind, error_code_id, signal_seq, envelope \
-         FROM {outcomes_leaf} \
+         FROM horsies.{outcomes_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2"
     );
     let rows = query_unnamed_in(
@@ -5098,7 +5099,7 @@ async fn insert_step_outcome_in(
     // step that has not ended, under the run row lock and the workflow run
     // lock.
     let sql = format!(
-        "INSERT INTO {outcomes_leaf} ( \
+        "INSERT INTO horsies.{outcomes_leaf} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
@@ -5147,7 +5148,7 @@ async fn upsert_published_value_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "INSERT INTO {pub_leaf} ( \
+        "INSERT INTO horsies.{pub_leaf} ( \
              workflow_run_id, set_at, value_name_id, step_seq, retention_class_id \
          ) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
@@ -5193,22 +5194,22 @@ async fn insert_workflow_event_in(
 ) -> Result<i64, BrokerError> {
     let sql = format!(
         "WITH ev AS ( \
-             INSERT INTO {event_leaf} ( \
+             INSERT INTO horsies.{event_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, \
                  retention_class_id, data, operator_reason \
              ) VALUES ( \
-                 $1, nextval('horsies_workflow_run_event_seq'), $2, $3, $4, $5, \
+                 $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, \
                  $6, NULL, NULL \
              ) \
              RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
          ), \
          feed AS ( \
-             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
              SELECT \
                  pg_current_xact_id()::text::bigint, \
-                 nextval('horsies_feed_pending_seq'), \
+                 nextval('horsies.horsies_feed_pending_seq'), \
                  1::smallint, \
-                 horsies_feed_event( \
+                 horsies.horsies_feed_event( \
                      8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
                      ev.seq, ev.at, ev.data, ev.operator_reason \
                  ) \
@@ -5720,9 +5721,9 @@ async fn resolve_or_fallback_error_code_id(
     }
     static ENSURE_ENGINE_ERROR_CODE: TypedStatement = TypedStatement::new(
         "graph_steps_ensure_engine_error_code",
-        "INSERT INTO horsies_error_codes (error_code_id, code) \
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
          SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
-         FROM horsies_error_codes \
+         FROM horsies.horsies_error_codes \
          ON CONFLICT (code) DO NOTHING \
          RETURNING error_code_id",
         &[ParameterType::Text],
@@ -5776,7 +5777,7 @@ async fn try_match_graph_signal_in(
 ) -> Result<Option<i32>, BrokerError> {
     let sql = format!(
         "SELECT signal_name_id, match_key_digest, arrived_at, consumed_by_step_seq \
-         FROM {signals_leaf} \
+         FROM horsies.{signals_leaf} \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3"
     );
     let rows = match query_unnamed_in(
@@ -5851,7 +5852,7 @@ async fn try_match_graph_signal_in(
     };
 
     let consume_sql = format!(
-        "UPDATE {signals_leaf} \
+        "UPDATE horsies.{signals_leaf} \
          SET consumed_by_step_seq = $4 \
          WHERE workflow_run_id = $1 \
            AND signal_seq = $2 \
@@ -5969,7 +5970,7 @@ async fn try_consume_buffered_signal_in(
         Some(_) => (
             format!(
                 "SELECT signal_seq \
-                 FROM {signals_leaf} \
+                 FROM horsies.{signals_leaf} \
                  WHERE workflow_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND signal_name_id = $3 \
@@ -5990,7 +5991,7 @@ async fn try_consume_buffered_signal_in(
         None => (
             format!(
                 "SELECT signal_seq \
-                 FROM {signals_leaf} \
+                 FROM horsies.{signals_leaf} \
                  WHERE workflow_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND signal_name_id = $3 \
@@ -6058,7 +6059,7 @@ async fn try_consume_buffered_signal_in(
         })?;
 
     let consume_sql = format!(
-        "UPDATE {signals_leaf} \
+        "UPDATE horsies.{signals_leaf} \
          SET consumed_by_step_seq = $4 \
          WHERE workflow_run_id = $1 \
            AND signal_seq = $2 \
@@ -6145,7 +6146,7 @@ async fn load_signal_payload_in(
     deadline: WorkDeadline,
 ) -> Result<Option<Vec<u8>>, BrokerError> {
     let sql = format!(
-        "SELECT payload FROM {signals_leaf} \
+        "SELECT payload FROM horsies.{signals_leaf} \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3"
     );
     let rows = match query_unnamed_in(
