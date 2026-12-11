@@ -371,16 +371,16 @@ ALTER TABLE horsies_task_run_ends
     -- readable: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
     -- readable: AND (exit_kind IS NOT NULL OR exit_value IS NULL)
     -- readable: AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-    -- readable: AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+    -- readable: AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     ADD CONSTRAINT horsies_task_run_ends_exit_by_seat_end CHECK ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind = ANY ('{1,2,3}'::smallint[])) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
         AND (ended_how IS NULL OR ended_how <> ALL ('{7,8,11,12,13,14,16,21,24,25}'::smallint[]) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how = ANY ('{7,8,11,12,13,14,16,20,21,24,25}'::smallint[]))));
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how = ANY ('{7,8,9,11,12,13,14,16,17,20,21,24,25}'::smallint[]))));
 COMMENT ON CONSTRAINT horsies_task_run_ends_outcome_known ON horsies_task_run_ends IS 'readable form: outcome IN (1, 2, 3, 4)';
 COMMENT ON CONSTRAINT horsies_task_run_ends_ended_how_known ON horsies_task_run_ends IS 'readable form: ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25)';
 COMMENT ON CONSTRAINT horsies_task_run_ends_worker_end_names_attempt ON horsies_task_run_ends IS 'readable form: ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL';
 COMMENT ON CONSTRAINT horsies_task_run_ends_stop_ends_cancelled ON horsies_task_run_ends IS 'readable form: (ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3) AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))';
-COMMENT ON CONSTRAINT horsies_task_run_ends_exit_by_seat_end ON horsies_task_run_ends IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))';
+COMMENT ON CONSTRAINT horsies_task_run_ends_exit_by_seat_end ON horsies_task_run_ends IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))';
 
 -- horsies_task_run_output: 1 of 1 CHECKs in form A
 ALTER TABLE horsies_task_run_output
@@ -407,14 +407,14 @@ ALTER TABLE horsies_task_run_superseded_attempts
     -- readable: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
     -- readable: AND (exit_kind IS NOT NULL OR exit_value IS NULL)
     -- readable: AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-    -- readable: AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+    -- readable: AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     ADD CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end CHECK ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind = ANY ('{1,2,3}'::smallint[])) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
         AND (ended_how <> ALL ('{7,8,11,12,13,14,16,21,24,25}'::smallint[]) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how = ANY ('{7,8,11,12,13,14,16,20,21,24,25}'::smallint[]))));
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how = ANY ('{7,8,9,11,12,13,14,16,17,20,21,24,25}'::smallint[]))));
 COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known ON horsies_task_run_superseded_attempts IS 'readable form: ended_by IN (1, 2)';
 COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known ON horsies_task_run_superseded_attempts IS 'readable form: ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25)';
-COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end ON horsies_task_run_superseded_attempts IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))';
+COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end ON horsies_task_run_superseded_attempts IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))';
 
 -- horsies_workflow_runs: 13 of 28 CHECKs in form A
 ALTER TABLE horsies_workflow_runs
@@ -701,13 +701,13 @@ ALTER TABLE horsies_workflow_run_wake_ups
     -- readable: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
     -- readable: AND (exit_kind IS NOT NULL OR exit_value IS NULL)
     -- readable: AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-    -- readable: AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+    -- readable: AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     ADD CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end CHECK ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind = ANY ('{1,2,3}'::smallint[])) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
         AND (ended_how <> ALL ('{7,8,11,12,13,14,16,21,24,25}'::smallint[]) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how = ANY ('{7,8,11,12,13,14,16,20,21,24,25}'::smallint[]))));
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how = ANY ('{7,8,9,11,12,13,14,16,17,20,21,24,25}'::smallint[]))));
 COMMENT ON CONSTRAINT horsies_workflow_run_wake_ups_how_known ON horsies_workflow_run_wake_ups IS 'readable form: ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25)';
-COMMENT ON CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end ON horsies_workflow_run_wake_ups IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))';
+COMMENT ON CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end ON horsies_workflow_run_wake_ups IS 'readable form: (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))';
 
 -- horsies_workflow_run_events: 1 of 4 CHECKs in form A
 ALTER TABLE horsies_workflow_run_events

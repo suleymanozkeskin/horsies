@@ -43,6 +43,9 @@ mod shared_wake_up;
 pub mod start;
 pub mod wake_up_end;
 
+#[cfg(test)]
+pub(crate) use isolated_wake_up::WAKE_UP_REPORT_MARGIN;
+
 // Deferred to unified end-batcher and finalize path:
 // #[cfg(test)]
 // mod attempt_points_tests;

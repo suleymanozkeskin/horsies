@@ -127,13 +127,14 @@ pub struct PreparedBegunAttempt {
 impl PreparedBegunAttempt {
     /// Whether this attempt runs alone in a fresh isolated child: it is the
     /// fresh-process confirmation of an attempt lost in a reused child
-    /// (seat end 16, read from the stored superseded attempt row, so any
-    /// worker keeps the rule, also after a restart of the worker that saw
-    /// the loss), or the last try of a task with retries on the `ISOLATED`
-    /// route of its queue (its route's mode, `execution_mode`). Pure.
+    /// (seat end 16, read from the stored superseded attempt rows behind
+    /// the worker losses, so any worker keeps the rule, also after a
+    /// restart of the worker that saw the loss), or the last try of a task
+    /// with retries on the `ISOLATED` route of its queue (its route's mode,
+    /// `execution_mode`). Pure.
     pub fn needs_fresh_isolated_child(&self) -> bool {
         needs_fresh_isolated_process(
-            self.replaced_attempt.was_lost_in_a_reused_child(),
+            self.replaced_attempt.needs_fresh_process_confirmation(),
             self.attempt,
             self.max_attempts,
             self.execution_mode,
@@ -159,7 +160,8 @@ pub struct ReadAttempt {
 }
 
 /// The fresh-process confirmation of an attempt lost in a reused child
-/// (the superseded row of the attempt it replaces holds seat end 16),
+/// (the walk back over the superseded rows of the attempts it replaces
+/// finds seat end 16 behind the worker losses, or reaches its bound),
 /// claimed by this worker and not begun: it is begun only once its fresh
 /// isolated child is ready ([`begin_attempt_confirmation`]). Its decoded
 /// input is UTF-8 text, so a child can take it.
@@ -508,13 +510,13 @@ enum BeginForm {
     Confirmation(AttemptConfirmation),
 }
 
-/// The begin form of `read`: a confirmation when its replaced attempt was
-/// lost in a reused child and its decoded input is UTF-8 text; else the
+/// The begin form of `read`: a confirmation when its replaced attempts need
+/// a fresh-process confirmation and its decoded input is UTF-8 text; else the
 /// batch begin (an erased input or one that is not text reaches no child,
 /// so it needs no fresh child). Pure.
 fn begin_form_of(read: ReadAttempt, decoded_input: Option<Vec<u8>>) -> BeginForm {
     match (
-        read.replaced_attempt.was_lost_in_a_reused_child(),
+        read.replaced_attempt.needs_fresh_process_confirmation(),
         decoded_input,
     ) {
         (true, Some(bytes)) => match String::from_utf8(bytes) {
@@ -761,8 +763,9 @@ pub struct WakeUpClaimPassOutcome {
 /// free wake-up seats of the routes' execution mode. Before the begins, one
 /// probe per pair of leaves reads the record of each claimed run's last
 /// begun wake-up ([`read_replaced_wake_ups`]): the stored fact of the
-/// fresh-process rule. A claimed entry whose replaced wake-up was lost in a
-/// reused child (seat end 16) is not begun here: it goes to
+/// fresh-process rule. A claimed entry whose replaced wake-ups need a
+/// fresh-process confirmation (seat end 16 behind the worker losses, or the
+/// bound of the walk reached) is not begun here: it goes to
 /// `confirmations`, and begins only once its fresh isolated child is
 /// ready.
 ///
@@ -861,7 +864,7 @@ impl WakeUpBegins<'_> {
             .replaced
             .found
             .get(&entry.workflow_run_id)
-            .is_some_and(|replaced| replaced.was_lost_in_a_reused_child());
+            .is_some_and(|replaced| replaced.needs_fresh_process_confirmation());
         if confirmation && (versions.is_empty() || versions.contains(entry.workflow_version_id)) {
             outcome.confirmations.push(entry);
             return Ok(());

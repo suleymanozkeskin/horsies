@@ -530,6 +530,15 @@ mod tests {
             ExitFacts::validate_for_seat_end(Some(sigkill), SeatEndCode::StoppedAtStopRequest)
                 .is_ok()
         );
+        // Codes 9 and 17 allow the exit facts of a kill that came after the
+        // occupant's own time limit or timeout.
+        for past_its_own_limit in [
+            SeatEndCode::TimeLimitAloneInOwnCode,
+            SeatEndCode::TimeLimitOnSharedSeat,
+        ] {
+            assert!(ExitFacts::validate_for_seat_end(None, past_its_own_limit).is_ok());
+            assert!(ExitFacts::validate_for_seat_end(Some(sigkill), past_its_own_limit).is_ok());
+        }
         // Code 19 forbids exit facts.
         assert!(ExitFacts::validate_for_seat_end(None, SeatEndCode::BodyEnded).is_ok());
         assert_eq!(

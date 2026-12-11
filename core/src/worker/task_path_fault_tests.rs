@@ -2970,3 +2970,130 @@ async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_livenes
     assert_eq!(end_rows_of(&fx, attempt.task_run_id).await, 0);
     let _closed = coordinator.shutdown().await;
 }
+
+// ===========================================================================
+// An attempt past its own timeout at a draining kill of its shared child
+// ===========================================================================
+
+/// The occupant facts of the begun attempt `fence` of `shared_task`.
+fn shared_occupant(
+    fence: &AttemptFence,
+    task_name_id: i32,
+    is_stuck: bool,
+    own_timeout_passed: bool,
+) -> ChildOccupantFacts {
+    ChildOccupantFacts {
+        task_run_id: fence.task_run_id,
+        task_name_id,
+        task_name: "shared_task".to_owned(),
+        attempt: fence.attempt,
+        max_attempts: 1,
+        current_suspect_count: 0,
+        is_stuck,
+        is_stop_requested: false,
+        own_timeout_passed,
+    }
+}
+
+/// The seat end, the exit facts and the error code of the end of `task_run_id`.
+async fn end_facts(
+    fx: &TaskSendFixture,
+    task_run_id: Uuid,
+) -> (i16, Option<i16>, Option<i32>, String) {
+    sql::query_as(
+        "SELECT e.ended_how, e.exit_kind, e.exit_value, c.code \
+         FROM horsies.horsies_task_run_ends e \
+         JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         WHERE e.task_run_id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("read the end")
+}
+
+/// An attempt whose own timeout had passed, and which was not stuck, when a
+/// draining kill ended its shared child (a stuck neighbour drained it): the
+/// classification of the exit gives it seat end 9 (`TASK_TIMEOUT`) with the
+/// exit facts of the kill, and the end batch writes its end with them, as it
+/// writes the end of the stuck neighbour (seat end 14, `TASK_STUCK`). With
+/// Rust bodies a live run never reaches this state: a thread run is out of
+/// time once its deadline is reported, and an async Rust body is dropped at
+/// its cancel; a host-held body of a client in its cancel grace reaches it.
+#[tokio::test]
+async fn fault_an_attempt_past_its_timeout_at_a_draining_kill_ends_with_seat_end_9_and_the_exit_of_the_kill(
+) {
+    let fx = TaskSendFixture::new().await;
+    seed_all_builtin_error_codes(&fx).await;
+    let task_name_id = fx.ids.task_names["shared_task"];
+    let mut fences = Vec::with_capacity(2);
+    for input in [b"past-its-timeout".as_slice(), b"stuck".as_slice()] {
+        let (fence, _) = send_and_claim_begin(
+            &fx,
+            "shared_task",
+            "default",
+            ExecutionMode::SharedAsync,
+            input,
+            1,
+        )
+        .await;
+        fences.push(fence);
+    }
+    let occupants = [
+        shared_occupant(&fences[0], task_name_id, false, true),
+        shared_occupant(&fences[1], task_name_id, true, true),
+    ];
+    let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(libc::SIGKILL)).unwrap();
+    let classified = classify_child_exit(
+        ExecutionMode::SharedAsync,
+        1,
+        ChildExitTrigger::DrainingKill {
+            exit_facts: sigkill,
+        },
+        &occupants,
+    );
+    let seat_ends: Vec<SeatEndCode> = classified.verdicts.iter().map(|v| v.seat_end).collect();
+    assert_eq!(
+        seat_ends,
+        [
+            SeatEndCode::TimeLimitAloneInOwnCode,
+            SeatEndCode::StuckChildKilled
+        ]
+    );
+    let items: Vec<EndTaskRunItem> = fences
+        .iter()
+        .zip(&classified.verdicts)
+        .map(|(fence, verdict)| {
+            EndTaskRunItem::worker_failed(
+                *fence,
+                fx.period_14d_class,
+                verdict.seat_end,
+                Some(verdict.exit_facts),
+                verdict.built_in_code.as_str(),
+                Some("killed at the drain of its child".to_owned()),
+                None,
+                None,
+            )
+        })
+        .collect();
+    let ended = end_task_run_batch(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &items,
+        EndBatchOptions::default(),
+        None,
+    )
+    .await
+    .expect("the end batch writes both ends");
+    assert_eq!(ended.results.len(), 2);
+    let signal = Some(libc::SIGKILL);
+    assert_eq!(
+        end_facts(&fx, fences[0].task_run_id).await,
+        (9, Some(1), signal, "TASK_TIMEOUT".to_owned())
+    );
+    assert_eq!(
+        end_facts(&fx, fences[1].task_run_id).await,
+        (14, Some(1), signal, "TASK_STUCK".to_owned())
+    );
+}

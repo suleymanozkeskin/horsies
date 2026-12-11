@@ -54,6 +54,11 @@ use crate::workflow_engine::wake_up::{
     WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
+mod body_task;
+
+pub use body_task::WakeUpBodyPlace;
+use body_task::{BodyEnd, BodyTask};
+
 // ---------------------------------------------------------------------------
 // Seat kind & phase tracking
 // ---------------------------------------------------------------------------
@@ -236,6 +241,8 @@ pub struct HostedWakeUp {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub seat_kind: WakeUpSeatKind,
+    /// Where the engine of each run of its body runs.
+    pub body_place: WakeUpBodyPlace,
     pub policy: WakeUpPolicy,
 }
 
@@ -590,8 +597,8 @@ impl WakeUpHost {
                 steps_recorded_before: total_steps_recorded,
             };
             let raw_fut = body_factory(ctx);
-            let mut body_handle: Option<tokio::task::JoinHandle<WakeUpBodyDecision>> =
-                Some(tokio::spawn(async move {
+            let mut body_handle: Option<BodyTask> =
+                Some(BodyTask::start(hosted.body_place, async move {
                     let _sentinel = sentinel;
                     raw_fut.await
                 }));
@@ -623,8 +630,13 @@ impl WakeUpHost {
                     res = handle_ref => {
                         let _ = body_handle.take();
                         match res {
-                            Ok(decision) => break StepExit::Completed(decision),
-                            Err(join) => break StepExit::Panicked(engine_panic_text(join)),
+                            BodyEnd::Decided(decision) => break StepExit::Completed(decision),
+                            BodyEnd::Panicked(text) => break StepExit::Panicked(text),
+                            BodyEnd::Aborted => panic!(
+                                "the engine task of the wake-up of workflow run {} ended \
+                                 aborted before the host aborted it",
+                                hosted.workflow_run_id
+                            ),
                         }
                     }
                     () = &mut deadline_sleep => {
@@ -873,23 +885,6 @@ impl WakeUpHost {
     }
 }
 
-/// The message of the panic that ended the engine task of a wake-up
-/// (`join`). The task is never aborted, so its join fails only by a panic;
-/// a payload that is not text gives a fixed text.
-fn engine_panic_text(join: tokio::task::JoinError) -> String {
-    match join.try_into_panic() {
-        Ok(payload) => match (
-            payload.downcast_ref::<&str>(),
-            payload.downcast_ref::<String>(),
-        ) {
-            (Some(text), _) => (*text).to_owned(),
-            (None, Some(text)) => text.clone(),
-            (None, None) => "the panic payload is not text".to_owned(),
-        },
-        Err(join) => format!("the engine task ended without a result: {join}"),
-    }
-}
-
 /// Whether a run of the body that starts `elapsed` into the wake-up may
 /// keep the claim at a suspend: only while the time slice has time left and
 /// the linger time is above zero, so the wake-up's time limit (above the
@@ -1002,7 +997,7 @@ async fn linger_after_suspend(
 /// Cancels and awaits the spawned body task within `cancel_grace`, ensuring
 /// its future and [`BodyDropSentinel`] have been dropped before returning `true`.
 async fn stop_body_within_grace(
-    mut handle: tokio::task::JoinHandle<WakeUpBodyDecision>,
+    mut handle: BodyTask,
     body_dropped: &AtomicBool,
     cancel_grace: Duration,
 ) -> bool {
@@ -1186,6 +1181,7 @@ mod tests {
             worker_id: 7,
             claim_generation: 42,
             seat_kind,
+            body_place: WakeUpBodyPlace::RuntimeTask,
             policy: WakeUpPolicy::new(
                 Duration::from_millis(time_limit_ms),
                 Duration::from_millis(10),
@@ -1887,6 +1883,7 @@ mod tests {
             worker_id: ids.worker_id,
             claim_generation: wu.claim_generation,
             seat_kind: WakeUpSeatKind::Alone,
+            body_place: WakeUpBodyPlace::RuntimeTask,
             policy: WakeUpPolicy::with_crash_limit(3).unwrap(),
         };
         let committer = PostgresWakeUpCommitter::new(Arc::clone(&pool), StatementLog::Off);

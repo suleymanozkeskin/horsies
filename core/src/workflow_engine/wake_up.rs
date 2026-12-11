@@ -739,7 +739,7 @@ async fn invoke_release_wake_up(
             ended_how.as_str()
         )));
     }
-    if !ended_how.requires_exit_facts() && exit.is_some() {
+    if !ended_how.allows_exit_facts() && exit.is_some() {
         return Err(BrokerError::ClaimContract(format!(
             "seat end code {} forbids child exit facts",
             ended_how.as_str()
@@ -3324,7 +3324,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(probe.found[&run].was_lost_in_a_reused_child());
+        assert!(probe.found[&run].needs_fresh_process_confirmation());
     }
 
     #[tokio::test]

@@ -1157,6 +1157,12 @@ SELECT ddl_case('G', 'end: stopped at a stop request (20), its isolated seat kil
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 1, 9, 1, 1, 1, 20, 1, 3, 3, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('G', 'end: stopped at a stop request (20), no exit', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 1, NULL, 1, 1, 1, 20, NULL, 3, 3, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('G', 'end: its timeout had passed (9) when a draining kill ended its child, with the exit of the kill', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 6, 9, 1, 1, 1, 9, 1, 2, 1, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('G', 'superseded attempt: its timeout had passed (9) when a draining kill ended its child, with the exit of the kill', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 7, 9, 1, 1, 9, 1, 1, 1, NULL, NULL)$q$);
+SELECT ddl_case('G', 'wake-up: its time limit had passed on a shared seat (17) when a draining kill ended its child, with the exit of the kill', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 17, 1, 3)$q$);
 SELECT ddl_case('G', 'end: an exit that was not seen (5) with a value', 'REFUSE horsies_task_run_ends_exit_by_seat_end',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 6, 9, 1, 1, 1, 14, 5, 2, 1, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('G', 'end: another exit code (3) without its value', 'REFUSE horsies_task_run_ends_exit_by_seat_end',

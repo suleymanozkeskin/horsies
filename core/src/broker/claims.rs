@@ -52,10 +52,13 @@ use crate::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 
+mod fresh_rule_walk;
 mod replaced_wake_ups;
 #[cfg(test)]
 mod tests;
 
+pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
+use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
 pub use replaced_wake_ups::{
     read_replaced_wake_ups, ReplacedWakeUp, ReplacedWakeUpKey, ReplacedWakeUpRead,
 };
@@ -1246,61 +1249,136 @@ impl TaskRunInputKey {
     }
 }
 
-/// The attempt that a claimed attempt replaces, as its superseded attempt
-/// row stores it: the stored fact that decides the fresh-process rule of a
-/// retry on any worker, also after a worker restart.
+/// The attempts that a claimed attempt replaces, as their superseded
+/// attempt rows store them: the stored fact that decides the fresh-process
+/// rule of a retry on any worker, also after a worker restart. The probe
+/// walks back over the worker losses (seat end 10), newest first, at most
+/// [`FRESH_RULE_PROBE_DEPTH`] rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplacedAttempt {
     /// The claimed attempt is attempt 1: it replaces no attempt.
     FirstAttempt,
-    /// The attempt before ended on its seat with `seat_end`.
+    /// The newest attempt before it that did not end with a worker loss
+    /// ended on its seat with `seat_end`.
     Ended { seat_end: SeatEndCode },
+    /// Every attempt before it ended with a worker loss: none gives a
+    /// verdict on a child process.
+    OnlyWorkerLosses,
+    /// The probe read [`FRESH_RULE_PROBE_DEPTH`] attempts before it, all
+    /// worker losses, and older attempts remain: the rule fails closed.
+    ProbeBoundReached,
 }
 
 impl ReplacedAttempt {
-    /// Whether the replaced attempt was lost in a reused child process
-    /// that held only it (seat end 16): the claimed attempt is the
-    /// fresh-process confirmation and runs alone in a fresh isolated
-    /// child. Pure.
-    pub fn was_lost_in_a_reused_child(self) -> bool {
+    /// Whether the claimed attempt runs alone in a fresh isolated child as
+    /// a fresh-process confirmation: the walk found an attempt lost in a
+    /// reused child process that held only it (seat end 16), or it reached
+    /// its bound with worker losses only. Pure.
+    pub fn needs_fresh_process_confirmation(self) -> bool {
         match self {
-            Self::FirstAttempt => false,
+            Self::FirstAttempt | Self::OnlyWorkerLosses => false,
             Self::Ended { seat_end } => seat_end == SeatEndCode::LostInReusedChildProcess,
+            Self::ProbeBoundReached => true,
         }
     }
 
-    /// The replaced attempt of the claimed attempt `attempt` of
-    /// `task_run_id`, from the seat end that the probe of its superseded
-    /// attempt row read (`None`: no row).
+    /// The replaced attempts of the claimed attempt `attempt` of
+    /// `task_run_id`, from the rows that the probe of its superseded
+    /// attempt rows read, newest first: their attempts and their seat ends
+    /// (`None`: no row).
     ///
     /// # Panics
     ///
     /// When the stored facts break their invariants, a defect: an attempt
-    /// after the first with no superseded row of the attempt before (every
-    /// retry writes that row in the end that wrote the retry), a row for
-    /// attempt 1, or a seat end outside its CHECK.
-    fn of_probe(task_run_id: Uuid, attempt: i16, ended_how: Option<i16>) -> Self {
-        match (attempt, ended_how) {
+    /// after the first with a missing superseded row of an attempt before it
+    /// (every retry writes that row in the end that wrote the retry), a row
+    /// for attempt 1, or a seat end outside its CHECK.
+    fn of_probe(
+        task_run_id: Uuid,
+        attempt: i16,
+        attempts: Option<Vec<i16>>,
+        seat_ends: Option<Vec<i16>>,
+    ) -> Self {
+        let rows = probed_rows(task_run_id, attempts, seat_ends);
+        match (attempt, rows) {
             (1, None) => Self::FirstAttempt,
-            (1, Some(code)) => panic!(
-                "attempt 1 of task run {task_run_id} reads a superseded attempt row of attempt 0 \
-                 (seat end {code}), which its CHECK refuses"
+            (1, Some(rows)) => panic!(
+                "attempt 1 of task run {task_run_id} reads superseded attempt rows {rows:?}, \
+                 which no attempt before it can have"
             ),
-            (_, None) => panic!(
-                "attempt {attempt} of task run {task_run_id} has no superseded attempt row of \
-                 attempt {}: the end that wrote the retry writes that row",
-                attempt - 1
-            ),
-            (_, Some(code)) => match SeatEndCode::from_db_code(code) {
-                Some(seat_end) => Self::Ended { seat_end },
-                None => panic!(
-                    "the superseded attempt {} of task run {task_run_id} has seat end {code}, \
-                     outside its CHECK",
-                    attempt - 1
-                ),
-            },
+            (_, rows) => {
+                let seat_ends =
+                    contiguous_seat_ends(task_run_id, attempt, rows.unwrap_or_default());
+                let older = match attempt - 1 > FRESH_RULE_PROBE_DEPTH {
+                    true => OlderRows::MayRemain,
+                    false => OlderRows::NoneLeft,
+                };
+                match walk_back(&seat_ends, older) {
+                    FreshRuleWalk::Decided { seat_end } => Self::Ended { seat_end },
+                    FreshRuleWalk::OnlyWorkerLosses => Self::OnlyWorkerLosses,
+                    FreshRuleWalk::BoundReached => Self::ProbeBoundReached,
+                }
+            }
         }
     }
+}
+
+/// The rows of the probe of `task_run_id`: each attempt with its stored
+/// seat end, newest first (`None`: no row).
+///
+/// # Panics
+///
+/// When the two aggregates of one probe disagree, a defect of the probe
+/// statement: both come from the same rows.
+fn probed_rows(
+    task_run_id: Uuid,
+    attempts: Option<Vec<i16>>,
+    seat_ends: Option<Vec<i16>>,
+) -> Option<Vec<(i16, i16)>> {
+    match (attempts, seat_ends) {
+        (None, None) => None,
+        (Some(attempts), Some(seat_ends)) if attempts.len() == seat_ends.len() => {
+            Some(attempts.into_iter().zip(seat_ends).collect())
+        }
+        (attempts, seat_ends) => panic!(
+            "the probe of the superseded attempts of task run {task_run_id} gave attempts \
+             {attempts:?} and seat ends {seat_ends:?}, which come from the same rows"
+        ),
+    }
+}
+
+/// The seat ends of `rows`, the superseded attempts before the claimed
+/// attempt `attempt` of `task_run_id`, newest first.
+///
+/// # Panics
+///
+/// When `rows` are not exactly the attempts `attempt − 1` down to the
+/// bound of the probe (a missing row), or a seat end is outside its CHECK:
+/// defects of the stored facts.
+fn contiguous_seat_ends(
+    task_run_id: Uuid,
+    attempt: i16,
+    rows: Vec<(i16, i16)>,
+) -> Vec<SeatEndCode> {
+    let reach = (attempt - 1).min(FRESH_RULE_PROBE_DEPTH);
+    let expected: Vec<i16> = (attempt - reach..attempt).rev().collect();
+    let read: Vec<i16> = rows.iter().map(|(before, _)| *before).collect();
+    if read != expected {
+        panic!(
+            "attempt {attempt} of task run {task_run_id} reads superseded attempt rows of \
+             attempts {read:?}, not {expected:?}: the end that wrote each retry wrote the row of \
+             the attempt before it"
+        );
+    }
+    rows.into_iter()
+        .map(|(before, code)| match SeatEndCode::from_db_code(code) {
+            Some(seat_end) => seat_end,
+            None => panic!(
+                "the superseded attempt {before} of task run {task_run_id} has seat end {code}, \
+                 outside its CHECK"
+            ),
+        })
+        .collect()
 }
 
 /// Input and execution metadata loaded from `horsies_task_runs` before `begin`.
@@ -2315,16 +2393,18 @@ pub async fn claim_wake_ups(
 
 /// Reads task run input bytes and execution options from the exact leaf
 /// partition(s) of `horsies_task_runs` before running `begin`, and the seat
-/// end of the attempt that each claimed attempt replaces (one primary key
-/// probe of its superseded attempt row, attempt − 1, in the leaf of the
-/// same period: [`ReplacedAttempt`]).
+/// ends of the attempts that each claimed attempt replaces (one primary
+/// key range read of its superseded attempt rows, attempt − 1 down, newest
+/// first, at most [`FRESH_RULE_PROBE_DEPTH`] rows, in the leaf of the same
+/// period: [`ReplacedAttempt`]).
 ///
 /// Every leaf query names BOTH primary-key columns (`id` and
-/// `retention_class_id`; `task_run_id`, `attempt` and `retention_class_id`
-/// for the superseded row) so PostgreSQL stays on the leaf primary-key
-/// indexes even under `plan_cache_mode = force_generic_plan`: the generic
-/// plan probes the task runs leaf by `id = ANY` and the superseded leaf by
-/// its whole primary key, once per claimed attempt. Missing
+/// `retention_class_id`; `task_run_id`, the `attempt` range and
+/// `retention_class_id` for the superseded rows) so PostgreSQL stays on the
+/// leaf primary-key indexes even under `plan_cache_mode =
+/// force_generic_plan`: the generic plan probes the task runs leaf by
+/// `id = ANY` and reads the superseded leaf by a backward range of its
+/// primary key, once per claimed attempt, with no sort. Missing
 /// leaves (`42P01`) are reported cleanly per task run in
 /// [`TaskRunInputReadOutcome::missing_leaves`], named by the leaf of
 /// `horsies_task_runs`: the coverage pass creates and drops the task fact
@@ -2332,8 +2412,8 @@ pub async fn claim_wake_ups(
 ///
 /// # Panics
 ///
-/// As [`ReplacedAttempt`] when a stored superseded attempt row breaks its
-/// invariants (a defect).
+/// As [`ReplacedAttempt`] when the stored superseded attempt rows break
+/// their invariants (a defect).
 pub(crate) async fn read_task_run_inputs(
     pool: &CorePool,
     log: StatementLog,
@@ -2424,12 +2504,19 @@ async fn read_task_run_inputs_of_leaf(
              t.workflow_run_id, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name, \
-             s.ended_how AS replaced_ended_how \
+             p.attempts AS replaced_attempts, \
+             p.seat_ends AS replaced_seat_ends \
          FROM horsies.{task_runs} t \
          JOIN unnest($1::uuid[], $3::int2[]) AS c(id, attempt) ON c.id = t.id \
          JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
-         LEFT JOIN horsies.{superseded} s ON s.task_run_id = c.id \
-             AND s.attempt = c.attempt - 1 AND s.retention_class_id = $2 \
+         LEFT JOIN LATERAL ( \
+             SELECT array_agg(s.attempt ORDER BY s.attempt DESC) AS attempts, \
+                    array_agg(s.ended_how ORDER BY s.attempt DESC) AS seat_ends \
+             FROM (SELECT s.attempt, s.ended_how FROM horsies.{superseded} s \
+                   WHERE s.task_run_id = c.id AND s.retention_class_id = $2 \
+                     AND s.attempt BETWEEN c.attempt - $4 AND c.attempt - 1 \
+                   ORDER BY s.attempt DESC LIMIT $4) s \
+         ) p ON true \
          WHERE t.id = ANY($1::uuid[]) \
            AND t.retention_class_id = $2",
         task_runs = leaf.task_runs,
@@ -2446,8 +2533,14 @@ async fn read_task_run_inputs_of_leaf(
             ParameterType::UuidArray,
             ParameterType::Int2,
             ParameterType::Int2Array,
+            ParameterType::Int2,
         ],
-        &[&ids, &leaf.retention_class_id, &attempts],
+        &[
+            &ids,
+            &leaf.retention_class_id,
+            &attempts,
+            &FRESH_RULE_PROBE_DEPTH,
+        ],
         deadline,
     )
     .await;
@@ -2477,15 +2570,21 @@ async fn read_task_run_inputs_of_leaf(
 ///
 /// # Panics
 ///
-/// As [`ReplacedAttempt`] when the probed superseded attempt row breaks its
-/// invariants (a defect).
+/// As [`ReplacedAttempt`] when the probed superseded attempt rows break
+/// their invariants (a defect).
 fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, BrokerError> {
     let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
     let attempt: i16 = decode_unnamed_col(row, "attempt")?;
-    let replaced_ended_how: Option<i16> = decode_unnamed_col(row, "replaced_ended_how")?;
+    let replaced_attempts: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_attempts")?;
+    let replaced_seat_ends: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_seat_ends")?;
     Ok(TaskRunInputRow {
         task_run_id,
-        replaced_attempt: ReplacedAttempt::of_probe(task_run_id, attempt, replaced_ended_how),
+        replaced_attempt: ReplacedAttempt::of_probe(
+            task_run_id,
+            attempt,
+            replaced_attempts,
+            replaced_seat_ends,
+        ),
         retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
         input: decode_unnamed_col(row, "input")?,
         options_id: decode_unnamed_col(row, "options_id")?,

@@ -1591,33 +1591,78 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
     assert_eq!(polled[&(missing_id, 42)], AttemptStopState::ClaimLost);
 }
 
+/// The probe rows of the attempts `attempt - 1` down, newest first, with
+/// the seat ends `codes`.
+fn rows_before(attempt: i16, codes: &[i16]) -> (Option<Vec<i16>>, Option<Vec<i16>>) {
+    let attempts = (1..=codes.len())
+        .map(|back| attempt - i16::try_from(back).expect("a small count"))
+        .collect();
+    (Some(attempts), Some(codes.to_vec()))
+}
+
 #[test]
-fn a_replaced_attempt_is_the_seat_end_that_the_row_of_the_attempt_before_stores() {
+fn a_replaced_attempt_is_the_first_seat_end_before_it_that_is_not_a_worker_loss() {
     let id = Uuid::from_u128(1);
     assert_eq!(
-        ReplacedAttempt::of_probe(id, 1, None),
+        ReplacedAttempt::of_probe(id, 1, None, None),
         ReplacedAttempt::FirstAttempt
     );
-    let reused = ReplacedAttempt::of_probe(id, 2, Some(16));
+    let (attempts, ends) = rows_before(2, &[16]);
+    let reused = ReplacedAttempt::of_probe(id, 2, attempts, ends);
     assert_eq!(
         reused,
         ReplacedAttempt::Ended {
             seat_end: SeatEndCode::LostInReusedChildProcess
         }
     );
-    assert!(reused.was_lost_in_a_reused_child());
-    assert!(!ReplacedAttempt::of_probe(id, 3, Some(19)).was_lost_in_a_reused_child());
-    assert!(!ReplacedAttempt::FirstAttempt.was_lost_in_a_reused_child());
+    assert!(reused.needs_fresh_process_confirmation());
+    let (attempts, ends) = rows_before(4, &[10, 10, 16]);
+    let behind_losses = ReplacedAttempt::of_probe(id, 4, attempts, ends);
+    assert_eq!(behind_losses, reused, "the walk passes the worker losses");
+    let (attempts, ends) = rows_before(4, &[10, 8, 16]);
+    assert_eq!(
+        ReplacedAttempt::of_probe(id, 4, attempts, ends),
+        ReplacedAttempt::Ended {
+            seat_end: SeatEndCode::CrashedAloneInFreshChildProcess
+        },
+        "a crash in the fresh child settled the confirmation"
+    );
+    let (attempts, ends) = rows_before(3, &[19, 19]);
+    assert!(!ReplacedAttempt::of_probe(id, 3, attempts, ends).needs_fresh_process_confirmation());
+    assert!(!ReplacedAttempt::FirstAttempt.needs_fresh_process_confirmation());
 }
 
 #[test]
-#[should_panic(expected = "has no superseded attempt row of attempt 1")]
+fn worker_losses_back_to_the_first_attempt_give_no_verdict_and_past_the_bound_fail_closed() {
+    let id = Uuid::from_u128(1);
+    let depth = usize::try_from(FRESH_RULE_PROBE_DEPTH).expect("a small bound");
+    let losses = vec![10; depth];
+    let (attempts, ends) = rows_before(FRESH_RULE_PROBE_DEPTH + 1, &losses);
+    let to_the_first = ReplacedAttempt::of_probe(id, FRESH_RULE_PROBE_DEPTH + 1, attempts, ends);
+    assert_eq!(to_the_first, ReplacedAttempt::OnlyWorkerLosses);
+    assert!(!to_the_first.needs_fresh_process_confirmation());
+    let (attempts, ends) = rows_before(FRESH_RULE_PROBE_DEPTH + 2, &losses);
+    let past_the_bound = ReplacedAttempt::of_probe(id, FRESH_RULE_PROBE_DEPTH + 2, attempts, ends);
+    assert_eq!(past_the_bound, ReplacedAttempt::ProbeBoundReached);
+    assert!(past_the_bound.needs_fresh_process_confirmation());
+}
+
+#[test]
+#[should_panic(expected = "reads superseded attempt rows of attempts [], not [1]")]
 fn a_retry_with_no_row_of_the_attempt_before_fails_loud() {
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, None);
+    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, None, None);
+}
+
+#[test]
+#[should_panic(expected = "reads superseded attempt rows of attempts [3, 1], not [3, 2, 1]")]
+fn a_walk_with_a_missing_row_between_fails_loud() {
+    let rows = (Some(vec![3, 1]), Some(vec![10, 16]));
+    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 4, rows.0, rows.1);
 }
 
 #[test]
 #[should_panic(expected = "has seat end 99, outside its CHECK")]
 fn a_replaced_attempt_with_a_seat_end_outside_its_check_fails_loud() {
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, Some(99));
+    let (attempts, ends) = rows_before(2, &[99]);
+    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, attempts, ends);
 }

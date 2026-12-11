@@ -11,6 +11,9 @@
 //!   generation; a frame of a wake-up that ended is ignored.
 //! - A child whose init frame gave no database runs no wake-up: the frame
 //!   is a bad parent frame.
+//! - The body of a wake-up on a thread seat runs on a blocking thread of
+//!   the runtime (it is a blocking function); on an async seat it runs as a
+//!   task of the runtime.
 //! - A wake-up whose engine panicked outside its body sends no end: its
 //!   seat notes the panic on the core stop watch of the child, whose serve
 //!   loop then ends the child (the core of the child stopped).
@@ -49,20 +52,41 @@ pub(super) enum SeatStart {
     Refused,
 }
 
+/// The kind of the seats of a shared child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SharedSeatKind {
+    Async,
+    Thread,
+}
+
+impl SharedSeatKind {
+    /// The seat of a wake-up of dispatch `dispatch` on a seat of this kind.
+    /// Pure.
+    const fn seat(self, dispatch: DispatchNumber) -> WakeUpSeat {
+        match self {
+            Self::Async => WakeUpSeat::SharedAsync(dispatch),
+            Self::Thread => WakeUpSeat::SharedThread(dispatch),
+        }
+    }
+}
+
 /// The wake-ups that run on the seats of a shared child, by run and
 /// generation, with the sender of each one's control signals. At most the
 /// seats of the child.
 #[derive(Clone)]
 pub(super) struct SeatWakeUpHosts {
     hosts: Arc<Mutex<HashMap<WakeUpKey, mpsc::Sender<WakeUpControlSignal>>>>,
+    /// The kind of the child's seats.
+    seat_kind: SharedSeatKind,
     /// The watch that a seat whose engine panicked tells.
     core_stop: CoreStopWatch,
 }
 
 impl SeatWakeUpHosts {
-    pub(super) fn new(core_stop: CoreStopWatch) -> Self {
+    pub(super) fn new(seat_kind: SharedSeatKind, core_stop: CoreStopWatch) -> Self {
         Self {
             hosts: Arc::new(Mutex::new(HashMap::new())),
+            seat_kind,
             core_stop,
         }
     }
@@ -150,7 +174,7 @@ impl WakeUpOnSeat {
             &self.core,
             &self.context.app.workflows,
             frame,
-            WakeUpSeat::Shared(self.dispatch),
+            self.hosts.seat_kind.seat(self.dispatch),
             &mut control,
         )
         .await;

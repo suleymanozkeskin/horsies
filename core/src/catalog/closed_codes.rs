@@ -1624,9 +1624,18 @@ impl SeatEndCode {
         )
     }
 
-    /// Whether database CHECK constraints allow `exit_kind IS NOT NULL`.
+    /// Whether database CHECK constraints allow `exit_kind IS NOT NULL`: the
+    /// codes that require it, 20 (an isolated seat killed after its cancel
+    /// grace), and 9 and 17 (an occupant past its own time limit or timeout
+    /// when its child was killed).
     pub const fn allows_exit_facts(self) -> bool {
-        self.requires_exit_facts() || matches!(self, Self::StoppedAtStopRequest)
+        self.requires_exit_facts()
+            || matches!(
+                self,
+                Self::StoppedAtStopRequest
+                    | Self::TimeLimitAloneInOwnCode
+                    | Self::TimeLimitOnSharedSeat
+            )
     }
 
     /// Built-in failure code written by the engine for this attempt seat end,

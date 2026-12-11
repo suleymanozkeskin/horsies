@@ -1372,12 +1372,13 @@ CREATE TABLE horsies_task_run_ends (
         AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))
     ),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
-    -- kill whose exit the worker did not see: exit_kind 5)
+    -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or
+    -- timeout when its child was killed) and on 20 (an isolated seat killed after its cancel grace)
     CONSTRAINT horsies_task_run_ends_exit_by_seat_end CHECK (
         (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
         AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     )
 ) PARTITION BY LIST (retention_class_id);
 -- the run list NotCompletedTaskRuns: task runs that ended failed, cancelled or expired and allow a rerun; step task
@@ -1479,12 +1480,13 @@ CREATE TABLE horsies_task_run_superseded_attempts (
     CONSTRAINT horsies_task_run_superseded_attempts_message_length CHECK (octet_length(error_message) <= 65536),
     CONSTRAINT horsies_task_run_superseded_attempts_error_data_length CHECK (octet_length(error_data) <= 269484032),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
-    -- kill whose exit the worker did not see: exit_kind 5)
+    -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or
+    -- timeout when its child was killed) and on 20 (an isolated seat killed after its cancel grace)
     CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end CHECK (
         (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
         AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     )
 ) PARTITION BY LIST (retention_class_id);
 
@@ -2115,12 +2117,13 @@ CREATE TABLE horsies_workflow_run_wake_ups (
     -- wake-ups.
     CONSTRAINT horsies_workflow_run_wake_ups_times CHECK (began_at <= ended_at AND steps_recorded >= 0),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
-    -- kill whose exit the worker did not see: exit_kind 5)
+    -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or
+    -- timeout when its child was killed) and on 20 (an isolated seat killed after its cancel grace)
     CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end CHECK (
         (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
         AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 11, 12, 13, 14, 16, 20, 21, 24, 25)))
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     )
 ) PARTITION BY LIST (retention_class_id);
 

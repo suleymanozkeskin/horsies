@@ -70,10 +70,10 @@ use crate::worker::executor::protocol::{
     WakeUpPhase,
 };
 use crate::worker::executor::wake_up_host::{
-    HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision, WakeUpCommitError,
-    WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal,
-    WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker, WakeUpSeatKind,
-    WakeUpTurnContext, WakeUpTurnOutcome,
+    HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision, WakeUpBodyPlace,
+    WakeUpCommitError, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
+    WakeUpControlSignal, WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker,
+    WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
@@ -219,8 +219,12 @@ pub(super) async fn serve_isolated_wake_up(
 pub(super) enum WakeUpSeat {
     /// The one seat of an isolated child.
     Isolated,
-    /// A seat of a shared child, with the dispatch number of the wake-up.
-    Shared(DispatchNumber),
+    /// An async seat of a shared child, with the dispatch number of the
+    /// wake-up.
+    SharedAsync(DispatchNumber),
+    /// A thread seat of a shared child, with the dispatch number of the
+    /// wake-up.
+    SharedThread(DispatchNumber),
 }
 
 impl WakeUpSeat {
@@ -228,7 +232,17 @@ impl WakeUpSeat {
     const fn kind(self) -> WakeUpSeatKind {
         match self {
             Self::Isolated => WakeUpSeatKind::Alone,
-            Self::Shared(_) => WakeUpSeatKind::Shared,
+            Self::SharedAsync(_) | Self::SharedThread(_) => WakeUpSeatKind::Shared,
+        }
+    }
+
+    /// Where the engine of the wake-up's body runs: a body on a thread seat
+    /// is a blocking function and runs on a blocking thread; every other
+    /// body runs as a task of the child's runtime. Pure.
+    const fn body_place(self) -> WakeUpBodyPlace {
+        match self {
+            Self::Isolated | Self::SharedAsync(_) => WakeUpBodyPlace::RuntimeTask,
+            Self::SharedThread(_) => WakeUpBodyPlace::BlockingThread,
         }
     }
 
@@ -236,7 +250,7 @@ impl WakeUpSeat {
     const fn dispatch(self) -> Option<DispatchNumber> {
         match self {
             Self::Isolated => None,
-            Self::Shared(dispatch) => Some(dispatch),
+            Self::SharedAsync(dispatch) | Self::SharedThread(dispatch) => Some(dispatch),
         }
     }
 }
@@ -426,6 +440,7 @@ fn hosted_of(frame: &WakeUpFrame, seat: WakeUpSeat) -> HostedWakeUp {
         worker_id: frame.worker_id,
         claim_generation: frame.claim_generation,
         seat_kind: seat.kind(),
+        body_place: seat.body_place(),
         policy,
     }
 }
@@ -871,9 +886,15 @@ mod tests {
         assert_eq!(hosted.dispatch, None);
         assert_eq!(hosted.policy.wake_up_crash_limit, 3);
         let dispatch = DispatchNumber::new(9).expect("a dispatch number");
-        let shared = hosted_of(&frame, WakeUpSeat::Shared(dispatch));
+        let shared = hosted_of(&frame, WakeUpSeat::SharedAsync(dispatch));
         assert_eq!(shared.seat_kind, WakeUpSeatKind::Shared);
         assert_eq!(shared.dispatch, Some(dispatch));
+        assert_eq!(hosted.body_place, WakeUpBodyPlace::RuntimeTask);
+        assert_eq!(shared.body_place, WakeUpBodyPlace::RuntimeTask);
+        let thread = hosted_of(&frame, WakeUpSeat::SharedThread(dispatch));
+        assert_eq!(thread.seat_kind, WakeUpSeatKind::Shared);
+        assert_eq!(thread.dispatch, Some(dispatch));
+        assert_eq!(thread.body_place, WakeUpBodyPlace::BlockingThread);
     }
 
     /// The cancel of the running wake-up goes to its host; the cancel of

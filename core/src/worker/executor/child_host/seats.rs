@@ -114,7 +114,7 @@ use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
     RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
 };
-use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts};
+use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
@@ -1005,7 +1005,7 @@ pub(super) async fn serve_shared_async(
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<RunCancelSignal> = InFlightRuns::new();
     let core_stop = CoreStopWatch::new();
-    let wake_ups = SeatWakeUpHosts::new(core_stop.clone());
+    let wake_ups = SeatWakeUpHosts::new(SharedSeatKind::Async, core_stop.clone());
     let mut seen = core_stop.subscribe();
     loop {
         let next = match shared_next(frames, &mut seen).await {
@@ -1677,7 +1677,7 @@ pub(super) async fn serve_shared_thread(
     let cancels: InFlightRuns<ThreadSeatCancel> = InFlightRuns::new();
     let runtime = tokio::runtime::Handle::current();
     let core_stop = CoreStopWatch::new();
-    let wake_ups = SeatWakeUpHosts::new(core_stop.clone());
+    let wake_ups = SeatWakeUpHosts::new(SharedSeatKind::Thread, core_stop.clone());
     let mut seen = core_stop.subscribe();
     loop {
         let next = match shared_next(frames, &mut seen).await {
