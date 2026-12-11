@@ -493,7 +493,7 @@ async fn subscribe_run_change(
             tracing::warn!(
                 workflow_run_id = %workflow_run_id,
                 error = %cause,
-                "a change wait cannot subscribe to run_change: it reads at each slice"
+                "a change wait cannot subscribe to run_change ({cause}): it reads at each slice"
             );
             None
         }

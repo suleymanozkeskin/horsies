@@ -43,8 +43,8 @@
 //! ([`Family::guards`]). A write into a partitioned table that the scan cannot
 //! read (no column list, a tuple `SET`, `COPY`, `MERGE`, a table name that is
 //! an unresolved placeholder) is a finding too. [`GUARD_FILE`],
-//! [`SCAN_FILE`], and the embedded SQL verification suites under
-//! [`SQL_TESTS_DIR`] are excluded.
+//! [`SCAN_FILE`], the fixtures of [`OTHER_GUARD_FILES`], and the embedded SQL
+//! verification suites under [`SQL_TESTS_DIR`] are excluded.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -71,6 +71,10 @@ const SCAN_FILE: &str = "tests/partition_seed_guard.rs";
 
 /// Embedded SQL schema verification suites that provision their own leaves.
 const SQL_TESTS_DIR: &str = "src/sql_tests/";
+
+/// Other guard suites, relative to the crate: their SQL fixtures are text
+/// data that the guard reads, and no test runs them against a database.
+const OTHER_GUARD_FILES: [&str; 1] = ["tests/workflow_run_state_writers.rs"];
 
 /// Zero-argument functions that yield the current database clock or a current
 /// clock-derived UUIDv7, lower case. Calls with arguments (such as
@@ -1333,7 +1337,10 @@ fn module_tree(root: &Path) -> BTreeMap<PathBuf, SourceFile> {
 /// Whether `name` (slash-separated path relative to the crate root) is
 /// excluded from scanning.
 fn is_excluded(name: &str) -> bool {
-    name == GUARD_FILE || name == SCAN_FILE || name.starts_with(SQL_TESTS_DIR)
+    name == GUARD_FILE
+        || name == SCAN_FILE
+        || OTHER_GUARD_FILES.contains(&name)
+        || name.starts_with(SQL_TESTS_DIR)
 }
 
 /// The rule over the active crate: the active module tree of `src/` reachable
