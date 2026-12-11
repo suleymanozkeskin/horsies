@@ -318,6 +318,11 @@ pub enum AttemptEnd {
     /// took the task), and the worker stopped the run. Nothing is written:
     /// the row belongs to recovery or to the later claim.
     ClaimLost(LostClaimEnd),
+    /// A fresh-process confirmation that its begin did not begin: the begin
+    /// took another case of its closed set (the claim was lost, the
+    /// deadline passed, a stop request reached it, ...) and wrote what that
+    /// case owes. No child ran it, and nothing more is owed.
+    NotBegun,
 }
 
 /// How the worker learned that the deadline of a run ended it.

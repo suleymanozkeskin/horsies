@@ -56,6 +56,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
 use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
@@ -427,11 +428,29 @@ async fn claim_wake_ups_of(
     begun
 }
 
-/// Dispatches each attempt of `turn`; returns how many it dispatched.
+/// Dispatches each attempt of `turn`, and submits each claimed task
+/// confirmation to the isolated pool not begun; returns how many it
+/// dispatched or submitted.
 fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
-    let dispatched = turn.ready_to_dispatch.len();
+    let dispatched = turn
+        .ready_to_dispatch
+        .len()
+        .saturating_add(turn.confirmations.len());
     for dispatchable in turn.ready_to_dispatch {
         dispatch(serving, dispatchable);
+    }
+    for confirmation in turn.confirmations {
+        let parts = ConfirmationServing {
+            coordinator: serving.coordinator,
+            writer: serving.writer,
+            children: serving.children,
+            held_ends: serving.held_ends,
+            queue_names: serving.queue_names,
+            attempts: serving.attempts,
+            dispatched: serving.dispatched,
+            freed: serving.freed,
+        };
+        dispatch_attempt_confirmation(&parts, confirmation);
     }
     dispatched
 }
@@ -519,6 +538,11 @@ async fn settle_attempt(
         AttemptEnd::LostWithChild(share) => {
             settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await
         }
+        AttemptEnd::NotBegun => panic!(
+            "the begun attempt of task run {} ended not begun, which only a fresh-process \
+             confirmation ends",
+            task.task_id
+        ),
         own @ (AttemptEnd::NotDispatched(_)
         | AttemptEnd::Result { .. }
         | AttemptEnd::TimedOut { .. }
@@ -533,7 +557,7 @@ async fn settle_attempt(
 
 /// Logs a settlement that left the row to recovery or wrote nothing that
 /// the attempt owed.
-fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
+pub(super) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
     match settlement {
         Settlement::Written(_)
         | Settlement::NothingOwed

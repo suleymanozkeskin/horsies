@@ -775,6 +775,8 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::ValueCodecRefused => 29,
         DeployCode::EndHookTargetMaximumReached => 30,
         DeployCode::DatabaseSchemaNotOwnChain => 31,
+        DeployCode::DatabaseSchemaVersionDiffersFromClient => 32,
+        DeployCode::DatabaseOfOtherClientFamily => 33,
     }
 }
 

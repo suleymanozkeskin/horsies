@@ -10,15 +10,22 @@
     clippy::unused_result_ok
 )]
 
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
+use serde_json::{json, Value};
+
 use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{BlockingTaskFn, TaskMetadata};
+use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::worker::executor::child_host::{ChildWorkflows, DurableBody, DurableBodyFuture};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
+use crate::workflow_engine::durable::{
+    DurableBodyResult, DurableContext, DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
+};
 
-use super::{pause_of, succeeded, FLOW_OUTPUT};
+use super::{input_value, pause_of, succeeded, ABORT_ONCE_TASK, FLOW_OUTPUT};
 
 /// The blocking task: it blocks its thread for the milliseconds that its
 /// input names (`{"ms": n}`), with no way to stop it from outside, then
@@ -30,6 +37,46 @@ pub(in crate::worker::from_manifest) const BLOCKING_TASK: &str = "app.tasks.bloc
 /// succeeded.
 pub(in crate::worker::from_manifest) const BLOCKING_STEP_FLOW: &str = "app.flows.blocking_step";
 
+/// A second blocking task, with the body of [`BLOCKING_TASK`], for a
+/// neighbour with another timeout on the same thread child.
+pub(in crate::worker::from_manifest) const NEIGHBOUR_BLOCKING_TASK: &str =
+    "app.tasks.blocking_neighbour";
+
+/// The task that outlives its timeout once: while the file that its input
+/// names exists (`{"ms": n, "timeout_flag": "<path>"}`), it removes the
+/// file and pauses for `ms`; else it returns its input at once.
+pub(in crate::worker::from_manifest) const TIMEOUT_ONCE_TASK: &str = "app.tasks.timeout_once";
+
+/// The durable function that runs a [`TIMEOUT_ONCE_TASK`] step of
+/// [`STEP_ATTEMPTS`] attempts with its own input and returns
+/// [`FLOW_OUTPUT`] when the step succeeded.
+pub(in crate::worker::from_manifest) const TIMEOUT_ONCE_STEP_FLOW: &str =
+    "app.flows.timeout_once_step";
+
+/// The durable function that runs an `ABORT_ONCE_TASK` step of
+/// [`STEP_ATTEMPTS`] attempts with its own input and returns
+/// [`FLOW_OUTPUT`] when the step succeeded.
+pub(in crate::worker::from_manifest) const ABORT_ONCE_STEP_FLOW: &str = "app.flows.abort_once_step";
+
+/// The task of the inline step of [`INLINE_ABORT_ONCE_FLOW`]: the flow
+/// runs its body inline, on the seat of its wake-up.
+pub(in crate::worker::from_manifest) const INLINE_TASK: &str = "app.tasks.inline_abort_once";
+
+/// The durable function that runs one inline step of [`INLINE_TASK`] of two
+/// attempts: while the file that its input names exists
+/// (`{"abort_flag": "<path>"}`), the body removes it and ends the process;
+/// else it returns its input. The function returns `{"step": "succeeded"}`
+/// or `{"step": "<error code>"}`.
+pub(in crate::worker::from_manifest) const INLINE_ABORT_ONCE_FLOW: &str =
+    "app.flows.inline_abort_once";
+
+/// The attempts of the inline step of [`INLINE_ABORT_ONCE_FLOW`].
+const INLINE_STEP_ATTEMPTS: i16 = 2;
+
+/// The attempts of the queued steps of [`TIMEOUT_ONCE_STEP_FLOW`] and
+/// [`ABORT_ONCE_STEP_FLOW`].
+const STEP_ATTEMPTS: i16 = 2;
+
 /// Registers the tasks and the workflow bodies of this module in the app of
 /// the core test child.
 ///
@@ -37,18 +84,111 @@ pub(in crate::worker::from_manifest) const BLOCKING_STEP_FLOW: &str = "app.flows
 ///
 /// When a name is registered twice: a defect of the test app.
 pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut ChildWorkflows) {
+    for name in [BLOCKING_TASK, NEIGHBOUR_BLOCKING_TASK] {
+        registry
+            .register(
+                name,
+                RegisteredTask::Blocking {
+                    task: Arc::new(Blocking),
+                    metadata: TaskMetadata::default(),
+                },
+            )
+            .expect("the blocking task registers");
+    }
     registry
         .register(
-            BLOCKING_TASK,
-            RegisteredTask::Blocking {
-                task: Arc::new(Blocking),
+            TIMEOUT_ONCE_TASK,
+            RegisteredTask::Async {
+                task: Arc::new(TimeoutOnce),
                 metadata: TaskMetadata::default(),
             },
         )
-        .expect("the blocking task registers");
-    workflows
-        .register_durable(BLOCKING_STEP_FLOW, 1, blocking_step_flow())
-        .expect("the durable function registers");
+        .expect("the timeout-once task registers");
+    let bodies = [
+        (BLOCKING_STEP_FLOW, blocking_step_flow()),
+        (TIMEOUT_ONCE_STEP_FLOW, retried_step_flow(TIMEOUT_ONCE_TASK)),
+        (ABORT_ONCE_STEP_FLOW, retried_step_flow(ABORT_ONCE_TASK)),
+        (INLINE_ABORT_ONCE_FLOW, inline_abort_once_flow()),
+    ];
+    for (name, body) in bodies {
+        workflows
+            .register_durable(name, 1, body)
+            .expect("the durable function registers");
+    }
+}
+
+/// A durable function that runs `task` as a queued step of
+/// [`STEP_ATTEMPTS`] attempts with the run's input and returns
+/// [`FLOW_OUTPUT`] when the step succeeded.
+fn retried_step_flow(task: &'static str) -> DurableBody {
+    Arc::new(move |ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            let mut request = DurableTaskRequest::new(task, ctx.input().to_vec());
+            request.max_attempts = STEP_ATTEMPTS;
+            let step = ctx.run_task(request).await?;
+            let _output = succeeded("the retried step", step)?;
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+        })
+    })
+}
+
+/// The file that the input names under `key`, when it names one.
+fn flag_of(input: &[u8], key: &str) -> Option<PathBuf> {
+    input_value(input)
+        .get(key)
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+}
+
+/// The timeout-once task of [`TIMEOUT_ONCE_TASK`].
+struct TimeoutOnce;
+
+impl AsyncTaskFn for TimeoutOnce {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let output = args.to_vec();
+        Box::pin(async move {
+            let flag = flag_of(&output, "timeout_flag");
+            if let Some(flag) = flag {
+                if std::fs::remove_file(&flag).is_ok() {
+                    tokio::time::sleep(pause_of(&output)).await;
+                }
+            }
+            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+        })
+    }
+}
+
+/// The durable function of [`INLINE_ABORT_ONCE_FLOW`].
+fn inline_abort_once_flow() -> DurableBody {
+    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            let input = ctx.input().to_vec();
+            let config = InlineStepConfig {
+                max_attempts: INLINE_STEP_ATTEMPTS,
+                ..InlineStepConfig::default()
+            };
+            let step = ctx
+                .inline_step(INLINE_TASK, input, config, &[], |input| async move {
+                    if let Some(flag) = flag_of(&input, "abort_flag") {
+                        if std::fs::remove_file(&flag).is_ok() {
+                            std::process::abort();
+                        }
+                    }
+                    Ok(input)
+                })
+                .await?;
+            let ended = match step {
+                DurableStepOutcome::Succeeded(_) => "succeeded".to_owned(),
+                DurableStepOutcome::Failed { error_code, .. } => error_code,
+                other @ (DurableStepOutcome::Cancelled | DurableStepOutcome::Released) => {
+                    format!("{other:?}")
+                }
+            };
+            Ok(DurableBodyResult::Completed(
+                json!({ "step": ended }).to_string().into_bytes(),
+            ))
+        })
+    })
 }
 
 /// The durable function of [`BLOCKING_STEP_FLOW`].

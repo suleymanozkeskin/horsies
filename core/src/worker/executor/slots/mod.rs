@@ -21,6 +21,7 @@
 //! - [`reception_hold`]: the hold of a due backstop for the frames that the
 //!   child is writing.
 
+pub mod attempt_begin;
 pub mod board;
 pub(crate) mod booting;
 pub mod budgets;
@@ -125,6 +126,9 @@ mod tests;
 #[cfg(test)]
 mod worker_children_tests;
 
+pub use attempt_begin::{
+    AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady, AttemptConfirmationRun,
+};
 #[cfg(test)]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
 pub use board::{ChildLayout, ChildRss, DownState, PoolBoard, PoolFailure, SlotPhase};

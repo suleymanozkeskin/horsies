@@ -242,7 +242,10 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
 
 /// A database with no schema `horsies` is `DATABASE_SCHEMA_OBJECT_MISSING`;
 /// a schema that is not this build's chain at the install is
-/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a wait that expired has no deploy code.
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a database that records another client
+/// family is `DATABASE_OF_OTHER_CLIENT_FAMILY`, at the install and at the
+/// family read; a database with no family row and a wait that expired
+/// have no deploy code.
 #[test]
 fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
     assert_eq!(
@@ -257,6 +260,30 @@ fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
         ))
         .deploy_code(),
         Some(DeployCode::DatabaseSchemaNotOwnChain)
+    );
+    assert_eq!(
+        ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
+            stored: ClientFamily::Python,
+            own: ClientFamily::Rust,
+        })
+        .deploy_code(),
+        Some(DeployCode::DatabaseOfOtherClientFamily)
+    );
+    assert_eq!(
+        ProcessConnectError::FamilyRefused(FamilyMismatch {
+            stored: RecordedFamily::Recorded(ClientFamily::TypeScript),
+            own: ClientFamily::Rust,
+        })
+        .deploy_code(),
+        Some(DeployCode::DatabaseOfOtherClientFamily)
+    );
+    assert_eq!(
+        ProcessConnectError::FamilyRefused(FamilyMismatch {
+            stored: RecordedFamily::NotRecorded,
+            own: ClientFamily::Rust,
+        })
+        .deploy_code(),
+        None
     );
     assert_eq!(
         ProcessConnectError::InstallLockWaitExpired {
@@ -334,8 +361,8 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_migrations \
-                 (version, description, installed_on, success, checksum, execution_time) \
-             VALUES ($1, 'a later version', now(), true, '\\x00'::bytea, 0)",
+                 (version, description, installed_on, checksum, execution_time) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0)",
             &[&newer],
         )
         .await
@@ -406,6 +433,13 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
         "{reading:?}"
     );
     assert!(!installing.is_retryable() && !reading.is_retryable());
+    for refused in [&installing, &reading] {
+        assert_eq!(
+            refused.deploy_code(),
+            Some(DeployCode::DatabaseOfOtherClientFamily),
+            "{refused:?}"
+        );
+    }
     let family: String = database
         .client()
         .query_one("SELECT family FROM horsies.horsies_client_family", &[])

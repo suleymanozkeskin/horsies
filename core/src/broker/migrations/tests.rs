@@ -116,20 +116,19 @@ fn bookkeeping(rows: Vec<AppliedMigration>, family: RecordedFamily) -> Bookkeepi
     }
 }
 
-/// A bookkeeping row of `version`, `run` and `checksum`.
-fn row(version: i64, run: RecordedRun, checksum: &[u8]) -> AppliedMigration {
+/// A bookkeeping row of `version` and `checksum`.
+fn row(version: i64, checksum: &[u8]) -> AppliedMigration {
     AppliedMigration {
         version,
-        run,
         checksum: checksum.to_vec(),
     }
 }
 
 /// Each bookkeeping state gives its own outcome: a version above the
 /// newest of this build is newer; a ledger with no row or with a version
-/// this build does not ship is not this build's chain; a failed baseline
-/// row is incomplete; a baseline row of another checksum is edited; the
-/// baseline row of this build is current with its recorded family.
+/// this build does not ship is not this build's chain; a baseline row of
+/// another checksum is edited; the baseline row of this build is current
+/// with its recorded family.
 #[test]
 fn each_bookkeeping_state_is_classified_by_its_own_cause() {
     let baseline = embedded_baseline(BaselineForm::Compact);
@@ -145,10 +144,7 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
             }),
         ),
         (
-            bookkeeping(
-                vec![row(own - 1, RecordedRun::Succeeded, &own_checksum)],
-                rust,
-            ),
+            bookkeeping(vec![row(own - 1, &own_checksum)], rust),
             DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
                 content: SchemaContent::OtherVersions {
                     versions: vec![own - 1],
@@ -156,11 +152,7 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
             }),
         ),
         (
-            bookkeeping(vec![row(own, RecordedRun::Failed, &own_checksum)], rust),
-            DatabaseState::Unsupported(SchemaRefusal::MigrationIncomplete { version: own }),
-        ),
-        (
-            bookkeeping(vec![row(own, RecordedRun::Succeeded, &altered)], rust),
+            bookkeeping(vec![row(own, &altered)], rust),
             DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
                 version: own,
                 stored_checksum: altered.clone(),
@@ -168,17 +160,11 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
             }),
         ),
         (
-            bookkeeping(vec![row(own, RecordedRun::Succeeded, &own_checksum)], rust),
+            bookkeeping(vec![row(own, &own_checksum)], rust),
             DatabaseState::Current { family: rust },
         ),
         (
-            bookkeeping(
-                vec![
-                    row(own, RecordedRun::Succeeded, &own_checksum),
-                    row(own + 1, RecordedRun::Succeeded, &altered),
-                ],
-                rust,
-            ),
+            bookkeeping(vec![row(own, &own_checksum), row(own + 1, &altered)], rust),
             DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
                 stored: own + 1,
                 own,
@@ -191,31 +177,53 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
     }
 }
 
-/// No schema is the install target whatever the table columns say; a
-/// schema with no ledger table holds no chain; a schema with a ledger table
-/// reads the ledger, with or without the family table.
+/// The catalog columns of one read.
+const fn columns(
+    schema_present: bool,
+    schema_empty: bool,
+    migrations_table: bool,
+    family_table: bool,
+) -> CatalogColumns {
+    CatalogColumns {
+        schema_present,
+        schema_empty,
+        migrations_table,
+        family_table,
+    }
+}
+
+/// No schema is the install target whatever the other columns say; an
+/// empty schema is a new target too; a schema of other objects with no
+/// ledger table holds no chain; a schema with a ledger table reads the
+/// ledger, with or without the family table.
 #[test]
 fn the_catalog_columns_give_the_state_of_the_schema() {
-    for migrations in [false, true] {
-        for family in [false, true] {
-            assert_eq!(
-                schema_catalog_of(false, migrations, family),
-                SchemaCatalog::NoSchema
-            );
-            assert_eq!(
-                schema_catalog_of(true, false, family),
-                SchemaCatalog::NoChainTable
-            );
+    for empty in [false, true] {
+        for migrations in [false, true] {
+            for family in [false, true] {
+                assert_eq!(
+                    schema_catalog_of(columns(false, empty, migrations, family)),
+                    SchemaCatalog::NoSchema
+                );
+                assert_eq!(
+                    schema_catalog_of(columns(true, true, migrations, family)),
+                    SchemaCatalog::EmptySchema
+                );
+            }
         }
+        assert_eq!(
+            schema_catalog_of(columns(true, false, false, empty)),
+            SchemaCatalog::NoChainTable
+        );
     }
     assert_eq!(
-        schema_catalog_of(true, true, true),
+        schema_catalog_of(columns(true, false, true, true)),
         SchemaCatalog::ChainTable {
             family: FamilyTable::Present
         }
     );
     assert_eq!(
-        schema_catalog_of(true, true, false),
+        schema_catalog_of(columns(true, false, true, false)),
         SchemaCatalog::ChainTable {
             family: FamilyTable::Absent
         }
@@ -236,8 +244,10 @@ fn the_install_creates_and_binds_the_horsies_schema() {
 
 /// A schema that is not this build's chain maps to
 /// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, a newer chain to
-/// `DATABASE_SCHEMA_NEWER_THAN_CLIENT`; an edited version, a failed row and
-/// another client family have no API deploy code.
+/// `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, a version of another checksum to
+/// `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, and another client family
+/// to `DATABASE_OF_OTHER_CLIENT_FAMILY`; a stored family that is not a
+/// family has no API deploy code.
 #[test]
 fn each_refusal_of_the_target_rule_has_its_deploy_code() {
     use crate::catalog::DeployCode;
@@ -270,17 +280,19 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
                 stored_checksum: vec![0],
                 own_checksum: vec![1],
             }),
-            None,
-        ),
-        (
-            SchemaInstallError::Refused(SchemaRefusal::MigrationIncomplete { version: own }),
-            None,
+            Some(DeployCode::DatabaseSchemaVersionDiffersFromClient),
         ),
         (
             SchemaInstallError::OtherFamily {
                 stored: ClientFamily::Python,
                 own: ClientFamily::Rust,
             },
+            Some(DeployCode::DatabaseOfOtherClientFamily),
+        ),
+        (
+            SchemaInstallError::UnknownStoredFamily(UnknownStoredFamily {
+                stored: "COBOL".to_owned(),
+            }),
             None,
         ),
     ];
@@ -288,17 +300,32 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
         assert_eq!(error.deploy_code(), code, "{error:?}");
         assert!(!error.is_retryable(), "{error:?}");
     }
-    assert_eq!(
-        DeployCode::DatabaseSchemaNotOwnChain.as_str(),
-        "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-    );
+    let texts = [
+        (
+            DeployCode::DatabaseSchemaNotOwnChain,
+            "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+        ),
+        (
+            DeployCode::DatabaseSchemaVersionDiffersFromClient,
+            "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+        ),
+        (
+            DeployCode::DatabaseOfOtherClientFamily,
+            "DATABASE_OF_OTHER_CLIENT_FAMILY",
+        ),
+    ];
+    for (code, text) in texts {
+        assert_eq!(code.as_str(), text);
+    }
 }
 
 #[test]
 fn schema_install_errors_map_cleanly_to_broker_errors() {
     let refused = BrokerError::from(SchemaInstallError::Refused(
-        SchemaRefusal::MigrationIncomplete {
+        SchemaRefusal::MigrationEdited {
             version: BASELINE_MIGRATION_VERSION,
+            stored_checksum: vec![0],
+            own_checksum: vec![1],
         },
     ));
     assert!(!refused.is_retryable());
@@ -338,22 +365,45 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
     .expect("fresh compact install succeeds");
     assert_eq!(ran, InstallRan::Migrations);
 
-    // Migration ledger row.
+    // Migration ledger row: the install is one transaction, so the ledger
+    // records no run outcome.
     let row = database
         .client()
         .query_one(
-            "SELECT version, success, checksum, execution_time FROM horsies.horsies_migrations",
+            "SELECT version, checksum, execution_time FROM horsies.horsies_migrations",
             &[],
         )
         .await
         .expect("read horsies_migrations");
     assert_eq!(row.get::<_, i64>(0), BASELINE_MIGRATION_VERSION);
-    assert!(row.get::<_, bool>(1));
     assert_eq!(
-        row.get::<_, Vec<u8>>(2),
+        row.get::<_, Vec<u8>>(1),
         baseline_checksum(BaselineForm::Compact)
     );
-    assert!(row.get::<_, i64>(3) >= 0);
+    assert!(row.get::<_, i64>(2) >= 0);
+    let ledger_columns: Vec<String> = database
+        .client()
+        .query(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = 'horsies' AND table_name = 'horsies_migrations' \
+             ORDER BY ordinal_position",
+            &[],
+        )
+        .await
+        .expect("read the ledger columns")
+        .into_iter()
+        .map(|column| column.get(0))
+        .collect();
+    assert_eq!(
+        ledger_columns,
+        [
+            "version",
+            "description",
+            "installed_on",
+            "checksum",
+            "execution_time"
+        ]
+    );
 
     // Client family row.
     let family: String = database
@@ -646,8 +696,8 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_migrations \
-                 (version, description, installed_on, success, checksum, execution_time) \
-             VALUES ($1, 'a later version', now(), true, '\\x00'::bytea, 0)",
+                 (version, description, installed_on, checksum, execution_time) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0)",
             &[&newer],
         )
         .await
@@ -807,52 +857,114 @@ async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_w
     database.drop().await;
 }
 
-/// A ledger row recorded as failed is refused as such, not retryable, and
-/// the install writes nothing.
+/// The oid of the schema `horsies` and the count of its relations,
+/// functions and types; `None` when the schema does not exist.
+async fn horsies_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
+    database
+        .client()
+        .query_opt(
+            "SELECT n.oid, \
+                    (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid) \
+                  + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid) \
+                  + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid) \
+             FROM pg_namespace n WHERE n.nspname = 'horsies'",
+            &[],
+        )
+        .await
+        .expect("read the schema horsies")
+        .map(|row| (row.get(0), row.get(1)))
+}
+
+/// An empty schema `horsies` (no relation, function, type or sequence),
+/// created before the install as a DBA would create it, is a new target:
+/// the install runs in it with no `CREATE SCHEMA` (the schema keeps its
+/// oid), applies the chain, and a second install finds the chain.
 #[tokio::test]
-async fn a_failed_ledger_row_is_refused_and_nothing_is_written() {
+async fn an_empty_schema_horsies_created_before_the_install_is_installed_into_as_it_is() {
     let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute("CREATE SCHEMA horsies")
+        .await
+        .expect("create the empty schema");
+    let Some((created_oid, 0)) = horsies_schema_objects(&database).await else {
+        panic!("the schema horsies is created empty");
+    };
     let pool = core_pool_for_test_url(database.url());
-    install_schema_on(
+
+    let ran = install_schema_on(
         &pool,
         ClientFamily::Rust,
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
     .await
-    .expect("initial install");
-    database
-        .client()
-        .execute(
-            "UPDATE horsies.horsies_migrations SET success = false WHERE version = $1",
-            &[&BASELINE_MIGRATION_VERSION],
-        )
-        .await
-        .expect("record the baseline row as failed");
-    let before = horsies_schema_contents(&database).await;
+    .expect("the install runs in the empty schema");
 
-    let error = refused_install(&pool).await;
-
-    assert!(
-        matches!(
-            &error,
-            SchemaInstallError::Refused(SchemaRefusal::MigrationIncomplete { version })
-                if *version == BASELINE_MIGRATION_VERSION
-        ),
-        "expected MigrationIncomplete, got {error:?}"
-    );
-    assert!(!error.is_retryable());
-    assert_eq!(horsies_schema_contents(&database).await, before);
-    let success: bool = database
-        .client()
-        .query_one("SELECT success FROM horsies.horsies_migrations", &[])
+    assert_eq!(ran, InstallRan::Migrations);
+    let (installed_oid, objects) = horsies_schema_objects(&database)
         .await
-        .expect("read the ledger row")
-        .get(0);
-    assert!(!success);
+        .expect("the schema horsies stays");
+    assert_eq!(installed_oid, created_oid, "the install created no schema");
+    assert!(objects > 0);
+    let (_relations, ledger) = horsies_schema_contents(&database).await;
+    assert_eq!(ledger, [BASELINE_MIGRATION_VERSION]);
+    let again = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("a second install finds the chain");
+    assert_eq!(again, InstallRan::NoMigration);
 
     pool.close();
     database.drop().await;
+}
+
+/// A schema `horsies` that holds one object of another origin, of each
+/// kind that the emptiness rule names (a table, a sequence, a function, a
+/// type), is not empty and holds no chain: the install is refused as
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and writes nothing.
+#[tokio::test]
+async fn a_schema_horsies_with_one_foreign_object_of_any_kind_is_refused_as_not_own_chain() {
+    let foreign_objects = [
+        "CREATE TABLE horsies.foreign_rows (id integer)",
+        "CREATE SEQUENCE horsies.foreign_numbers",
+        "CREATE FUNCTION horsies.foreign_answer() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TYPE horsies.foreign_kind AS ENUM ('one')",
+    ];
+    for foreign in foreign_objects {
+        let database = TestDatabase::create_empty().await;
+        database
+            .client()
+            .batch_execute(&format!("CREATE SCHEMA horsies; {foreign}"))
+            .await
+            .expect("create a schema horsies with one foreign object");
+        let before = horsies_schema_objects(&database).await;
+        let pool = core_pool_for_test_url(database.url());
+
+        let error = refused_install(&pool).await;
+
+        assert!(
+            matches!(
+                &error,
+                SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                    content: SchemaContent::NoChainTable
+                })
+            ),
+            "{foreign}: expected NotOwnChain with no chain table, got {error:?}"
+        );
+        assert_eq!(
+            error.deploy_code(),
+            Some(crate::catalog::DeployCode::DatabaseSchemaNotOwnChain),
+            "{foreign}"
+        );
+        assert_eq!(horsies_schema_objects(&database).await, before, "{foreign}");
+        pool.close();
+        database.drop().await;
+    }
 }
 
 /// An object of a baseline name in another schema (`public`) is not a

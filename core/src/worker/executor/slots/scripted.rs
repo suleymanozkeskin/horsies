@@ -770,20 +770,49 @@ pub(crate) fn runs_by_child_log(pid_file: &Path) -> PathBuf {
 /// each `run_lease` frame, and exits 3 at any other frame or after
 /// [`ANSWERING_CHILD_FRAMES`] frames.
 pub(crate) fn isolated_child_dying_at_its_run(pid_file: &Path, dying_run: usize) -> ChildCommand {
-    let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionClass::Isolated), 7));
     shell(&format!(
-        "echo $$ >> '{pid}'; {boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+        "echo $$ >> '{pid}'; {serve}",
+        pid = pid_file.display(),
+        serve = dying_at_run_steps(pid_file, dying_run),
+    ))
+}
+
+/// As [`isolated_child_dying_at_its_run`], and each child from the
+/// `slow_from`-th on (counted by the tickets of `tickets`) never becomes
+/// ready: it becomes `sleep` (the same process, so a kill of the child
+/// leaves no process behind) and exits after `not_ready_for` with no boot.
+pub(crate) fn isolated_child_dying_at_its_run_or_never_ready(
+    pid_file: &Path,
+    dying_run: usize,
+    tickets: &TestDir,
+    slow_from: usize,
+    not_ready_for: Duration,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {ticket}if [ \"$n\" -ge {slow_from} ]; then exec sleep {secs}; fi; {serve}",
+        pid = pid_file.display(),
+        ticket = ticket(tickets),
+        secs = not_ready_for.as_secs(),
+        serve = dying_at_run_steps(pid_file, dying_run),
+    ))
+}
+
+/// The steps of a child of [`isolated_child_dying_at_its_run`] after it
+/// recorded its pid: the boot, then the runs.
+fn dying_at_run_steps(pid_file: &Path, dying_run: usize) -> String {
+    let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionClass::Isolated), 7));
+    format!(
+        "{boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
          *'\"kind\":\"run_lease\"'*) ;; \
          *'\"kind\":\"run\"'*) n=$((n+1)); id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
          echo \"$$ $id\" >> '{runs}'; \
          if [ \"$n\" -ge {dying_run} ]; then kill -9 $$; fi; \
          printf '{format}' \"$id\" >&\"$0\";; \
          *) exit 3;; esac; done; exit 3",
-        pid = pid_file.display(),
         boot = boot_any_kind(),
         next = read_frame(),
         runs = runs_by_child_log(pid_file).display(),
-    ))
+    )
 }
 
 /// A shared child that appends its pid to `pid_file`, boots, takes `runs`

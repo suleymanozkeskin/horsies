@@ -95,7 +95,7 @@ pub(crate) fn child_run_of(
 }
 
 /// The claimed task of `attempt`. Pure.
-fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
+pub(super) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
     ClaimedTask {
         task_id: attempt.task_run_id,
         task_name: attempt.task_name.clone(),
@@ -140,7 +140,7 @@ fn task_origin_of(attempt: &PreparedBegunAttempt) -> TaskOrigin {
 
 /// The stored options of the encoded options text: unreadable when the
 /// bytes are not UTF-8. Pure.
-fn options_of(encoded: &[u8]) -> StoredOptions {
+pub(super) fn options_of(encoded: &[u8]) -> StoredOptions {
     match std::str::from_utf8(encoded) {
         Ok(text) => read_stored_options(Some(text)),
         Err(refused) => StoredOptions::Unreadable {

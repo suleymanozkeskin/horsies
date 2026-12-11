@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::attempt_begin::{AttemptBeginOnReady, AttemptConfirmationRun};
 #[cfg(test)]
 use super::board::SlotPhase;
 use super::board::{PoolBoard, PoolHealth};
@@ -404,9 +405,70 @@ pub(super) enum Taken {
     Nothing,
 }
 
+/// What a task attempt queued on an isolated slot carries.
+pub(super) enum AttemptWork {
+    /// A begun attempt: its run frame.
+    Begun(RunFrame),
+    /// A fresh-process confirmation that the slot begins on its fresh
+    /// child: its run frame is built from the claimed task that the begin
+    /// gives, with `input` and `work`.
+    BeginOnReady {
+        task_id: Uuid,
+        claim_generation: i64,
+        begin: AttemptBeginOnReady,
+        input: TaskInputText,
+        work: IsolatedWork,
+    },
+}
+
+impl AttemptWork {
+    /// The task run of the attempt.
+    pub(super) fn task_id(&self) -> Uuid {
+        match self {
+            Self::Begun(frame) => frame.task_id,
+            Self::BeginOnReady { task_id, .. } => *task_id,
+        }
+    }
+
+    /// The claim generation of the attempt.
+    pub(super) fn claim_generation(&self) -> i64 {
+        match self {
+            Self::Begun(frame) => frame.claim_generation,
+            Self::BeginOnReady {
+                claim_generation, ..
+            } => *claim_generation,
+        }
+    }
+}
+
+/// The run frame of the begun `task` with `input` and `work`, for a child of
+/// the pool of the worker `worker_id`. Pure.
+pub(super) fn run_frame_of(
+    task: &ClaimedTask,
+    input: TaskInputText,
+    work: IsolatedWork,
+    worker_id: i32,
+) -> RunFrame {
+    RunFrame {
+        task_id: task.task_id,
+        task_name: task.task_name.clone(),
+        queue_name: QueueName::cut(&task.queue_name),
+        attempt: task.retry.attempt(),
+        max_retries: task.retry.max_retries_allowed(),
+        worker_id,
+        claim_generation: task.claim_generation,
+        begun_at: task.begun_at,
+        retention_class_id: task.retention_class_id,
+        origin: task.origin,
+        work,
+        trace: task.trace.clone(),
+        input,
+    }
+}
+
 /// One task that waits for a slot.
 pub(super) struct QueuedRun {
-    pub(super) frame: RunFrame,
+    pub(super) work: AttemptWork,
     pub(super) deadline: IsolatedDeadline,
     pub(super) cancel_stop: IsolatedCancelStop,
     /// The child the task may start on.
@@ -443,7 +505,7 @@ impl QueuedOccupant {
     /// The occupant as the busy occupants of the pool name it.
     fn busy(&self) -> BusyOccupant {
         match self {
-            Self::Attempt(run) => BusyOccupant::Attempt(run.frame.task_id),
+            Self::Attempt(run) => BusyOccupant::Attempt(run.work.task_id()),
             Self::WakeUp(wake_up) => BusyOccupant::WakeUp(wake_up.work.workflow_run_id()),
         }
     }
@@ -814,6 +876,15 @@ impl IsolatedWakeUpSeats {
     }
 }
 
+/// The bounds, the child and the log fields of one queued task attempt.
+#[derive(Debug, Clone, Copy)]
+struct QueuedRunParts {
+    deadline: IsolatedDeadline,
+    cancel_stop: IsolatedCancelStop,
+    child: ChildOfRun,
+    log: AttemptLog,
+}
+
 /// The isolated children of a worker.
 pub struct IsolatedPool {
     shared: Arc<PoolShared>,
@@ -950,6 +1021,72 @@ impl IsolatedPool {
             cancel_stop,
             child,
         } = plan;
+        let frame = run_frame_of(task, input, work, self.shared.config.worker_id);
+        self.queue_run(
+            AttemptWork::Begun(frame),
+            QueuedRunParts {
+                deadline,
+                cancel_stop,
+                child,
+                log: task.log(),
+            },
+            watch,
+        )
+    }
+
+    /// Queue the task confirmation `run` for the next idle slot, which
+    /// retires a child that ran a task, boots a fresh one, and begins the
+    /// confirmation on it once it is ready ([`AttemptWork::BeginOnReady`]),
+    /// with the deadline and the cancel stop of `plan` (whose `child` is a
+    /// fresh child whatever it names). `watch` is told when the child takes
+    /// it, with the kind `ISOLATED`. Its end comes on the receiver of
+    /// [`Submitted::Queued`], exactly once: `NotDispatched` before the
+    /// begin ran leaves the confirmation not begun; `NotBegun` when the
+    /// begin began no attempt.
+    pub fn submit_confirmation_watched(
+        &self,
+        run: AttemptConfirmationRun,
+        plan: IsolatedRunPlan,
+        watch: PlacementWatch,
+    ) -> Submitted {
+        let AttemptConfirmationRun {
+            task_id,
+            claim_generation,
+            options: _,
+            log,
+            input,
+            begin,
+        } = run;
+        let work = AttemptWork::BeginOnReady {
+            task_id,
+            claim_generation,
+            begin,
+            input,
+            work: plan.work,
+        };
+        let parts = QueuedRunParts {
+            deadline: plan.deadline,
+            cancel_stop: plan.cancel_stop,
+            child: ChildOfRun::FreshChild,
+            log,
+        };
+        self.queue_run(work, parts, watch)
+    }
+
+    /// Queue `work` with `parts` for the next idle slot; `watch` is told
+    /// when a child takes it.
+    fn queue_run(
+        &self,
+        work: AttemptWork,
+        parts: QueuedRunParts,
+        watch: PlacementWatch,
+    ) -> Submitted {
+        let QueuedRunParts {
+            deadline,
+            cancel_stop,
+            child,
+            log,
+        } = parts;
         let (sender, receiver) = oneshot::channel();
         {
             let mut queue = lock(&self.shared.queue);
@@ -962,26 +1099,12 @@ impl IsolatedPool {
                 return Submitted::NotDispatched(NotRunCause::QueueFull);
             }
             queue.runs.push_back(QueuedOccupant::Attempt(QueuedRun {
-                frame: RunFrame {
-                    task_id: task.task_id,
-                    task_name: task.task_name.clone(),
-                    queue_name: QueueName::cut(&task.queue_name),
-                    attempt: task.retry.attempt(),
-                    max_retries: task.retry.max_retries_allowed(),
-                    worker_id: self.shared.config.worker_id,
-                    claim_generation: task.claim_generation,
-                    begun_at: task.begun_at,
-                    retention_class_id: task.retention_class_id,
-                    origin: task.origin,
-                    work,
-                    trace: task.trace.clone(),
-                    input,
-                },
+                work,
                 deadline,
                 cancel_stop,
                 child,
                 answer: Answer::watched(sender, watch, ExecutionClass::Isolated),
-                log: task.log(),
+                log,
             }));
         }
         self.shared.queued.notify_one();

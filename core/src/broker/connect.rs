@@ -35,7 +35,7 @@
 
 use crate::broker::client_family::{
     admit_family_on, ClientFamily, FamilyCheckError, FamilyCheckFailure, FamilyMismatch,
-    UnknownStoredFamily,
+    RecordedFamily, UnknownStoredFamily,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::installation::{
@@ -301,16 +301,26 @@ impl ProcessConnectError {
     }
 
     /// The API deploy code of the refusal: `DATABASE_SCHEMA_OBJECT_MISSING`
-    /// for a database with no schema `horsies`, and the code of a refused
-    /// install ([`SchemaInstallError::deploy_code`]). `None` for every other
-    /// cause. Pure.
+    /// for a database with no schema `horsies`,
+    /// `DATABASE_OF_OTHER_CLIENT_FAMILY` for a database that records
+    /// another client family, and the code of a refused install
+    /// ([`SchemaInstallError::deploy_code`]). `None` for every other cause,
+    /// also for a database with no family row (it names no other family).
+    /// Pure.
     pub(crate) fn deploy_code(&self) -> Option<DeployCode> {
         match self {
             Self::SchemaMissing => Some(DeployCode::DatabaseSchemaObjectMissing),
             Self::SchemaInstall(error) => error.deploy_code(),
-            Self::SettingsRefused(_)
+            Self::FamilyRefused(FamilyMismatch {
+                stored: RecordedFamily::Recorded(_),
+                ..
+            }) => Some(DeployCode::DatabaseOfOtherClientFamily),
+            Self::FamilyRefused(FamilyMismatch {
+                stored: RecordedFamily::NotRecorded,
+                ..
+            })
+            | Self::SettingsRefused(_)
             | Self::PoolSettings(_)
-            | Self::FamilyRefused(_)
             | Self::UnknownStoredFamily(_)
             | Self::InstallLockWaitExpired { .. }
             | Self::FamilyReadFailed(_)

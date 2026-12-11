@@ -543,6 +543,69 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     );
 }
 
+/// Whether the compact statement `compact` updates or deletes a wake-up
+/// record: by its table name, or by a leaf name that a format places
+/// (`%I`, or a leaf variable of the Rust code) with a column of the record
+/// table in its `SET` list.
+fn changes_a_wake_up_record(compact: &str) -> bool {
+    let by_name = compact.contains("UPDATEHORSIES_WORKFLOW_RUN_WAKE_UPS")
+        || compact.contains("DELETEFROMHORSIES_WORKFLOW_RUN_WAKE_UPS")
+        || compact.contains("TRUNCATEHORSIES_WORKFLOW_RUN_WAKE_UPS");
+    let by_leaf = (compact.contains("UPDATE%I")
+        || compact.contains("UPDATEHORSIES.{WAKE_UPS_LEAF}")
+        || compact.contains("DELETEFROM%I")
+        || compact.contains("DELETEFROMHORSIES.{WAKE_UPS_LEAF}"))
+        && (compact.contains("ENDED_HOW=")
+            || compact.contains("STEPS_RECORDED=")
+            || compact.contains("EXIT_KIND=")
+            || compact.contains("{WAKE_UPS_LEAF}"));
+    by_name || by_leaf
+}
+
+/// The wake-up records are facts written once: no baseline function and no
+/// production Rust statement updates or deletes one (the retention drop
+/// drops a whole leaf, which is no statement on its rows).
+#[test]
+fn no_statement_updates_or_deletes_a_wake_up_record() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let baseline_dir = manifest_dir.join("baseline");
+    let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
+        .expect("read core/baseline")
+        .map(|e| e.expect("dir entry").path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    sql_files.sort();
+    let mut changes = Vec::new();
+    for sql_file in &sql_files {
+        let content = fs::read_to_string(sql_file).expect("read baseline sql");
+        for statement in split_statements(&content) {
+            if changes_a_wake_up_record(&compact_sql(statement)) {
+                changes.push(format!("{}: {}", sql_file.display(), statement.trim()));
+            }
+        }
+    }
+    let src_dir = manifest_dir.join("src");
+    for (path, literals) in active_production_rust_files(&src_dir) {
+        for literal in literals {
+            if changes_a_wake_up_record(&compact_sql(&literal)) {
+                changes.push(format!("{}: {literal}", path.display()));
+            }
+        }
+    }
+    assert!(
+        changes.is_empty(),
+        "a wake-up record is changed: {changes:#?}"
+    );
+    for refused in [
+        "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 1",
+        "DELETE FROM horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
+        "UPDATE %I SET exit_kind = 1 WHERE workflow_run_id = $1",
+        "DELETE FROM horsies.{wake_ups_leaf} WHERE workflow_run_id = $1",
+    ] {
+        assert!(changes_a_wake_up_record(&compact_sql(refused)), "{refused}");
+    }
+}
+
 #[tokio::test]
 async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check() {
     let database = test_database::TestDatabase::create().await;

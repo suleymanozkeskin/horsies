@@ -18,13 +18,20 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
-use super::test_child::loss_bodies::{BLOCKING_STEP_FLOW, BLOCKING_TASK};
-use super::test_child::{
-    core_test_child_command, recorded_child_pids, CRASH_ONCE_FLOW, FLOW_OUTPUT, LEAF_FLOW,
-    PAUSE_TASK,
+use super::test_child::loss_bodies::{
+    ABORT_ONCE_STEP_FLOW, BLOCKING_STEP_FLOW, BLOCKING_TASK, INLINE_ABORT_ONCE_FLOW, INLINE_TASK,
+    NEIGHBOUR_BLOCKING_TASK, TIMEOUT_ONCE_STEP_FLOW, TIMEOUT_ONCE_TASK,
 };
-use super::tests::{ended_run, parsed, registered_class, until, BOOT_WAIT, END_WAIT, POLL};
+use super::test_child::{
+    core_test_child_command, recorded_child_pids, ABORT_ONCE_TASK, CRASH_ONCE_FLOW, ECHO_TASK,
+    FLOW_OUTPUT, LEAF_FLOW, PAUSE_TASK,
+};
+use super::tests::{
+    definitions, ended_run, parsed, registered_class, until, worker_manifest_on, BOOT_WAIT,
+    END_WAIT, POLL, TASK_NAME,
+};
 use super::wake_up_seat_tests::{
     app_definitions, manifest_document_of, manifest_of, Children, TestWorker, Workflow,
 };
@@ -33,6 +40,7 @@ use super::wake_up_tests::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode, SendTaskError};
+use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowForm};
 use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
@@ -40,7 +48,10 @@ use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSe
 use crate::core::history::reads::detail::DecodedValue;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker::executor::slots::scripted::{
+    isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_never_ready, process_ended,
+    runs_by_child_log, TestDir,
+};
 use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 /// The stored options of a shared async task that times out after one
@@ -55,7 +66,11 @@ const PAUSE_PAST_THE_TIMEOUT_MS: u64 = 5_000;
 const CUT_LENGTH: Duration = Duration::from_millis(1_500);
 
 /// Sends one task of `task_name` with `input` and `max_attempts`, once the
-/// partitions of its class `class` are open.
+/// partitions of its class `class` are open, then drains the owed notices
+/// of the send, as the notice pump of a client handle does when its write
+/// ends: the doorbell of the send rings at once, not at the next claim turn
+/// of the worker (its safety poll), which drains the notices that no sender
+/// drained.
 async fn send_attempts_when_open(
     pool: &CorePool,
     task_name: &str,
@@ -76,6 +91,11 @@ async fn send_attempts_when_open(
     })
     .await
     .expect("the partitions open within the boot wait");
+    let drained = drain_run(pool, RunDeadline::EachDrain).await;
+    assert!(
+        matches!(drained, DrainRunEnd::Emptied { .. }),
+        "the owed notices of the send are drained: {drained:?}"
+    );
     match sent.item {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
         other => panic!("expected Sent, got {other:?}"),
@@ -630,4 +650,750 @@ async fn run_the_confirmation_on_a_later_worker(
     assert_stopped_clean(&stopped);
     let children = assert_nothing_left(later_pids.path(), database).await;
     assert_eq!(children, 2, "the confirmation ran on a new, fresh child");
+}
+
+/// The pause of the holder of one seat of the busy shared child in the
+/// doorbell test: past the claim safety poll, so a claim at that poll
+/// would come while it still runs.
+const HOLDER_PAST_THE_SAFETY_POLL_MS: u64 = 8_000;
+
+/// The longest claim latency of a send to a busy shared child with a free
+/// seat, on the database clock: well under the claim safety poll of 5 s.
+const DOORBELL_CLAIM_BOUND: Duration = Duration::from_millis(1_500);
+
+/// The database clock now.
+async fn database_now(database: &TestDatabase) -> chrono::DateTime<chrono::Utc> {
+    database
+        .client()
+        .query_one("SELECT horsies.horsies_now()", &[])
+        .await
+        .expect("read the database clock")
+        .get(0)
+}
+
+/// A second task on a busy shared async child (one of its two seats held by
+/// a paused task) is claimed at the doorbell of its send, well under the
+/// claim safety poll, timed on the database clock from before the send to
+/// the claim that its end records.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_task_on_a_busy_shared_child_is_claimed_at_its_doorbell_well_under_the_safety_poll(
+) {
+    let tasks = [
+        (PAUSE_TASK, ExecutionMode::SharedAsync),
+        (ECHO_TASK, ExecutionMode::SharedAsync),
+    ];
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, Vec::new()).await;
+    let class = registered_class(&worker.database).await;
+    let input = json!({ "ms": HOLDER_PAST_THE_SAFETY_POLL_MS }).to_string();
+    let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
+    let holder = holder.await;
+    until_begun(&worker.database, holder).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let before_send = database_now(&worker.database).await;
+    let second = send_attempts_when_open(&worker.pool, ECHO_TASK, class, b"{}", 1).await;
+    let record = ended_run(&worker.pool, second).await;
+
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let claimed = record.claimed_at.expect("the attempt was claimed");
+    let latency = (claimed - before_send).to_std().unwrap_or(Duration::ZERO);
+    assert!(
+        latency < DOORBELL_CLAIM_BOUND,
+        "the claim followed the doorbell: {latency:?} from the send to the claim"
+    );
+    let held = ended_run(&worker.pool, holder).await;
+    assert_eq!(held.outcome, RunEndKind::Completed);
+    let (_stopped, _children) = worker.stop().await;
+}
+
+/// The stored options of an isolated task whose retry policy retries the
+/// loss in a reused child twice, 600 s apart: no retry comes due while the
+/// test waits, so the test moves the due time of the retry itself.
+const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[600,600],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+
+/// The boot wait of a child that is not ready while the confirmation test
+/// watches it: past every wait of the test.
+const NOT_READY_FOR: Duration = Duration::from_secs(120);
+
+/// The time that the test watches a claimed confirmation whose fresh child
+/// is not ready.
+const WATCH_THE_UNREADY_CHILD: Duration = Duration::from_secs(3);
+
+/// The state, the attempt and whether it began, of the entry of `run`.
+async fn entry_of(database: &TestDatabase, run: Uuid) -> Option<(i16, i16, bool)> {
+    database
+        .client()
+        .query_opt(
+            "SELECT state, attempt, begun_at IS NOT NULL FROM horsies.horsies_attempt_queue \
+             WHERE task_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the entry")
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+}
+
+/// The definitions of the scripted task whose retry policy retries the
+/// loss in a reused child.
+fn definitions_retrying_a_reused_child_loss() -> crate::worker::from_manifest::AppDefinitions {
+    let mut definitions = definitions();
+    for task in &mut definitions.tasks {
+        assert_eq!(task.name, TASK_NAME);
+        task.options =
+            TaskOptionsSpec::from_encoded(RETRIES_A_REUSED_CHILD_LOSS.as_bytes().to_vec());
+    }
+    definitions
+}
+
+/// A run lost in a reused isolated child (seat end 16) retries alone in a
+/// fresh child. Its worker claims the retry while its one child already ran
+/// another task, so the slot retires that child and boots a fresh one, which
+/// is not ready: the confirmation is never begun (its entry stays claimed,
+/// with no begin), and at the stop of the worker it is released with no
+/// attempt row, so the code-16 row stays its rule. A later worker begins it
+/// on its fresh child, and the run completes at attempt 2 with no second
+/// loss. Both workers run in this test process, one after the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_16_retry_whose_fresh_child_is_not_ready_is_never_begun_and_runs_later_in_a_fresh_child(
+) {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let tickets = TestDir::new();
+    let first_pids = dir.file("first.pids");
+    let command = isolated_child_dying_at_its_run_or_never_ready(
+        std::path::Path::new(&first_pids),
+        2,
+        &tickets,
+        3,
+        NOT_READY_FOR,
+    );
+    let first = RunningWorker::start(
+        worker_manifest_on(database.url(), &command),
+        definitions_retrying_a_reused_child_loss(),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let lost =
+        lose_a_run_in_a_reused_child_then_reuse_the_next_child(&database, &pool, class).await;
+    let due = database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+             WHERE task_run_id = $1 AND state = 1",
+            &[&lost],
+        )
+        .await
+        .expect("make the retry due");
+    assert_eq!(due, 1);
+    until("the worker claims the retry", END_WAIT, || async {
+        entry_of(&database, lost).await == Some((2, 2, false))
+    })
+    .await;
+    tokio::time::sleep(WATCH_THE_UNREADY_CHILD).await;
+    assert_eq!(
+        entry_of(&database, lost).await,
+        Some((2, 2, false)),
+        "the confirmation waits for its fresh child, not begun"
+    );
+    let _first_stopped = first.stop().await;
+    assert_eq!(
+        entry_of(&database, lost).await,
+        Some((1, 2, false)),
+        "the unreached confirmation was released with no begin"
+    );
+    run_the_retry_on_a_later_worker(&database, &pool, lost).await;
+    pool.close();
+    for pid in recorded_pids(std::path::Path::new(&first_pids)) {
+        assert!(process_ended(pid), "the child {pid} ended");
+    }
+    database.drop().await;
+}
+
+/// On the first worker: a warm task uses its first child once, a run of
+/// three attempts is lost at the second run of that child (seat end 16) and
+/// waits for its retry, and one more task runs on the next child, which is
+/// then a reused child. Returns the lost run.
+async fn lose_a_run_in_a_reused_child_then_reuse_the_next_child(
+    database: &TestDatabase,
+    pool: &CorePool,
+    class: i16,
+) -> Uuid {
+    let warm = send_tasks(pool, class, 1, 1).await;
+    assert_eq!(
+        ended_run(pool, warm[0]).await.outcome,
+        RunEndKind::Completed
+    );
+    let lost = send_tasks(pool, class, 1, 3).await;
+    until_count(
+        database,
+        "the run lost in a reused child waits for its retry",
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
+         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+         WHERE s.task_run_id = ANY($1) AND s.attempt = 1 AND s.ended_how = 16 \
+           AND q.attempt = 2 AND q.state = 1",
+        &lost,
+        1,
+    )
+    .await;
+    let reuse = send_tasks(pool, class, 1, 1).await;
+    assert_eq!(
+        ended_run(pool, reuse[0]).await.outcome,
+        RunEndKind::Completed
+    );
+    lost[0]
+}
+
+/// A later worker, whose children answer, claims the released retry and
+/// runs it on its fresh child: the run completes at attempt 2, with no
+/// second superseded row, and the retry was the first run of its child.
+async fn run_the_retry_on_a_later_worker(database: &TestDatabase, pool: &CorePool, lost: Uuid) {
+    let dir = TestDir::new();
+    let later_pids = dir.file("later.pids");
+    let command = isolated_child_dying_at_its_run(std::path::Path::new(&later_pids), 2);
+    let later = RunningWorker::start(
+        worker_manifest_on(database.url(), &command),
+        definitions_retrying_a_reused_child_loss(),
+    );
+    let retried = ended_run(pool, lost).await;
+    assert_eq!(retried.outcome, RunEndKind::Completed);
+    assert_eq!(retried.final_attempt, Some(2), "the retry ran once");
+    let lost_again = count_of(
+        database,
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+         WHERE task_run_id = ANY($1) AND attempt = 2",
+        &[lost],
+    )
+    .await;
+    assert_eq!(lost_again, 0);
+    let runs = std::fs::read_to_string(runs_by_child_log(std::path::Path::new(&later_pids)))
+        .expect("the later child logged its run");
+    let first_run = runs.lines().next().expect("one run");
+    assert!(first_run.ends_with(&lost.to_string()), "{runs}");
+    let _later_stopped = later.stop().await;
+    for pid in recorded_pids(std::path::Path::new(&later_pids)) {
+        assert!(process_ended(pid), "the child {pid} ended");
+    }
+}
+
+/// The stored options of an isolated task that times out after one second
+/// and retries a timeout once, one second later.
+const RETRIES_A_TIMEOUT_ON_AN_ISOLATED_CHILD: &str = r#"{"timeout_ms":1000,"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["TASK_TIMEOUT"]}}"#;
+
+/// The stored options of an isolated task that retries a crash of its fresh
+/// child once, one second later.
+const RETRIES_A_CRASH_OF_ITS_CHILD: &str = r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+
+/// The definitions of a durable function `flow` (wake-ups of `flow_mode`)
+/// whose one step task `task` is isolated with the stored options
+/// `options`.
+fn step_definitions(
+    flow: &'static str,
+    flow_mode: ExecutionMode,
+    task: &'static str,
+    options: &str,
+) -> crate::worker::from_manifest::AppDefinitions {
+    let tasks = [(task, ExecutionMode::Isolated)];
+    let workflows = vec![Workflow {
+        name: flow,
+        form: WorkflowForm::DurableFunction,
+        mode: flow_mode,
+        steps: vec![WaitTarget::Task(task.to_owned())],
+    }];
+    let mut definitions = app_definitions(&tasks, workflows);
+    for declared in &mut definitions.tasks {
+        declared.options = TaskOptionsSpec::from_encoded(options.as_bytes().to_vec());
+    }
+    definitions
+}
+
+/// The superseded attempts of the step task run of `run` (attempt, seat
+/// end, error code, exit kind and value), and its end (final attempt,
+/// outcome code, seat end).
+async fn step_attempts(
+    database: &TestDatabase,
+    run: Uuid,
+) -> (
+    Vec<(i16, i16, Option<String>, Option<i16>, Option<i32>)>,
+    (Option<i16>, i16, Option<i16>),
+) {
+    let client = database.client();
+    let superseded = client
+        .query(
+            "SELECT s.attempt, s.ended_how, c.code, s.exit_kind, s.exit_value \
+             FROM horsies.horsies_task_run_superseded_attempts s \
+             JOIN horsies.horsies_task_runs r ON r.id = s.task_run_id \
+             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
+             WHERE r.workflow_run_id = $1 ORDER BY s.attempt",
+            &[&run],
+        )
+        .await
+        .expect("read the superseded attempts")
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+        .collect();
+    let end = client
+        .query_one(
+            "SELECT e.final_attempt, e.outcome, e.ended_how FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the step end");
+    (superseded, (end.get(0), end.get(1), end.get(2)))
+}
+
+/// A durable queued step is a real task run: its attempt that outlives its
+/// one-second timeout ends `TASK_TIMEOUT` (seat end 9), its policy retries
+/// the timeout, the second attempt returns, and the function reads the
+/// step's success and completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_queued_step_that_times_out_once_is_retried_by_its_policy_and_the_function_reads_its_success(
+) {
+    let definitions = step_definitions(
+        TIMEOUT_ONCE_STEP_FLOW,
+        ExecutionMode::Isolated,
+        TIMEOUT_ONCE_TASK,
+        RETRIES_A_TIMEOUT_ON_AN_ISOLATED_CHILD,
+    );
+    let children = Children {
+        isolated: 2,
+        shared_async: 0,
+        shared_thread: 0,
+    };
+    let tasks = [(TIMEOUT_ONCE_TASK, ExecutionMode::Isolated)];
+    let worker = TestWorker::start_with(&children, &tasks, definitions).await;
+    let flags = TestDir::new();
+    let flag = flags.file("timeout-once");
+    std::fs::write(&flag, b"").expect("write the timeout flag");
+    let input = json!({ "ms": PAUSE_PAST_THE_TIMEOUT_MS, "timeout_flag": flag }).to_string();
+    let run = start_when_open(
+        &worker.pool,
+        TIMEOUT_ONCE_STEP_FLOW,
+        worker.class,
+        input.as_bytes(),
+    )
+    .await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(FLOW_OUTPUT.to_vec()))
+    );
+    let (superseded, end) = step_attempts(&worker.database, run).await;
+    let timed_out = SeatEndCode::TimeLimitAloneInOwnCode.to_db_code();
+    assert_eq!(superseded.len(), 1, "{superseded:?}");
+    assert_eq!(
+        (superseded[0].0, superseded[0].1, superseded[0].2.as_deref()),
+        (1, timed_out, Some("TASK_TIMEOUT"))
+    );
+    assert_eq!(
+        end,
+        (
+            Some(2),
+            RunEndKind::Completed.to_db_code(),
+            Some(SeatEndCode::BodyEnded.to_db_code())
+        )
+    );
+    let (_stopped, _children) = worker.stop().await;
+}
+
+/// A durable queued step whose child dies with it (the step aborts its
+/// process once, alone in a fresh isolated child) ends that attempt with
+/// its loss code (seat end 8, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, with the
+/// abort signal as its exit), as a task attempt does; its policy names the
+/// code, so the step retries, and the function completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_step_whose_child_dies_ends_with_its_loss_code_and_is_retried_by_its_policy() {
+    let definitions = step_definitions(
+        ABORT_ONCE_STEP_FLOW,
+        ExecutionMode::SharedAsync,
+        ABORT_ONCE_TASK,
+        RETRIES_A_CRASH_OF_ITS_CHILD,
+    );
+    let children = Children {
+        isolated: 1,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let tasks = [(ABORT_ONCE_TASK, ExecutionMode::Isolated)];
+    let worker = TestWorker::start_with(&children, &tasks, definitions).await;
+    let flags = TestDir::new();
+    let flag = flags.file("abort-once");
+    std::fs::write(&flag, b"").expect("write the abort flag");
+    let input = json!({ "ms": 0, "abort_flag": flag }).to_string();
+    let run = start_when_open(
+        &worker.pool,
+        ABORT_ONCE_STEP_FLOW,
+        worker.class,
+        input.as_bytes(),
+    )
+    .await;
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let (superseded, end) = step_attempts(&worker.database, run).await;
+    assert_eq!(
+        superseded,
+        vec![(
+            1,
+            SeatEndCode::CrashedAloneInFreshChildProcess.to_db_code(),
+            Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()),
+            Some(1),
+            Some(libc::SIGABRT),
+        )]
+    );
+    assert_eq!(end.0, Some(2));
+    assert_eq!(end.1, RunEndKind::Completed.to_db_code());
+    let (_stopped, _children) = worker.stop().await;
+}
+
+/// The stored options of the inline task: a shared async task whose retry
+/// policy names the crash of a fresh child, once.
+const INLINE_RETRIES_A_CRASH: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000, "retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+
+/// The stored options of the inline task with no retry policy.
+const INLINE_WITHOUT_RETRY: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000}"#;
+
+/// The facts of the attempt row of the inline task run of `run` that the
+/// next wake-up recorded lost (`ended_by` 2): seat end, error code, exit
+/// kind and value, worker, generation, and whether its claim and begin
+/// times are set; from the superseded rows, else from the end.
+async fn lost_inline_attempt(
+    database: &TestDatabase,
+    run: Uuid,
+) -> (
+    i16,
+    Option<String>,
+    Option<i16>,
+    Option<i32>,
+    Option<i32>,
+    Option<i64>,
+    bool,
+) {
+    database
+        .client()
+        .query_one(
+            "WITH a AS ( \
+                 SELECT s.ended_how, s.error_code_id, s.exit_kind, s.exit_value, s.worker_id, \
+                        s.claim_generation, s.claimed_at, s.began_at \
+                 FROM horsies.horsies_task_run_superseded_attempts s \
+                 JOIN horsies.horsies_task_runs r ON r.id = s.task_run_id \
+                 WHERE r.workflow_run_id = $1 AND s.ended_by = 2 \
+                 UNION ALL \
+                 SELECT e.ended_how, e.error_code_id, e.exit_kind, e.exit_value, e.worker_id, \
+                        e.claim_generation, e.claimed_at, e.began_at \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id \
+                 WHERE r.workflow_run_id = $1 AND e.ended_by = 2) \
+             SELECT a.ended_how, c.code, a.exit_kind, a.exit_value, a.worker_id, \
+                    a.claim_generation, a.claimed_at <= a.began_at \
+             FROM a LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = a.error_code_id",
+            &[&run],
+        )
+        .await
+        .map(|row| {
+            (
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                row.get(3),
+                row.get(4),
+                row.get(5),
+                row.get(6),
+            )
+        })
+        .expect("one lost inline attempt")
+}
+
+/// The worker and the generation of the wake-up record of `run` with the
+/// seat end `ended_how`.
+async fn record_of(database: &TestDatabase, run: Uuid, ended_how: SeatEndCode) -> (i32, i64) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT worker_id, wake_up_generation FROM horsies.horsies_workflow_run_wake_ups \
+             WHERE workflow_run_id = $1 AND ended_how = $2",
+            &[&run, &ended_how.to_db_code()],
+        )
+        .await
+        .expect("the record of the lost wake-up");
+    (row.get(0), row.get(1))
+}
+
+/// Starts the inline abort-once run on a worker of one shared async child
+/// (its wake-ups) and one isolated child (a blamed wake-up runs isolated
+/// for the rest of its run), whose inline task has the stored options
+/// `options`; waits for its end and gives the worker, the run and the
+/// decoded result.
+async fn run_an_inline_step_lost_once(options: &str) -> (TestWorker, Uuid, Option<DecodedValue>) {
+    let tasks = [(INLINE_TASK, ExecutionMode::SharedAsync)];
+    let workflows = vec![Workflow {
+        name: INLINE_ABORT_ONCE_FLOW,
+        form: WorkflowForm::DurableFunction,
+        mode: ExecutionMode::SharedAsync,
+        steps: vec![WaitTarget::Task(INLINE_TASK.to_owned())],
+    }];
+    let mut definitions = app_definitions(&tasks, workflows);
+    for declared in &mut definitions.tasks {
+        declared.options = TaskOptionsSpec::from_encoded(options.as_bytes().to_vec());
+    }
+    let children = Children {
+        isolated: 1,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let worker = TestWorker::start_with(&children, &tasks, definitions).await;
+    let flags = TestDir::new();
+    let flag = flags.file("abort-once");
+    std::fs::write(&flag, b"").expect("write the abort flag");
+    let input = json!({ "abort_flag": flag }).to_string();
+    let run = start_when_open(
+        &worker.pool,
+        INLINE_ABORT_ONCE_FLOW,
+        worker.class,
+        input.as_bytes(),
+    )
+    .await;
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert!(
+        !std::path::Path::new(&flag).exists(),
+        "the body took the flag"
+    );
+    (worker, run, detail.result_or_error)
+}
+
+/// An inline step whose child dies while it runs (its body aborts the
+/// process once, the wake-up alone in a fresh shared child) is recorded
+/// lost by the next wake-up, with the code of the loss: seat end 8
+/// (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, the seat end of the wake-up record
+/// of its generation, not the worker loss 10), `ended_by` 2, the abort
+/// signal as its exit, the worker and generation of that wake-up, and its
+/// claim and begin times. Its policy names the code, so the step runs again
+/// and succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss(
+) {
+    let (worker, run, result) = run_an_inline_step_lost_once(INLINE_RETRIES_A_CRASH).await;
+
+    assert_eq!(
+        result,
+        Some(DecodedValue::Decoded(br#"{"step":"succeeded"}"#.to_vec()))
+    );
+    let crashed = SeatEndCode::CrashedAloneInFreshChildProcess;
+    let (worker_id, generation) = record_of(&worker.database, run, crashed).await;
+    assert_eq!(
+        lost_inline_attempt(&worker.database, run).await,
+        (
+            crashed.to_db_code(),
+            Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()),
+            Some(1),
+            Some(libc::SIGABRT),
+            Some(worker_id),
+            Some(generation),
+            true,
+        )
+    );
+    let (_superseded, end) = step_attempts(&worker.database, run).await;
+    assert_eq!(end.0, Some(2), "the retry ended the step");
+    let (_stopped, _children) = worker.stop().await;
+}
+
+/// An inline step lost with a code that its policy does not name (no
+/// retry policy) runs at most once: the next wake-up records the loss
+/// (seat end 8, `ended_by` 2) as the end of the step, and the function
+/// reads the failure with the loss code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once(
+) {
+    let (worker, run, result) = run_an_inline_step_lost_once(INLINE_WITHOUT_RETRY).await;
+
+    assert_eq!(
+        result,
+        Some(DecodedValue::Decoded(
+            br#"{"step":"ATTEMPT_CRASHED_ITS_CHILD_PROCESS"}"#.to_vec()
+        ))
+    );
+    let (superseded, end) = step_attempts(&worker.database, run).await;
+    assert!(superseded.is_empty(), "no retry: {superseded:?}");
+    assert_eq!(
+        end,
+        (
+            Some(1),
+            RunEndKind::Failed.to_db_code(),
+            Some(SeatEndCode::CrashedAloneInFreshChildProcess.to_db_code())
+        )
+    );
+    let (_stopped, _children) = worker.stop().await;
+}
+
+/// A wake-up that crashes alone in a fresh isolated child is blamed, and
+/// its record holds every fact of the wake-up: its worker, its generation,
+/// a begin no later than its end, seat end 8 and the abort signal as its
+/// exit. The records of the run are written once and never changed: the
+/// record of the crash reads the same after the run ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blamed_crash_writes_a_wake_up_record_with_its_worker_generation_times_and_exit_facts() {
+    let workflows = vec![Workflow {
+        name: CRASH_ONCE_FLOW,
+        form: WorkflowForm::DurableFunction,
+        mode: ExecutionMode::Isolated,
+        steps: Vec::new(),
+    }];
+    let children = Children {
+        isolated: 1,
+        shared_async: 0,
+        shared_thread: 0,
+    };
+    let worker = TestWorker::start(&children, &[], workflows).await;
+    let flags = TestDir::new();
+    let flag = flags.file("crash-once");
+    std::fs::write(&flag, b"").expect("write the crash flag");
+    let input = json!({ "crash_flag": flag }).to_string();
+    let run = start_when_open(
+        &worker.pool,
+        CRASH_ONCE_FLOW,
+        worker.class,
+        input.as_bytes(),
+    )
+    .await;
+    let worker_id: i32 = worker
+        .database
+        .client()
+        .query_one(
+            "SELECT worker_id FROM horsies.horsies_workers WHERE dead_at IS NULL",
+            &[],
+        )
+        .await
+        .expect("read the worker")
+        .get(0);
+
+    let detail = ended_workflow_run(&worker.pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let crash = crash_record(&worker.database, run).await;
+    let (record_worker, generation, began, ended, exit) = crash;
+    assert_eq!(record_worker, worker_id);
+    assert!(generation > 0);
+    assert!(began <= ended, "{began} {ended}");
+    assert_eq!(exit, (Some(1), Some(libc::SIGABRT)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        crash_record(&worker.database, run).await,
+        crash,
+        "the record stays"
+    );
+    let (_stopped, _children) = worker.stop().await;
+}
+
+/// The crash record of a wake-up of `run` (seat end 8): its worker,
+/// generation, begin, end, exit kind and value.
+async fn crash_record(
+    database: &TestDatabase,
+    run: Uuid,
+) -> (
+    i32,
+    i64,
+    chrono::DateTime<chrono::Utc>,
+    chrono::DateTime<chrono::Utc>,
+    (Option<i16>, Option<i32>),
+) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT worker_id, wake_up_generation, began_at, ended_at, exit_kind, exit_value \
+             FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 AND ended_how = $2",
+            &[&run, &SeatEndCode::CrashedAloneInFreshChildProcess.to_db_code()],
+        )
+        .await
+        .expect("the record of the crash");
+    (
+        row.get(0),
+        row.get(1),
+        row.get(2),
+        row.get(3),
+        (row.get(4), row.get(5)),
+    )
+}
+
+/// The stored options of the blocking neighbour: a timeout of 30 s, which
+/// does not pass before the drain kill.
+const BLOCKING_TIMEOUT_OF_THIRTY_SECONDS: &str = r#"{"timeout_ms": 30000}"#;
+
+/// A shared thread child with two blocking bodies drains when one of them
+/// runs past its one-second timeout (a thread cannot be stopped from
+/// outside), and the worker kills it at its `max_drain_time` while the
+/// other still runs inside its own timeout: the stuck run ends
+/// `TASK_STUCK` (seat end 14), its neighbour `NEIGHBOUR_STUCK` (seat end
+/// 21), both with the signal of the kill, long before either body returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_task_stuck_and_neighbour_stuck(
+) {
+    let tasks = [
+        (BLOCKING_TASK, ExecutionMode::SharedThread),
+        (NEIGHBOUR_BLOCKING_TASK, ExecutionMode::SharedThread),
+    ];
+    let mut definitions = app_definitions(&tasks, Vec::new());
+    for declared in &mut definitions.tasks {
+        let options = match declared.name.as_str() {
+            BLOCKING_TASK => BLOCKING_TIMEOUT_OF_ONE_SECOND,
+            _ => BLOCKING_TIMEOUT_OF_THIRTY_SECONDS,
+        };
+        declared.options = TaskOptionsSpec::from_encoded(options.as_bytes().to_vec());
+    }
+    let children = Children {
+        isolated: 0,
+        shared_async: 0,
+        shared_thread: 1,
+    };
+    let worker = TestWorker::start_with(&children, &tasks, definitions).await;
+    let class = registered_class(&worker.database).await;
+    let input = json!({ "ms": BLOCKING_PAST_EVERY_BOUND_MS }).to_string();
+    let neighbour = send_attempts_when_open(
+        &worker.pool,
+        NEIGHBOUR_BLOCKING_TASK,
+        class,
+        input.as_bytes(),
+        1,
+    )
+    .await;
+    until_begun(&worker.database, neighbour).await;
+    let stuck =
+        send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, input.as_bytes(), 1).await;
+
+    let stuck_end = ended_run(&worker.pool, stuck).await;
+    let neighbour_end = ended_run(&worker.pool, neighbour).await;
+    let expected = [
+        (&stuck_end, SeatEndCode::StuckChildKilled, "TASK_STUCK"),
+        (
+            &neighbour_end,
+            SeatEndCode::KilledAsNeighbourOfStuckOccupant,
+            "NEIGHBOUR_STUCK",
+        ),
+    ];
+    for (record, seat_end, code) in expected {
+        assert_eq!(record.outcome, RunEndKind::Failed, "{code}");
+        assert_eq!(record.ended_how, Some(seat_end.to_db_code()), "{code}");
+        assert_eq!(record.error_code.as_deref(), Some(code));
+        assert_eq!(
+            (record.exit_kind, record.exit_value),
+            (Some(1), Some(9)),
+            "{code}"
+        );
+        let began = record.began_at.expect("the attempt began");
+        let held = (record.ended_at - began)
+            .to_std()
+            .expect("ended after it began");
+        assert!(
+            held < Duration::from_millis(BLOCKING_PAST_EVERY_BOUND_MS / 2),
+            "{code}: the kill ended the body: {held:?}"
+        );
+    }
+    let (_stopped, children) = worker.stop().await;
+    assert!(children >= 2, "the killed child was replaced");
 }

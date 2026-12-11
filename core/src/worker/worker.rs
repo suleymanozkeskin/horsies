@@ -30,8 +30,8 @@ use crate::db::CorePool;
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
-    run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass, PreparedBegunAttempt,
-    PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
+    run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass, AttemptConfirmation,
+    PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
 };
 use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
@@ -122,6 +122,10 @@ pub struct DispatchableAttempt {
 #[derive(Debug, Clone, Default)]
 pub struct WorkerClaimTurn {
     pub ready_to_dispatch: Vec<DispatchableAttempt>,
+    /// The claimed fresh-process confirmations of attempts lost in a reused
+    /// child, not begun: each begins only once its fresh isolated child is
+    /// ready ([`WorkerCoordinator::begin_attempt_confirmation`]).
+    pub confirmations: Vec<AttemptConfirmation>,
     pub erased_input_settled: Vec<(Uuid, HeldEndWrite)>,
     pub stopped_before_launch_settled: Vec<(Uuid, HeldEndWrite)>,
     pub missing_body_task_name_ids: Vec<i32>,
@@ -289,8 +293,10 @@ pub enum WorkerCoordinatorError {
 
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
+mod attempt_confirmations;
 mod wake_up_ends;
 
+pub use attempt_confirmations::AttemptConfirmationBegin;
 pub use wake_up_ends::KeptWakeUpBegin;
 
 pub struct WorkerCoordinator {
@@ -467,18 +473,7 @@ impl WorkerCoordinator {
         let mut stopped_before_launch_settled =
             Vec::with_capacity(pass.stopped_before_launch.len());
         for attempt in pass.stopped_before_launch {
-            let fence = attempt_fence_of(&attempt)?;
-            let item = EndTaskRunItem::worker_failed(
-                fence,
-                attempt.retention_class_id,
-                SeatEndCode::StoppedAtStopRequest,
-                None,
-                STOPPED_AT_STOP_REQUEST_CODE,
-                None,
-                None,
-                None,
-            );
-            let out = write_held_end(&self.batcher, &self.held_ends, item).await;
+            let out = self.write_stopped_before_launch(&attempt).await?;
             stopped_before_launch_settled.push((attempt.task_run_id, out));
         }
 
@@ -495,6 +490,7 @@ impl WorkerCoordinator {
 
         Ok(WorkerClaimTurn {
             ready_to_dispatch,
+            confirmations: pass.confirmations,
             erased_input_settled,
             stopped_before_launch_settled,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
@@ -847,6 +843,29 @@ impl WorkerCoordinator {
     /// no fence; the end path errors of [`Self::submit_checked`]: refused
     /// for good, held past the self-stop, the batcher closed, or the held
     /// end store at its bound.
+    /// Writes the end of the begun `attempt` that a stop request reached
+    /// before its launch: seat end 20, with no child.
+    ///
+    /// Errors: the fence of the attempt does not build
+    /// ([`WorkerCoordinatorError::InvalidFence`]).
+    async fn write_stopped_before_launch(
+        &self,
+        attempt: &PreparedBegunAttempt,
+    ) -> Result<HeldEndWrite, WorkerCoordinatorError> {
+        let fence = attempt_fence_of(attempt)?;
+        let item = EndTaskRunItem::worker_failed(
+            fence,
+            attempt.retention_class_id,
+            SeatEndCode::StoppedAtStopRequest,
+            None,
+            STOPPED_AT_STOP_REQUEST_CODE,
+            None,
+            None,
+            None,
+        );
+        Ok(write_held_end(&self.batcher, &self.held_ends, item).await)
+    }
+
     pub async fn settle_input_not_text(
         &self,
         attempt: &PreparedBegunAttempt,

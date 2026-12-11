@@ -39,8 +39,9 @@ use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -49,6 +50,9 @@ use crate::db::{
 };
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
+use crate::worker::retry::{
+    admit_retry, read_stored_options, RetryAdmission, StoredOptions, StoredRetry,
+};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
@@ -1448,11 +1452,13 @@ async fn finish_inline_failure_tx(
 /// Recovers any inline step whose `inline_attempt_claim_generation` belongs to
 /// an older wake-up generation inside the caller's locked `X(R)` transaction.
 ///
-/// Maps the older wake-up's `ended_how` from `horsies_workflow_run_wake_ups`:
-/// - `ended_how = 15` (`EndNotRecorded`): signals `QuarantineReason::WakeUpEndNotRecorded` (`9`).
-/// - `ended_how IN (9, 17, 18)`: records attempt code **`22`**
-///   (`InlineStepStoppedByWakeUpTimeLimit`).
-/// - Other loss codes (`10`, `8`, `11`, etc.): records the matching loss code.
+/// The lost attempt takes the seat end of the wake-up record of its
+/// generation ([`lost_inline_end`]): a record that names no end
+/// (`ended_how = 15`) signals `QuarantineReason::WakeUpEndNotRecorded`
+/// (`9`); a time limit of the wake-up records code `22`; a loss records the
+/// same code with the exit facts of the record. It retries only when the
+/// stored retry policy of its task run names its error code and attempts
+/// are left ([`lost_attempt_retries`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     tx: &mut Transaction<'_>,
@@ -1494,7 +1500,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
 
         // Read the ended wake-up row for `older_gen`.
         let wu_sql = format!(
-            "SELECT worker_id, ended_how \
+            "SELECT worker_id, ended_how, exit_kind, exit_value \
              FROM horsies.{wake_ups_leaf} \
              WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3"
         );
@@ -1518,38 +1524,39 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             Err(err) => return Err(BrokerError::from(err)),
         };
 
-        let (older_worker_id, wake_ended_how): (i32, i16) = match wu_rows.first() {
-            Some(row) => (
-                get_col(row, "durable_inline_recover_read_wake_up", "worker_id")?,
-                get_col(row, "durable_inline_recover_read_wake_up", "ended_how")?,
-            ),
-            None => {
-                // Missing wake-up fact row for an older inline attempt -> defect 15.
+        let Some(record) = wu_rows.first().map(lost_wake_up_record).transpose()? else {
+            // Missing wake-up fact row for an older inline attempt -> defect 15.
+            report.wake_up_end_not_recorded_gen = Some(older_gen);
+            return Ok(report);
+        };
+        let LostWakeUpRecord {
+            worker_id: older_worker_id,
+            ended_how: wake_ended_how,
+            exit_facts: record_exit_facts,
+        } = record;
+        let (attempt_seat_end, built_in_code) = match lost_inline_end(wake_ended_how) {
+            LostInlineEnd::EndNotRecorded => {
                 report.wake_up_end_not_recorded_gen = Some(older_gen);
                 return Ok(report);
             }
+            LostInlineEnd::Recorded { seat_end, code } => (seat_end, code),
+        };
+        let attempt_exit_facts = match attempt_seat_end.requires_exit_facts() {
+            true => Some(record_exit_facts.unwrap_or_else(|| {
+                panic!(
+                    "the wake-up record of workflow run {workflow_run_id} generation {older_gen} \
+                     ends with {wake_ended_how:?} and holds no exit facts, which its CHECK requires"
+                )
+            })),
+            false => None,
         };
 
-        if wake_ended_how == SeatEndCode::EndNotRecorded.to_db_code() {
-            report.wake_up_end_not_recorded_gen = Some(older_gen);
-            return Ok(report);
-        }
-
-        let (attempt_seat_end, built_in_code) = match wake_ended_how {
-            9 | 17 | 18 => (
-                SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
-                BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
-            ),
-            10 => (SeatEndCode::WorkerLost, BuiltInCode::AttemptLostWithWorker),
-            14 => (SeatEndCode::StuckChildKilled, BuiltInCode::TaskStuck),
-            _ => (SeatEndCode::WorkerLost, BuiltInCode::AttemptLostWithWorker),
-        };
-
-        // Read task_name_id and max_attempts from horsies_task_runs_<leaf>.
+        // Read task_name_id, max_attempts and the stored options from horsies_task_runs_<leaf>.
         let tr_sql = format!(
-            "SELECT task_name_id, max_attempts \
-             FROM horsies.{task_runs_leaf} \
-             WHERE id = $1 AND retention_class_id = $2"
+            "SELECT t.task_name_id, t.max_attempts, o.options \
+             FROM horsies.{task_runs_leaf} t \
+             JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+             WHERE t.id = $1 AND t.retention_class_id = $2"
         );
         let tr_rows = query_unnamed_in(
             tx,
@@ -1568,6 +1575,8 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             get_col(tr_row, "durable_inline_recover_read_task", "task_name_id")?;
         let max_attempts: i16 =
             get_col(tr_row, "durable_inline_recover_read_task", "max_attempts")?;
+        let stored_options: Vec<u8> =
+            get_col(tr_row, "durable_inline_recover_read_task", "options")?;
 
         let sup_sql = format!(
             "SELECT count(*)::smallint AS cnt \
@@ -1594,21 +1603,29 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             Err(err) => return Err(BrokerError::from(err)),
         };
         let lost_attempt = prior_sup.saturating_add(1).clamp(1, 32_767);
-        let retry_cfg = if lost_attempt < max_attempts {
-            Some(EndTaskRunRetry {
+        let retry_cfg = match lost_attempt_retries(
+            LostAttemptCount {
+                attempt: lost_attempt,
+                max_attempts,
+            },
+            &stored_options,
+            built_in_code,
+        ) {
+            LostAttemptRetry::Retries => Some(EndTaskRunRetry {
                 delay: Duration::ZERO,
                 retry_route_id: None,
                 next_suspect_count: None,
-            })
-        } else {
-            None
+            }),
+            LostAttemptRetry::Ends => None,
         };
 
         let code_str = built_in_code.as_str();
         let _ = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
         let msg = format!(
             "recovered lost inline step attempt {} from wake-up generation {} (ended_how={})",
-            lost_attempt, older_gen, wake_ended_how
+            lost_attempt,
+            older_gen,
+            wake_ended_how.to_db_code()
         );
 
         let end_res = end_direct_step_task_in_tx(
@@ -1628,7 +1645,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
                 ended_by: AttemptEndedBy::Recovery,
                 outcome: RunEndKind::Failed,
                 ended_how: attempt_seat_end,
-                exit_facts: None,
+                exit_facts: attempt_exit_facts,
                 error_code: Some(code_str.to_owned()),
                 error_message: Some(msg.clone()),
                 error_data: None,
@@ -1791,6 +1808,164 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     Ok(report)
 }
 
+/// The wake-up record of the generation of a lost inline attempt: its
+/// worker, its seat end and the exit facts of its child, when it has them.
+struct LostWakeUpRecord {
+    worker_id: i32,
+    ended_how: SeatEndCode,
+    exit_facts: Option<ExitFacts>,
+}
+
+/// The record of the row `row` of `durable_inline_recover_read_wake_up`.
+///
+/// Errors: a column that does not decode ([`BrokerError`]).
+///
+/// # Panics
+///
+/// When the row holds a seat end or an exit outside the CHECKs of the
+/// wake-up records: a defect of the store.
+fn lost_wake_up_record(row: &crate::db::Row) -> Result<LostWakeUpRecord, BrokerError> {
+    const STATEMENT: &str = "durable_inline_recover_read_wake_up";
+    let worker_id: i32 = get_col(row, STATEMENT, "worker_id")?;
+    let ended_how: i16 = get_col(row, STATEMENT, "ended_how")?;
+    let exit_kind: Option<i16> = get_col(row, STATEMENT, "exit_kind")?;
+    let exit_value: Option<i32> = get_col(row, STATEMENT, "exit_value")?;
+    let Some(seat_end) = SeatEndCode::from_db_code(ended_how) else {
+        panic!(
+            "a wake-up record of worker {worker_id} holds ended_how {ended_how}, outside its CHECK"
+        );
+    };
+    let exit_facts = exit_kind.map(|code| {
+        let kind = ChildProcessExitKind::from_db_code(code).unwrap_or_else(|| {
+            panic!("a wake-up record of worker {worker_id} holds exit_kind {code}, outside its CHECK")
+        });
+        ExitFacts::new(kind, exit_value).unwrap_or_else(|refused| {
+            panic!("a wake-up record of worker {worker_id} holds exit facts that its CHECK refuses: {refused}")
+        })
+    });
+    Ok(LostWakeUpRecord {
+        worker_id,
+        ended_how: seat_end,
+        exit_facts,
+    })
+}
+
+/// How the next wake-up records a lost inline attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LostInlineEnd {
+    /// The attempt ends with `seat_end` and its error code `code`.
+    Recorded {
+        seat_end: SeatEndCode,
+        code: BuiltInCode,
+    },
+    /// The record names no end (a defect): the workflow run is quarantined
+    /// with `WAKE_UP_END_NOT_RECORDED`.
+    EndNotRecorded,
+}
+
+/// The end of an inline attempt lost in a wake-up whose record ends with
+/// `record` (design 2.3 item 5): a loss or a kill keeps the code of the
+/// record and its error code; a time limit of the wake-up is code 22. Pure.
+///
+/// # Panics
+///
+/// For a clean end of a wake-up (codes 1 to 6: a wake-up writes its end
+/// only after each inline attempt that it began wrote its row) and for an
+/// attempt code that no wake-up record holds (19, 20, 22, 23): a defect.
+fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
+    let same = |code: BuiltInCode| LostInlineEnd::Recorded {
+        seat_end: record,
+        code,
+    };
+    match record {
+        SeatEndCode::WorkerShutdownDrainBound => same(BuiltInCode::AttemptLostAtWorkerShutdown),
+        SeatEndCode::CrashedAloneInFreshChildProcess => {
+            same(BuiltInCode::AttemptCrashedItsChildProcess)
+        }
+        SeatEndCode::WorkerLost => same(BuiltInCode::AttemptLostWithWorker),
+        SeatEndCode::LostWithSharedChildProcess => {
+            same(BuiltInCode::AttemptLostWithSharedChildProcess)
+        }
+        SeatEndCode::LostInReusedChildProcess => {
+            same(BuiltInCode::AttemptLostWhenReusedChildProcessDied)
+        }
+        SeatEndCode::SeatOccupantLeaseExpired => same(BuiltInCode::AttemptLostSeatLeaseExpired),
+        SeatEndCode::SeatDefect => same(BuiltInCode::AttemptLostSeatDefect),
+        SeatEndCode::KilledAsNeighbourOfBlockedLoop => same(BuiltInCode::NeighbourBlockedLoop),
+        SeatEndCode::KilledAsNeighbourOfStuckOccupant => same(BuiltInCode::NeighbourStuck),
+        SeatEndCode::BlockedSharedEventLoop => same(BuiltInCode::TaskBlockedEventLoop),
+        SeatEndCode::StuckChildKilled => same(BuiltInCode::TaskStuck),
+        SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall => LostInlineEnd::Recorded {
+            seat_end: SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
+            code: BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
+        },
+        SeatEndCode::EndNotRecorded => LostInlineEnd::EndNotRecorded,
+        clean @ (SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment) => panic!(
+            "a wake-up that ended cleanly ({clean:?}) left an inline attempt in flight: a \
+             wake-up writes its end only after each inline attempt that it began wrote its row"
+        ),
+        attempt_only @ (SeatEndCode::BodyEnded
+        | SeatEndCode::StoppedAtStopRequest
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::StoredInputUnreadable) => panic!(
+            "a wake-up record holds the attempt code {attempt_only:?}, which its CHECK refuses"
+        ),
+    }
+}
+
+/// The attempt number of a lost inline attempt and the attempts that its
+/// task run allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LostAttemptCount {
+    attempt: i16,
+    max_attempts: i16,
+}
+
+/// Whether a lost inline attempt starts another attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LostAttemptRetry {
+    /// Attempts are left and the retry policy names the error code.
+    Retries,
+    /// The step ends failed with the error code of the loss.
+    Ends,
+}
+
+/// Whether a lost inline attempt of `count` with the error code `code`
+/// retries: by the retry rule of a queued attempt ([`admit_retry`]), with
+/// the retry policy of the stored options `stored_options` of its task run
+/// (the task's declared `auto_retry_for`). Options that are not UTF-8 text
+/// or hold no policy start no retry. Pure.
+fn lost_attempt_retries(
+    count: LostAttemptCount,
+    stored_options: &[u8],
+    code: BuiltInCode,
+) -> LostAttemptRetry {
+    let retry =
+        match std::str::from_utf8(stored_options).map(|text| read_stored_options(Some(text))) {
+            Ok(StoredOptions::Readable { retry, .. }) => retry,
+            Ok(StoredOptions::Unreadable { .. }) | Err(_) => StoredRetry::NoPolicy,
+        };
+    let admission = admit_retry(
+        i32::from(count.attempt) - 1,
+        i32::from(count.max_attempts) - 1,
+        &retry,
+        Some(code.as_str()),
+    );
+    match admission {
+        RetryAdmission::Admitted(_) => LostAttemptRetry::Retries,
+        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            LostAttemptRetry::Ends
+        }
+    }
+}
+
 /// Reads the hook list of the inline step from its row and takes the limit
 /// key locks of its targets, before the end's first in-flight write. A step
 /// with no hook gives an empty plan.
@@ -1826,4 +2001,127 @@ where
             cause,
         })
     })
+}
+
+#[cfg(test)]
+mod lost_attempt_tests {
+    use super::*;
+
+    /// Stored options whose retry policy retries the loss in a shared child
+    /// and the neighbour kill of a stuck occupant, twice.
+    const RETRIES_TWO_LOSSES: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS","NEIGHBOUR_STUCK"]}}"#;
+
+    /// A loss or a kill keeps the seat end of the wake-up record and its
+    /// error code; a time limit of the wake-up is code 22; a record that
+    /// names no end quarantines the run.
+    #[test]
+    fn a_lost_inline_attempt_takes_the_seat_end_of_its_wake_up_record_by_cause() {
+        let same = [
+            SeatEndCode::WorkerShutdownDrainBound,
+            SeatEndCode::CrashedAloneInFreshChildProcess,
+            SeatEndCode::WorkerLost,
+            SeatEndCode::LostWithSharedChildProcess,
+            SeatEndCode::LostInReusedChildProcess,
+            SeatEndCode::SeatOccupantLeaseExpired,
+            SeatEndCode::SeatDefect,
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            SeatEndCode::KilledAsNeighbourOfStuckOccupant,
+            SeatEndCode::BlockedSharedEventLoop,
+            SeatEndCode::StuckChildKilled,
+        ];
+        for record in same {
+            let code = record.attempt_built_in_code().expect("a loss has its code");
+            assert_eq!(
+                lost_inline_end(record),
+                LostInlineEnd::Recorded {
+                    seat_end: record,
+                    code
+                },
+                "{record:?}"
+            );
+        }
+        for record in [
+            SeatEndCode::TimeLimitAloneInOwnCode,
+            SeatEndCode::TimeLimitOnSharedSeat,
+            SeatEndCode::TimeLimitInDatabaseCall,
+        ] {
+            assert_eq!(
+                lost_inline_end(record),
+                LostInlineEnd::Recorded {
+                    seat_end: SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
+                    code: BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
+                },
+                "{record:?}"
+            );
+        }
+        assert_eq!(
+            lost_inline_end(SeatEndCode::EndNotRecorded),
+            LostInlineEnd::EndNotRecorded
+        );
+    }
+
+    /// A wake-up that ended cleanly cannot leave an inline attempt in
+    /// flight: such a record is a defect, and it fails loud.
+    #[test]
+    #[should_panic(expected = "ended cleanly")]
+    fn a_lost_inline_attempt_of_a_cleanly_ended_wake_up_is_a_defect() {
+        let _end = lost_inline_end(SeatEndCode::Suspended);
+    }
+
+    /// The count of a lost attempt `attempt` of `max_attempts`.
+    const fn count(attempt: i16, max_attempts: i16) -> LostAttemptCount {
+        LostAttemptCount {
+            attempt,
+            max_attempts,
+        }
+    }
+
+    /// A lost inline attempt retries only when its stored retry policy
+    /// names its error code and attempts are left: an unnamed code, spent
+    /// attempts, no policy and options that are not text each end the
+    /// step.
+    #[test]
+    fn a_lost_inline_attempt_retries_only_when_its_policy_names_its_code_and_attempts_are_left() {
+        let lost_shared = BuiltInCode::AttemptLostWithSharedChildProcess;
+        let cases = [
+            (
+                count(1, 3),
+                RETRIES_TWO_LOSSES,
+                lost_shared,
+                LostAttemptRetry::Retries,
+            ),
+            (
+                count(1, 3),
+                RETRIES_TWO_LOSSES,
+                BuiltInCode::AttemptLostWithWorker,
+                LostAttemptRetry::Ends,
+            ),
+            (
+                count(3, 3),
+                RETRIES_TWO_LOSSES,
+                lost_shared,
+                LostAttemptRetry::Ends,
+            ),
+            (
+                count(1, 3),
+                br#"{"timeout_ms": 1000}"#.as_slice(),
+                lost_shared,
+                LostAttemptRetry::Ends,
+            ),
+            (
+                count(1, 3),
+                b"\xff\xfe".as_slice(),
+                lost_shared,
+                LostAttemptRetry::Ends,
+            ),
+        ];
+        for (count, options, code, retry) in cases {
+            assert_eq!(
+                lost_attempt_retries(count, options, code),
+                retry,
+                "{count:?} {code:?} {}",
+                String::from_utf8_lossy(options)
+            );
+        }
+    }
 }

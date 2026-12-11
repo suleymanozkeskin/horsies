@@ -58,11 +58,12 @@ use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
-    dispatch_route, start_children, AttemptEnd, BaselineLimits, BeginOnReady, ChildLayout,
-    ChildOfRun, ChildRss, ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState,
-    ExecutionClass, FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit,
-    NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
-    SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    dispatch_route, start_children, AttemptConfirmationRun, AttemptEnd, BaselineLimits,
+    BeginOnReady, ChildLayout, ChildOfRun, ChildRss, ChildrenStart, ChildrenStartFailed, Claimed,
+    DispatchRoute, DownState, ExecutionClass, FreeCapacity, IsolatedPool, IsolatedPoolConfig,
+    IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService,
+    PoolStopReport, SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase, Submitted,
+    TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
@@ -850,6 +851,51 @@ impl WorkerChildren {
                 | DispatchRoute::SharedThread(_),
                 _,
                 _,
+                _,
+            ) => Submitted::NotDispatched(NotRunCause::NoChildOfItsKind),
+        }
+    }
+
+    /// Submits the task confirmation `run` (the retry of an attempt lost in
+    /// a reused child, claimed and not begun) to the isolated pool, whose
+    /// slot begins it on a fresh child once that child is ready, as an
+    /// isolated run of its stored options; `watch` is told when the child
+    /// takes it. A worker with no isolated pool, or whose plan serves no
+    /// isolated class, never begins it: `NotDispatched(NoChildOfItsKind)`.
+    pub fn submit_confirmation_watched(
+        &self,
+        run: AttemptConfirmationRun,
+        watch: PlacementWatch,
+    ) -> Submitted {
+        let route = dispatch_route(
+            ExecutionClass::Isolated,
+            self.view.service().plan(),
+            &run.options,
+        );
+        match (route, &self.isolated) {
+            (
+                Ok(DispatchRoute::Isolated {
+                    work,
+                    deadline,
+                    cancel_stop,
+                }),
+                Some(pool),
+            ) => {
+                let plan = IsolatedRunPlan {
+                    work,
+                    deadline,
+                    cancel_stop,
+                    child: ChildOfRun::FreshChild,
+                };
+                pool.submit_confirmation_watched(run, plan, watch)
+            }
+            (
+                Ok(
+                    DispatchRoute::Isolated { .. }
+                    | DispatchRoute::SharedAsync(_)
+                    | DispatchRoute::SharedThread(_),
+                )
+                | Err(_),
                 _,
             ) => Submitted::NotDispatched(NotRunCause::NoChildOfItsKind),
         }

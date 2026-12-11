@@ -129,13 +129,20 @@ pub enum ReadEnd {
 ///
 /// At [`AttemptEnd::LostWithChild`]: the end of an occupant of an exited
 /// child is settled once for the whole exit (the worker coordinator's
-/// `settle_child_exit`), never by the outcome writer of one attempt.
+/// `settle_child_exit`), never by the outcome writer of one attempt. At
+/// [`AttemptEnd::NotBegun`]: only a fresh-process confirmation ends so, and
+/// its begin wrote what it owes.
 pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPolicy) -> ReadEnd {
     match end {
         AttemptEnd::LostWithChild(share) => panic!(
             "the end of task run {} is the exit of its child, which is settled once for every \
              occupant of the child, not by the outcome writer",
             share.task_run_id()
+        ),
+        AttemptEnd::NotBegun => panic!(
+            "the begun attempt of task run {} ended not begun, which only a fresh-process \
+             confirmation that its begin did not begin ends",
+            task.task_id
         ),
         AttemptEnd::NotDispatched(cause) => ReadEnd::NotDispatched(cause),
         AttemptEnd::EndUnknown { .. } => ReadEnd::EndUnknown,

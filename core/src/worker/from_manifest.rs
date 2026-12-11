@@ -56,6 +56,7 @@
     clippy::unused_result_ok
 )]
 
+mod attempt_confirmations;
 mod boot;
 mod child_exits;
 mod claimed;

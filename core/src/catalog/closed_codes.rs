@@ -675,7 +675,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (31 variants)
+// 7. DeployCode (33 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -689,6 +689,8 @@ pub enum DeployCode {
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
     DatabaseConfigurationLimitReached,
     DatabaseDropped,
@@ -716,7 +718,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -724,6 +726,8 @@ impl DeployCode {
         Self::DatabaseSchemaNewerThanClient,
         Self::DatabaseSchemaOlderThanClient,
         Self::DatabaseSchemaNotOwnChain,
+        Self::DatabaseSchemaVersionDiffersFromClient,
+        Self::DatabaseOfOtherClientFamily,
         Self::DatabaseReadOnly,
         Self::DatabaseConfigurationLimitReached,
         Self::DatabaseDropped,
@@ -759,6 +763,10 @@ impl DeployCode {
             Self::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             Self::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
             Self::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            Self::DatabaseSchemaVersionDiffersFromClient => {
+                "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+            }
+            Self::DatabaseOfOtherClientFamily => "DATABASE_OF_OTHER_CLIENT_FAMILY",
             Self::DatabaseReadOnly => "DATABASE_READ_ONLY",
             Self::DatabaseConfigurationLimitReached => "DATABASE_CONFIGURATION_LIMIT_REACHED",
             Self::DatabaseDropped => "DATABASE_DROPPED",
@@ -795,6 +803,10 @@ impl DeployCode {
             "DATABASE_SCHEMA_NEWER_THAN_CLIENT" => Some(Self::DatabaseSchemaNewerThanClient),
             "DATABASE_SCHEMA_OLDER_THAN_CLIENT" => Some(Self::DatabaseSchemaOlderThanClient),
             "DATABASE_SCHEMA_NOT_OWN_CHAIN" => Some(Self::DatabaseSchemaNotOwnChain),
+            "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" => {
+                Some(Self::DatabaseSchemaVersionDiffersFromClient)
+            }
+            "DATABASE_OF_OTHER_CLIENT_FAMILY" => Some(Self::DatabaseOfOtherClientFamily),
             "DATABASE_READ_ONLY" => Some(Self::DatabaseReadOnly),
             "DATABASE_CONFIGURATION_LIMIT_REACHED" => Some(Self::DatabaseConfigurationLimitReached),
             "DATABASE_DROPPED" => Some(Self::DatabaseDropped),
@@ -2677,7 +2689,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 31);
+        assert_eq!(DeployCode::ALL.len(), 33);
         assert_eq!(InvalidCallCode::ALL.len(), 33);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

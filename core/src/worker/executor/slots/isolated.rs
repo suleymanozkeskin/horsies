@@ -61,6 +61,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::attempt_begin::AttemptBegin;
 use super::board::SlotPhase;
 use super::booting::{boot_child, lost_after_kill, BootSlot, Booted};
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
@@ -74,8 +75,8 @@ use super::dispatch::{
 };
 use super::isolated_wake_up::serve_wake_up;
 use super::pool::{
-    Answer, BusySlot, ChildHistory, MemoryLimit, PoolShared, QueuedOccupant, QueuedRun,
-    SlotHeldChild, Taken, TaskLimit,
+    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, MemoryLimit, PoolShared,
+    QueuedOccupant, QueuedRun, SlotHeldChild, Taken, TaskLimit,
 };
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
@@ -617,8 +618,11 @@ async fn serve_generation(
 }
 
 /// Run the task attempt `run` on the child of `channel`, which finished
-/// `occupants_done` occupants before it, and answer it. A panic while it
-/// runs is a defect: the child is killed and the task answered here.
+/// `occupants_done` occupants before it, and answer it. A fresh-process
+/// confirmation is begun first, on this ready child; one that its begin did
+/// not begin is answered `NotBegun`, and the child ran nothing. A panic
+/// while it runs is a defect: the child is killed and the task answered
+/// here.
 async fn serve_attempt(
     shared: &PoolShared,
     channel: &mut ChildChannel,
@@ -626,7 +630,7 @@ async fn serve_attempt(
     occupants_done: u64,
 ) -> AfterRun {
     let QueuedRun {
-        frame,
+        work,
         deadline,
         cancel_stop,
         child: _,
@@ -634,14 +638,14 @@ async fn serve_attempt(
         log,
     } = run;
     let occupant = IsolatedOccupant {
-        task_id: frame.task_id,
+        task_id: work.task_id(),
         occupants_done,
     };
     let mut answer = TaskAnswer::new(answer, occupant);
     let ran = CatchPanic::new(run_one(
         shared,
         channel,
-        frame,
+        work,
         log,
         RunBounds {
             deadline,
@@ -927,19 +931,21 @@ struct RunBounds {
     cancel_stop: IsolatedCancelStop,
 }
 
-/// Run one task on the child and answer it.
+/// Run one task on the child and answer it. A fresh-process confirmation is
+/// begun once the beats cover it, before the child takes it
+/// ([`frame_of_work`]).
 async fn run_one(
     shared: &PoolShared,
     channel: &mut ChildChannel,
-    frame: RunFrame,
+    work: AttemptWork,
     log: AttemptLog,
     bounds: RunBounds,
     answer: &mut TaskAnswer,
 ) -> AfterRun {
-    let task_id = frame.task_id;
+    let task_id = work.task_id();
     let bell = CancelBell::default();
     let child = SlotHeldChild::of(channel, &shared.spawner);
-    let key = AttemptFenceKey::new(task_id, frame.claim_generation);
+    let key = AttemptFenceKey::new(task_id, work.claim_generation());
     let held = match shared.live.hold(key, bell.clone(), Some(child)) {
         Ok(held) => held,
         Err(RegistryClosed) => {
@@ -958,6 +964,11 @@ async fn run_one(
                 reason: ReplaceReason::KilledByParent,
             };
         }
+    };
+    let Some(frame) = frame_of_work(work, shared.config.worker_id).await else {
+        // The hold of the dispatch ends with this return: no child took it.
+        answer.send(AttemptEnd::NotBegun);
+        return AfterRun::NothingRan;
     };
     answer.child_took_it(channel.pid());
     // A refusal of the stored options runs no task code: a cancel of it
@@ -1104,6 +1115,21 @@ async fn run_one(
                 reason: reason_of_loss(&lost),
             }
         }
+    }
+}
+
+/// The run frame of `work` for a child of the worker `worker_id`: the frame
+/// of a begun attempt, or the frame of a confirmation that its begin began
+/// now. `None`: the begin began no attempt.
+async fn frame_of_work(work: AttemptWork, worker_id: i32) -> Option<RunFrame> {
+    match work {
+        AttemptWork::Begun(frame) => Some(frame),
+        AttemptWork::BeginOnReady {
+            begin, input, work, ..
+        } => match begin.begin().await {
+            AttemptBegin::Begun(task) => Some(run_frame_of(&task, input, work, worker_id)),
+            AttemptBegin::NotBegun => None,
+        },
     }
 }
 

@@ -49,9 +49,6 @@ pub enum SchemaRefusal {
         "the schema horsies exists and does not hold the migration chain of this build: {content}"
     )]
     NotOwnChain { content: SchemaContent },
-    /// A bookkeeping row is recorded as failed.
-    #[error("schema migration {version} is recorded as failed")]
-    MigrationIncomplete { version: i64 },
     /// A bookkeeping row's checksum differs from this build's text.
     #[error(
         "schema migration {version} was applied from another text (stored checksum {}, this \
@@ -67,13 +64,12 @@ pub enum SchemaRefusal {
 }
 
 impl SchemaRefusal {
-    /// The API deploy code of the refusal. `None` for the edited version
-    /// and the failed row: the API has no deploy code for them. Pure.
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
+    /// The API deploy code of the refusal. Pure.
+    pub const fn deploy_code(&self) -> DeployCode {
         match self {
-            Self::SchemaNewer { .. } => Some(DeployCode::DatabaseSchemaNewerThanClient),
-            Self::NotOwnChain { .. } => Some(DeployCode::DatabaseSchemaNotOwnChain),
-            Self::MigrationIncomplete { .. } | Self::MigrationEdited { .. } => None,
+            Self::SchemaNewer { .. } => DeployCode::DatabaseSchemaNewerThanClient,
+            Self::NotOwnChain { .. } => DeployCode::DatabaseSchemaNotOwnChain,
+            Self::MigrationEdited { .. } => DeployCode::DatabaseSchemaVersionDiffersFromClient,
         }
     }
 }

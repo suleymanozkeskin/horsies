@@ -18,13 +18,13 @@
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The migration chain of the database: one row per applied version, written by the installer in the transaction of the
--- version. The baseline is version 1; each later schema change is the next version. checksum is the SHA-384 of the
--- applied text; execution_time is the run time of the text in nanoseconds.
+-- version, so a row exists only for a version whose text committed. The baseline is version 1; each later schema change
+-- is the next version. checksum is the SHA-384 of the applied text; execution_time is the run time of the text in
+-- nanoseconds.
 CREATE TABLE horsies_migrations (
     version bigint NOT NULL,
     description text NOT NULL,
     installed_on timestamp with time zone NOT NULL,
-    success boolean NOT NULL,
     checksum bytea NOT NULL,
     execution_time bigint NOT NULL,
     CONSTRAINT horsies_migrations_pkey PRIMARY KEY (version)

@@ -141,11 +141,56 @@ impl PreparedBegunAttempt {
     }
 }
 
+/// A claimed attempt with its task run read before its begin: the facts
+/// that its begun attempt takes from the read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadAttempt {
+    pub claimed: ClaimedAttempt,
+    pub options_encoded: Vec<u8>,
+    pub max_attempts: i16,
+    pub deadline_scope: Option<i16>,
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
+    pub rerun_root_task_run_id: Option<Uuid>,
+    pub step_seq: Option<i32>,
+    /// The attempt that this attempt replaces, as its superseded attempt
+    /// row stores it.
+    pub replaced_attempt: ReplacedAttempt,
+}
+
+/// The fresh-process confirmation of an attempt lost in a reused child
+/// (the superseded row of the attempt it replaces holds seat end 16),
+/// claimed by this worker and not begun: it is begun only once its fresh
+/// isolated child is ready ([`begin_attempt_confirmation`]). Its decoded
+/// input is UTF-8 text, so a child can take it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptConfirmation {
+    pub read: ReadAttempt,
+    pub input: String,
+}
+
+/// What the begin of a task confirmation gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttemptConfirmationBegun {
+    /// The attempt began: it goes to its fresh child.
+    Begun(PreparedBegunAttempt),
+    /// The attempt was already begun with a stop request on it: it ends
+    /// stopped before its launch, with no child.
+    StoppedBeforeLaunch(PreparedBegunAttempt),
+    /// The begin began no attempt and wrote what its case owes (the claim
+    /// was lost, the lease or the deadline passed, the run is paused,
+    /// quarantined or ending, the leaf is missing, ...).
+    NotBegun(BeginAttemptOutcome),
+}
+
 /// Complete outcome of one [`run_claim_and_begin_pass`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimPassOutcome {
     /// Begun attempts with decoded input ready for Protocol v11 child dispatch.
     pub ready_to_dispatch: Vec<PreparedBegunAttempt>,
+    /// The claimed fresh-process confirmations, not begun: each begins only
+    /// once its fresh isolated child is ready.
+    pub confirmations: Vec<AttemptConfirmation>,
     /// Begun attempts whose stored input was erased (`ValueErased`); finalize
     /// immediately with `ended_how = 23` (`STORED_INPUT_UNREADABLE`), no child launch.
     pub erased_input_begun: Vec<PreparedBegunAttempt>,
@@ -241,16 +286,8 @@ pub(crate) async fn run_claim_and_begin_pass(
     let input_read = read_task_run_inputs(pool, log, &read_keys).await?;
 
     struct ReadyForBegin {
-        claimed: ClaimedAttempt,
+        read: ReadAttempt,
         decoded_input: Option<Vec<u8>>,
-        options_encoded: Vec<u8>,
-        max_attempts: i16,
-        deadline_scope: Option<i16>,
-        trace_id: Option<Uuid>,
-        trace_carrier: Option<String>,
-        rerun_root_task_run_id: Option<Uuid>,
-        step_seq: Option<i32>,
-        replaced_attempt: ReplacedAttempt,
     }
 
     let mut ready_for_begin: Vec<ReadyForBegin> = Vec::with_capacity(hosted.len());
@@ -293,9 +330,8 @@ pub(crate) async fn run_claim_and_begin_pass(
             }
         };
 
-        ready_for_begin.push(ReadyForBegin {
+        let read = ReadAttempt {
             claimed: entry,
-            decoded_input,
             options_encoded: input_row.options_encoded.clone(),
             max_attempts: input_row.max_attempts,
             deadline_scope: input_row.deadline_scope,
@@ -304,7 +340,17 @@ pub(crate) async fn run_claim_and_begin_pass(
             rerun_root_task_run_id: input_row.rerun_root_task_run_id,
             step_seq: input_row.step_seq,
             replaced_attempt: input_row.replaced_attempt,
-        });
+        };
+        match begin_form_of(read, decoded_input) {
+            BeginForm::Confirmation(confirmation) => outcome.confirmations.push(confirmation),
+            BeginForm::Batch {
+                read,
+                decoded_input,
+            } => ready_for_begin.push(ReadyForBegin {
+                read,
+                decoded_input,
+            }),
+        }
     }
 
     if ready_for_begin.is_empty() {
@@ -319,7 +365,7 @@ pub(crate) async fn run_claim_and_begin_pass(
     // 3. Synchronous parent batch begin.
     let begin_items: Vec<BeginAttemptItem> = ready_for_begin
         .iter()
-        .map(|r| BeginAttemptItem::from_claimed(&r.claimed, r.deadline_scope))
+        .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
 
     let begun_batch =
@@ -327,27 +373,19 @@ pub(crate) async fn run_claim_and_begin_pass(
 
     // 4. Route each begun/reconciled attempt.
     for item in ready_for_begin {
-        let id = item.claimed.task_run_id;
+        let id = item.read.claimed.task_run_id;
         match begun_batch.outcomes.get(&id) {
             Some(BeginAttemptOutcome::Begun {
                 begun_at,
                 effective_deadline,
             }) => {
-                let prepared = build_prepared(
-                    request.worker_id,
-                    item.claimed,
-                    *begun_at,
-                    *effective_deadline,
-                    item.max_attempts,
-                    item.replaced_attempt,
-                    item.step_seq,
-                    item.trace_id,
-                    item.trace_carrier,
-                    item.rerun_root_task_run_id,
-                    item.decoded_input,
-                    item.options_encoded,
-                    None,
-                );
+                let begin = BeginFacts {
+                    begun_at: *begun_at,
+                    effective_deadline: *effective_deadline,
+                    stop_requested_before_launch: None,
+                };
+                let prepared =
+                    build_prepared(request.worker_id, item.read, begin, item.decoded_input);
                 if prepared.decoded_input.is_some() {
                     outcome.ready_to_dispatch.push(prepared);
                 } else {
@@ -359,21 +397,13 @@ pub(crate) async fn run_claim_and_begin_pass(
                 effective_deadline,
                 stop_requested,
             }) => {
-                let prepared = build_prepared(
-                    request.worker_id,
-                    item.claimed,
-                    *begun_at,
-                    *effective_deadline,
-                    item.max_attempts,
-                    item.replaced_attempt,
-                    item.step_seq,
-                    item.trace_id,
-                    item.trace_carrier,
-                    item.rerun_root_task_run_id,
-                    item.decoded_input,
-                    item.options_encoded,
-                    *stop_requested,
-                );
+                let begin = BeginFacts {
+                    begun_at: *begun_at,
+                    effective_deadline: *effective_deadline,
+                    stop_requested_before_launch: *stop_requested,
+                };
+                let prepared =
+                    build_prepared(request.worker_id, item.read, begin, item.decoded_input);
                 if prepared.stop_requested_before_launch.is_some() {
                     outcome.stopped_before_launch.push(prepared);
                 } else if prepared.decoded_input.is_some() {
@@ -467,22 +497,76 @@ fn decoded_claimed_input(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_prepared(
-    worker_id: i32,
-    claimed: ClaimedAttempt,
+/// How a claimed attempt is begun.
+enum BeginForm {
+    /// In the batch begin of the claim pass, with its decoded input.
+    Batch {
+        read: ReadAttempt,
+        decoded_input: Option<Vec<u8>>,
+    },
+    /// As a fresh-process confirmation, on its ready fresh child.
+    Confirmation(AttemptConfirmation),
+}
+
+/// The begin form of `read`: a confirmation when its replaced attempt was
+/// lost in a reused child and its decoded input is UTF-8 text; else the
+/// batch begin (an erased input or one that is not text reaches no child,
+/// so it needs no fresh child). Pure.
+fn begin_form_of(read: ReadAttempt, decoded_input: Option<Vec<u8>>) -> BeginForm {
+    match (
+        read.replaced_attempt.was_lost_in_a_reused_child(),
+        decoded_input,
+    ) {
+        (true, Some(bytes)) => match String::from_utf8(bytes) {
+            Ok(input) => BeginForm::Confirmation(AttemptConfirmation { read, input }),
+            Err(not_text) => BeginForm::Batch {
+                read,
+                decoded_input: Some(not_text.into_bytes()),
+            },
+        },
+        (true, None) => BeginForm::Batch {
+            read,
+            decoded_input: None,
+        },
+        (false, decoded_input) => BeginForm::Batch {
+            read,
+            decoded_input,
+        },
+    }
+}
+
+/// The facts that the begin of an attempt committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BeginFacts {
     begun_at: DateTime<Utc>,
     effective_deadline: Option<DateTime<Utc>>,
-    max_attempts: i16,
-    replaced_attempt: ReplacedAttempt,
-    step_seq: Option<i32>,
-    trace_id: Option<Uuid>,
-    trace_carrier: Option<String>,
-    rerun_root_task_run_id: Option<Uuid>,
-    decoded_input: Option<Vec<u8>>,
-    options_encoded: Vec<u8>,
     stop_requested_before_launch: Option<StopRequestFacts>,
+}
+
+/// The begun attempt of `read` that the worker `worker_id` began with
+/// `begin`, with its decoded input `decoded_input`. Pure.
+fn build_prepared(
+    worker_id: i32,
+    read: ReadAttempt,
+    begin: BeginFacts,
+    decoded_input: Option<Vec<u8>>,
 ) -> PreparedBegunAttempt {
+    let ReadAttempt {
+        claimed,
+        options_encoded,
+        max_attempts,
+        deadline_scope: _,
+        trace_id,
+        trace_carrier,
+        rerun_root_task_run_id,
+        step_seq,
+        replaced_attempt,
+    } = read;
+    let BeginFacts {
+        begun_at,
+        effective_deadline,
+        stop_requested_before_launch,
+    } = begin;
     PreparedBegunAttempt {
         task_run_id: claimed.task_run_id,
         worker_id,
@@ -513,6 +597,77 @@ fn build_prepared(
         options_encoded,
         stop_requested_before_launch,
     }
+}
+
+/// Begins the claimed task confirmation `confirmation` of the worker
+/// `worker_id` in its own begin transaction: the isolated slot calls it once
+/// the fresh child of the confirmation is ready.
+///
+/// Errors: the begin failed ([`BrokerError`]); the entry stays claimed and
+/// not begun, for its claim lease.
+///
+/// # Panics
+///
+/// When the begin batch of the one item gives no outcome for it: the batch
+/// answers each item.
+pub(crate) async fn begin_attempt_confirmation(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    confirmation: &AttemptConfirmation,
+    notice_pump: Option<&Arc<OpenPools>>,
+) -> Result<AttemptConfirmationBegun, BrokerError> {
+    let read = &confirmation.read;
+    let item = BeginAttemptItem::from_claimed(&read.claimed, read.deadline_scope);
+    let id = read.claimed.task_run_id;
+    let batch = begin_attempt_batch(
+        pool,
+        log,
+        worker_id,
+        std::slice::from_ref(&item),
+        notice_pump,
+    )
+    .await?;
+    let Some(outcome) = batch.outcomes.get(&id) else {
+        panic!("the begin of the task confirmation of task run {id} gave no outcome for it");
+    };
+    let input = Some(confirmation.input.clone().into_bytes());
+    let begun = |begin: BeginFacts| build_prepared(worker_id, read.clone(), begin, input.clone());
+    Ok(match outcome {
+        BeginAttemptOutcome::Begun {
+            begun_at,
+            effective_deadline,
+        }
+        | BeginAttemptOutcome::AlreadyBegun {
+            begun_at,
+            effective_deadline,
+            stop_requested: None,
+        } => AttemptConfirmationBegun::Begun(begun(BeginFacts {
+            begun_at: *begun_at,
+            effective_deadline: *effective_deadline,
+            stop_requested_before_launch: None,
+        })),
+        BeginAttemptOutcome::AlreadyBegun {
+            begun_at,
+            effective_deadline,
+            stop_requested: stop @ Some(_),
+        } => AttemptConfirmationBegun::StoppedBeforeLaunch(begun(BeginFacts {
+            begun_at: *begun_at,
+            effective_deadline: *effective_deadline,
+            stop_requested_before_launch: *stop,
+        })),
+        other @ (BeginAttemptOutcome::LostClaim
+        | BeginAttemptOutcome::AlreadyEnded { .. }
+        | BeginAttemptOutcome::MissingLeaf { .. }
+        | BeginAttemptOutcome::LeaseExpired
+        | BeginAttemptOutcome::NotDue { .. }
+        | BeginAttemptOutcome::DeadlinePassed { .. }
+        | BeginAttemptOutcome::RunPaused
+        | BeginAttemptOutcome::RunQuarantined
+        | BeginAttemptOutcome::RunEnding { .. }) => {
+            AttemptConfirmationBegun::NotBegun(other.clone())
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
