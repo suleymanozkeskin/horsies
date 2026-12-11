@@ -788,6 +788,27 @@ async fn unpark_waiting_step_tasks(
     Ok(())
 }
 
+/// Owes the notice `run_change` of the run whose state this transaction
+/// changed. The caller pokes the notice pump after the commit.
+async fn owe_run_change_for_state_change(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<(), BrokerError> {
+    let _owed = query_in(
+        tx,
+        cx.log,
+        &OWE_RUN_CHANGE
+            .bind()
+            .value(&cx.begun.workflow_run_id)
+            .finish(),
+        cx.deadline,
+    )
+    .await?;
+    state.emitted_notices = true;
+    Ok(())
+}
+
 /// Pauses the run for its parent's pause cascade: the event, the state, the
 /// parked step tasks and the pause of its own children.
 async fn pause_run_by_parent(
@@ -811,7 +832,8 @@ async fn pause_run_by_parent(
     )
     .await?;
     let upd_sql = format!(
-        "UPDATE horsies.{} SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
+        "UPDATE horsies.{} SET state = 2::smallint, state_change_seq = state_change_seq + 1, \
+         pause_reason = $3, pause_event_seq = $4 \
          WHERE id = $1 AND retention_class_id = $2",
         cx.leaves.run_leaf
     );
@@ -836,6 +858,7 @@ async fn pause_run_by_parent(
     )
     .await?;
     state.run.state = 2;
+    owe_run_change_for_state_change(tx, cx, state).await?;
     park_waiting_step_tasks(tx, cx).await?;
     cascade_to_started_children(state, CascadeKind::Pause);
     Ok(())
@@ -864,7 +887,8 @@ async fn resume_run_by_parent(
     )
     .await?;
     let upd_sql = format!(
-        "UPDATE horsies.{} SET state = 1::smallint, pause_reason = NULL, pause_event_seq = NULL \
+        "UPDATE horsies.{} SET state = 1::smallint, state_change_seq = state_change_seq + 1, \
+         pause_reason = NULL, pause_event_seq = NULL \
          WHERE id = $1 AND retention_class_id = $2",
         cx.leaves.run_leaf
     );
@@ -879,6 +903,7 @@ async fn resume_run_by_parent(
     )
     .await?;
     state.run.state = 1;
+    owe_run_change_for_state_change(tx, cx, state).await?;
     unpark_waiting_step_tasks(tx, cx, state).await?;
     cascade_to_started_children(state, CascadeKind::Resume);
     Ok(())
@@ -937,7 +962,7 @@ async fn enter_ending_by_command(
 
 /// Settles the open wait for first or wait for all (its answer in inbox
 /// order, then its time), and enters the ending of a run whose end window
-/// or deadline has passed.
+/// has passed.
 async fn settle_waits(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
@@ -972,37 +997,22 @@ async fn settle_waits(
         state.run_counters_dirty = true;
         state.phase1_steps_recorded += settled;
     }
-    let due = due_run_timer(
-        state.run.state,
-        state.run.end_window_ends_at,
-        cx.begun.deadline,
-        cx.db_now,
-    );
-    if let Some(timer) = due {
-        enter_ending_at_run_timer(tx, cx, state, timer).await?;
+    if end_window_is_due(state.run.state, state.run.end_window_ends_at, cx.db_now) {
+        enter_ending_at_end_window(tx, cx, state).await?;
     }
     Ok(())
 }
 
-/// A run timer is due: the run enters its ending, cancelled by the end
-/// window or expired by the run deadline. The ending drain runs in this
-/// wake-up, and the function's code does not.
-async fn enter_ending_at_run_timer(
+/// The end window is due: the run enters its ending, cancelled with the
+/// cause of the end window. The ending drain runs in this wake-up, and the
+/// function's code does not.
+async fn enter_ending_at_end_window(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
-    timer: DueRunTimer,
 ) -> Result<(), BrokerError> {
-    let (intended_end, cause) = match timer {
-        DueRunTimer::EndWindow => (
-            WorkflowRunState::Cancelled,
-            WorkflowStateChangeCause::EndingByEndWindow,
-        ),
-        DueRunTimer::RunDeadline => (
-            WorkflowRunState::Expired,
-            WorkflowStateChangeCause::EndingByDeadline,
-        ),
-    };
+    let intended_end = WorkflowRunState::Cancelled;
+    let cause = WorkflowStateChangeCause::EndingByEndWindow;
     let _ending_status = query_in(
         tx,
         cx.log,

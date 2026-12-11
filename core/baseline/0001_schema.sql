@@ -1559,7 +1559,7 @@ CREATE TABLE horsies_workflow_runs (
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire
     state smallint NOT NULL,
-    state_change_seq integer NOT NULL DEFAULT 1, -- 1 at the start; + 1 in the statement of each state change
+    state_change_seq integer NOT NULL, -- 1 at the start (each insert names it); + 1 in the statement of each state change
                                           -- (and in no other statement): the token of a state wait
     pause_reason smallint NULL,           -- states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause
                                           -- reached this child (the pause event names the parent in its data)

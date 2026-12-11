@@ -307,7 +307,7 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
         StatementLog::Off,
         None,
         EndBatchOptions::default(),
-        None,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     );
     let batcher = FinalizeBatcher::new(
         writer,

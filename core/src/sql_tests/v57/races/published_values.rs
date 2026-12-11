@@ -95,7 +95,7 @@ async fn turn_on(
         Arc::clone(&h.pool),
         StatementLog::Off,
         begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         move |ctx| Box::pin(publishes_after_the_hand_off(ctx, replayed, hand_off)),
     )
     .await

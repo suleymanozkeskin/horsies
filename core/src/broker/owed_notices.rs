@@ -353,6 +353,13 @@ impl NoticePump {
         }
     }
 
+    /// Holds the pump: it counts pokes and never drains, so a test that reads the
+    /// notices a write owes finds them in the outbox.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self) {
+        *lock(&self.stage) = RunStage::Running { poked: false };
+    }
+
     /// Whether a drain run runs or the watch task watches a transaction.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_busy(&self) -> bool {

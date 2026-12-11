@@ -396,7 +396,7 @@ async fn a_version_move_that_waits_for_a_frontier_of_a_running_wake_up_is_record
         run,
         WorkflowRunCommandAction::MoveToVersion { version: 3 },
     );
-    let options = DurableRunOptions::default();
+    let options = DurableRunOptions::for_test_url(h.db.url());
     let (turn, moved) = tokio::join!(
         run_durable_wake_up(
             Arc::clone(&h.pool),

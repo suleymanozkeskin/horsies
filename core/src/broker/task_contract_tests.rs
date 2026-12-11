@@ -55,7 +55,7 @@ use crate::broker::task_waits::{
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, SeatEndCode};
+use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode};
 use crate::core::config::schedule::{IntervalSchedule, SchedulePattern};
 use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::enqueue::{
@@ -654,7 +654,9 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
     .execute(&fx.pool)
     .await
     .unwrap();
-    let releaser = TaskEndDeadWorkerReleaser::new(None);
+    let releaser = TaskEndDeadWorkerReleaser::new(
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+    );
     let _reaped = reap_unreaped_workers(
         &fx.core,
         StatementLog::Off,
@@ -1709,7 +1711,7 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
         other => panic!("expected Published, got {other:?}"),
     }
 
-    // Waiting past publish_count = 1 when the run ends returns EndedWithoutNewPublish.
+    // Waiting past publish_count = 1 when the run ends answers the timed-out form with the ended state.
     let fence = AttemptFence::new(task_run_id, gen, fx.ids.worker_id, 1).unwrap();
     let _ = end_task_run(
         &fx.core,
@@ -1736,10 +1738,13 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
     )
     .await
     .expect("wait after run end");
-    assert!(matches!(
+    assert_eq!(
         ended,
-        TaskPublishedWaitOutcome::EndedWithoutNewPublish(_)
-    ));
+        TaskPublishedWaitOutcome::TimedOut {
+            task_run_id,
+            last_state: TaskRunStateCode::Ended,
+        }
+    );
     wait_pool.close();
 }
 

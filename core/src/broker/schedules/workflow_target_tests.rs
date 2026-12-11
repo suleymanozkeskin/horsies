@@ -201,7 +201,7 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
     let begun = h.begin_next_wake_up_of("dur.sched").await;
     let options = DurableRunOptions {
         codec: Arc::new(ContextKeyedCodec),
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(h.db.url())
     };
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),
@@ -489,7 +489,7 @@ async fn complete_the_next_wake_up(h: &GraphTestHarness) {
     let begun = h.begin_next_wake_up_of("dur.sched").await;
     let options = DurableRunOptions {
         codec: Arc::new(ContextKeyedCodec),
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(h.db.url())
     };
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),

@@ -113,7 +113,7 @@ async fn the_begin_of_a_run_hook_task_run_gives_its_host_the_run_end_as_the_end_
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         body,
     )
     .await
@@ -237,7 +237,7 @@ async fn each_wake_up_of_a_step_hook_workflow_run_gives_its_body_the_step_end_as
         .await;
     let _ended = h.pump_one_wake_up(None).await.expect("step end wake-up");
     let inputs: Inputs = Arc::new(Mutex::new(Vec::new()));
-    let options = DurableRunOptions::default();
+    let options = DurableRunOptions::for_test_url(h.db.url());
     let first = begin_durable(&h).await;
     let body = recording_body(Arc::clone(&inputs));
     let _suspended = run_durable_wake_up(
@@ -362,7 +362,7 @@ async fn a_new_step_hook_target_past_the_maximum_quarantines_the_run_with_the_de
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         hooked_step_body(vec![new_target]),
     )
     .await
@@ -482,7 +482,7 @@ async fn complete_recording(h: &GraphTestHarness, sink: &Inputs, result: &'stati
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         body,
     )
     .await

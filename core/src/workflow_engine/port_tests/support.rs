@@ -829,7 +829,7 @@ impl GraphTestHarness {
             Arc::clone(&self.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(self.db.url()),
             body,
         )
         .await
@@ -898,7 +898,9 @@ impl GraphTestHarness {
             BeginWakeUpOutcome::Begun(b) | BeginWakeUpOutcome::AlreadyBegun(b) => b,
             other => panic!("unexpected begin_wake_up outcome: {other:?}"),
         };
-        let outcome = execute_graph_wake_up(
+        // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot
+        // for it in this frame.
+        let outcome = Box::pin(execute_graph_wake_up(
             &self.pool,
             StatementLog::Off,
             codec,
@@ -906,7 +908,7 @@ impl GraphTestHarness {
             &self.builders,
             self.wake_up_options.clone(),
             None,
-        )
+        ))
         .await
         .expect("execute_graph_wake_up");
         Some((entry.workflow_run_id, outcome))
@@ -1187,12 +1189,20 @@ impl GraphTestHarness {
             issuer: CommandIssuer::Operator,
             action,
         };
-        run_workflow_run_command(&self.pool, StatementLog::Off, None, &command).await
+        // Boxed: the future of a command is large, and a debug build keeps a stack slot
+        // for it in this frame.
+        Box::pin(run_workflow_run_command(
+            &self.pool,
+            StatementLog::Off,
+            None,
+            &command,
+        ))
+        .await
     }
 
     /// Runs one operator command that must apply.
     pub(crate) async fn command_applies(&self, run_id: Uuid, action: WorkflowRunCommandAction) {
-        match self.command(run_id, action).await {
+        match Box::pin(self.command(run_id, action)).await {
             Ok(CommandAnswer::Applied { .. }) => {}
             other => panic!("command {action:?} on run {run_id}: expected Applied, got {other:?}"),
         }

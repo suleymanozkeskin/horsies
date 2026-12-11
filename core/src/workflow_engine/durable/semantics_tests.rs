@@ -103,7 +103,7 @@ async fn task_run_of_kind(fx: &DurableFixture, run: Uuid, kind: i16) -> Uuid {
 /// history with another body.
 async fn run_with_history(fx: &DurableFixture) -> Uuid {
     let run = fx.start_parent(b"{}").await;
-    let first = wake_up!(fx, &DurableRunOptions::default(), |ctx| {
+    let first = wake_up!(fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx.record("seed", || b"1".to_vec()).await?;
             let _ = ctx
@@ -127,17 +127,21 @@ async fn a_patch_added_after_a_runs_history_answers_false_on_its_replay() {
     let run = run_with_history(&fx).await;
     let answers = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&answers);
-    let second = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            let _ = ctx.record("seed", || b"never runs".to_vec()).await?;
-            let applies = ctx.patch("faster_algorithm").await?;
-            seen.lock().expect("answers").push(applies);
-            let _ = ctx
-                .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
-                .await?;
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let second = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let _ = ctx.record("seed", || b"never runs".to_vec()).await?;
+                let applies = ctx.patch("faster_algorithm").await?;
+                seen.lock().expect("answers").push(applies);
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     assert!(matches!(
         second.outcome,
         DurableTurnOutcome::Completed { .. }
@@ -165,16 +169,20 @@ async fn a_patch_at_the_end_of_the_history_records_its_marker_and_answers_true_o
     let answers = Arc::new(Mutex::new(Vec::new()));
     for wake_up in 0..2 {
         let seen = Arc::clone(&answers);
-        let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-            Box::pin(async move {
-                let applies = ctx.patch("faster_algorithm").await?;
-                seen.lock().expect("answers").push(applies);
-                let _ = ctx
-                    .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
-                    .await?;
-                Ok(DurableBodyResult::Completed(b"1".to_vec()))
-            })
-        });
+        let report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let applies = ctx.patch("faster_algorithm").await?;
+                    seen.lock().expect("answers").push(applies);
+                    let _ = ctx
+                        .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
         match wake_up {
             0 => {
                 assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
@@ -202,7 +210,7 @@ async fn a_patch_at_the_end_of_the_history_records_its_marker_and_answers_true_o
 async fn a_patch_that_finds_another_patch_marker_answers_false_and_the_other_patch_replays() {
     let fx = DurableFixture::new().await;
     let _run = fx.start_parent(b"{}").await;
-    let first = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let first = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             assert!(ctx.patch("old_patch").await?);
             let _ = ctx
@@ -215,17 +223,21 @@ async fn a_patch_that_finds_another_patch_marker_answers_false_and_the_other_pat
     let _ = fx.complete_one_queued_task(b"\"done\"").await;
     let answers = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&answers);
-    let second = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            let newer = ctx.patch("newer_patch").await?;
-            let older = ctx.patch("old_patch").await?;
-            seen.lock().expect("answers").extend([newer, older]);
-            let _ = ctx
-                .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
-                .await?;
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let second = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let newer = ctx.patch("newer_patch").await?;
+                let older = ctx.patch("old_patch").await?;
+                seen.lock().expect("answers").extend([newer, older]);
+                let _ = ctx
+                    .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     assert!(matches!(
         second.outcome,
         DurableTurnOutcome::Completed { .. }
@@ -256,15 +268,19 @@ async fn a_steps_operation_key_is_the_same_on_every_replay_and_retry() {
             retry: StepRetry::from_stored_options(&flaky_retry_options(1, 1)),
             ..DatabaseStepConfig::default()
         };
-        let _report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-            Box::pin(async move {
-                let _ = flaky_attempts(ctx, &target, config, 100, 2, counted).await?;
-                let _ = ctx
-                    .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
-                    .await?;
-                Ok(DurableBodyResult::Completed(b"1".to_vec()))
-            })
-        });
+        let _report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let _ = flaky_attempts(ctx, &target, config, 100, 2, counted).await?;
+                    let _ = ctx
+                        .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
         keys.push(task_run_of_kind(&fx, run, 3).await);
         advance_clock(&fx, 31).await;
         if keys.len() == 2 {
@@ -290,7 +306,7 @@ async fn a_steps_operation_key_is_the_same_on_every_replay_and_retry() {
 /// segment: a task step. Returns the run, with its second step waiting.
 async fn run_to_second_segment(fx: &DurableFixture) -> Uuid {
     let run = fx.start_parent(b"{\"round\":1}").await;
-    let first = wake_up!(fx, &DurableRunOptions::default(), |ctx| {
+    let first = wake_up!(fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
@@ -300,7 +316,7 @@ async fn run_to_second_segment(fx: &DurableFixture) -> Uuid {
     });
     assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
     let _ = fx.complete_one_queued_task(b"\"one\"").await;
-    let seam = wake_up!(fx, &DurableRunOptions::default(), |ctx| {
+    let seam = wake_up!(fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
@@ -312,7 +328,7 @@ async fn run_to_second_segment(fx: &DurableFixture) -> Uuid {
         seam.outcome,
         DurableTurnOutcome::NewSegment { .. }
     ));
-    let second = wake_up!(fx, &DurableRunOptions::default(), |ctx| {
+    let second = wake_up!(fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"2".to_vec()))
@@ -346,7 +362,7 @@ async fn the_operation_keys_of_two_steps_on_either_side_of_a_segment_seam_differ
 async fn the_steps_of_a_sealed_segment_stay_unchanged_and_readable_after_the_seam() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{\"round\":1}").await;
-    let first = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let first = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
@@ -356,7 +372,7 @@ async fn the_steps_of_a_sealed_segment_stay_unchanged_and_readable_after_the_sea
     });
     assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
     let _ = fx.complete_one_queued_task(b"\"one\"").await;
-    let seam = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let seam = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
@@ -370,7 +386,7 @@ async fn the_steps_of_a_sealed_segment_stay_unchanged_and_readable_after_the_sea
     ));
     let sealed = sealed_segment_facts(&fx, run).await;
     assert_eq!(sealed.len(), 1);
-    let next = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let next = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx.record("second_segment", || b"2".to_vec()).await?;
             Ok(DurableBodyResult::Completed(b"2".to_vec()))
@@ -425,7 +441,7 @@ async fn sealed_segment_facts(
 async fn a_step_priority_override_is_the_priority_of_its_task_run_and_its_entry() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    let first = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let first = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let mut request = DurableTaskRequest::new("work.echo", b"1".to_vec());
             request.priority_override = Some(7);
@@ -459,15 +475,20 @@ async fn a_record_over_the_recorded_value_maximum_ends_its_step_value_too_large_
     let _run = fx.start_parent(b"{}").await;
     let outcome = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&outcome);
-    let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            let too_large =
-                usize::try_from(crate::core::defaults::RECORDED_VALUE_MAXIMUM).expect("a size") + 1;
-            let result = ctx.record("big", || vec![b'x'; too_large]).await?;
-            *seen.lock().expect("outcome") = Some(result);
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let report = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let too_large = usize::try_from(crate::core::defaults::RECORDED_VALUE_MAXIMUM)
+                    .expect("a size")
+                    + 1;
+                let result = ctx.record("big", || vec![b'x'; too_large]).await?;
+                *seen.lock().expect("outcome") = Some(result);
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     assert!(matches!(
         report.outcome,
         DurableTurnOutcome::Completed { .. }
@@ -580,7 +601,7 @@ async fn segment_full_run(fx: &DurableFixture, records: usize) -> Uuid {
     let run = fx.start_parent(b"{}").await;
     let options = DurableRunOptions {
         max_steps_per_segment: 1,
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let report = wake_up!(fx, &options, move |ctx| {
         Box::pin(async move {
@@ -743,9 +764,10 @@ async fn a_database_step_that_failed_with_a_declared_error_replays_the_same_fail
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
     let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let options = DurableRunOptions::for_test_url(fx.db.url());
     for wake_up in 0..2 {
         let (target, counted, seen) = (target.clone(), Arc::clone(&tries), Arc::clone(&outcomes));
-        let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
+        let report = wake_up!(&fx, &options, move |ctx| {
             Box::pin(async move {
                 let outcome = declined_database_step(ctx, &target, counted).await?;
                 seen.lock().expect("outcomes").push(outcome);
@@ -805,7 +827,7 @@ async fn a_database_step_that_failed_with_a_declared_error_replays_the_same_fail
 async fn a_step_task_run_of_a_durable_function_carries_no_caller_key() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    let first = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let first = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
@@ -841,13 +863,17 @@ async fn a_result_and_a_published_value_over_the_limit_are_refused() {
     let published = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&published);
     let run = fx.start_parent(b"{}").await;
-    let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            let outcome = ctx.publish("status", &vec![b'x'; too_large]).await?;
-            *seen.lock().expect("published") = Some(outcome);
-            Ok(DurableBodyResult::Completed(vec![b'y'; too_large]))
-        })
-    });
+    let report = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let outcome = ctx.publish("status", &vec![b'x'; too_large]).await?;
+                *seen.lock().expect("published") = Some(outcome);
+                Ok(DurableBodyResult::Completed(vec![b'y'; too_large]))
+            })
+        }
+    );
     assert!(matches!(
         *published.lock().expect("published"),
         Some(DurablePublishOutcome::ValueTooLarge { .. })
@@ -884,31 +910,35 @@ async fn a_database_step_past_its_declared_timeout_ends_task_timeout_and_retries
             step_timeout: Some(Duration::from_millis(300)),
             ..DatabaseStepConfig::default()
         };
-        let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-            Box::pin(async move {
-                let _ = ctx
-                    .database_step(
-                        &target,
-                        "work.db",
-                        b"{}".to_vec(),
-                        config,
-                        &[],
-                        move |mut db_tx| {
-                            let n = counted.fetch_add(1, Ordering::SeqCst);
-                            Box::pin(async move {
-                                if n == 0 {
-                                    db_tx
-                                        .execute_sql("slow", "SELECT pg_sleep(30)", &[], &[])
-                                        .await?;
-                                }
-                                Ok(b"\"done\"".to_vec())
-                            })
-                        },
-                    )
-                    .await?;
-                Ok(DurableBodyResult::Completed(b"1".to_vec()))
-            })
-        });
+        let report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let _ = ctx
+                        .database_step(
+                            &target,
+                            "work.db",
+                            b"{}".to_vec(),
+                            config,
+                            &[],
+                            move |mut db_tx| {
+                                let n = counted.fetch_add(1, Ordering::SeqCst);
+                                Box::pin(async move {
+                                    if n == 0 {
+                                        db_tx
+                                            .execute_sql("slow", "SELECT pg_sleep(30)", &[], &[])
+                                            .await?;
+                                    }
+                                    Ok(b"\"done\"".to_vec())
+                                })
+                            },
+                        )
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
         match wake_up {
             0 => {
                 assert!(
@@ -937,12 +967,16 @@ async fn a_sleep_until_a_datetime_suspends_to_it_and_a_past_one_completes_at_onc
     let fx = DurableFixture::new().await;
     let wake_at = database_now(&fx).await + chrono::Duration::hours(2);
     let _run = fx.start_parent(b"{}").await;
-    let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            ctx.sleep(DurableSleepRequest::until(wake_at)).await?;
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let report = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                ctx.sleep(DurableSleepRequest::until(wake_at)).await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     let DurableTurnOutcome::Suspend {
         next_due_at: Some(due),
         ..
@@ -953,12 +987,16 @@ async fn a_sleep_until_a_datetime_suspends_to_it_and_a_past_one_completes_at_onc
     assert_eq!(due.timestamp_micros(), wake_at.timestamp_micros());
     let past = database_now(&fx).await - chrono::Duration::minutes(5);
     let _second = fx.start_parent(b"{}").await;
-    let done = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            ctx.sleep(DurableSleepRequest::until(past)).await?;
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let done = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                ctx.sleep(DurableSleepRequest::until(past)).await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
 }
 
@@ -987,12 +1025,16 @@ async fn a_step_retry_with_an_exponential_delay_waits_each_doubled_delay_within_
             retry: StepRetry::from_stored_options(options),
             ..DatabaseStepConfig::default()
         };
-        let report = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-            Box::pin(async move {
-                let _ = flaky_attempts(ctx, &target, config, 100, 99, counted).await?;
-                Ok(DurableBodyResult::Completed(b"1".to_vec()))
-            })
-        });
+        let report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let _ = flaky_attempts(ctx, &target, config, 100, 99, counted).await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
         let after = database_now(&fx).await;
         let DurableTurnOutcome::Suspend {
             next_due_at: Some(due),
@@ -1020,7 +1062,7 @@ async fn a_step_retry_with_an_exponential_delay_waits_each_doubled_delay_within_
 async fn a_child_of_a_parent_on_an_older_version_runs_the_called_or_the_newest_version() {
     let fx = DurableFixture::new().await;
     let parent = fx.start_parent(b"{}").await;
-    let _report = wake_up!(&fx, &DurableRunOptions::default(), |ctx| {
+    let _report = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
             let newest = ctx
                 .start_child(DurableChildRequest::new("dur.parent", b"{}".to_vec()))
@@ -1087,17 +1129,21 @@ async fn assert_wait_returns_at_its_until(
     let run = fx.start_parent(b"{}").await;
     let until = database_now(&fx).await + chrono::Duration::hours(1);
     let first_member = member.clone();
-    let first = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            let _ = ctx
-                .wait_first(
-                    &[first_member],
-                    WaitUntil::Bound(GraphTimerTarget::until(until)),
-                )
-                .await?;
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let first = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .wait_first(
+                        &[first_member],
+                        WaitUntil::Bound(GraphTimerTarget::until(until)),
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     let DurableTurnOutcome::Suspend {
         next_due_at: Some(due),
         ..
@@ -1120,15 +1166,19 @@ async fn assert_wait_returns_at_its_until(
     advance_clock(&fx, 3_601).await;
     let answer = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&answer);
-    let second = wake_up!(&fx, &DurableRunOptions::default(), move |ctx| {
-        Box::pin(async move {
-            let got = ctx
-                .wait_first(&[member], WaitUntil::Bound(GraphTimerTarget::until(until)))
-                .await?;
-            *seen.lock().expect("answer") = Some(got);
-            Ok(DurableBodyResult::Completed(b"1".to_vec()))
-        })
-    });
+    let second = wake_up!(
+        &fx,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let got = ctx
+                    .wait_first(&[member], WaitUntil::Bound(GraphTimerTarget::until(until)))
+                    .await?;
+                *seen.lock().expect("answer") = Some(got);
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        }
+    );
     assert!(matches!(
         second.outcome,
         DurableTurnOutcome::Completed { .. }
@@ -1241,39 +1291,43 @@ async fn parent_with_child_and_signal(fx: &DurableFixture, forward: bool) -> (Uu
     let until = database_now(fx).await + chrono::Duration::hours(1);
     let rc = fx.wf_rc_id;
     for wake_up in 0..2 {
-        let report = wake_up!(fx, &DurableRunOptions::default(), move |ctx| {
-            Box::pin(async move {
-                let child = ctx
-                    .start_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
-                    .await?;
-                let child_run = child.child_workflow_run_id;
-                let member = WaitMember::Signal(SignalArrival::Declared {
-                    name: "approval".to_owned(),
-                    match_key: SignalMatchKey::NoKey,
-                });
-                let answer = ctx
-                    .wait_first(&[member], WaitUntil::Bound(GraphTimerTarget::until(until)))
-                    .await?;
-                if let (true, WaitFirstAnswer::SignalReceived { .. }, Some(child_run)) =
-                    (forward, &answer, child_run)
-                {
-                    let request = crate::workflow_engine::signals::SignalSendRequest {
-                        target: WorkflowRunLocation {
-                            workflow_run_id: child_run,
-                            retention_class_id: rc,
-                        },
-                        expected_workflow_name: "dur.child".to_owned(),
-                        signal_name: "approval".to_owned(),
-                        payload: b"1".to_vec(),
+        let report = wake_up!(
+            fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let child = ctx
+                        .start_child(DurableChildRequest::new("dur.child", b"{}".to_vec()))
+                        .await?;
+                    let child_run = child.child_workflow_run_id;
+                    let member = WaitMember::Signal(SignalArrival::Declared {
+                        name: "approval".to_owned(),
                         match_key: SignalMatchKey::NoKey,
-                        dedup: crate::workflow_engine::signals::SignalDedup::ByRequestId,
-                        request_id: mint_workflow_id().expect("a request id"),
-                    };
-                    let _ = ctx.signal(request).await?;
-                }
-                Ok(DurableBodyResult::Completed(b"1".to_vec()))
-            })
-        });
+                    });
+                    let answer = ctx
+                        .wait_first(&[member], WaitUntil::Bound(GraphTimerTarget::until(until)))
+                        .await?;
+                    if let (true, WaitFirstAnswer::SignalReceived { .. }, Some(child_run)) =
+                        (forward, &answer, child_run)
+                    {
+                        let request = crate::workflow_engine::signals::SignalSendRequest {
+                            target: WorkflowRunLocation {
+                                workflow_run_id: child_run,
+                                retention_class_id: rc,
+                            },
+                            expected_workflow_name: "dur.child".to_owned(),
+                            signal_name: "approval".to_owned(),
+                            payload: b"1".to_vec(),
+                            match_key: SignalMatchKey::NoKey,
+                            dedup: crate::workflow_engine::signals::SignalDedup::ByRequestId,
+                            request_id: mint_workflow_id().expect("a request id"),
+                        };
+                        let _ = ctx.signal(request).await?;
+                    }
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
         if wake_up == 0 {
             assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
             send_approval(fx, parent).await;

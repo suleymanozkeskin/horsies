@@ -180,7 +180,7 @@ async fn run_turn_set(
     let options = DurableRunOptions {
         max_steps_per_segment: SEGMENT_STEPS,
         wake_up_time_limit: TURN_TIME_LIMIT,
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(h.db.url())
     };
     let input = format!("\"{}\"", "c".repeat(SENT_INPUT_CHARS)).into_bytes();
     let item = TaskSendItem::new(SENT_TASK, h.task_class_id, input);

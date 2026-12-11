@@ -309,6 +309,12 @@ impl OpenPools {
         &self.pools
     }
 
+    /// Holds the notice pump (see `NoticePump::hold_for_test`).
+    #[cfg(test)]
+    pub(crate) fn hold_the_pump_for_test(&self) {
+        self.notices.hold_for_test();
+    }
+
     pub(crate) fn main(&self) -> &CorePool {
         self.pools.main()
     }
@@ -750,6 +756,15 @@ pub(crate) fn open_pools_for_test_url(url: &str) -> Arc<OpenPools> {
     handle_for_test_url(url)
         .pools()
         .expect("the pools of a test database open")
+}
+
+/// The open pools of the test database of `url`, with a notice pump that never drains: the
+/// required pool holder of code under test that reads the notices it owes from the outbox.
+#[cfg(test)]
+pub(crate) fn open_pools_with_held_pump_for_test_url(url: &str) -> Arc<OpenPools> {
+    let pools = open_pools_for_test_url(url);
+    pools.hold_the_pump_for_test();
+    pools
 }
 
 /// A main core pool on the test database of `url`, for the free lifecycle

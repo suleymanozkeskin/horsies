@@ -1755,7 +1755,9 @@ async fn reap_the_lost_worker(database: &TestDatabase, pool: &CorePool, worker_i
         .await
         .expect("declare the lost worker dead");
     assert_eq!(dead, 1);
-    let releaser = TaskEndDeadWorkerReleaser::new(None);
+    let releaser = TaskEndDeadWorkerReleaser::new(
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(database.url()),
+    );
     let _reaped = reap_unreaped_workers(
         pool,
         StatementLog::Off,

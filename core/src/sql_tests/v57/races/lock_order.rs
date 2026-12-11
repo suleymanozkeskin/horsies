@@ -66,7 +66,7 @@ async fn turn(
         Arc::clone(&h.pool),
         StatementLog::Off,
         begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         signals(h, peer),
     )
     .await

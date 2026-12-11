@@ -647,7 +647,7 @@ async fn a_published_value_wait_on_a_run_that_ended_with_no_newer_publish_answer
     .expect("the wait");
     assert_eq!(
         answer,
-        ChangeWaitOutcome::EndedWithoutNewPublish {
+        ChangeWaitOutcome::TimedOut {
             workflow_run_id: run,
             state: WorkflowRunStateCode::Ended,
         }
@@ -821,7 +821,7 @@ async fn an_erased_published_value_of_a_workflow_run_reads_value_erased() {
     let begun = h.begin_next_wake_up_of("dur.w").await;
     let options = DurableRunOptions {
         codec: Arc::clone(&codec) as Arc<dyn ValueCodec>,
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(h.db.url())
     };
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),

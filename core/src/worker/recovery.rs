@@ -204,15 +204,15 @@ static READ_TASK_RETRY_META_MARKER: TypedStatement =
 ///   options to admit a retry for `ATTEMPT_LOST_WITH_WORKER` when configured
 ///   and within budget, or else finalize as failed with `ended_by = Recovery`
 ///   (`2`) and `ended_how = WorkerLost` (`10`).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TaskEndDeadWorkerReleaser {
-    notice_pump: Option<Arc<OpenPools>>,
+    notice_pump: Arc<OpenPools>,
 }
 
 impl TaskEndDeadWorkerReleaser {
-    /// Creates a [`TaskEndDeadWorkerReleaser`] with an optional [`NoticePump`]
-    /// pool handle poked after committed end batches.
-    pub fn new(notice_pump: Option<Arc<OpenPools>>) -> Self {
+    /// Creates a [`TaskEndDeadWorkerReleaser`] with the pool handle of the
+    /// [`NoticePump`] that it pokes after committed end batches.
+    pub fn new(notice_pump: Arc<OpenPools>) -> Self {
         Self { notice_pump }
     }
 }
@@ -437,7 +437,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                     None,
                     &items,
                     EndBatchOptions::default(),
-                    self.notice_pump.as_ref(),
+                    Some(&self.notice_pump),
                 )
                 .await
                 .map_err(|err| match err {
@@ -682,8 +682,8 @@ pub struct ReaperRelayInputs<'a> {
 
 /// Executes one complete reaper pass combining:
 /// 1. Two-read monotonic worker death declaration ([`declare_stalled_workers_dead`])
-/// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`]) — defaults
-///    to [`TaskEndDeadWorkerReleaser`] when `release_hook` is `None` so both
+/// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`]) — through
+///    `release_hook` (the worker passes a [`TaskEndDeadWorkerReleaser`]) so both
 ///    `state = 2` claims and `state IN (3, 5)` begun/cancelling attempts are handled
 /// 3. Claim-lease expiry (`run_lease_expiry_pass`)
 /// 4. Pre-attempt deadline expiry (`run_deadline_pass`)
@@ -704,15 +704,12 @@ pub async fn run_reaper_pass(
     now: Instant,
     self_worker_id: Option<i32>,
     options: &ReaperPassOptions,
-    release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+    release_hook: &dyn DeadWorkerEntryReleaser,
     relay_inputs: ReaperRelayInputs<'_>,
 ) -> Result<ReaperPassReport, ReaperPassError> {
-    let default_releaser = TaskEndDeadWorkerReleaser::default();
-    let effective_hook: &dyn DeadWorkerEntryReleaser = release_hook.unwrap_or(&default_releaser);
-
     let declared_dead =
         declare_stalled_workers_dead(main_pool, log, tracker, now, self_worker_id).await?;
-    let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(effective_hook)).await?;
+    let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(release_hook)).await?;
 
     let lease_expired_returned = if options.run_lease_expiry {
         run_lease_expiry_pass(main_pool, log, options.lease_expiry_batch).await?
@@ -827,6 +824,9 @@ mod dead_worker_releaser_tests {
     #[tokio::test]
     async fn dead_worker_releaser_reaps_claimed_begun_retry_and_cancelling_entries() {
         let fx = TaskSendFixture::new().await;
+        let releaser = TaskEndDeadWorkerReleaser::new(
+            crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        );
         for (id, code) in [
             (6101_i32, "TASK_CANCELLED"),
             (6102_i32, BuiltInCode::AttemptLostWithWorker.as_str()),
@@ -974,7 +974,7 @@ mod dead_worker_releaser_tests {
             t0,
             Some(fx.ids.worker_id),
             &opts,
-            None,
+            &releaser,
             ReaperRelayInputs { codec: None },
         )
         .await
@@ -990,7 +990,7 @@ mod dead_worker_releaser_tests {
             t0 + Duration::from_millis(100),
             Some(fx.ids.worker_id),
             &opts,
-            None,
+            &releaser,
             ReaperRelayInputs { codec: None },
         )
         .await
@@ -1150,6 +1150,9 @@ mod dead_worker_releaser_tests {
             .unwrap();
 
         let pool = Arc::new(core_pool_for_test_url(db.url()));
+        let releaser = TaskEndDeadWorkerReleaser::new(
+            crate::broker::pools::open_pools_with_held_pump_for_test_url(db.url()),
+        );
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
             .unwrap();
@@ -1263,7 +1266,7 @@ mod dead_worker_releaser_tests {
             t0,
             Some(peer.worker_id),
             &opts,
-            None,
+            &releaser,
             ReaperRelayInputs { codec: None },
         )
         .await
@@ -1277,7 +1280,7 @@ mod dead_worker_releaser_tests {
             t0 + Duration::from_millis(100),
             Some(peer.worker_id),
             &opts,
-            None,
+            &releaser,
             ReaperRelayInputs { codec: None },
         )
         .await
@@ -1298,7 +1301,7 @@ mod dead_worker_releaser_tests {
             t0 + Duration::from_millis(200),
             Some(peer.worker_id),
             &opts,
-            None,
+            &releaser,
             ReaperRelayInputs { codec: None },
         )
         .await
@@ -1375,6 +1378,9 @@ mod dead_worker_releaser_tests {
         use crate::core::history::enqueue::DeclaredRunLimit;
 
         let fx = TaskSendFixture::new().await;
+        let releaser = TaskEndDeadWorkerReleaser::new(
+            crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        );
         let mut item = TaskSendItem::new("wait_reuse_task", fx.period_14d_class, b"w".to_vec());
         item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
@@ -1401,6 +1407,7 @@ mod dead_worker_releaser_tests {
             let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
             let fx = &fx;
             let options = &options;
+            let releaser = &releaser;
             async move {
                 run_reaper_pass(
                     &fx.core,
@@ -1410,7 +1417,7 @@ mod dead_worker_releaser_tests {
                     at,
                     Some(fx.ids.worker_id),
                     options,
-                    None,
+                    releaser,
                     ReaperRelayInputs { codec: None },
                 )
                 .await

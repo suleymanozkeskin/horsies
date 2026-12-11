@@ -171,7 +171,7 @@ where
         Arc::clone(&h.pool),
         StatementLog::Off,
         begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         body,
     )
     .await

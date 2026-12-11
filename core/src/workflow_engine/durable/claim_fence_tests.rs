@@ -106,7 +106,7 @@ async fn an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let _step = ctx
@@ -161,7 +161,7 @@ async fn turn_after_a_stolen_claim(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let _generation = steal_the_claim(&thief, run).await;
@@ -256,7 +256,7 @@ async fn a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let _generation = steal_the_claim(&thief, run).await;
@@ -312,7 +312,7 @@ async fn database_step_turn(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let (sql, mut tell) = match side {
@@ -476,7 +476,7 @@ async fn inline_and_database_step_turn(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let _inline = ctx
@@ -597,7 +597,7 @@ async fn queued_step_turn(fx: &DurableFixture) -> DurableTurnOutcome {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let step = ctx
@@ -715,6 +715,7 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
 /// completes when the step ends.
 async fn database_step_with_a_cut(
     pool: Arc<crate::db::CorePool>,
+    database_url: &str,
     begun: &BegunWakeUp,
     target: DatabaseStepTarget,
     proxy: Option<Arc<crate::worker::task_path_fault_tests::TaskFaultProxy>>,
@@ -723,7 +724,7 @@ async fn database_step_with_a_cut(
         pool,
         StatementLog::Off,
         begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(database_url),
         move |ctx| {
             Box::pin(async move {
                 let _step = ctx
@@ -786,6 +787,7 @@ async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and
 
     let cut = database_step_with_a_cut(
         Arc::clone(&proxied),
+        fx.db.url(),
         &begun,
         through_proxy,
         Some(Arc::clone(&proxy)),
@@ -804,9 +806,15 @@ async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and
         claim_generation: steal_the_claim(&fx, run).await,
         ..begun
     };
-    let again = database_step_with_a_cut(Arc::clone(&fx.pool), &next, database_target(&fx), None)
-        .await
-        .expect("the next wake-up runs");
+    let again = database_step_with_a_cut(
+        Arc::clone(&fx.pool),
+        fx.db.url(),
+        &next,
+        database_target(&fx),
+        None,
+    )
+    .await
+    .expect("the next wake-up runs");
     assert!(
         matches!(again.outcome, DurableTurnOutcome::Completed { .. }),
         "{:?}",

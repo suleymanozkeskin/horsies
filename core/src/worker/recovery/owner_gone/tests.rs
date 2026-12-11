@@ -934,6 +934,9 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
+    let releaser = crate::worker::recovery::TaskEndDeadWorkerReleaser::new(
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(db.url()),
+    );
 
     let peer = register_worker(&mut client, &full_worker_request("peer-to-reap"))
         .await
@@ -991,7 +994,7 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
         t0,
         Some(self_worker.worker_id),
         &options,
-        None,
+        &releaser,
         ReaperRelayInputs { codec: None },
     )
     .await
@@ -1009,7 +1012,7 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
         t0 + Duration::from_millis(150),
         Some(self_worker.worker_id),
         &options,
-        None,
+        &releaser,
         ReaperRelayInputs { codec: None },
     )
     .await

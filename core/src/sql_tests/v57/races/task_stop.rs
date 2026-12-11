@@ -222,7 +222,9 @@ async fn a_reaper_that_waits_for_a_held_stop_request_ends_the_task_run_cancelled
         .await
         .expect("declare the worker dead");
     assert_eq!(declared, 1);
-    let releaser = TaskEndDeadWorkerReleaser::new(None);
+    let releaser = TaskEndDeadWorkerReleaser::new(
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+    );
     let reaped = beside_a_held_stop_request(&fx, &observer, stopped.task_run_id, async {
         reap_unreaped_workers(
             &fx.core,

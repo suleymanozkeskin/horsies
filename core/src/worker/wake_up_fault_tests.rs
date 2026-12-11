@@ -328,7 +328,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_begin_of_a_wake_up_begin_it
             Arc::clone(&h.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             completes,
         )
         .await
@@ -357,7 +357,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_a_frontier_commit_record_the_st
             Arc::clone(&p.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             faults_the_time_record(&p.proxy, fault),
         )
         .await;
@@ -374,7 +374,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_a_frontier_commit_record_the_st
             Arc::clone(&h.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             records_the_time_then_completes,
         )
         .await
@@ -409,7 +409,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_end_of_a_durable_run_end_it
             Arc::clone(&p.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             faults_the_end(&p.proxy, fault),
         )
         .await;
@@ -431,7 +431,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_end_of_a_durable_run_end_it
             Arc::clone(&h.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             completes,
         )
         .await;
@@ -611,7 +611,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_a_reply_frontier_leave_one_repl
         let sent = asked(&h, run).await;
         let begun = begin_on_direct_pool(&h, REPLIER).await;
         p.warm().await;
-        let options = DurableRunOptions::default();
+        let options = DurableRunOptions::for_test_url(h.db.url());
         let faulted = run_durable_wake_up(
             Arc::clone(&p.pool),
             StatementLog::Off,

@@ -51,10 +51,10 @@ CREATE FUNCTION z57_run(p_id uuid, p_form smallint DEFAULT 2, p_version int DEFA
 INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation,
     workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form,
     depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin,
-    retention_class_id, input)
+    retention_class_id, input, state_change_seq)
 VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
     p_gen, p_version, CASE WHEN p_form = 1 THEN 1 END, 0, 0, 1, CASE WHEN p_form = 2 THEN 1 END,
-    CASE WHEN p_form = 2 THEN 0 END, 1, p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00');
+    CASE WHEN p_form = 2 THEN 0 END, 1, p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1);
 INSERT INTO horsies_wake_up_queue (workflow_run_id, due_at, route_id, priority, state, retention_class_id)
 VALUES (p_id, horsies_now(), p_route, 50, 1, 3);
 SELECT z57_feed1(4::smallint, p_id, NULL, 1::smallint, p_version::bigint);
@@ -226,9 +226,9 @@ CREATE FUNCTION z57_limited_start_delayed(p_id uuid, p_key uuid) RETURNS void LA
 INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, limit_key_digest, started_at, due_at,
     workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, run_limit_id, state, form,
     depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id,
-    input)
+    input, state_change_seq)
 VALUES (p_id, p_id, md5(p_id::text)::uuid, p_key, horsies_now(), horsies_now(), 4, 0, 0, 1, 1, 0, 1, 1, 2, 0, 1, 0, 0, 1,
-        1, 3, '\x00');
+        1, 3, '\x00', 1);
 INSERT INTO horsies_wake_up_queue (workflow_run_id, limit_key_digest, due_at, arrives_at, parked_at, route_id,
     run_limit_id, priority, state, retention_class_id)
 VALUES (p_id, p_key, horsies_now(), horsies_now(), horsies_now(), 8, 1, 50, 7, 3);

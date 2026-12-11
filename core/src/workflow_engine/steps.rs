@@ -904,7 +904,7 @@ pub async fn execute_graph_wake_up(
             };
             let ending_policy = initial_run.ending_task_policy.unwrap_or(2);
             drop(conn);
-            return finish_end_workflow_run(
+            return Box::pin(finish_end_workflow_run(
                 pool,
                 log,
                 begun,
@@ -914,7 +914,7 @@ pub async fn execute_graph_wake_up(
                 cause,
                 0,
                 notice_pump,
-            )
+            ))
             .await;
         }
 
@@ -924,8 +924,10 @@ pub async fn execute_graph_wake_up(
         let pre_has_commands = pre_inbox.iter().any(|item| item.kind == 4);
         let pre_outcome = if pre_has_commands {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-            let outcome =
-                apply_stage2_commands_in(&mut tx, log, &run_leaf, begun, deadline).await?;
+            let outcome = Box::pin(apply_stage2_commands_in(
+                &mut tx, log, &run_leaf, begun, deadline,
+            ))
+            .await?;
             tx.commit(deadline).await?;
             outcome
         } else if initial_run.state == 2 {
@@ -934,41 +936,16 @@ pub async fn execute_graph_wake_up(
             Stage2PreOutcome::Continue
         };
         if pre_outcome == Stage2PreOutcome::Paused {
-            let mut paused_run = initial_run.clone();
-            let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-            let (db_now, _) = read_clock_and_limit_in(&mut tx, log, deadline).await?;
-            enter_ending_when_run_deadline_is_due_in(
-                &mut tx,
-                log,
-                begun,
-                &mut paused_run,
-                db_now,
-                deadline,
-            )
-            .await?;
-            tx.commit(deadline).await?;
+            // The begin of the wake-up already ended a paused run whose deadline or end
+            // window was due; a run that is still paused here only suspends.
             drop(conn);
-            if paused_run.state == WorkflowRunState::Ending.to_db_code() {
-                return finish_end_workflow_run(
-                    pool,
-                    log,
-                    begun,
-                    WorkflowRunState::Expired.to_db_code(),
-                    None,
-                    paused_run.ending_task_policy,
-                    18,
-                    0,
-                    notice_pump,
-                )
-                .await;
-            }
-            return finalize_release_action(
+            return Box::pin(finalize_release_action(
                 pool,
                 log,
                 begun,
                 PostSliceAction::Suspend { steps_recorded: 0 },
                 notice_pump,
-            )
+            ))
             .await;
         }
 
@@ -979,7 +956,7 @@ pub async fn execute_graph_wake_up(
                 workflow: DetailText::cut(&version_meta.workflow_name),
                 version: version_meta.version,
             };
-            return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+            return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
         };
 
         let plain_input = match build_input_on(&mut conn, log, codec, &initial_run, deadline)
@@ -990,7 +967,7 @@ pub async fn execute_graph_wake_up(
                 drop(conn);
                 let detail =
                     QuarantineDetail::record_unreadable(UnreadableRecord::RunInput, &reason_text);
-                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
 
@@ -1032,7 +1009,7 @@ pub async fn execute_graph_wake_up(
                     CodePlace::GraphBuilder,
                     &format!("graph builder failed: {user_err}"),
                 );
-                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
             Err(_) => {
                 drop(conn);
@@ -1040,14 +1017,14 @@ pub async fn execute_graph_wake_up(
                     CodePlace::GraphBuilder,
                     "graph builder panicked during first-wake-up build",
                 );
-                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
 
         if let Err(problems) = validate_graph_blueprint(&blueprint) {
             drop(conn);
             let detail = graph_build_refused_detail(&problems);
-            return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+            return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
         }
         let not_listed = nodes_outside_step_definitions_on(
             &mut conn,
@@ -1060,7 +1037,7 @@ pub async fn execute_graph_wake_up(
         if !not_listed.is_empty() {
             drop(conn);
             let detail = graph_build_refused_detail(&not_listed);
-            return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+            return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
         }
 
         let node_hooks = match resolve_graph_node_hooks_on(
@@ -1076,7 +1053,7 @@ pub async fn execute_graph_wake_up(
             NodeHooks::Refused { step_seq, refusal } => {
                 drop(conn);
                 let detail = node_hook_refusal_detail(step_seq, &refusal);
-                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
             NodeHooks::MaximumReached { step_seq, .. } => {
                 drop(conn);
@@ -1085,7 +1062,7 @@ pub async fn execute_graph_wake_up(
                     call: StepCallKind::GraphNode,
                     deploy_code: DeployCode::EndHookTargetMaximumReached,
                 };
-                return quarantine_run(pool, log, begun, &detail, 0, notice_pump).await;
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
         let encoded_shape = encode_graph_shape(&blueprint, &node_hooks)?;
@@ -1093,7 +1070,9 @@ pub async fn execute_graph_wake_up(
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-            match commit_stage2_build_and_dispatch_in(
+            // Boxed: the future of the build is large, and a debug build keeps a
+            // stack slot for it in this frame.
+            match Box::pin(commit_stage2_build_and_dispatch_in(
                 &mut tx,
                 log,
                 &run_leaf,
@@ -1107,7 +1086,7 @@ pub async fn execute_graph_wake_up(
                 &encoded_shape,
                 options,
                 deadline,
-            )
+            ))
             .await
             {
                 Ok(res) => {
@@ -1140,13 +1119,22 @@ pub async fn execute_graph_wake_up(
             }
         }
 
-        return finalize_release_action(pool, log, begun, post_action, notice_pump).await;
+        return Box::pin(finalize_release_action(
+            pool,
+            log,
+            begun,
+            post_action,
+            notice_pump,
+        ))
+        .await;
     }
 
     // Stage 1: graph is already built & immutable. Execute one wake-up slice transaction.
     let (post_action, child_cascades, emitted_notices) = {
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        match execute_stage1_slice_in(
+        // Boxed: the future of the slice is large, and a debug build keeps a
+        // stack slot for it in this frame.
+        match Box::pin(execute_stage1_slice_in(
             &mut tx,
             log,
             &run_leaf,
@@ -1158,7 +1146,7 @@ pub async fn execute_graph_wake_up(
             &version_meta,
             options,
             deadline,
-        )
+        ))
         .await
         {
             Ok(res) => {
@@ -1191,7 +1179,14 @@ pub async fn execute_graph_wake_up(
         }
     }
 
-    finalize_release_action(pool, log, begun, post_action, notice_pump).await
+    Box::pin(finalize_release_action(
+        pool,
+        log,
+        begun,
+        post_action,
+        notice_pump,
+    ))
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1305,7 +1300,8 @@ async fn apply_stage2_commands_in(
         };
         let upd_sql = format!(
             "UPDATE horsies.{run_leaf} \
-             SET state = $3, pause_reason = $4, pause_event_seq = $5 \
+             SET state = $3, state_change_seq = state_change_seq + 1, \
+                 pause_reason = $4, pause_event_seq = $5 \
              WHERE id = $1 AND retention_class_id = $2"
         );
         execute_unnamed_in(
@@ -1330,6 +1326,7 @@ async fn apply_stage2_commands_in(
             deadline,
         )
         .await?;
+        Box::pin(owe_run_change_in(tx, log, begun.workflow_run_id, deadline)).await?;
     }
     if state == 2 {
         Ok(Stage2PreOutcome::Paused)
@@ -2022,7 +2019,8 @@ async fn execute_stage1_slice_in(
                     .await?;
                     let upd_sql = format!(
                         "UPDATE horsies.{run_leaf} \
-                         SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
+                         SET state = 2::smallint, state_change_seq = state_change_seq + 1, \
+                             pause_reason = $3, pause_event_seq = $4 \
                          WHERE id = $1 AND retention_class_id = $2"
                     );
                     execute_unnamed_in(
@@ -2045,6 +2043,8 @@ async fn execute_stage1_slice_in(
                         deadline,
                     )
                     .await?;
+                    Box::pin(owe_run_change_in(tx, log, begun.workflow_run_id, deadline)).await?;
+                    emitted_notices = true;
                     run.state = 2;
 
                     // Park any waiting step tasks (`state 1 -> 4`) so paused workflow tasks do not claim.
@@ -2092,7 +2092,8 @@ async fn execute_stage1_slice_in(
                     .await?;
                     let upd_sql = format!(
                         "UPDATE horsies.{run_leaf} \
-                         SET state = 1::smallint, pause_reason = NULL, pause_event_seq = NULL \
+                         SET state = 1::smallint, state_change_seq = state_change_seq + 1, \
+                             pause_reason = NULL, pause_event_seq = NULL \
                          WHERE id = $1 AND retention_class_id = $2"
                     );
                     execute_unnamed_in(
@@ -2105,6 +2106,8 @@ async fn execute_stage1_slice_in(
                         deadline,
                     )
                     .await?;
+                    Box::pin(owe_run_change_in(tx, log, begun.workflow_run_id, deadline)).await?;
+                    emitted_notices = true;
                     run.state = 1;
 
                     // Unpark parked step tasks (`state 4 -> 1`) and emit route notices.
@@ -2302,9 +2305,6 @@ async fn execute_stage1_slice_in(
         }
     }
 
-    // The run deadline is due in an active or a paused run: the run enters its ending.
-    enter_ending_when_run_deadline_is_due_in(tx, log, begun, &mut run, db_now, deadline).await?;
-
     // 6. Run fixpoint join propagation, skip cascade, dispatch, ending drain, and end check.
     // Boxed: the advance's future is large, and a debug build keeps a stack
     // slot for it in every caller's frame.
@@ -2369,60 +2369,6 @@ async fn unpark_step_tasks_in(
     }
     owe_start_notices_on_routes_in(tx, log, &routes, deadline).await?;
     Ok(!routes.is_empty())
-}
-
-/// Whether the run deadline of a run in `state` is due at `db_now`. An
-/// active run and a paused run end at their deadline; the other states have
-/// their own rules. Pure.
-fn run_deadline_is_due(
-    state: i16,
-    run_deadline: Option<DateTime<Utc>>,
-    db_now: DateTime<Utc>,
-) -> bool {
-    let applies = matches!(
-        WorkflowRunState::from_db_code(state),
-        Some(WorkflowRunState::Active | WorkflowRunState::Paused)
-    );
-    applies && run_deadline.is_some_and(|due| due <= db_now)
-}
-
-/// Enters the ending of `run` (intended end expired, running steps included,
-/// cause: the run deadline passed) when its deadline is due, as the active
-/// and the paused wake-up both do. Writes in `tx`; it does not commit.
-async fn enter_ending_when_run_deadline_is_due_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    begun: &BegunWakeUp,
-    run: &mut WorkflowRunLeafRow,
-    db_now: DateTime<Utc>,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    if !run_deadline_is_due(run.state, begun.deadline, db_now) {
-        return Ok(());
-    }
-    let expired = WorkflowRunState::Expired.to_db_code();
-    let policy = EndingTaskPolicy::IncludeRunning.to_db_code();
-    let _ending_status = query_in(
-        tx,
-        log,
-        &CALL_ENTER_WORKFLOW_ENDING
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.retention_class_id)
-            .value(&expired)
-            .value(&policy)
-            .value(&WorkflowStateChangeCause::EndingByDeadline.to_db_code())
-            .value(&Option::<Vec<u8>>::None)
-            .value(&Option::<String>::None)
-            .value(&Option::<Vec<u8>>::None)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    run.state = WorkflowRunState::Ending.to_db_code();
-    run.intended_end = Some(expired);
-    run.ending_task_policy = Some(policy);
-    Ok(())
 }
 
 /// The steps that are open with work: a task step or a child step in state 3
@@ -3573,7 +3519,7 @@ async fn finalize_release_action(
             ending_cause,
             steps_recorded,
         } => {
-            finish_end_workflow_run(
+            Box::pin(finish_end_workflow_run(
                 pool,
                 log,
                 begun,
@@ -3583,7 +3529,7 @@ async fn finalize_release_action(
                 ending_cause,
                 steps_recorded,
                 notice_pump,
-            )
+            ))
             .await
         }
         PostSliceAction::Yield { steps_recorded } => {
@@ -3654,7 +3600,17 @@ async fn finalize_release_action(
         PostSliceAction::Quarantine {
             detail,
             steps_recorded,
-        } => quarantine_run(pool, log, begun, &detail, steps_recorded, notice_pump).await,
+        } => {
+            Box::pin(quarantine_run(
+                pool,
+                log,
+                begun,
+                &detail,
+                steps_recorded,
+                notice_pump,
+            ))
+            .await
+        }
         PostSliceAction::AlreadyEnded(state) => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
         PostSliceAction::LostClaim => Ok(GraphWakeUpOutcome::LostClaim),
         PostSliceAction::RunAbsent => Ok(GraphWakeUpOutcome::RunAbsent),

@@ -906,6 +906,28 @@ BEGIN
     END IF;
 
     -- Closed case 5: NEW begin on a runnable state (1, 2, or 4).
+    -- The run deadline and the end window of an active or paused run (1, 2) end the run
+    -- the way they end a quarantined run (3, 6): the earlier timer decides and the end
+    -- window wins a tie. The run enters ending (cause 13 or 19) and this wake-up begins in it.
+    IF v_run.state IN (1, 2) THEN
+        v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+        IF v_timer IS NOT NULL AND v_timer <= v_now THEN
+            IF v_run.end_window_ends_at IS NOT NULL
+               AND (v_run.deadline IS NULL OR v_run.end_window_ends_at <= v_run.deadline) THEN
+                v_intended_end := 9::smallint;
+                v_event_code := 19::smallint;
+            ELSE
+                v_intended_end := 10::smallint;
+                v_event_code := 13::smallint;
+            END IF;
+
+            PERFORM horsies_enter_workflow_ending(
+                p_workflow_run_id, p_retention_class_id, v_intended_end, 2::smallint, v_event_code
+            );
+            v_run.state := 4::smallint;
+        END IF;
+    END IF;
+
     v_began_at := greatest(v_now, v_entry.claimed_at);
 
     EXECUTE format(
@@ -1191,6 +1213,7 @@ BEGIN
             EXECUTE format(
                 'UPDATE %I
                  SET state = $3,
+                     state_change_seq = state_change_seq + 1,
                      quarantine_reason = 4::smallint,
                      quarantine_detail = $4,
                      quarantine_event_seq = $5,
@@ -1264,6 +1287,8 @@ BEGIN
               AND w.target_kind = 2
               AND w.fact_kind = 2
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+
+            PERFORM horsies_owe_run_change(p_workflow_run_id);
 
             RETURN 'QUARANTINED';
         END IF;

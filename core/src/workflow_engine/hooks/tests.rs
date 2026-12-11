@@ -452,7 +452,7 @@ async fn a_durable_task_step_writes_its_hook_list_and_its_end_in_phase_one_start
     let h = harness().await;
     let hooks = vec![task_target("t.hook", Some(Duration::from_secs(60)))];
     let run = h.start_graph("dur.main", 1, b"{}").await;
-    let options = DurableRunOptions::default();
+    let options = DurableRunOptions::for_test_url(h.db.url());
     let begun = begin_durable(&h).await;
     let _first = run_durable_wake_up(
         Arc::clone(&h.pool),
@@ -816,7 +816,7 @@ async fn recorded_read_answer(
             Ok(DurableBodyResult::Completed(b"null".to_vec()))
         })
     });
-    let options = DurableRunOptions::default();
+    let options = DurableRunOptions::for_test_url(h.db.url());
     let _turn = run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,
@@ -958,7 +958,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         body,
     )
     .await
@@ -996,7 +996,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
 async fn a_durable_function_end_starts_its_run_hook_in_the_end_transaction_for_a_completed_and_a_failed_run(
 ) {
     let h = harness().await;
-    let options = DurableRunOptions::default();
+    let options = DurableRunOptions::for_test_url(h.db.url());
     let completed = h.start_graph("dur.with_hooks", 1, b"{}").await;
     let begun = begin_durable(&h).await;
     let body = durable_body(|_ctx| {
@@ -1257,7 +1257,7 @@ async fn a_durable_step_whose_end_hook_names_an_unregistered_task_quarantines_th
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         hooked_step_body(vec![task_target("t.never_registered", None)]),
     )
     .await
@@ -1307,7 +1307,7 @@ async fn an_inline_step_end_starts_its_step_hooks_in_the_transaction_that_writes
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         inline_step_body(),
     )
     .await
@@ -1334,7 +1334,7 @@ async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         database_step_body(target),
     )
     .await
@@ -1445,7 +1445,7 @@ async fn a_durable_child_run_takes_its_version_run_deadline() {
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         child_start_body(),
     )
     .await

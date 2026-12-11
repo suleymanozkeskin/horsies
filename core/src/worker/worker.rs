@@ -350,7 +350,7 @@ impl WorkerCoordinator {
             log,
             codec.clone(),
             config.end_batch_options,
-            Some(Arc::clone(&notice_pump)),
+            Arc::clone(&notice_pump),
         );
         let batcher = FinalizeBatcher::new(
             writer,
@@ -358,7 +358,7 @@ impl WorkerCoordinator {
             config.end_batch_queue_capacity,
             regains,
         );
-        let releaser = TaskEndDeadWorkerReleaser::new(Some(Arc::clone(&notice_pump)));
+        let releaser = TaskEndDeadWorkerReleaser::new(Arc::clone(&notice_pump));
 
         Self {
             worker_id: config.worker_id,
@@ -763,7 +763,7 @@ impl WorkerCoordinator {
             now,
             Some(self.worker_id),
             &self.reaper_options,
-            Some(&self.releaser),
+            &self.releaser,
             ReaperRelayInputs {
                 codec: self.codec.as_deref(),
             },

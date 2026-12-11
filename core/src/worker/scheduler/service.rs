@@ -263,7 +263,7 @@ pub(crate) async fn run_scheduler_tick(
 pub struct SchedulerService {
     pool: Arc<CorePool>,
     log: StatementLog,
-    notice_pump: Option<Arc<OpenPools>>,
+    notice_pump: Arc<OpenPools>,
     config: SchedulerConfig,
     stop: SchedulerStop,
 }
@@ -272,7 +272,7 @@ impl SchedulerService {
     pub(crate) fn new(
         pool: Arc<CorePool>,
         log: StatementLog,
-        notice_pump: Option<Arc<OpenPools>>,
+        notice_pump: Arc<OpenPools>,
         config: SchedulerConfig,
         stop: SchedulerStop,
     ) -> Result<Self, SchedulerConfigError> {
@@ -305,13 +305,7 @@ impl SchedulerService {
 
     /// Run one bounded scheduler tick.
     pub async fn tick(&self) -> Result<SchedulerTickReport, BrokerError> {
-        run_scheduler_tick(
-            &self.pool,
-            self.log,
-            self.notice_pump.as_ref(),
-            &self.config,
-        )
-        .await
+        run_scheduler_tick(&self.pool, self.log, Some(&self.notice_pump), &self.config).await
     }
 
     /// Run the scheduler loop until [`SchedulerStop::stop`] is signaled.

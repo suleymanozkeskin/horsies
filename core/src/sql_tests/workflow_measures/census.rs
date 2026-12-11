@@ -245,7 +245,7 @@ async fn durable_turn(h: &GraphTestHarness) -> DurableTurnOutcome {
         Arc::clone(&h.pool),
         LOG,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         sends_then_waits(item),
     )
     .await
@@ -312,7 +312,7 @@ async fn populate(h: &GraphTestHarness) {
     let begun = h.begin_next_wake_up_of(DURABLE).await;
     let options = DurableRunOptions {
         max_steps_per_segment: POPULATION_SEGMENT_STEPS,
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(h.db.url())
     };
     let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"sent\"".to_vec());
     let report = run_durable_wake_up(

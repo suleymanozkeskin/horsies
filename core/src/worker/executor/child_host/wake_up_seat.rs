@@ -587,7 +587,7 @@ async fn durable_turn(
         wake_up_time_limit: context.remaining_wake_up_time(),
         phase: context.phase.clone(),
         cancel: context.cancel.clone(),
-        notice_pump: Some(Arc::clone(&turn.core.pools)),
+        notice_pump: Arc::clone(&turn.core.pools),
         hook_targets: Arc::clone(&turn.core.hook_targets),
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
@@ -696,7 +696,9 @@ async fn graph_turn(
     };
     let outcome = {
         let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
-        execute_graph_wake_up(
+        // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot
+        // for it in this frame.
+        Box::pin(execute_graph_wake_up(
             &turn.core.pool,
             turn.core.log,
             Some(turn.codec.as_ref()),
@@ -704,7 +706,7 @@ async fn graph_turn(
             &builders,
             options,
             Some(&turn.core.pools),
-        )
+        ))
         .await
     };
     match outcome {

@@ -159,7 +159,7 @@ async fn a_recorded_send_start_refused_start_and_signal_update_the_run_row_with_
     let begun = h.begin_next_wake_up_of(CALLER).await;
     let window = Arc::new(Mutex::new(None));
     let body = calls(&h, Arc::clone(&observer), Arc::clone(&window));
-    let options = DurableRunOptions::default();
+    let options = DurableRunOptions::for_test_url(h.db.url());
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,

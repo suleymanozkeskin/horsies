@@ -459,7 +459,8 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              state, pause_reason, quarantine_reason, intended_end, form, depth, \
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, fired_by, ending_task_policy, \
-             retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier \
+             retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, \
+             state_change_seq \
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
@@ -473,7 +474,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, NULL \
+             $16, $17, NULL, NULL, NULL, NULL, 1 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at \
@@ -586,6 +587,12 @@ static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid, ParameterType::Timestamptz],
 );
 
+static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
+    "durable_frontier_owe_run_change",
+    "SELECT horsies.horsies_owe_run_change($1)",
+    &[ParameterType::Uuid],
+);
+
 static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_unpark_waiting_step_tasks",
     "UPDATE horsies.horsies_attempt_queue \
@@ -693,8 +700,8 @@ pub struct DurableRunOptions {
     pub(crate) phase: WakeUpPhaseTracker,
     /// Cancellation token fired on wake-up time limit or parent cancel.
     pub cancel: CancellationToken,
-    /// Optional notice pump poked after committing notices.
-    pub(crate) notice_pump: Option<Arc<OpenPools>>,
+    /// The pools of the notice pump, poked after committing notices.
+    pub(crate) notice_pump: Arc<OpenPools>,
     /// The worker's hook target ids for this database, shared by its wake-ups.
     pub hook_targets: Arc<HookTargetCache>,
     /// Whether a suspend at awaited steps in flight keeps the claim
@@ -706,15 +713,18 @@ pub struct DurableRunOptions {
     pub steps_recorded_before: i32,
 }
 
-impl Default for DurableRunOptions {
-    fn default() -> Self {
+#[cfg(test)]
+impl DurableRunOptions {
+    /// The options of a test wake-up on the database of `url`: the engine
+    /// defaults and the pools of that database as the notice pump.
+    pub(crate) fn for_test_url(url: &str) -> Self {
         Self {
             max_steps_per_segment: DEFAULT_MAX_STEPS_PER_SEGMENT as i32,
             codec: Arc::new(NoValueCodec),
             wake_up_time_limit: Duration::from_secs(30),
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
-            notice_pump: None,
+            notice_pump: crate::broker::pools::open_pools_with_held_pump_for_test_url(url),
             hook_targets: Arc::new(HookTargetCache::new()),
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
@@ -1009,7 +1019,7 @@ pub struct DurableContext {
     pub(super) phase: WakeUpPhaseTracker,
     pub(super) wake_up_deadline: Instant,
     pub(super) cancel: CancellationToken,
-    pub(super) notice_pump: Option<Arc<OpenPools>>,
+    pub(super) notice_pump: Arc<OpenPools>,
     pub(super) emitted_notices: bool,
     pending_child_cascades: Vec<ChildCascadeAction>,
     pub(super) hook_targets: Arc<HookTargetCache>,
@@ -1092,9 +1102,7 @@ impl DurableContext {
     /// flight). The end of the body pokes the pump again.
     pub(super) fn note_owed_notices(&mut self) {
         self.emitted_notices = true;
-        if let Some(open_pools) = &self.notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        NoticePump::poke(&self.notice_pump);
     }
 
     /// Starts a durable queued task step (`kind = 1`, `origin = 4`, `invocation = 1`)
@@ -4512,9 +4520,7 @@ where
     drop(conn);
 
     if emitted_notices {
-        if let Some(open_pools) = &options.notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        NoticePump::poke(&options.notice_pump);
     }
 
     let loaded_segment_steps = steps.len();
@@ -4535,7 +4541,7 @@ where
             begun,
             &detail,
             phase1_steps_recorded,
-            options.notice_pump.as_ref(),
+            Some(&options.notice_pump),
         )
         .await?;
         return Ok(DurableWakeUpReport {
@@ -4587,7 +4593,7 @@ where
             &steps,
             options.codec.as_ref(),
             phase1_steps_recorded,
-            options.notice_pump.as_ref(),
+            Some(&options.notice_pump),
         )
         .await?;
         return Ok(DurableWakeUpReport {
@@ -4613,7 +4619,7 @@ where
                 begun,
                 &detail,
                 phase1_steps_recorded,
-                options.notice_pump.as_ref(),
+                Some(&options.notice_pump),
             )
             .await?;
             return Ok(DurableWakeUpReport {
@@ -4658,7 +4664,7 @@ where
         phase: options.phase.clone(),
         wake_up_deadline,
         cancel: options.cancel.clone(),
-        notice_pump: options.notice_pump.clone(),
+        notice_pump: Arc::clone(&options.notice_pump),
         emitted_notices: false,
         pending_child_cascades: Vec::new(),
         hook_targets: Arc::clone(&options.hook_targets),
@@ -4678,9 +4684,7 @@ where
     let total_steps_recorded =
         phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
     if ctx.emitted_notices {
-        if let Some(open_pools) = &options.notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        NoticePump::poke(&options.notice_pump);
     }
 
     // Phase 3: settle the wake-up turn based on body result.
@@ -4710,7 +4714,7 @@ where
                 begun,
                 &detail,
                 total_steps_recorded,
-                options.notice_pump.as_ref(),
+                Some(&options.notice_pump),
             )
             .await?;
             Ok(DurableWakeUpReport {
@@ -4804,7 +4808,7 @@ where
                 begun,
                 &detail,
                 total_steps_recorded,
-                options.notice_pump.as_ref(),
+                Some(&options.notice_pump),
             )
             .await?;
             Ok(DurableWakeUpReport {
@@ -4826,7 +4830,7 @@ where
                 begun,
                 &detail,
                 total_steps_recorded,
-                options.notice_pump.as_ref(),
+                Some(&options.notice_pump),
             )
             .await?;
             Ok(DurableWakeUpReport {
@@ -4852,7 +4856,7 @@ where
                     begun,
                     &mismatch.detail,
                     total_steps_recorded,
-                    options.notice_pump.as_ref(),
+                    Some(&options.notice_pump),
                 )
                 .await?;
                 return Ok(DurableWakeUpReport {
@@ -4879,7 +4883,7 @@ where
                     data_plain: error_data.as_deref(),
                 }),
                 total_steps_recorded,
-                options.notice_pump.as_ref(),
+                Some(&options.notice_pump),
             )
             .await?;
             Ok(DurableWakeUpReport {
@@ -4899,7 +4903,7 @@ where
                     begun,
                     &mismatch.detail,
                     total_steps_recorded,
-                    options.notice_pump.as_ref(),
+                    Some(&options.notice_pump),
                 )
                 .await?;
                 return Ok(DurableWakeUpReport {
@@ -4938,7 +4942,7 @@ where
                         output,
                         error,
                         total_steps_recorded,
-                        options.notice_pump.as_ref(),
+                        Some(&options.notice_pump),
                     )
                     .await?;
                     Ok(DurableWakeUpReport {
@@ -4967,7 +4971,7 @@ where
                             data_plain: error_data.as_deref(),
                         }),
                         total_steps_recorded,
-                        options.notice_pump.as_ref(),
+                        Some(&options.notice_pump),
                     )
                     .await?;
                     Ok(DurableWakeUpReport {
@@ -5001,7 +5005,7 @@ where
                         log,
                         ctx.codec.as_ref(),
                         &seg_req,
-                        options.notice_pump.as_ref(),
+                        Some(&options.notice_pump),
                     )
                     .await
                     {
@@ -5055,7 +5059,7 @@ where
                                 begun,
                                 &detail,
                                 total_steps_recorded,
-                                options.notice_pump.as_ref(),
+                                Some(&options.notice_pump),
                             )
                             .await?;
                             Ok(DurableWakeUpReport {
@@ -5081,7 +5085,7 @@ where
                         None,
                         None,
                         total_steps_recorded,
-                        options.notice_pump.as_ref(),
+                        Some(&options.notice_pump),
                     )
                     .await?;
                     Ok(DurableWakeUpReport {
@@ -6374,41 +6378,20 @@ where
     })
 }
 
-/// The run timer that is due in a run, and with it the ending that it starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DueRunTimer {
-    /// The end window of an end request passed: the run ends cancelled.
-    EndWindow,
-    /// The run deadline passed: the run ends expired.
-    RunDeadline,
-}
-
-/// The run timer that is due at `db_now` in a run of `state`. An active run
-/// and a paused run apply both timers. When both are due, the earlier one
-/// decides, and the end window wins a tie (the rule of the begin of a
-/// wake-up in a stopped state). Pure.
-fn due_run_timer(
+/// Whether the end window of a run in `state` is due at `db_now`. An active
+/// run and a paused run apply it here; the run deadline and a window that was
+/// due at the begin of the wake-up are applied by `horsies_begin_wake_up`.
+/// Pure.
+fn end_window_is_due(
     state: i16,
     end_window_ends_at: Option<DateTime<Utc>>,
-    run_deadline: Option<DateTime<Utc>>,
     db_now: DateTime<Utc>,
-) -> Option<DueRunTimer> {
+) -> bool {
     let applies = matches!(
         WorkflowRunState::from_db_code(state),
         Some(WorkflowRunState::Active | WorkflowRunState::Paused)
     );
-    if !applies {
-        return None;
-    }
-    let window_is_due = end_window_ends_at.filter(|ends_at| *ends_at <= db_now);
-    let deadline_is_due = run_deadline.filter(|due| *due <= db_now);
-    match (window_is_due, deadline_is_due) {
-        (None, None) => None,
-        (Some(_), None) => Some(DueRunTimer::EndWindow),
-        (None, Some(_)) => Some(DueRunTimer::RunDeadline),
-        (Some(window), Some(due)) if window <= due => Some(DueRunTimer::EndWindow),
-        (Some(_), Some(_)) => Some(DueRunTimer::RunDeadline),
-    }
+    applies && end_window_ends_at.is_some_and(|ends_at| ends_at <= db_now)
 }
 
 /// The state change cause of a run that its code ends: after an accepted end
@@ -6497,7 +6480,7 @@ fn earliest_due(
 }
 
 #[cfg(test)]
-mod due_run_timer_tests {
+mod end_window_is_due_tests {
     use chrono::TimeZone;
 
     use super::*;
@@ -6514,54 +6497,23 @@ mod due_run_timer_tests {
     const QUARANTINED: i16 = 3;
 
     #[test]
-    fn no_timer_is_due_when_none_is_set_or_none_has_passed() {
-        assert_eq!(due_run_timer(ACTIVE, None, None, at(30)), None);
-        assert_eq!(
-            due_run_timer(ACTIVE, Some(at(31)), Some(at(40)), at(30)),
-            None
-        );
-    }
-
-    #[test]
-    fn a_passed_deadline_is_due_in_an_active_and_in_a_paused_run() {
-        for state in [ACTIVE, PAUSED] {
-            assert_eq!(
-                due_run_timer(state, None, Some(at(30)), at(30)),
-                Some(DueRunTimer::RunDeadline)
-            );
-        }
+    fn no_end_window_is_due_when_none_is_set_or_none_has_passed() {
+        assert!(!end_window_is_due(ACTIVE, None, at(30)));
+        assert!(!end_window_is_due(ACTIVE, Some(at(31)), at(30)));
     }
 
     #[test]
     fn a_passed_end_window_is_due_in_an_active_and_in_a_paused_run() {
         for state in [ACTIVE, PAUSED] {
-            assert_eq!(
-                due_run_timer(state, Some(at(10)), None, at(30)),
-                Some(DueRunTimer::EndWindow)
-            );
+            assert!(end_window_is_due(state, Some(at(10)), at(30)));
+            assert!(end_window_is_due(state, Some(at(30)), at(30)));
         }
     }
 
     #[test]
-    fn the_earlier_of_two_passed_timers_decides_and_the_window_wins_a_tie() {
-        assert_eq!(
-            due_run_timer(ACTIVE, Some(at(20)), Some(at(10)), at(30)),
-            Some(DueRunTimer::RunDeadline)
-        );
-        assert_eq!(
-            due_run_timer(ACTIVE, Some(at(10)), Some(at(20)), at(30)),
-            Some(DueRunTimer::EndWindow)
-        );
-        assert_eq!(
-            due_run_timer(ACTIVE, Some(at(10)), Some(at(10)), at(30)),
-            Some(DueRunTimer::EndWindow)
-        );
-    }
-
-    #[test]
-    fn a_run_in_another_state_applies_no_timer_here() {
+    fn a_run_in_another_state_applies_no_end_window_here() {
         for state in [ENDING, QUARANTINED] {
-            assert_eq!(due_run_timer(state, Some(at(1)), Some(at(1)), at(30)), None);
+            assert!(!end_window_is_due(state, Some(at(1)), at(30)));
         }
     }
 }

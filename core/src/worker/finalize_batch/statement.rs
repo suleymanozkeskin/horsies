@@ -34,7 +34,7 @@ pub struct CoreEndBatchWriter {
     log: StatementLog,
     codec: Option<Arc<dyn ValueCodec>>,
     options: EndBatchOptions,
-    notice_pump: Option<Arc<OpenPools>>,
+    notice_pump: Arc<OpenPools>,
 }
 
 impl CoreEndBatchWriter {
@@ -44,7 +44,7 @@ impl CoreEndBatchWriter {
         log: StatementLog,
         codec: Option<Arc<dyn ValueCodec>>,
         options: EndBatchOptions,
-        notice_pump: Option<Arc<OpenPools>>,
+        notice_pump: Arc<OpenPools>,
     ) -> Self {
         Self {
             pool,
@@ -102,9 +102,7 @@ impl EndBatchWriter for CoreEndBatchWriter {
         }
 
         if outcome.emitted_notices {
-            if let Some(open_pools) = &self.notice_pump {
-                NoticePump::poke(open_pools);
-            }
+            NoticePump::poke(&self.notice_pump);
         }
 
         Ok(outcome)

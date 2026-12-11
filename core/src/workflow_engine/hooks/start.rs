@@ -159,11 +159,12 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
              started_at, due_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, \
              segment, segment_first_seq, run_limit_id, hook_of_step_seq, state, form, depth, \
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
-             build_stage, origin, hook_index, retention_class_id, input, deadline \
+             build_stage, origin, hook_index, retention_class_id, input, deadline, \
+             state_change_seq \
          ) VALUES ( \
              $1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 1, $9, $10, $11, $12, 1::smallint, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, $15, 6::smallint, $16, $17, $18, \
-             $19 \
+             $19, 1 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at \

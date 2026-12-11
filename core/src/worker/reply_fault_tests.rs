@@ -197,7 +197,7 @@ async fn a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on
         Arc::clone(&p.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         starts_a_child_with_a_lost_reply(&p.proxy),
     )
     .await;
@@ -212,7 +212,7 @@ async fn a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         starts_a_child_and_completes,
     )
     .await

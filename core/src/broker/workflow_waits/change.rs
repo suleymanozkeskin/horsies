@@ -243,13 +243,9 @@ pub enum ChangeWaitOutcome {
         /// The publishes of the value between the token and this one.
         skipped: u32,
     },
-    /// The run has ended and published no value newer than the token (or none,
-    /// with no token): it cannot publish again.
-    EndedWithoutNewPublish {
-        workflow_run_id: Uuid,
-        state: WorkflowRunStateCode,
-    },
-    /// The limit passed with no change; the run was in this state at the last read.
+    /// No change came: the limit passed (the run was in this state at the last read), or
+    /// the run has ended and published no value newer than the token (or none, with no
+    /// token), so `state` is the ended state code and the run cannot publish again.
     TimedOut {
         workflow_run_id: Uuid,
         state: WorkflowRunStateCode,
@@ -675,7 +671,7 @@ async fn read_published_once(
         RunPublishedValue::NotPublishedYet | RunPublishedValue::NotNewerThanToken { .. } => {
             let state = snapshot.state.state_code();
             if state.is_terminal() {
-                return Ok(Read::Answer(ChangeWaitOutcome::EndedWithoutNewPublish {
+                return Ok(Read::Answer(ChangeWaitOutcome::TimedOut {
                     workflow_run_id: id,
                     state,
                 }));

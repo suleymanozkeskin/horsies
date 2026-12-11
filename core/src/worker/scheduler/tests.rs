@@ -88,7 +88,7 @@ async fn two_concurrent_scheduler_ticks_produce_zero_duplicate_task_runs() {
     let svc1 = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
         StatementLog::Off,
-        None,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         SchedulerConfig::default(),
         stop1,
     )
@@ -324,7 +324,7 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
     let svc = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
         StatementLog::Off,
-        None,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         cfg,
         stop.clone(),
     )

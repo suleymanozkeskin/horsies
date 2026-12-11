@@ -345,8 +345,8 @@ CREATE TABLE horsies_task_runs_c1 PARTITION OF horsies_task_runs FOR VALUES IN (
 -- and an end window as SQL literals. The paused_at of the alternative above stays NULL (state 1).
 CREATE FUNCTION alt56_run(p_form int, p_limited boolean, p_deadline text DEFAULT 'NULL', p_window text DEFAULT 'NULL')
 RETURNS text LANGUAGE sql AS $$
-SELECT format($f$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, deadline, end_window_ends_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, run_limit_id, limit_key_digest)
-    SELECT u, u, u, now(), now(), %s, %s, 2, 0, 0, 1, %s, %s, 1, %s, 0, 1, 0, 0, 1, %s, 1, 3, '\x00', %s, %s
+SELECT format($f$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, deadline, end_window_ends_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, run_limit_id, limit_key_digest, state_change_seq)
+    SELECT u, u, u, now(), now(), %s, %s, 2, 0, 0, 1, %s, %s, 1, %s, 0, 1, 0, 0, 1, %s, 1, 3, '\x00', %s, %s, 1
     FROM (SELECT uuidv7() AS u) s$f$,
     p_deadline, p_window, CASE WHEN p_form = 2 THEN '1' ELSE 'NULL' END, CASE WHEN p_form = 2 THEN '0' ELSE 'NULL' END,
     p_form, CASE WHEN p_form = 1 THEN '2' ELSE 'NULL' END, CASE WHEN p_limited THEN '1' ELSE 'NULL' END,
@@ -483,7 +483,7 @@ ALTER TABLE horsies_workflow_runs ADD COLUMN erased_at timestamptz NULL;
 SELECT alt_case('an erased task run (its input set to the erased marker)', 'ACCEPT',
     alt56_task_run('erased_at', 'now()'));
 SELECT alt_case('an erased workflow run', 'ACCEPT',
-    replace(replace(alt56_run(2, false), 'run_limit_id, limit_key_digest)', 'run_limit_id, limit_key_digest, erased_at)'),
+    replace(replace(alt56_run(2, false), 'limit_key_digest, state_change_seq)', 'limit_key_digest, state_change_seq, erased_at)'),
             ' FROM (SELECT uuidv7() AS u) s', ', now() FROM (SELECT uuidv7() AS u) s'));
 ROLLBACK;
 

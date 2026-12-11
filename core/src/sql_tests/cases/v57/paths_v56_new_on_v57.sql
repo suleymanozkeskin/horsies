@@ -28,11 +28,11 @@ $$;
 -- waiting wake-up entry on the route of its version.
 CREATE FUNCTION y56_run(p_id uuid, p_state smallint DEFAULT 1, p_form smallint DEFAULT 2, p_gen bigint DEFAULT 1)
 RETURNS void LANGUAGE sql AS $$
-WITH feed_w AS (INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation, workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, pause_reason, pause_event_seq, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input) VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
+WITH feed_w AS (INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation, workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, pause_reason, pause_event_seq, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, retention_class_id, input, state_change_seq) VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
     p_gen, CASE WHEN p_form = 2 THEN 2 ELSE 1 END, CASE WHEN p_form = 1 THEN 1 END, 0, 0, 1,
     CASE WHEN p_form = 2 THEN 1 END, CASE WHEN p_form = 2 THEN 0 END, p_state,
     CASE WHEN p_state = 2 THEN 1 END, CASE WHEN p_state = 2 THEN nextval('horsies_workflow_run_event_seq') END,
-    p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00') RETURNING id AS feed_subject, started_at AS feed_at)
+    p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1) RETURNING id AS feed_subject, started_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(4::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
 INSERT INTO horsies_wake_up_queue (workflow_run_id, due_at, route_id, priority, state, retention_class_id) VALUES (p_id, horsies_now(), CASE WHEN p_form = 2 THEN 4 ELSE 3 END, 50, 1, 3);
 $$;

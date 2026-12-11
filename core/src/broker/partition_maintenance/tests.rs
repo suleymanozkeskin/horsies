@@ -161,7 +161,7 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
               pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, \
               wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, \
               origin, hook_index, fired_by, ending_task_policy, retention_class_id, input, \
-              result_or_error, key_text, quarantine_detail, trace_carrier) \
+              result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq) \
          VALUES \
              ($1, $1, NULL, $1, NULL, \
               NULL, NULL, NULL, \
@@ -175,7 +175,7 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
               NULL, NULL, NULL, 1, 0, 1, \
               0, 0, 1, 2, \
               1, NULL, NULL, NULL, $2, '\\x00'::bytea, \
-              NULL, NULL, NULL, NULL)",
+              NULL, NULL, NULL, NULL, 1)",
     )
     .bind(run_id)
     .bind(covered.retention_class_id)

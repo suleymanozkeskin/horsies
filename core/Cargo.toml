@@ -39,6 +39,10 @@ path = "tests/user_value_text.rs"
 name = "writer_inventory"
 path = "tests/writer_inventory.rs"
 
+[[test]]
+name = "workflow_run_state_writers"
+path = "tests/workflow_run_state_writers.rs"
+
 [features]
 default = []
 # Retain the source lexeme of every JSON number, for byte-exact rerun-input

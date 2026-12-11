@@ -276,7 +276,7 @@ impl OutcomeWriter {
             log,
             None,
             EndBatchOptions::default(),
-            Some(Arc::clone(&notice_pump)),
+            Arc::clone(&notice_pump),
         );
         let flushers = NonZeroUsize::new(DEFAULT_OUTCOME_FLUSHERS).unwrap_or(NonZeroUsize::MIN);
         let batcher = FinalizeBatcher::new(
@@ -324,7 +324,7 @@ impl OutcomeWriter {
             self.log,
             codec,
             EndBatchOptions::default(),
-            Some(Arc::clone(&self.notice_pump)),
+            Arc::clone(&self.notice_pump),
         );
         let flushers = NonZeroUsize::new(DEFAULT_OUTCOME_FLUSHERS).unwrap_or(NonZeroUsize::MIN);
         self.batcher = FinalizeBatcher::new(

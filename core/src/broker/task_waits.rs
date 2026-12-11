@@ -356,9 +356,9 @@ pub async fn wait_task_run_end(
 pub enum TaskPublishedWaitOutcome {
     /// A published value strictly newer than `after_publish_count` was read.
     Published(TaskPublishedValue),
-    /// The task run ended without publishing a value newer than `after_publish_count`.
-    EndedWithoutNewPublish(Box<TaskRunEndRecord>),
-    /// Wait limit expired before a newer published value or run end appeared.
+    /// No newer value came: the wait limit expired before a newer published value or run end
+    /// appeared, or the task run ended without publishing a value newer than
+    /// `after_publish_count` (`last_state` is then [`TaskRunStateCode::Ended`]).
     TimedOut {
         task_run_id: Uuid,
         last_state: TaskRunStateCode,
@@ -513,7 +513,7 @@ async fn probe_published_once(
     )
     .await?
     {
-        TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
+        TaskReadOutcome::Found(TaskEndRead::Ended(_)) => {
             // Re-probe published value once after observing terminal end so a
             // publish committed immediately before end is never missed.
             if let TaskReadOutcome::Found(TaskPublishedValueRead::Found(val)) =
@@ -532,7 +532,10 @@ async fn probe_published_once(
                     return Ok(Some(TaskPublishedWaitOutcome::Published(val)));
                 }
             }
-            Ok(Some(TaskPublishedWaitOutcome::EndedWithoutNewPublish(end)))
+            Ok(Some(TaskPublishedWaitOutcome::TimedOut {
+                task_run_id,
+                last_state: TaskRunStateCode::Ended,
+            }))
         }
         TaskReadOutcome::Found(TaskEndRead::Pending { state, .. }) => {
             *last_state = state.state_code;

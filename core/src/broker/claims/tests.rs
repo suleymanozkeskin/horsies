@@ -1273,7 +1273,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      segment, segment_first_seq, state, pause_reason, quarantine_reason, \
                      intended_end, form, depth, wake_up_state, wake_up_crash_count, \
                      wake_up_suspect_count, wake_up_placement, origin, ending_task_policy, \
-                     retention_class_id, input, quarantine_detail \
+                     retention_class_id, input, quarantine_detail, state_change_seq \
                  ) VALUES ( \
                      $1, $1, $1, horsies.horsies_now(), horsies.horsies_now(), \
                      CASE WHEN $12 THEN horsies.horsies_now() ELSE NULL END, \
@@ -1282,7 +1282,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      1, 0, $4, $5, $7, \
                      $10, 2, 0, 1, 0, \
                      0, 1, 1, $11, \
-                     $3, E'\\\\x7b7d'::bytea, $13 \
+                     $3, E'\\\\x7b7d'::bytea, $13, 1 \
                  )",
                 &[
                     &wf_id,

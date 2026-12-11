@@ -75,7 +75,7 @@ pub(super) async fn durable_turn(
         Arc::clone(&h.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(h.db.url()),
         body,
     )
     .await
@@ -218,7 +218,9 @@ async fn a_hook_task_run_whose_worker_dies_ends_by_the_crash_rules_of_a_plain_ta
             max_workers_per_pass: 16,
             max_entries_per_step: 64,
         },
-        Some(&TaskEndDeadWorkerReleaser::new(None)),
+        Some(&TaskEndDeadWorkerReleaser::new(
+            crate::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
+        )),
     )
     .await
     .expect("reap");
@@ -273,7 +275,9 @@ async fn a_hook_workflow_run_whose_worker_dies_in_its_wake_up_is_released_by_the
             max_workers_per_pass: 16,
             max_entries_per_step: 64,
         },
-        Some(&TaskEndDeadWorkerReleaser::new(None)),
+        Some(&TaskEndDeadWorkerReleaser::new(
+            crate::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
+        )),
     )
     .await
     .expect("reap");

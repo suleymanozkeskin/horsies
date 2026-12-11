@@ -277,7 +277,7 @@ async fn a_sleep_whose_due_wake_up_runs_twice_completes_once() {
             Arc::clone(&h.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             sleeps_then_records(&calls),
         )
         .await
@@ -465,7 +465,7 @@ where
             Arc::clone(&h.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             body_of(),
         )
         .await
@@ -660,7 +660,7 @@ async fn a_resume_that_unparks_the_step_tasks_of_a_durable_run_owes_one_notice_p
             Arc::clone(&h.pool),
             StatementLog::Info,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(h.db.url()),
             fan_body(),
         )
         .await

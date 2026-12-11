@@ -75,7 +75,7 @@ impl SchedulerRun {
             SchedulerPlan::RunScheduler(config) => SchedulerService::new(
                 pools.pools().main_shared(),
                 log,
-                Some(Arc::clone(pools)),
+                Arc::clone(pools),
                 config,
                 SchedulerStop::new(),
             )

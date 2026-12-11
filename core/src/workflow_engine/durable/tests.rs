@@ -724,7 +724,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 assert_eq!(ctx.input(), b"{\"job\":\"alpha\"}");
@@ -806,7 +806,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let rec = ctx
@@ -856,7 +856,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun3,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let _ = ctx
@@ -920,7 +920,7 @@ async fn durable_replay_divergence_quarantines_with_exact_reasons() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let _ = ctx
@@ -940,7 +940,7 @@ async fn durable_replay_divergence_quarantines_with_exact_reasons() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 // Mutate input bytes on replay -> StepInputChanged (3)!
@@ -974,7 +974,7 @@ async fn durable_replay_divergence_quarantines_with_exact_reasons() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bb1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let _ = ctx.patch("patch_alpha").await?;
@@ -994,7 +994,7 @@ async fn durable_replay_divergence_quarantines_with_exact_reasons() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bb2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let _ = ctx.patch("patch_BETA_WRONG").await?;
@@ -1027,7 +1027,7 @@ async fn durable_suspend_swallowed_quarantines_reason_12() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let res = ctx
@@ -1062,7 +1062,7 @@ async fn durable_suspend_swallowed_quarantines_reason_12() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let _swallowed = ctx
@@ -1101,7 +1101,7 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let h = ctx
@@ -1130,7 +1130,7 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let h = ctx
@@ -1175,7 +1175,7 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b3,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 assert_eq!(ctx.segment(), 2);
@@ -1202,7 +1202,7 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
     let bf = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let opts = DurableRunOptions {
         max_steps_per_segment: 2,
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let rf = run_durable_wake_up(Arc::clone(&fx.pool), StatementLog::Off, &bf, &opts, |ctx| {
         Box::pin(async move {
@@ -1240,7 +1240,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -1304,7 +1304,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -1340,7 +1340,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
     let bb = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let tight_opts = DurableRunOptions {
         wake_up_time_limit: Duration::from_millis(120),
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let rb = run_durable_wake_up(
         Arc::clone(&fx.pool),
@@ -1442,7 +1442,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -1537,7 +1537,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -1589,7 +1589,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bb,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -1670,7 +1670,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let started = std::time::Instant::now();
     let y7_opts = DurableRunOptions {
         wake_up_time_limit: Duration::from_millis(200),
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let ry7 = run_durable_wake_up(
         Arc::clone(&fx.pool),
@@ -1779,7 +1779,7 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
     let runs = Arc::clone(&body_runs);
     let no_time_left = DurableRunOptions {
         wake_up_time_limit: Duration::ZERO,
-        ..DurableRunOptions::default()
+        ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let started = std::time::Instant::now();
     let report = run_durable_wake_up(
@@ -1893,7 +1893,7 @@ async fn a_database_step_that_raises_ends_failed_and_the_function_goes_on() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let raised = ctx
@@ -2026,7 +2026,7 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &begun_a,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(fx.db.url()),
             move |ctx| {
                 Box::pin(async move {
                     let outcome =
@@ -2087,7 +2087,7 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(fx.db.url()),
             move |ctx| {
                 Box::pin(async move {
                     let _ = flaky_attempts(ctx, &target_b, config_b, 200, 2, counted_b).await?;
@@ -2160,7 +2160,7 @@ async fn an_inline_step_retried_in_a_later_wake_up_closes_its_open_step() {
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(fx.db.url()),
             move |ctx| {
                 Box::pin(async move {
                     let config = InlineStepConfig {
@@ -2303,7 +2303,7 @@ async fn a_panicking_durable_body_quarantines_its_run_as_code_raised() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| {
             Box::pin(async {
                 if std::hint::black_box(true) {
@@ -2396,7 +2396,7 @@ async fn a_task_step_deadline_is_written_at_its_due_time_and_is_no_part_of_the_c
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &first,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| Box::pin(deadline_step_body(ctx, Duration::from_secs(30))),
     )
     .await
@@ -2446,7 +2446,7 @@ async fn a_task_step_deadline_is_written_at_its_due_time_and_is_no_part_of_the_c
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &second,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| Box::pin(deadline_step_body(ctx, Duration::from_secs(99))),
     )
     .await
@@ -2473,7 +2473,7 @@ async fn a_durable_run_reads_its_origin_and_its_roots_origin() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &parent_begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 parent_seen
@@ -2499,7 +2499,7 @@ async fn a_durable_run_reads_its_origin_and_its_roots_origin() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &child_begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 child_seen
@@ -2564,7 +2564,7 @@ async fn a_workflow_runs_published_value_is_read_with_no_worker() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let _ = ctx.publish("status", b"\"ready\"").await?;
@@ -2614,7 +2614,7 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let h1 = ctx
@@ -2670,7 +2670,7 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let h1 = ctx
@@ -2706,7 +2706,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bp1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let child_out = ctx
@@ -2729,7 +2729,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bc,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 assert_eq!(ctx.input(), b"{\"k\":9}");
@@ -2748,7 +2748,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bp2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let child_out = ctx
@@ -2777,7 +2777,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bpb1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
                 let mut req_cancel =
@@ -2836,7 +2836,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &child_begun,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(fx.db.url()),
             |_ctx| {
                 Box::pin(
                     async move { Ok(DurableBodyResult::Completed(b"\"detached_ok\"".to_vec())) },
@@ -2862,7 +2862,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bpb2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { unreachable!("ENDING drain never replays user body") }),
     )
     .await
@@ -2879,7 +2879,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bdp1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let _ = ctx
@@ -2921,7 +2921,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bd,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -2950,7 +2950,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bdp2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let out = ctx
@@ -2980,7 +2980,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bl,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let h1 = ctx
@@ -3017,7 +3017,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b_lim_c,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
     )
     .await
@@ -3029,7 +3029,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &bl2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
                 let h1 = ctx
@@ -3070,7 +3070,7 @@ async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b1,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| Box::pin(async move { ctx.new_segment(b"{\"round\":2}".to_vec(), Some(2)) }),
     )
     .await
@@ -3100,7 +3100,7 @@ async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| Box::pin(async move { ctx.new_segment(b"{\"round\":2}".to_vec(), Some(9)) }),
     )
     .await
@@ -3137,7 +3137,7 @@ async fn a_lost_inline_attempt_of_a_wake_up_that_wrote_no_end_quarantines_the_ru
             Arc::clone(&fx.pool),
             StatementLog::Off,
             &b1,
-            &DurableRunOptions::default(),
+            &DurableRunOptions::for_test_url(fx.db.url()),
             |ctx| {
                 Box::pin(async move {
                     let _out = ctx
@@ -3177,7 +3177,7 @@ async fn a_lost_inline_attempt_of_a_wake_up_that_wrote_no_end_quarantines_the_ru
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &b2,
-        &DurableRunOptions::default(),
+        &DurableRunOptions::for_test_url(fx.db.url()),
         |_ctx| Box::pin(async move { panic!("a quarantined replay runs no code") }),
     )
     .await
