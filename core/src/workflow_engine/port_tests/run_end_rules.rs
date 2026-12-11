@@ -641,7 +641,7 @@ async fn a_paused_graph_run_whose_deadline_passes_ends_expired() {
     let started = crate::broker::workflow_start::start_workflow(
         &h.pool,
         crate::broker::core_rows::StatementLog::Off,
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
         crate::broker::workflow_start::StartMode::Fresh,
     )

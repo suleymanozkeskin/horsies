@@ -210,9 +210,15 @@ pub(crate) async fn begin_claimed(
         .get(&attempt.task_run_id)
         .expect("the claimed attempt has its task run");
     let item = BeginAttemptItem::from_claimed(attempt, input.deadline_scope);
-    let result = begin_attempt_batch(&h.pool, StatementLog::Off, h.ids.worker_id, &[item], None)
-        .await
-        .expect("begin the attempt");
+    let result = begin_attempt_batch(
+        &h.pool,
+        StatementLog::Off,
+        h.ids.worker_id,
+        &[item],
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("begin the attempt");
     result
         .outcomes
         .get(&attempt.task_run_id)

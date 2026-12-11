@@ -241,7 +241,7 @@ async fn start_item(
     start_workflow(
         &h.pool,
         StatementLog::Off,
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
     )
