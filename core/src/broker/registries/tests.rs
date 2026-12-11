@@ -99,6 +99,9 @@ fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
     }
 }
 
+/// The graph workflows that `simple_version` declares versions of.
+const GRAPH_WORKFLOWS_WITH_VERSIONS: [&str; 2] = ["wf.long_hook", "wf.timed"];
+
 fn simple_version(
     workflow_name: &str,
     version: i16,
@@ -107,6 +110,10 @@ fn simple_version(
 ) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: workflow_name.to_owned(),
+        segment_limit: match GRAPH_WORKFLOWS_WITH_VERSIONS.contains(&workflow_name) {
+            true => SegmentLimit::NoSegments,
+            false => TEST_DURABLE_SEGMENT_LIMIT,
+        },
         version,
         wake_up_queue: wake_up_queue.to_owned(),
         wake_up_priority: 50,
@@ -419,6 +426,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         workflow_versions: vec![
             WorkflowVersionDeclaration {
                 workflow_name: "wf.graph".to_owned(),
+                segment_limit: SegmentLimit::NoSegments,
                 version: 1,
                 wake_up_queue: "wakeups".to_owned(),
                 wake_up_priority: 25,
@@ -433,6 +441,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             },
             WorkflowVersionDeclaration {
                 workflow_name: "wf.durable".to_owned(),
+                segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                 version: 1,
                 wake_up_queue: "wakeups".to_owned(),
                 wake_up_priority: 40,

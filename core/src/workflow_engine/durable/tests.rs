@@ -20,9 +20,9 @@ use crate::broker::published_values::{
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration,
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
@@ -78,6 +78,7 @@ pub(super) fn parent_steps() -> Vec<WaitTarget> {
     let mut steps = task_steps();
     steps.push(WaitTarget::Workflow("dur.child".to_owned()));
     steps.push(WaitTarget::Workflow("dur.child_limited".to_owned()));
+    steps.push(WaitTarget::Workflow("dur.parent".to_owned()));
     steps
 }
 
@@ -188,13 +189,19 @@ impl DurableFixture {
                     WorkflowDeclaration {
                         name: "dur.parent".to_owned(),
                         form: WorkflowForm::DurableFunction,
-                        signals: vec![],
+                        signals: vec![SignalDeclaration {
+                            name: "approval".to_owned(),
+                            buffer_limit: 8,
+                        }],
                         published_value_names: vec!["status".to_owned()],
                     },
                     WorkflowDeclaration {
                         name: "dur.child".to_owned(),
                         form: WorkflowForm::DurableFunction,
-                        signals: vec![],
+                        signals: vec![SignalDeclaration {
+                            name: "approval".to_owned(),
+                            buffer_limit: 8,
+                        }],
                         published_value_names: vec![],
                     },
                     WorkflowDeclaration {
@@ -207,6 +214,7 @@ impl DurableFixture {
                 workflow_versions: vec![
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.parent".to_owned(),
+                        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                         version: 1,
                         wake_up_queue: "default".to_owned(),
                         wake_up_priority: 50,
@@ -217,10 +225,11 @@ impl DurableFixture {
                         step_definitions: parent_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
-                        signals: vec![],
+                        signals: vec!["approval".to_owned()],
                     },
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.parent".to_owned(),
+                        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                         version: 2,
                         wake_up_queue: "default".to_owned(),
                         wake_up_priority: 50,
@@ -231,10 +240,11 @@ impl DurableFixture {
                         step_definitions: parent_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
-                        signals: vec![],
+                        signals: vec!["approval".to_owned()],
                     },
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.child".to_owned(),
+                        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                         version: 1,
                         wake_up_queue: "default".to_owned(),
                         wake_up_priority: 50,
@@ -245,10 +255,11 @@ impl DurableFixture {
                         step_definitions: task_steps(),
                         observed_definitions: vec![],
                         sent_definitions: vec![],
-                        signals: vec![],
+                        signals: vec!["approval".to_owned()],
                     },
                     WorkflowVersionDeclaration {
                         workflow_name: "dur.child_limited".to_owned(),
+                        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                         version: 1,
                         wake_up_queue: "default".to_owned(),
                         wake_up_priority: 50,
@@ -727,7 +738,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
                 ns1.lock().unwrap().push(ts);
                 let uid = ctx.new_id().await?;
                 is1.lock().unwrap().push(uid);
-                let patched = ctx.patch("use_new_algo", true).await?;
+                let patched = ctx.patch("use_new_algo").await?;
                 ps1.lock().unwrap().push(patched);
                 let pub_out = ctx.publish("status", b"\"sleeping\"").await?;
                 assert!(matches!(pub_out, DurablePublishOutcome::Published { .. }));
@@ -783,7 +794,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         .await
         .unwrap();
 
-    // Wake-up 2: replays record/now/new_id/patch(false passed by new code, replays stored TRUE!)/publish/sleep,
+    // Wake-up 2: replays record/now/new_id/patch (the stored marker)/publish/sleep,
     // launches task step `work.echo` and suspends!
     let begun2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let rc2 = Arc::clone(&record_calls);
@@ -808,8 +819,8 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
                 ns2.lock().unwrap().push(ts2);
                 let uid2 = ctx.new_id().await?;
                 is2.lock().unwrap().push(uid2);
-                // Pass `false` as default for new runs -> old run MUST replay `true`!
-                let patched = ctx.patch("use_new_algo", false).await?;
+                // The marker is replayed: the patch still applies.
+                let patched = ctx.patch("use_new_algo").await?;
                 ps2.lock().unwrap().push(patched);
                 let _ = ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
@@ -857,7 +868,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
                 ns3.lock().unwrap().push(ts3);
                 let uid3 = ctx.new_id().await?;
                 is3.lock().unwrap().push(uid3);
-                let patched3 = ctx.patch("use_new_algo", false).await?;
+                let patched3 = ctx.patch("use_new_algo").await?;
                 ps3.lock().unwrap().push(patched3);
                 let _ = ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
@@ -965,7 +976,7 @@ async fn durable_replay_divergence_quarantines_with_exact_reasons() {
         &DurableRunOptions::default(),
         |ctx| {
             Box::pin(async move {
-                let _ = ctx.patch("patch_alpha", true).await?;
+                let _ = ctx.patch("patch_alpha").await?;
                 let _ = ctx
                     .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
                     .await?;
@@ -985,7 +996,7 @@ async fn durable_replay_divergence_quarantines_with_exact_reasons() {
         &DurableRunOptions::default(),
         |ctx| {
             Box::pin(async move {
-                let _ = ctx.patch("patch_BETA_WRONG", true).await?;
+                let _ = ctx.patch("patch_BETA_WRONG").await?;
                 Ok(DurableBodyResult::Completed(b"ok".to_vec()))
             })
         },
@@ -1981,11 +1992,11 @@ async fn a_database_step_that_raises_ends_failed_and_the_function_goes_on() {
 
 /// Each attempt of a database step runs in its own transaction with its own
 /// attempt row. A policy of 3 attempts that names `FLAKY` retries the first
-/// two failures in the same wake-up (zero delay): their writes roll back and
-/// each leaves its superseded attempt row; the third attempt's write
-/// commits with the step's end. A retry with a delay commits the started
-/// step and suspends the function to the retry's due time; the wake-up at
-/// that time runs the next attempt.
+/// two failures in later wake-ups, each due its delay after the failed
+/// attempt: their writes roll back and each leaves its superseded attempt
+/// row; the third attempt's write commits with the step's end. A retry
+/// commits the started step and suspends the function to the retry's due
+/// time; the wake-up at that time runs the next attempt.
 #[tokio::test]
 async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row() {
     let fx = DurableFixture::new().await;
@@ -1998,37 +2009,49 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
     };
-    let flaky = |max_attempts: i16, delay: Duration| DatabaseStepConfig {
-        retry: DatabaseStepRetry::Retry(
-            StepRetryPolicy::new(max_attempts, delay, vec!["FLAKY".to_owned()]).expect("a policy"),
-        ),
+    let flaky = |retries: u32, delay_seconds: u32| DatabaseStepConfig {
+        retry: StepRetry::from_stored_options(&flaky_retry_options(retries, delay_seconds)),
         ..DatabaseStepConfig::default()
     };
-    // Part A: three attempts in one wake-up.
+    // Part A: three attempts, one per wake-up, each retry due one second later.
     let run_a = fx.start_parent(b"{}").await;
-    let begun_a = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let tries_a = Arc::new(AtomicUsize::new(0));
-    let (target_a, counted_a) = (target.clone(), Arc::clone(&tries_a));
-    let config_a = flaky(3, Duration::ZERO);
-    let report_a = run_durable_wake_up(
-        Arc::clone(&fx.pool),
-        StatementLog::Off,
-        &begun_a,
-        &DurableRunOptions::default(),
-        move |ctx| {
-            Box::pin(async move {
-                let outcome = flaky_attempts(ctx, &target_a, config_a, 100, 3, counted_a).await?;
-                assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"done\"".to_vec()));
-                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
-            })
-        },
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        report_a.outcome,
-        DurableTurnOutcome::Completed { .. }
-    ));
+    let mut outcomes_a = Vec::new();
+    for _wake_up in 0..3 {
+        let begun_a = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (target_a, counted_a) = (target.clone(), Arc::clone(&tries_a));
+        let config_a = flaky(2, 1);
+        let report_a = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun_a,
+            &DurableRunOptions::default(),
+            move |ctx| {
+                Box::pin(async move {
+                    let outcome =
+                        flaky_attempts(ctx, &target_a, config_a, 100, 3, counted_a).await?;
+                    assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"done\"".to_vec()));
+                    Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        outcomes_a.push(report_a.outcome);
+        fx.db
+            .client()
+            .query_one(
+                "SELECT horsies.horsies_test_clock_advance(interval '31 seconds')",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        matches!(outcomes_a[2], DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        outcomes_a[2]
+    );
     assert_eq!(tries_a.load(Ordering::SeqCst), 3);
     let ledger_a: Vec<i32> = fx
         .db
@@ -2058,7 +2081,7 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
     for _wake_up in 0..2 {
         let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
         let (target_b, counted_b) = (target.clone(), Arc::clone(&tries_b));
-        let config_b = flaky(2, Duration::from_secs(60));
+        let config_b = flaky(1, 60);
         let report = run_durable_wake_up(
             Arc::clone(&fx.pool),
             StatementLog::Off,
@@ -2140,8 +2163,7 @@ async fn an_inline_step_retried_in_a_later_wake_up_closes_its_open_step() {
             move |ctx| {
                 Box::pin(async move {
                     let config = InlineStepConfig {
-                        max_attempts: 2,
-                        retry_delay: Duration::from_secs(60),
+                        retry: StepRetry::from_stored_options(&flaky_retry_options(1, 60)),
                         ..InlineStepConfig::default()
                     };
                     let outcome = ctx
@@ -2210,6 +2232,16 @@ async fn an_inline_step_retried_in_a_later_wake_up_closes_its_open_step() {
         row.get::<_, i16>(2),
         WorkflowRunState::Completed.to_db_code()
     );
+}
+
+/// Stored task options whose fixed retry policy retries `FLAKY` `retries`
+/// times, each `delay_seconds` after the failed attempt.
+pub(super) fn flaky_retry_options(retries: u32, delay_seconds: u32) -> Vec<u8> {
+    let intervals = vec![delay_seconds.to_string(); retries as usize].join(",");
+    format!(
+        r#"{{"retry_policy":{{"max_retries":{retries},"intervals_seconds":[{intervals}],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["FLAKY"]}}}}"#
+    )
+    .into_bytes()
 }
 
 /// Runs one database step `work.db` of `config` whose attempt n writes the

@@ -38,8 +38,8 @@ use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
-    WorkflowDeclaration, WorkflowVersionDeclaration,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, SegmentLimit,
+    WorkerIdentity, WorkflowDeclaration, WorkflowVersionDeclaration,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
@@ -147,6 +147,7 @@ async fn start_fixture() -> StartFixture {
         }],
         workflow_versions: vec![WorkflowVersionDeclaration {
             workflow_name: GRAPH.to_owned(),
+            segment_limit: SegmentLimit::NoSegments,
             version: 1,
             wake_up_queue: "default".to_owned(),
             wake_up_priority: 50,

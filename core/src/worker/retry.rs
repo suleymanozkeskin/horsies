@@ -493,6 +493,15 @@ pub fn timeout_refusal_message(refusal: TimeoutRefusal) -> String {
 // Admission and delay
 // ---------------------------------------------------------------------------
 
+/// The retry policy of the stored task options `stored_options`: none when
+/// the options are not UTF-8 text, are unreadable, or hold no policy. Pure.
+pub fn stored_retry_of(stored_options: &[u8]) -> StoredRetry {
+    match std::str::from_utf8(stored_options).map(|text| read_stored_options(Some(text))) {
+        Ok(StoredOptions::Readable { retry, .. }) => retry,
+        Ok(StoredOptions::Unreadable { .. }) | Err(_) => StoredRetry::NoPolicy,
+    }
+}
+
 /// The answer of [`admit_retry`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RetryAdmission<'a> {
@@ -538,6 +547,26 @@ impl RetryRule {
     /// The retries the policy allows: 1 to [`MAX_RETRY_ATTEMPTS`].
     pub fn max_retries(&self) -> u32 {
         self.max_retries
+    }
+
+    /// The delay before retry attempt `retry_attempt` (1-based) as a
+    /// duration: [`RetryRule::delay_seconds`] with a floor of
+    /// [`RECLAIM_FLOOR`] and a ceiling of [`UNBOUNDED_RETRY_DELAY_CEILING`].
+    /// The one delay form of every retry (a queued task, and an inline or
+    /// database step of a durable function). Pure but for the jitter.
+    pub fn retry_delay(&self, retry_attempt: u32) -> Duration {
+        let seconds = self.delay_seconds(retry_attempt);
+        match seconds.is_finite() && seconds > 0.0 {
+            true => Duration::try_from_secs_f64(seconds)
+                .unwrap_or(UNBOUNDED_RETRY_DELAY_CEILING)
+                .clamp(RECLAIM_FLOOR, UNBOUNDED_RETRY_DELAY_CEILING),
+            false => RECLAIM_FLOOR,
+        }
+    }
+
+    /// Whether the policy names the error code `error_code`.
+    pub fn names_code(&self, error_code: &str) -> bool {
+        !error_code.is_empty() && self.retry_for.iter().any(|entry| entry == error_code)
     }
 
     /// The delay in seconds before retry attempt `retry_attempt` (1-based:

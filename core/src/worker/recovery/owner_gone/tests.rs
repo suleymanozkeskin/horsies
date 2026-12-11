@@ -12,7 +12,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -124,6 +124,7 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
         }],
         workflow_versions: vec![WorkflowVersionDeclaration {
             workflow_name: "wf.reap".to_owned(),
+            segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
             version: 1,
             wake_up_queue: "capped-q".to_owned(),
             wake_up_priority: 50,

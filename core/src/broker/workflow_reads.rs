@@ -2730,8 +2730,8 @@ mod tests {
     use crate::broker::registries::{
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-        WorkflowVersionDeclaration,
+        SegmentLimit, SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -2841,6 +2841,7 @@ mod tests {
             workflow_versions: vec![
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.graph".to_owned(),
+                    segment_limit: SegmentLimit::NoSegments,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -2855,6 +2856,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.durable".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,

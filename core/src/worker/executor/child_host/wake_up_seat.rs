@@ -60,9 +60,8 @@ use super::workflows::{ChildWorkflows, DurableBody, WorkflowCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{SegmentStepLimit, WorkflowForm};
 use crate::catalog::SeatEndCode;
-use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, KeptOpen, LoopWork};
 use crate::worker::executor::protocol::{
@@ -385,7 +384,6 @@ pub(super) async fn run_wake_up_turn(
         code: workflows.code_of(&frame.workflow_name, frame.workflow_version, frame.form),
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,
-        max_steps_per_segment: i32::try_from(DEFAULT_MAX_STEPS_PER_SEGMENT).unwrap_or(i32::MAX),
         codec: workflows.engine_codec(),
         last: last.clone(),
     };
@@ -556,7 +554,6 @@ struct WakeUpTurn {
     code_name: String,
     code_version: i16,
     code: WorkflowCode,
-    max_steps_per_segment: i32,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
     last: LastTransaction,
 }
@@ -564,7 +561,10 @@ struct WakeUpTurn {
 /// Runs the engine of the wake-up's form for one run of its body.
 async fn engine_turn(turn: WakeUpTurn, context: WakeUpTurnContext) -> WakeUpBodyDecision {
     match turn.code.clone() {
-        WorkflowCode::Durable(body) => durable_turn(turn, body, context).await,
+        WorkflowCode::Durable {
+            body,
+            max_steps_per_segment,
+        } => durable_turn(turn, body, max_steps_per_segment, context).await,
         WorkflowCode::Graph(builder) => graph_turn(turn, builder, context).await,
     }
 }
@@ -575,10 +575,11 @@ async fn engine_turn(turn: WakeUpTurn, context: WakeUpTurnContext) -> WakeUpBody
 async fn durable_turn(
     turn: WakeUpTurn,
     body: DurableBody,
+    max_steps_per_segment: SegmentStepLimit,
     context: WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
     let options = DurableRunOptions {
-        max_steps_per_segment: turn.max_steps_per_segment,
+        max_steps_per_segment: max_steps_per_segment.as_engine_limit(),
         codec: Arc::clone(&turn.codec),
         wake_up_time_limit: context.remaining_wake_up_time(),
         phase: context.phase.clone(),

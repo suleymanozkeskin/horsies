@@ -281,9 +281,10 @@ pub use crate::worker::runner_beats::{ProcessExitSelfStopHook, SelfStopHook, Sel
 pub use crate::broker::registries::{
     ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
     HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionDeclaration,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentLimit,
+    SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind,
+    TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionDeclaration,
 };
 pub use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
@@ -307,16 +308,16 @@ pub use crate::worker::scheduler::state::{
 pub use crate::workflow_engine::child_spec::ClientSpec;
 pub use crate::workflow_engine::durable::{
     check_segment_capacity, compute_durable_input_digest, compute_sleep_input_digest,
-    decode_patch_decision, decode_recorded_id, decode_recorded_now, encode_patch_decision,
-    encode_recorded_id, encode_recorded_now, DatabaseStepBodyError, DatabaseStepConfig,
-    DatabaseStepOutcome, DatabaseStepRequest, DurableBodyError, DurableBodyResult,
-    DurableChildRequest, DurableHandle, DurablePublishOutcome, DurableRecordSubtype,
-    DurableReplayOp, DurableSleepRequest, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
-    DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTaskRequest,
-    DurableTurnOutcome, DurableWakeUpReport, InlineStepBodyError, InlineStepConfig,
-    InlineStepOutcome, InlineStepRequest, LostInlineRecoveryReport, NewSegmentError,
-    NewSegmentRequest, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision,
-    ReplayMismatch, SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    decode_recorded_id, decode_recorded_now, encode_recorded_id, encode_recorded_now,
+    is_patch_marker_payload, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
+    DatabaseStepRequest, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle,
+    DurablePublishOutcome, DurableRecordSubtype, DurableReplayOp, DurableSleepRequest,
+    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
+    DurableSuspendReason, DurableSuspendSignal, DurableTaskRequest, DurableTurnOutcome,
+    DurableWakeUpReport, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
+    InlineStepRequest, LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest,
+    RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
+    SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };

@@ -26,7 +26,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{SegmentStepLimit, WorkflowForm};
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableContext};
@@ -53,18 +53,29 @@ pub enum WorkflowCodeRefused {
 /// The code that a wake-up of one workflow version runs.
 #[derive(Clone)]
 pub(super) enum WorkflowCode {
-    /// The body of a durable function.
-    Durable(DurableBody),
+    /// The body of a durable function, with the step limit of its segments.
+    Durable {
+        body: DurableBody,
+        max_steps_per_segment: SegmentStepLimit,
+    },
     /// The builder of a graph, or none: the graph engine quarantines the
     /// run at its first wake-up, and a built graph needs none.
     Graph(Option<Arc<dyn GraphBuilder>>),
+}
+
+/// The code of one durable function version: its body and the step limit of
+/// its segments, as its declaration gives it.
+#[derive(Clone)]
+struct DurableCode {
+    body: DurableBody,
+    max_steps_per_segment: SegmentStepLimit,
 }
 
 /// The workflow code of a child app. A name and version has one form of
 /// code.
 pub struct ChildWorkflows {
     codec: AppCodec,
-    durable: HashMap<(String, i16), DurableBody>,
+    durable: HashMap<(String, i16), DurableCode>,
     graphs: HashMap<(String, i16), Arc<dyn GraphBuilder>>,
 }
 
@@ -84,7 +95,9 @@ impl ChildWorkflows {
         Self::new(AppCodec::PlainValues)
     }
 
-    /// Registers `body` as the durable function `name` version `version`.
+    /// Registers `body` as the durable function `name` version `version`,
+    /// whose segments record at most `max_steps_per_segment` steps (the limit
+    /// of the version's declaration; the engine reads it from here).
     ///
     /// Errors: [`WorkflowCodeRefused::Duplicate`] when that version has its
     /// code already (a body or a builder);
@@ -94,10 +107,17 @@ impl ChildWorkflows {
         &mut self,
         name: &str,
         version: i16,
+        max_steps_per_segment: SegmentStepLimit,
         body: DurableBody,
     ) -> Result<(), WorkflowCodeRefused> {
         let key = self.free_key(name, version)?;
-        let _absent = self.durable.insert(key, body);
+        let _absent = self.durable.insert(
+            key,
+            DurableCode {
+                body,
+                max_steps_per_segment,
+            },
+        );
         Ok(())
     }
 
@@ -140,11 +160,15 @@ impl ChildWorkflows {
     ///
     /// # Panics
     ///
-    /// When a durable function version has no body ([`Self::durable_body`]).
+    /// When a durable function version has no body ([`Self::durable_code`]).
     pub(super) fn code_of(&self, name: &str, version: i16, form: WorkflowForm) -> WorkflowCode {
         match form {
             WorkflowForm::DurableFunction => {
-                WorkflowCode::Durable(self.durable_body(name, version))
+                let code = self.durable_code(name, version);
+                WorkflowCode::Durable {
+                    body: code.body,
+                    max_steps_per_segment: code.max_steps_per_segment,
+                }
             }
             WorkflowForm::Graph => {
                 WorkflowCode::Graph(self.graphs.get(&(name.to_owned(), version)).cloned())
@@ -152,16 +176,16 @@ impl ChildWorkflows {
         }
     }
 
-    /// The body of durable function `name` version `version`.
+    /// The code of durable function `name` version `version`.
     ///
     /// # Panics
     ///
     /// When the child has no body for it: the worker registers only the
     /// versions of the app's definitions, and the child of the same app
     /// registers their bodies, so a missing body is a defect of the client.
-    fn durable_body(&self, name: &str, version: i16) -> DurableBody {
+    fn durable_code(&self, name: &str, version: i16) -> DurableCode {
         match self.durable.get(&(name.to_owned(), version)) {
-            Some(body) => Arc::clone(body),
+            Some(code) => code.clone(),
             None => panic!(
                 "this child has no body for durable function '{name}' version {version}, which \
                  the worker registered: the app gives the worker definitions and the child bodies \
@@ -184,6 +208,10 @@ impl ChildWorkflows {
 mod tests {
     use super::*;
 
+    fn limit() -> SegmentStepLimit {
+        SegmentStepLimit::new(7).expect("7 is a segment step limit")
+    }
+
     fn completes() -> DurableBody {
         Arc::new(|_ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
             Box::pin(async { Ok(DurableBodyResult::Completed(b"1".to_vec())) })
@@ -196,28 +224,28 @@ mod tests {
     fn a_durable_body_is_registered_once_per_name_and_version() {
         let mut workflows = ChildWorkflows::none();
         assert_eq!(
-            workflows.register_durable("app.flows.order", 1, completes()),
+            workflows.register_durable("app.flows.order", 1, limit(), completes()),
             Ok(())
         );
         assert_eq!(
-            workflows.register_durable("app.flows.order", 2, completes()),
+            workflows.register_durable("app.flows.order", 2, limit(), completes()),
             Ok(())
         );
         assert_eq!(
-            workflows.register_durable("app.flows.order", 1, completes()),
+            workflows.register_durable("app.flows.order", 1, limit(), completes()),
             Err(WorkflowCodeRefused::Duplicate {
                 name: "app.flows.order".to_owned(),
                 version: 1,
             })
         );
         assert_eq!(
-            workflows.register_durable("app.flows.order", 0, completes()),
+            workflows.register_durable("app.flows.order", 0, limit(), completes()),
             Err(WorkflowCodeRefused::VersionNotPositive {
                 name: "app.flows.order".to_owned(),
                 version: 0,
             })
         );
-        let _body = workflows.durable_body("app.flows.order", 2);
+        let _code = workflows.durable_code("app.flows.order", 2);
         let builder: Arc<dyn GraphBuilder> = Arc::new(no_graph);
         assert_eq!(
             workflows.register_graph("app.flows.order", 2, Arc::clone(&builder)),
@@ -231,6 +259,10 @@ mod tests {
             workflows.register_graph("app.graphs.order", 1, builder),
             Ok(())
         );
+        assert!(matches!(
+            workflows.code_of("app.flows.order", 2, WorkflowForm::DurableFunction),
+            WorkflowCode::Durable { max_steps_per_segment, .. } if max_steps_per_segment == limit()
+        ));
         assert!(matches!(
             workflows.code_of("app.graphs.order", 1, WorkflowForm::Graph),
             WorkflowCode::Graph(Some(_))
@@ -257,9 +289,9 @@ mod tests {
     fn a_version_with_no_body_fails_loud() {
         let mut workflows = ChildWorkflows::none();
         assert_eq!(
-            workflows.register_durable("app.flows.order", 1, completes()),
+            workflows.register_durable("app.flows.order", 1, limit(), completes()),
             Ok(())
         );
-        let _body = workflows.durable_body("app.flows.order", 3);
+        let _code = workflows.durable_code("app.flows.order", 3);
     }
 }

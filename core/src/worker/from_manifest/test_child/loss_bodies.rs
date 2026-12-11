@@ -17,12 +17,14 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::worker::executor::child_host::{ChildWorkflows, DurableBody, DurableBodyFuture};
 use crate::workflow_engine::durable::{
     DurableBodyResult, DurableContext, DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
+    StepRetry,
 };
 
 use super::{input_value, pause_of, succeeded, ABORT_ONCE_TASK, FLOW_OUTPUT};
@@ -76,8 +78,9 @@ pub(in crate::worker::from_manifest) const INLINE_ABORT_ONCE_FLOW: &str =
 /// outside; else it returns [`FLOW_OUTPUT`].
 pub(in crate::worker::from_manifest) const STUCK_ONCE_FLOW: &str = "app.flows.stuck_once";
 
-/// The attempts of the inline step of [`INLINE_ABORT_ONCE_FLOW`].
-const INLINE_STEP_ATTEMPTS: i16 = 2;
+/// The stored options whose retry policy gives the inline step of
+/// [`INLINE_ABORT_ONCE_FLOW`] two attempts.
+const INLINE_STEP_OPTIONS: &[u8] = br#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
 
 /// The attempts of the queued steps of [`TIMEOUT_ONCE_STEP_FLOW`] and
 /// [`ABORT_ONCE_STEP_FLOW`].
@@ -119,7 +122,7 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut ChildWorkflo
     ];
     for (name, body) in bodies {
         workflows
-            .register_durable(name, 1, body)
+            .register_durable(name, 1, TEST_DURABLE_SEGMENT_STEPS, body)
             .expect("the durable function registers");
     }
 }
@@ -171,7 +174,7 @@ fn inline_abort_once_flow() -> DurableBody {
         Box::pin(async move {
             let input = ctx.input().to_vec();
             let config = InlineStepConfig {
-                max_attempts: INLINE_STEP_ATTEMPTS,
+                retry: StepRetry::from_stored_options(INLINE_STEP_OPTIONS),
                 ..InlineStepConfig::default()
             };
             let step = ctx

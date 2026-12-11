@@ -1,0 +1,1287 @@
+//! Phase 1 of a durable wake-up: in one transaction, load the active
+//! segment, recover the lost inline step attempts, consume the inbox, settle
+//! the open wait, resolve the due sleeps and the open `stop_steps`, and write
+//! the run counters. It does not commit the transaction.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use super::*;
+
+/// What phase 1 found.
+pub(super) enum Phase1Result {
+    Ready(Box<Phase1Output>),
+    LostClaim,
+    RunAbsent,
+}
+
+pub(super) struct Phase1Output {
+    pub(super) run: DurableRunRow,
+    pub(super) version_meta: VersionMeta,
+    pub(super) stored_value_limit: usize,
+    pub(super) steps: Vec<RecordedStepRow>,
+    pub(super) outcomes: Vec<RecordedStepOutcomeRow>,
+    pub(super) child_cascades: Vec<ChildCascadeAction>,
+    pub(super) emitted_notices: bool,
+    pub(super) quarantine_defect: Option<QuarantineDetail>,
+    pub(super) phase1_steps_recorded: i32,
+    /// The steps that were open with work when phase 1 read them, with their
+    /// hooks; the hooks of those that phase 1 ended start before its commit.
+    pub(super) step_hooks: StepHookPlan,
+    pub(super) open_with_work: BTreeSet<i32>,
+}
+
+/// The facts that phase 1 reads and does not change.
+pub(super) struct Phase1Input<'a> {
+    pub(super) log: StatementLog,
+    pub(super) leaves: &'a LeafNames,
+    pub(super) task_runs_leaf: &'a str,
+    pub(super) sup_leaf: &'a str,
+    pub(super) begun: &'a BegunWakeUp,
+    pub(super) deadline: WorkDeadline,
+}
+
+/// The facts of one phase 1 pass: the input and the database clock.
+#[derive(Clone, Copy)]
+struct Phase1Context<'a> {
+    log: StatementLog,
+    leaves: &'a LeafNames,
+    begun: &'a BegunWakeUp,
+    deadline: WorkDeadline,
+    db_now: DateTime<Utc>,
+}
+
+/// The run and its steps as phase 1 changes them.
+struct Phase1State {
+    run: DurableRunRow,
+    steps: Vec<RecordedStepRow>,
+    step_index_by_seq: HashMap<i32, usize>,
+    newly_ended_step_seqs: BTreeSet<i32>,
+    phase1_steps_recorded: i32,
+    child_cascades: Vec<ChildCascadeAction>,
+    emitted_notices: bool,
+    run_counters_dirty: bool,
+}
+
+/// What phase 1 read before it changes anything.
+struct Phase1Loaded {
+    state: Phase1State,
+    version_meta: VersionMeta,
+    stored_value_limit: usize,
+    db_now: DateTime<Utc>,
+    step_hooks: StepHookPlan,
+    open_with_work: BTreeSet<i32>,
+}
+
+/// The load of phase 1: its facts, or the end of phase 1.
+enum Phase1Load {
+    Loaded(Box<Phase1Loaded>),
+    Ended(Phase1Result),
+}
+
+/// Starts the hooks of the steps that phase 1 ended, in its transaction.
+pub(super) async fn start_phase1_step_hooks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    phase1: &Phase1Result,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let out = match phase1 {
+        Phase1Result::Ready(out) => out,
+        Phase1Result::LostClaim | Phase1Result::RunAbsent => return Ok(()),
+    };
+    let ended = steps_ended_since(&out.open_with_work, &out.steps);
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let (now, _limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let _reports = out
+        .step_hooks
+        .start_for_ended_in(tx, log, &ended, now, deadline)
+        .await?;
+    Ok(())
+}
+
+/// Runs phase 1 in `tx`: loads the active segment, recovers the lost inline
+/// attempts, consumes the inbox, settles the waits and writes the run
+/// counters. Writes in `tx`; it does not commit.
+pub(super) async fn phase1_reconcile_in_tx(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+) -> Result<Phase1Result, BrokerError> {
+    let mut loaded = match load_phase1(tx, input).await? {
+        Phase1Load::Loaded(loaded) => loaded,
+        Phase1Load::Ended(result) => return Ok(result),
+    };
+    let cx = Phase1Context {
+        log: input.log,
+        leaves: input.leaves,
+        begun: input.begun,
+        deadline: input.deadline,
+        db_now: loaded.db_now,
+    };
+    let defect = recover_lost_inline_steps(tx, input, &mut loaded.state).await?;
+    if defect.is_some() {
+        return finish_phase1(tx, &cx, *loaded, defect).await;
+    }
+    loaded.state.step_index_by_seq = index_of(&loaded.state.steps);
+    let items = consume_inbox(tx, &cx, &mut loaded.state).await?;
+    settle_waits(tx, &cx, &mut loaded.state, &items).await?;
+    resolve_due_waits(tx, &cx, &mut loaded.state).await?;
+    write_run_counters(tx, &cx, &loaded.state).await?;
+    finish_phase1(tx, &cx, *loaded, None).await
+}
+
+/// The position of each step in `steps`, by step sequence. Pure.
+fn index_of(steps: &[RecordedStepRow]) -> HashMap<i32, usize> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.step_seq, i))
+        .collect()
+}
+
+/// Reads the run, its version, its active segment steps and the hook plan of
+/// its open steps, under the fence of the wake-up.
+async fn load_phase1(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+) -> Result<Phase1Load, BrokerError> {
+    let Phase1Input {
+        log,
+        leaves,
+        begun,
+        deadline,
+        ..
+    } = *input;
+    let Some(run) = load_durable_run_row_in(
+        tx,
+        log,
+        &leaves.run_leaf,
+        begun.workflow_run_id,
+        begun.retention_class_id,
+        true,
+        deadline,
+    )
+    .await?
+    else {
+        return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
+    };
+    let own_location = WorkflowRunLocation {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+    };
+    lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, deadline).await?;
+    if run.wake_up_state != 2
+        || run.wake_up_worker_id != Some(begun.worker_id)
+        || run.wake_up_generation != Some(begun.claim_generation)
+    {
+        return Ok(Phase1Load::Ended(Phase1Result::LostClaim));
+    }
+    let (db_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
+    let Some(version_meta) = read_version_meta_of(tx, input, run.workflow_version_id).await? else {
+        return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
+    };
+    let (steps, open_with_work, step_hooks) =
+        load_steps_and_hook_plan(tx, input, &run, own_location).await?;
+    Ok(Phase1Load::Loaded(Box::new(Phase1Loaded {
+        state: Phase1State {
+            run,
+            steps,
+            step_index_by_seq: HashMap::new(),
+            newly_ended_step_seqs: BTreeSet::new(),
+            phase1_steps_recorded: 0,
+            child_cascades: Vec::new(),
+            emitted_notices: false,
+            run_counters_dirty: false,
+        },
+        version_meta,
+        stored_value_limit,
+        db_now,
+        step_hooks,
+        open_with_work,
+    })))
+}
+
+/// Loads the steps of the active segment and the hook plan of the steps that
+/// phase 1 may end, and takes the limit key locks of their hooks before the
+/// first in-flight write.
+async fn load_steps_and_hook_plan(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+    run: &DurableRunRow,
+    own_location: WorkflowRunLocation,
+) -> Result<(Vec<RecordedStepRow>, BTreeSet<i32>, StepHookPlan), BrokerError> {
+    let Phase1Input {
+        log,
+        leaves,
+        begun,
+        deadline,
+        ..
+    } = *input;
+    // Load ONLY active-segment steps (`step_seq > segment_first_seq`) -> O(segment)!
+    let steps = load_active_segment_steps_in(
+        tx,
+        log,
+        &leaves.steps_leaf,
+        begun.workflow_run_id,
+        begun.retention_class_id,
+        run.segment_first_seq,
+        deadline,
+    )
+    .await?;
+    let open_with_work = open_steps_with_work(&steps);
+    let step_hooks = read_step_hook_plan_in(
+        tx,
+        log,
+        &leaves.steps_leaf,
+        own_location,
+        &open_with_work,
+        deadline,
+    )
+    .await?;
+    step_hooks.lock_limit_keys_in(tx, log, deadline).await?;
+    Ok((steps, open_with_work, step_hooks))
+}
+
+/// The identity of version `workflow_version_id`, or none when its row is
+/// gone.
+async fn read_version_meta_of(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+    workflow_version_id: i32,
+) -> Result<Option<VersionMeta>, BrokerError> {
+    let ver_rows = query_in(
+        tx,
+        input.log,
+        &LOAD_VERSION_META
+            .bind()
+            .value(&workflow_version_id)
+            .finish(),
+        input.deadline,
+    )
+    .await?;
+    let Some(vrow) = ver_rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(VersionMeta {
+        workflow_id: column(vrow, &LOAD_VERSION_META, "workflow_id")?,
+        workflow_version_id: column(vrow, &LOAD_VERSION_META, "workflow_version_id")?,
+        workflow_name: column(vrow, &LOAD_VERSION_META, "workflow_name")?,
+        version: column(vrow, &LOAD_VERSION_META, "version")?,
+    }))
+}
+
+/// Recovers the stale inline step attempts (`ended_by = 2`). Gives the
+/// generation of a wake-up whose end was not recorded, when one is found.
+async fn recover_lost_inline_steps(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+    state: &mut Phase1State,
+) -> Result<Option<QuarantineDetail>, BrokerError> {
+    let Phase1Input {
+        log,
+        leaves,
+        task_runs_leaf,
+        sup_leaf,
+        begun,
+        deadline,
+    } = *input;
+    let lost_inline_run = LostInlineRun {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        current_claim_generation: begun.claim_generation,
+        leaves: LostInlineLeaves {
+            run: &leaves.run_leaf,
+            steps: &leaves.steps_leaf,
+            outcomes: &leaves.outcomes_leaf,
+            wake_ups: &leaves.wake_ups_leaf,
+            task_runs: task_runs_leaf,
+            superseded: sup_leaf,
+        },
+    };
+    let inline_recovery = reconcile_lost_inline_steps_in_tx(
+        tx,
+        log,
+        &lost_inline_run,
+        &mut RunStepCounters {
+            next_ended_rank: &mut state.run.next_ended_rank,
+            open_steps: &mut state.run.open_steps,
+            failed_steps: &mut state.run.failed_steps,
+        },
+        &mut state.steps,
+        deadline,
+    )
+    .await?;
+    Ok(inline_recovery
+        .wake_up_end_not_recorded_gen
+        .map(|wake_up_generation| QuarantineDetail::WakeUpEndNotRecorded { wake_up_generation }))
+}
+
+/// The output of phase 1 with the step outcomes of the active segment.
+async fn finish_phase1(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    loaded: Phase1Loaded,
+    quarantine_defect: Option<QuarantineDetail>,
+) -> Result<Phase1Result, BrokerError> {
+    let Phase1Loaded {
+        state,
+        version_meta,
+        stored_value_limit,
+        step_hooks,
+        open_with_work,
+        ..
+    } = loaded;
+    let outcomes = load_active_segment_outcomes_in(
+        tx,
+        cx.log,
+        &cx.leaves.outcomes_leaf,
+        cx.begun.workflow_run_id,
+        cx.begun.retention_class_id,
+        state.run.segment_first_seq,
+        cx.deadline,
+    )
+    .await?;
+    Ok(Phase1Result::Ready(Box::new(Phase1Output {
+        run: state.run,
+        version_meta,
+        stored_value_limit,
+        steps: state.steps,
+        outcomes,
+        child_cascades: state.child_cascades,
+        emitted_notices: state.emitted_notices,
+        quarantine_defect,
+        phase1_steps_recorded: state.phase1_steps_recorded,
+        step_hooks,
+        open_with_work,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// The inbox
+// ---------------------------------------------------------------------------
+
+/// Consumes the inbox items (kind 1 step task ended, kind 3 child ended,
+/// kind 4 commands, and the items that the open wait settles), deletes the
+/// consumed ones, and gives the items for the open wait.
+async fn consume_inbox(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<Vec<WaitInboxItem>, BrokerError> {
+    let inbox_rows = query_in(
+        tx,
+        cx.log,
+        &LOAD_INBOX_ITEMS
+            .bind()
+            .value(&cx.begun.workflow_run_id)
+            .finish(),
+        cx.deadline,
+    )
+    .await?;
+    let mut consumed_inbox_seqs: Vec<i64> = Vec::with_capacity(inbox_rows.len());
+    let mut wait_items: Vec<WaitInboxItem> = Vec::with_capacity(inbox_rows.len());
+    for row in &inbox_rows {
+        let item = InboxItemRow {
+            seq: column(row, &LOAD_INBOX_ITEMS, "seq")?,
+            kind: column(row, &LOAD_INBOX_ITEMS, "kind")?,
+            step_seq: column(row, &LOAD_INBOX_ITEMS, "step_seq")?,
+            outcome_kind: column(row, &LOAD_INBOX_ITEMS, "outcome_kind")?,
+            command: column(row, &LOAD_INBOX_ITEMS, "command")?,
+            ending_task_policy: column(row, &LOAD_INBOX_ITEMS, "ending_task_policy")?,
+            signal_seq: column(row, &LOAD_INBOX_ITEMS, "signal_seq")?,
+            other_run_id: column(row, &LOAD_INBOX_ITEMS, "other_run_id")?,
+            fact_kind: column(row, &LOAD_INBOX_ITEMS, "fact_kind")?,
+        };
+        wait_items.push(WaitInboxItem::from_row(
+            item.kind,
+            item.step_seq,
+            item.signal_seq,
+            item.other_run_id,
+        )?);
+        consumed_inbox_seqs.push(item.seq);
+        apply_inbox_item(tx, cx, state, &item).await?;
+    }
+    if !consumed_inbox_seqs.is_empty() {
+        let _ = execute_in(
+            tx,
+            cx.log,
+            &DELETE_INBOX_ITEMS
+                .bind()
+                .value(&cx.begun.workflow_run_id)
+                .value(&consumed_inbox_seqs)
+                .finish(),
+            cx.deadline,
+        )
+        .await?;
+    }
+    Ok(wait_items)
+}
+
+/// Applies one inbox item. A signal, change or reply item changes nothing
+/// here: the open wait settles it, and an item that answers no wait leaves
+/// its signal buffered.
+async fn apply_inbox_item(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    item: &InboxItemRow,
+) -> Result<(), BrokerError> {
+    match item.kind {
+        1 | 3 => apply_step_or_child_end(tx, cx, state, item).await,
+        4 => apply_command(tx, cx, state, item).await,
+        _ => Ok(()),
+    }
+}
+
+/// Ends the open step that a step task (kind 1) or a child (kind 3) ended.
+async fn apply_step_or_child_end(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    item: &InboxItemRow,
+) -> Result<(), BrokerError> {
+    let (Some(sseq), Some(okind)) = (item.step_seq, item.outcome_kind) else {
+        return Ok(());
+    };
+    let Some(&idx) = state.step_index_by_seq.get(&sseq) else {
+        return Ok(());
+    };
+    if state.steps[idx].state.is_ended() {
+        return Ok(());
+    }
+    let new_state = match okind {
+        1 => DurableStepState::Succeeded,
+        3 => DurableStepState::Cancelled,
+        _ => DurableStepState::Failed,
+    };
+    // For child workflow ended (kind = 3), mirror the child's
+    // `result_or_error` into `horsies_workflow_run_step_outcomes_<leaf>`
+    // on the parent so replay reads it directly.
+    if item.kind == 3 {
+        if let Some(cid) = state.steps[idx].child_workflow_run_id {
+            mirror_child_outcome(tx, cx, cid, sseq, new_state).await?;
+        }
+    }
+    end_step_from_inbox(tx, cx, state, idx, new_state).await
+}
+
+/// Writes the outcome of the ended child `child_run_id` as the outcome of
+/// step `step_seq` of the parent, when the child's run row exists.
+async fn mirror_child_outcome(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    child_run_id: Uuid,
+    step_seq: i32,
+    new_state: DurableStepState,
+) -> Result<(), BrokerError> {
+    let Some(child_run) = load_durable_run_row_in(
+        tx,
+        cx.log,
+        &cx.leaves.run_leaf,
+        child_run_id,
+        cx.begun.retention_class_id,
+        false,
+        cx.deadline,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    match new_state {
+        DurableStepState::Succeeded => {
+            insert_child_success_outcome(tx, cx, step_seq, child_run).await
+        }
+        DurableStepState::Failed => insert_child_failed_outcome(tx, cx, step_seq, child_run).await,
+        DurableStepState::Cancelled
+        | DurableStepState::Pending
+        | DurableStepState::Ready
+        | DurableStepState::Started
+        | DurableStepState::Skipped
+        | DurableStepState::Released => Ok(()),
+    }
+}
+
+/// Inserts the success outcome of a step that ended with its child's result.
+async fn insert_child_success_outcome(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    step_seq: i32,
+    child_run: DurableRunRow,
+) -> Result<(), BrokerError> {
+    let env = child_run
+        .result_or_error
+        .unwrap_or_else(crate::workflow_engine::args_merge::encode_plain_null_bytes);
+    let ins_out_sql = format!(
+        "INSERT INTO horsies.{} ( \
+             workflow_run_id, recorded_at, signal_seq, step_seq, \
+             error_code_id, outcome_kind, retention_class_id, envelope \
+         ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
+         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING",
+        cx.leaves.outcomes_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_insert_child_success_outcome",
+        &ins_out_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.db_now,
+            &step_seq,
+            &cx.begun.retention_class_id,
+            &env,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The error code of a child that ended with no readable error envelope.
+fn child_failure_code_of(child_state: i16) -> String {
+    if child_state == 9 {
+        "WORKFLOW_CANCELLED".to_owned()
+    } else {
+        BuiltInCode::UnhandledException.as_str().to_owned()
+    }
+}
+
+/// The error code and envelope of the failed child `child_run`. Pure.
+fn child_failure_of(child_run: DurableRunRow) -> (String, Vec<u8>) {
+    let child_state = child_run.state;
+    match child_run.result_or_error {
+        Some(raw) => {
+            let code = crate::workflow_engine::args_merge::decode_step_error_envelope(&raw)
+                .map(|d| d.code)
+                .unwrap_or_else(|_| child_failure_code_of(child_state));
+            (code, raw)
+        }
+        None => {
+            let code = child_failure_code_of(child_state);
+            let env =
+                encode_step_error_envelope(&code, Some("child workflow did not complete"), None);
+            (code, env)
+        }
+    }
+}
+
+/// Inserts the failed outcome of a step that ended with its child's failure.
+async fn insert_child_failed_outcome(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    step_seq: i32,
+    child_run: DurableRunRow,
+) -> Result<(), BrokerError> {
+    let (code_str, env) = child_failure_of(child_run);
+    let err_id = lookup_error_code_id_in(tx, cx.log, &code_str, cx.deadline).await?;
+    let ins_out_sql = format!(
+        "INSERT INTO horsies.{} ( \
+             workflow_run_id, recorded_at, signal_seq, step_seq, \
+             error_code_id, outcome_kind, retention_class_id, envelope \
+         ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
+         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING",
+        cx.leaves.outcomes_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_insert_child_failed_outcome",
+        &ins_out_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.db_now,
+            &step_seq,
+            &err_id,
+            &cx.begun.retention_class_id,
+            &env,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Ends the open step at `idx` in the state `new_state`: takes its end rank,
+/// closes one open step and writes the step row.
+async fn end_step_from_inbox(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    idx: usize,
+    new_state: DurableStepState,
+) -> Result<(), BrokerError> {
+    let sseq = state.steps[idx].step_seq;
+    let rank = state.run.next_ended_rank;
+    state.run.next_ended_rank += 1;
+    state.run.open_steps = (state.run.open_steps - 1).max(0);
+    if new_state == DurableStepState::Failed {
+        state.run.failed_steps += 1;
+    }
+    state.run_counters_dirty = true;
+    let upd_step_sql = format!(
+        "UPDATE horsies.{} \
+         SET state = $4, ended_at = $5, ended_rank = $6 \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+           AND state = 3",
+        cx.leaves.steps_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_apply_inbox_step_end",
+        &upd_step_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &sseq,
+            &cx.begun.retention_class_id,
+            &new_state.to_db_code(),
+            &cx.db_now,
+            &rank,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    state.steps[idx].state = new_state;
+    state.steps[idx].ended_at = Some(cx.db_now);
+    state.steps[idx].ended_rank = Some(rank);
+    state.newly_ended_step_seqs.insert(sseq);
+    state.phase1_steps_recorded += 1;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Commands (inbox kind 4)
+// ---------------------------------------------------------------------------
+
+/// Applies a command item. Commands 1 to 5 are the follow-up of a command
+/// whose compare-and-swap already changed the state
+/// (`workflow_engine::lifecycle`); commands 7 and 8 are a parent's cascade,
+/// which this wake-up applies.
+async fn apply_command(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    item: &InboxItemRow,
+) -> Result<(), BrokerError> {
+    match item.command {
+        // The pause follow-up: park the waiting step tasks, pause the children.
+        Some(1) if state.run.state == 2 => {
+            park_waiting_step_tasks(tx, cx).await?;
+            cascade_to_started_children(state, CascadeKind::Pause);
+        }
+        // The resume and unblock follow-up (the restore): unpark the step
+        // tasks; a resume also resumes the children.
+        Some(2) | Some(4) if state.run.state == 1 => {
+            unpark_waiting_step_tasks(tx, cx, state).await?;
+            if item.command == Some(2) {
+                cascade_to_started_children(state, CascadeKind::Resume);
+            }
+        }
+        Some(8) if state.run.state == 1 => {
+            pause_run_by_parent(tx, cx, state).await?;
+        }
+        Some(7) if state.run.state == 2 => {
+            resume_run_by_parent(tx, cx, state).await?;
+        }
+        Some(3) | Some(5) => enter_ending_by_command(tx, cx, state, item).await?,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Which cascade a command sends to the started children.
+#[derive(Debug, Clone, Copy)]
+enum CascadeKind {
+    Pause,
+    Resume,
+}
+
+/// Queues `kind` for each child that a started step waits on.
+fn cascade_to_started_children(state: &mut Phase1State, kind: CascadeKind) {
+    for s in &state.steps {
+        if s.kind == DurableStepKind::ChildWorkflow && s.state == DurableStepState::Started {
+            if let Some(child_run_id) = s.child_workflow_run_id {
+                state.child_cascades.push(match kind {
+                    CascadeKind::Pause => ChildCascadeAction::Pause { child_run_id },
+                    CascadeKind::Resume => ChildCascadeAction::Resume { child_run_id },
+                });
+            }
+        }
+    }
+}
+
+/// Parks the step tasks that wait to be claimed.
+async fn park_waiting_step_tasks(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+) -> Result<(), BrokerError> {
+    let _parked_rows = execute_in(
+        tx,
+        cx.log,
+        &PARK_WAITING_STEP_TASKS
+            .bind()
+            .value(&cx.begun.workflow_run_id)
+            .value(&cx.db_now)
+            .finish(),
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Unparks the step tasks and owes the notice of each route.
+async fn unpark_waiting_step_tasks(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<(), BrokerError> {
+    let unparked = query_in(
+        tx,
+        cx.log,
+        &UNPARK_WAITING_STEP_TASKS
+            .bind()
+            .value(&cx.begun.workflow_run_id)
+            .finish(),
+        cx.deadline,
+    )
+    .await?;
+    for urow in &unparked {
+        let tid: Uuid = column(urow, &UNPARK_WAITING_STEP_TASKS, "task_run_id")?;
+        let rid: i32 = column(urow, &UNPARK_WAITING_STEP_TASKS, "route_id")?;
+        let ch = format!("horsies_route_{rid}");
+        let _owed_rows = query_in(
+            tx,
+            cx.log,
+            &OWE_NOTICE
+                .bind()
+                .value(&ch)
+                .value(&tid.to_string())
+                .finish(),
+            cx.deadline,
+        )
+        .await?;
+        state.emitted_notices = true;
+    }
+    Ok(())
+}
+
+/// Pauses the run for its parent's pause cascade: the event, the state, the
+/// parked step tasks and the pause of its own children.
+async fn pause_run_by_parent(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<(), BrokerError> {
+    let pause_reason: i16 = 3;
+    let ev_seq = insert_durable_workflow_event_in(
+        tx,
+        cx.log,
+        &cx.leaves.events_leaf,
+        cx.begun.workflow_run_id,
+        cx.begun.retention_class_id,
+        cx.db_now,
+        WorkflowEventKind::StateChange.to_db_code(),
+        Some(pause_reason),
+        None,
+        None,
+        cx.deadline,
+    )
+    .await?;
+    let upd_sql = format!(
+        "UPDATE horsies.{} SET state = 2::smallint, pause_reason = $3, pause_event_seq = $4 \
+         WHERE id = $1 AND retention_class_id = $2",
+        cx.leaves.run_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_pause_run",
+        &upd_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int8,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.begun.retention_class_id,
+            &pause_reason,
+            &ev_seq,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    state.run.state = 2;
+    park_waiting_step_tasks(tx, cx).await?;
+    cascade_to_started_children(state, CascadeKind::Pause);
+    Ok(())
+}
+
+/// Resumes the run for its parent's resume cascade: the event, the state,
+/// the unparked step tasks and the resume of its own children.
+async fn resume_run_by_parent(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<(), BrokerError> {
+    let resume_code: i16 = 5;
+    let _ = insert_durable_workflow_event_in(
+        tx,
+        cx.log,
+        &cx.leaves.events_leaf,
+        cx.begun.workflow_run_id,
+        cx.begun.retention_class_id,
+        cx.db_now,
+        WorkflowEventKind::StateChange.to_db_code(),
+        Some(resume_code),
+        None,
+        None,
+        cx.deadline,
+    )
+    .await?;
+    let upd_sql = format!(
+        "UPDATE horsies.{} SET state = 1::smallint, pause_reason = NULL, pause_event_seq = NULL \
+         WHERE id = $1 AND retention_class_id = $2",
+        cx.leaves.run_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_resume_run",
+        &upd_sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&cx.begun.workflow_run_id, &cx.begun.retention_class_id],
+        cx.deadline,
+    )
+    .await?;
+    state.run.state = 1;
+    unpark_waiting_step_tasks(tx, cx, state).await?;
+    cascade_to_started_children(state, CascadeKind::Resume);
+    Ok(())
+}
+
+/// Enters the ending of the run for a cancel (command 3) or an end request
+/// (command 5), when the run's state allows it.
+async fn enter_ending_by_command(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    item: &InboxItemRow,
+) -> Result<(), BrokerError> {
+    let intended: i16 = if item.command == Some(3) { 9 } else { 8 };
+    let pol = item.ending_task_policy.unwrap_or(2);
+    let cause: i16 = if item.command == Some(3) {
+        if state.run.parent_workflow_run_id.is_some() {
+            11
+        } else {
+            10
+        }
+    } else {
+        9
+    };
+    let run = &mut state.run;
+    if matches!(run.state, 1 | 2)
+        || (run.state == 4 && pol == 2 && run.ending_task_policy == Some(1))
+    {
+        let _ = query_in(
+            tx,
+            cx.log,
+            &CALL_ENTER_WORKFLOW_ENDING
+                .bind()
+                .value(&cx.begun.workflow_run_id)
+                .value(&cx.begun.retention_class_id)
+                .value(&intended)
+                .value(&pol)
+                .value(&cause)
+                .value(&None::<Vec<u8>>)
+                .value(&None::<String>)
+                .value(&None::<Vec<u8>>)
+                .finish(),
+            cx.deadline,
+        )
+        .await?;
+        run.state = 4;
+        run.intended_end = Some(intended);
+        run.ending_task_policy = Some(pol);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The open wait, the end window, the due sleeps and `stop_steps`
+// ---------------------------------------------------------------------------
+
+/// Settles the open wait for first or wait for all (its answer in inbox
+/// order, then its time), and enters the ending of a run whose end window
+/// has passed.
+async fn settle_waits(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    wait_items: &[WaitInboxItem],
+) -> Result<(), BrokerError> {
+    let own_location = WorkflowRunLocation {
+        workflow_run_id: cx.begun.workflow_run_id,
+        retention_class_id: cx.begun.retention_class_id,
+    };
+    let mut wait_counters = Phase1Counters {
+        open_steps: state.run.open_steps,
+        next_ended_rank: state.run.next_ended_rank,
+    };
+    let settled = settle_open_wait_in_phase1(
+        tx,
+        cx.log,
+        &Phase1Wait {
+            run: own_location,
+            leaves: cx.leaves,
+            db_now: cx.db_now,
+            items: wait_items,
+        },
+        &mut state.steps,
+        &mut wait_counters,
+        cx.deadline,
+    )
+    .await?;
+    if settled > 0 {
+        state.run.open_steps = wait_counters.open_steps;
+        state.run.next_ended_rank = wait_counters.next_ended_rank;
+        state.run_counters_dirty = true;
+        state.phase1_steps_recorded += settled;
+    }
+    if end_window_passed(&state.run, cx.db_now) {
+        enter_ending_at_end_window(tx, cx, state).await?;
+    }
+    Ok(())
+}
+
+/// The end window of an end request has passed: the run ends cancelled by
+/// the window.
+async fn enter_ending_at_end_window(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<(), BrokerError> {
+    let _ending_status = query_in(
+        tx,
+        cx.log,
+        &CALL_ENTER_WORKFLOW_ENDING
+            .bind()
+            .value(&cx.begun.workflow_run_id)
+            .value(&cx.begun.retention_class_id)
+            .value(&WorkflowRunState::Cancelled.to_db_code())
+            .value(&EndingTaskPolicy::IncludeRunning.to_db_code())
+            .value(&WorkflowStateChangeCause::EndingByEndWindow.to_db_code())
+            .value(&None::<Vec<u8>>)
+            .value(&None::<String>)
+            .value(&None::<Vec<u8>>)
+            .finish(),
+        cx.deadline,
+    )
+    .await?;
+    state.run.state = WorkflowRunState::Ending.to_db_code();
+    state.run.intended_end = Some(WorkflowRunState::Cancelled.to_db_code());
+    state.run.ending_task_policy = Some(EndingTaskPolicy::IncludeRunning.to_db_code());
+    Ok(())
+}
+
+/// Resolves the due sleeps (`kind = 5`) and the open `stop_steps`
+/// (`kind = 15`), then deletes the open waits that it closed.
+async fn resolve_due_waits(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+) -> Result<(), BrokerError> {
+    let open_wait_rows = query_in(
+        tx,
+        cx.log,
+        &LOAD_OPEN_WAITS
+            .bind()
+            .value(&cx.begun.workflow_run_id)
+            .finish(),
+        cx.deadline,
+    )
+    .await?;
+    let mut closed_wait_seqs: Vec<i32> = Vec::new();
+    for wrow in &open_wait_rows {
+        let wseq: i32 = column(wrow, &LOAD_OPEN_WAITS, "step_seq")?;
+        let wkind: i16 = column(wrow, &LOAD_OPEN_WAITS, "kind")?;
+        let wdue: Option<DateTime<Utc>> = column(wrow, &LOAD_OPEN_WAITS, "due_at")?;
+        let closed = match (wkind, wdue) {
+            (5, Some(due_at)) if due_at <= cx.db_now => {
+                complete_due_sleep(tx, cx, state, wseq).await?
+            }
+            (15, _) => resolve_stop_steps(tx, cx, state, wseq).await?,
+            _ => false,
+        };
+        if closed {
+            closed_wait_seqs.push(wseq);
+        }
+    }
+    if !closed_wait_seqs.is_empty() {
+        let _ = execute_in(
+            tx,
+            cx.log,
+            &DELETE_OPEN_WAITS
+                .bind()
+                .value(&cx.begun.workflow_run_id)
+                .value(&closed_wait_seqs)
+                .finish(),
+            cx.deadline,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Completes the due sleep step `wseq` when it is still open. Gives whether
+/// it closed the wait.
+async fn complete_due_sleep(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    wseq: i32,
+) -> Result<bool, BrokerError> {
+    let Some(&idx) = state.step_index_by_seq.get(&wseq) else {
+        return Ok(false);
+    };
+    if state.steps[idx].state.is_ended() {
+        return Ok(false);
+    }
+    let rank = state.run.next_ended_rank;
+    state.run.next_ended_rank += 1;
+    state.run.open_steps = (state.run.open_steps - 1).max(0);
+    state.run_counters_dirty = true;
+    let upd_sql = format!(
+        "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5 \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+           AND state = 3",
+        cx.leaves.steps_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_complete_due_sleep",
+        &upd_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &wseq,
+            &cx.begun.retention_class_id,
+            &cx.db_now,
+            &rank,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    state.steps[idx].state = DurableStepState::Succeeded;
+    state.steps[idx].ended_at = Some(cx.db_now);
+    state.steps[idx].ended_rank = Some(rank);
+    state.newly_ended_step_seqs.insert(wseq);
+    state.phase1_steps_recorded += 1;
+    Ok(true)
+}
+
+/// Resolves the open `stop_steps` step `wseq`: completes it when every member
+/// ended, else updates its count of members left. Gives whether it closed the
+/// wait.
+async fn resolve_stop_steps(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    wseq: i32,
+) -> Result<bool, BrokerError> {
+    let Some(&idx) = state.step_index_by_seq.get(&wseq) else {
+        return Ok(false);
+    };
+    if state.steps[idx].state.is_ended() {
+        return Ok(false);
+    }
+    let members = state.steps[idx]
+        .wait_member_step_seqs
+        .clone()
+        .unwrap_or_default();
+    let still_open = members
+        .iter()
+        .filter(|mseq| {
+            state
+                .step_index_by_seq
+                .get(mseq)
+                .is_some_and(|&mi| !state.steps[mi].state.is_ended())
+        })
+        .count();
+    let rem = i32::try_from(still_open).unwrap_or(0);
+    if rem == 0 {
+        complete_stop_steps(tx, cx, state, idx).await?;
+        return Ok(true);
+    }
+    if state.steps[idx].remaining_members != Some(rem) {
+        update_stop_steps_remaining(tx, cx, state, idx, rem).await?;
+    }
+    Ok(false)
+}
+
+/// Completes the `stop_steps` step at `idx`, whose members all ended.
+async fn complete_stop_steps(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    idx: usize,
+) -> Result<(), BrokerError> {
+    let wseq = state.steps[idx].step_seq;
+    let rank = state.run.next_ended_rank;
+    state.run.next_ended_rank += 1;
+    state.run.open_steps = (state.run.open_steps - 1).max(0);
+    state.run_counters_dirty = true;
+    let upd_sql = format!(
+        "UPDATE horsies.{} \
+         SET state = 4::smallint, remaining_members = 0, ended_at = $4, ended_rank = $5 \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+           AND state = 3",
+        cx.leaves.steps_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_complete_stop_steps",
+        &upd_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &wseq,
+            &cx.begun.retention_class_id,
+            &cx.db_now,
+            &rank,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    state.steps[idx].state = DurableStepState::Succeeded;
+    state.steps[idx].remaining_members = Some(0);
+    state.steps[idx].ended_at = Some(cx.db_now);
+    state.steps[idx].ended_rank = Some(rank);
+    state.phase1_steps_recorded += 1;
+    Ok(())
+}
+
+/// Writes the count `rem` of members that the `stop_steps` step at `idx`
+/// still waits for.
+async fn update_stop_steps_remaining(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    idx: usize,
+    rem: i32,
+) -> Result<(), BrokerError> {
+    let wseq = state.steps[idx].step_seq;
+    let upd_rem_sql = format!(
+        "UPDATE horsies.{} SET remaining_members = $4 \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
+        cx.leaves.steps_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_update_stop_steps_rem",
+        &upd_rem_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int4,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &wseq,
+            &cx.begun.retention_class_id,
+            &rem,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    state.steps[idx].remaining_members = Some(rem);
+    Ok(())
+}
+
+/// Writes the run counters when phase 1 changed them.
+async fn write_run_counters(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &Phase1State,
+) -> Result<(), BrokerError> {
+    if !state.run_counters_dirty {
+        return Ok(());
+    }
+    let upd_run_sql = format!(
+        "UPDATE horsies.{} \
+         SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
+         WHERE id = $1 AND retention_class_id = $2",
+        cx.leaves.run_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_update_run_counters",
+        &upd_run_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int4,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.begun.retention_class_id,
+            &state.run.open_steps,
+            &state.run.failed_steps,
+            &state.run.next_ended_rank,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
+}

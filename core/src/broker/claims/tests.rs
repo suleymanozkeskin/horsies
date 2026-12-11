@@ -20,7 +20,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionDeclaration,
+    WorkflowForm, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -1174,6 +1174,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             }],
             workflow_versions: vec![WorkflowVersionDeclaration {
                 workflow_name: "demo_wf".to_owned(),
+                segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                 version: 1,
                 wake_up_queue: "wf_q".to_owned(),
                 wake_up_priority: 50,

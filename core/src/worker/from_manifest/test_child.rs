@@ -21,6 +21,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
+use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
@@ -41,7 +42,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 
 pub(super) mod loss_bodies;
-mod segment_bodies;
+pub(super) mod segment_bodies;
 mod timer_bodies;
 
 /// The exact name of the test that serves as the core test child.
@@ -190,7 +191,7 @@ fn test_app() -> ChildApp {
     ];
     for (name, body) in bodies {
         workflows
-            .register_durable(name, 1, body)
+            .register_durable(name, 1, TEST_DURABLE_SEGMENT_STEPS, body)
             .expect("the durable function registers");
     }
     workflows

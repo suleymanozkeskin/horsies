@@ -31,8 +31,8 @@ mod tests {
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
         RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-        SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-        WorkflowVersionDeclaration,
+        SegmentLimit, SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration,
+        WorkflowForm, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
     };
     use crate::broker::repeat::{
         repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
@@ -43,6 +43,7 @@ mod tests {
         read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
     };
     use crate::catalog::{GraphBuildStage, WorkflowEventKind, WorkflowRunState};
+    use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
     use crate::core::history::commands::CoverageOptions;
     use crate::core::history::enqueue::DeclaredRunLimit;
     use crate::core::history::reads::DecodedValue;
@@ -152,6 +153,7 @@ mod tests {
             workflow_versions: vec![
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.graph".to_owned(),
+                    segment_limit: SegmentLimit::NoSegments,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 40,
@@ -166,6 +168,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.durable".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -180,6 +183,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.durable".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 2,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 55,
@@ -194,6 +198,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.wait_limited".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -211,6 +216,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wf.refuse_limited".to_owned(),
+                    segment_limit: SegmentLimit::NoSegments,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -1484,6 +1490,7 @@ mod tests {
             wf_rc,
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(3),
+            DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
         tree_decl.run_limit = Some(RunLimitBinding {
             limit_name: "lim.tree".to_owned(),
@@ -1576,6 +1583,7 @@ mod tests {
             wf_rc,
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(3),
+            DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
         bad_decl.run_limit = Some(RunLimitBinding {
             limit_name: "lim.cycle".to_owned(),
