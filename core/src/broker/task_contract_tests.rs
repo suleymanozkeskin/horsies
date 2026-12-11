@@ -437,7 +437,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
         StatementLog::Off,
         fx.ids.worker_id,
         &begin_items,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin both attempts");
@@ -586,7 +586,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
         StatementLog::Off,
         fx.ids.worker_id,
         &[BeginAttemptItem::from_claimed(c, None)],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin after cancel");
@@ -737,7 +737,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         StatementLog::Off,
         fx.ids.worker_id,
         &[BeginAttemptItem::from_claimed(ca, None)],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .unwrap();
@@ -854,7 +854,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         fx.ids.worker_id,
         gen1,
         None,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("release unstarted claim");
@@ -943,7 +943,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         fx.ids.worker_id,
         gen2,
         None,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("stale release call");
@@ -1440,7 +1440,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
             fx.ids.worker_id,
             shared_only.claimed[0].claim_generation,
             None,
-            None,
+            NoticeDrain::LeaveInOutbox,
         )
         .await
         .unwrap(),

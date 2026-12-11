@@ -10,3 +10,318 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::registries::{
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+    RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitDeclaration, RunLimitWhenFull, WorkerIdentity, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+};
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartItem, WorkflowStartValidationError,
+};
+use crate::core::history::ddl::runtime_names::period_leaf_name;
+use crate::core::history::identity::uuid7::MonotonicUuid7Generator;
+use crate::core::history::periods::aligned_range_for_date;
+use crate::core::task::SendOnce;
+use crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
+use crate::test_support::partitions::covered_workflow_range;
+use crate::test_support::TestDatabase;
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+
+/// A start item of `workflow` whose key is `key` kept for one hour.
+fn keyed_item(h: &GraphTestHarness, workflow: &str, key: &str) -> WorkflowStartItem {
+    let mut item = WorkflowStartItem::new(workflow, Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.once = Some(SendOnce::new(key, 3600).expect("a key of 1 to 255 bytes"));
+    item
+}
+
+async fn start_item(
+    h: &GraphTestHarness,
+    item: &WorkflowStartItem,
+    mode: StartMode,
+) -> StartWorkflowItemOutcome {
+    let prepared =
+        prepare_workflow_start(item, &PrepareWorkflowStartConfig::default()).expect("prepare");
+    start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        mode,
+    )
+    .await
+    .expect("start the workflow")
+    .item
+}
+
+fn started_id(outcome: &StartWorkflowItemOutcome) -> Uuid {
+    match outcome {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => *workflow_run_id,
+        other @ StartWorkflowItemOutcome::Replayed { .. } => {
+            panic!("expected Started, got {other:?}")
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_key_text_on_two_definitions_starts_two_runs() {
+    let h = GraphTestHarness::new(HarnessConfig::default()).await;
+    let first = start_item(
+        &h,
+        &keyed_item(&h, "wf.main", "shared-key"),
+        StartMode::Fresh,
+    )
+    .await;
+    let second = start_item(
+        &h,
+        &keyed_item(&h, "wf.child", "shared-key"),
+        StartMode::Fresh,
+    )
+    .await;
+    let (first_id, second_id) = (started_id(&first), started_id(&second));
+    assert_ne!(first_id, second_id, "a key is unique per definition");
+    let again = start_item(
+        &h,
+        &keyed_item(&h, "wf.main", "shared-key"),
+        StartMode::Fresh,
+    )
+    .await;
+    match again {
+        StartWorkflowItemOutcome::Replayed {
+            workflow_run_id, ..
+        } => assert_eq!(
+            workflow_run_id, first_id,
+            "the same key on the same definition replays its run"
+        ),
+        other @ StartWorkflowItemOutcome::Started { .. } => {
+            panic!("expected a replay, got {other:?}")
+        }
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_key_of_zero_or_256_bytes_is_refused_by_the_start_path() {
+    let h = GraphTestHarness::new(HarnessConfig::default()).await;
+    let config = PrepareWorkflowStartConfig::default();
+    let at_the_bound = "k".repeat(KEY_TEXT_PLAIN_MAXIMUM);
+    let accepted = keyed_item(&h, "wf.main", &at_the_bound);
+    assert!(
+        prepare_workflow_start(&accepted, &config).is_ok(),
+        "255 bytes pass"
+    );
+    for bytes in [0_usize, KEY_TEXT_PLAIN_MAXIMUM + 1] {
+        let mut item =
+            WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
+        item.once = Some(SendOnce {
+            key: "k".repeat(bytes),
+            keep_secs: Some(3600),
+        });
+        assert!(
+            matches!(
+                prepare_workflow_start(&item, &config),
+                Err(WorkflowStartValidationError::InvalidKey { actual_bytes }) if actual_bytes == bytes
+            ),
+            "a key of {bytes} bytes is refused with its length"
+        );
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_keyed_start_after_its_run_leaf_is_dropped_replays_the_ended_run() {
+    let h = GraphTestHarness::new(HarnessConfig::default()).await;
+    let old_day = Utc::now() - chrono::TimeDelta::days(90);
+    let covered = covered_workflow_range(&h.pool, h.workflow_class_id, old_day).await;
+    let mut generator = MonotonicUuid7Generator::new(move || old_day.timestamp_millis(), || 21);
+    let mut item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.workflow_run_id = Some(generator.mint().expect("an id of the old day"));
+    item.once = Some(SendOnce::forever("survives-the-drop").expect("a key"));
+    let first_id = started_id(&start_item(&h, &item, StartMode::Repeat).await);
+
+    let client = h.db.client();
+    let _ended = client
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+            &[&first_id, &h.workflow_class_id],
+        )
+        .await
+        .expect("end the run");
+    let (lower_date, _) = aligned_range_for_date(old_day.date_naive(), covered.leaf_days);
+    let leaf = period_leaf_name("horsies_workflow_runs", h.workflow_class_id, lower_date)
+        .expect("the run leaf name");
+    client
+        .batch_execute(&format!("DROP TABLE horsies.{};", leaf.as_str()))
+        .await
+        .expect("drop the run leaf");
+
+    item.workflow_run_id = None;
+    match start_item(&h, &item, StartMode::Fresh).await {
+        StartWorkflowItemOutcome::Replayed {
+            workflow_run_id,
+            end_kind,
+            kept_until,
+        } => {
+            assert_eq!(workflow_run_id, first_id, "the key answers the ended run");
+            assert!(end_kind.is_some(), "the end kind is read from the key row");
+            assert_eq!(kept_until, None, "a forever key has no end of keeping");
+        }
+        other @ StartWorkflowItemOutcome::Started { .. } => {
+            panic!("a key kept forever replays after the leaf drop, got {other:?}")
+        }
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_input_over_the_registered_limit_is_refused() {
+    let h = GraphTestHarness::new(HarnessConfig::default()).await;
+    h.db.client()
+        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .await
+        .expect("lower the registered limit");
+    let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, vec![b'x'; 2048]);
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default());
+    let refused = match prepared {
+        Err(prepare) => Err(StartWorkflowError::Validation(prepare)),
+        Ok(prepared) => {
+            start_workflow(
+                &h.pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                StartMode::Fresh,
+            )
+            .await
+        }
+    };
+    assert!(
+        matches!(
+            refused,
+            Err(StartWorkflowError::ValueOverRegisteredLimit {
+                limit_bytes: 1024,
+                ..
+            })
+        ),
+        "the start refuses an input over the registered limit: {refused:?}"
+    );
+    h.teardown().await;
+}
+
+/// One workflow `wf.one` with one version, and `limits` as the run limits.
+fn minimal_request(
+    versions: Vec<WorkflowVersionDeclaration>,
+    limits: Vec<RunLimitDeclaration>,
+) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 4242,
+            hostname: "bounds-host".to_owned(),
+            process_name: "bounds-worker".to_owned(),
+            capabilities: vec![1],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![RetentionClassDeclaration {
+            family: RetentionFamily::Workflow,
+            kind: RetentionKind::Period { days: 14 },
+        }],
+        error_codes: Vec::new(),
+        queues: vec![QueueDeclaration {
+            name: "default".to_owned(),
+            priority: 50,
+            permit_limit: None,
+            stripe_count: None,
+        }],
+        run_limits: limits,
+        tasks: Vec::new(),
+        workflows: vec![WorkflowDeclaration {
+            name: "wf.one".to_owned(),
+            form: WorkflowForm::Graph,
+            signals: Vec::new(),
+            published_value_names: Vec::new(),
+        }],
+        workflow_versions: versions,
+        code_schedules: Vec::new(),
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 8_388_608,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 1,
+            batches_at_once: 4,
+        },
+    }
+}
+
+fn version_one() -> WorkflowVersionDeclaration {
+    WorkflowVersionDeclaration {
+        workflow_name: "wf.one".to_owned(),
+        version: 1,
+        wake_up_queue: "default".to_owned(),
+        wake_up_priority: 50,
+        execution_mode: ExecutionMode::SharedAsync,
+        run_limit: None,
+        run_deadline: WorkflowRunDeadline::NoDeadline,
+        run_hooks: Vec::new(),
+        step_definitions: Vec::new(),
+        observed_definitions: Vec::new(),
+        sent_definitions: Vec::new(),
+        signals: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_registration_that_repeats_a_name_and_version_is_refused() {
+    let db = TestDatabase::create().await;
+    let mut client = crate::test_support::connect(db.url()).await;
+    let request = minimal_request(vec![version_one(), version_one()], Vec::new());
+    let refused = register_worker(&mut client, &request).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(RegistrationError::InvalidDeclaration(text))
+                if text.contains("duplicate workflow version declaration") && text.contains("wf.one")
+        ),
+        "a repeated (name, version) is refused: {refused:?}"
+    );
+    let once = minimal_request(vec![version_one()], Vec::new());
+    register_worker(&mut client, &once)
+        .await
+        .expect("one version registers");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_run_limit_of_less_than_one_place_is_refused() {
+    let db = TestDatabase::create().await;
+    let mut client = crate::test_support::connect(db.url()).await;
+    for places in [0_i32, -1] {
+        let limit = RunLimitDeclaration {
+            name: "wf.limit".to_owned(),
+            initial_max_open: places,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Refuse,
+        };
+        let request = minimal_request(vec![version_one()], vec![limit]);
+        let refused = register_worker(&mut client, &request).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(RegistrationError::InvalidDeclaration(text))
+                    if text.contains("initial_max_open") && text.contains(&places.to_string())
+            ),
+            "a run limit of {places} places is refused: {refused:?}"
+        );
+    }
+    db.drop().await;
+}

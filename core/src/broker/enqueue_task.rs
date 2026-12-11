@@ -719,9 +719,26 @@ pub enum NoticeDrain<'a> {
     LeaveInOutbox,
 }
 
-impl NoticeDrain<'_> {
-    /// Drains the notices that a committed send owes, as this drain says.
-    fn after_commit(self) {
+impl<'a> NoticeDrain<'a> {
+    /// The drain of a holder that keeps its open pools as an option (a worker
+    /// whose handle owns them). `Some` pumps. `None` is a test with no open
+    /// pools: it leaves the notices in the outbox. A build outside its tests
+    /// has no such holder: a `None` there is a programmer defect and stops
+    /// the process with its subject and cause.
+    pub(crate) fn of_held_pools(held: Option<&'a Arc<OpenPools>>) -> Self {
+        match held {
+            Some(open_pools) => Self::Pump(open_pools),
+            #[cfg(test)]
+            None => Self::LeaveInOutbox,
+            #[cfg(not(test))]
+            None => panic!(
+                "a worker drains its owed notices through the open pools of its handle: it holds none"
+            ),
+        }
+    }
+
+    /// Drains the notices that a committed write owes, as this drain says.
+    pub(crate) fn after_commit(self) {
         match self {
             Self::Pump(open_pools) => NoticePump::poke(open_pools),
             #[cfg(test)]

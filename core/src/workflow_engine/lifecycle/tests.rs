@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -196,7 +197,7 @@ async fn start_limited(h: &GraphTestHarness) -> Uuid {
     let started = crate::broker::workflow_start::start_workflow(
         &h.pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         crate::broker::workflow_start::StartMode::Fresh,
     )

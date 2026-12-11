@@ -2770,3 +2770,28 @@ BEGIN
     RETURN 'HELD';
 END;
 $horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Run change notice for caller waits on a workflow run
+------------------------------------------------------------------------------------------------------------------------
+
+-- horsies_owe_run_change_notice(): the row trigger of horsies_run_change_notices. Every write of a change notice of a
+-- workflow run (target_kind 2: its end, a state change or a published value; the writers insert one only when a waiter
+-- row of the fact exists) owes the notice 'run_change' with the run id as payload, so that a caller wait on the run
+-- reads the run again. The trigger fires before the insert, so a write that finds the notice of its fact still
+-- unspent (ON CONFLICT DO NOTHING) owes the notice too: a change is never silent while a waiter row exists.
+CREATE FUNCTION horsies_owe_run_change_notice() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+BEGIN
+    PERFORM horsies_owe_notice('run_change', NEW.target_id::text);
+    RETURN NEW;
+END;
+$horsies$;
+
+CREATE TRIGGER horsies_run_change_notices_owe_run_change
+    BEFORE INSERT ON horsies_run_change_notices
+    FOR EACH ROW
+    WHEN (NEW.target_kind = 2)
+    EXECUTE FUNCTION horsies_owe_run_change_notice();

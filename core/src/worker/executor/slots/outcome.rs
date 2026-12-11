@@ -34,6 +34,7 @@ use super::dispatch::{
 };
 use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
@@ -489,7 +490,7 @@ impl OutcomeWriter {
                 self.worker_id,
                 task.claim_generation,
                 None,
-                self.notice_pump.as_ref(),
+                NoticeDrain::of_held_pools(self.notice_pump.as_ref()),
             )
             .await;
             let err = match released {

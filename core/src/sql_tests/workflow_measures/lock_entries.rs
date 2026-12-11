@@ -123,9 +123,15 @@ async fn start_batch(h: &GraphTestHarness, size: usize) {
         &PrepareWorkflowStartConfig::default(),
     )
     .expect("a start batch");
-    let answer = start_workflow_batch(&h.pool, StatementLog::Off, None, &batch, StartMode::Fresh)
-        .await
-        .expect("the start batch");
+    let answer = start_workflow_batch(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &batch,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the start batch");
     assert!(
         answer
             .items

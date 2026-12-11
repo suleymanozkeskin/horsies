@@ -581,7 +581,7 @@ async fn send_and_claim_begin(
         StatementLog::Off,
         fx.ids.worker_id,
         &[begin_item],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin attempt");
@@ -690,7 +690,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
         StatementLog::Off,
         fx.ids.worker_id,
         &begin_items,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect_err("lost commit reply must fail with OutcomeUnknown");
@@ -730,7 +730,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
         StatementLog::Off,
         fx.ids.worker_id,
         &begin_items,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("reconcile lost begin reply");
@@ -880,7 +880,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         StatementLog::Off,
         fx.ids.worker_id,
         &begin_capped,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin capped runs");
@@ -976,7 +976,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         StatementLog::Off,
         fx.ids.worker_id,
         &begin_plain,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin 62 plain tasks");
@@ -1329,7 +1329,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
         StatementLog::Off,
         fx.ids.worker_id,
         &begin_iso,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin isolated retries");
@@ -1478,7 +1478,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
         StatementLog::Off,
         fx.ids.worker_id,
         &[BeginAttemptItem::from_claimed(c3, None)],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin attempt 3");
@@ -1870,7 +1870,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         StatementLog::Off,
         fx.ids.worker_id,
         &[BeginAttemptItem::from_claimed(c2, None)],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("begin attempt 2");

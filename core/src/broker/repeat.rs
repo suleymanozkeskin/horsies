@@ -2277,14 +2277,14 @@ struct ProbedWorkflowRun {
 pub async fn repeat_workflow_start(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     item: &PreparedWorkflowStart,
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, StartWorkflowError> {
     let batch = PreparedWorkflowStartBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
     };
-    match repeat_workflow_start_batch(pool, log, notice_pump, &batch).await? {
+    match repeat_workflow_start_batch(pool, log, drain, &batch).await? {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -2333,7 +2333,7 @@ pub async fn repeat_workflow_start(
 pub async fn repeat_workflow_start_batch(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     batch: &PreparedWorkflowStartBatch,
 ) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
     if batch.items.is_empty() {
@@ -2381,7 +2381,7 @@ pub async fn repeat_workflow_start_batch(
 
     drop(conn);
 
-    match start_workflow_batch(pool, log, notice_pump, batch, StartMode::Repeat).await {
+    match start_workflow_batch(pool, log, drain, batch, StartMode::Repeat).await {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,

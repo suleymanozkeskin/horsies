@@ -27,7 +27,7 @@
 //!    graphs; `segment = 1, segment_first_seq = 0` for durable functions).
 //! 9. Batch-insert `horsies_wake_up_queue` in ascending `workflow_run_id` order,
 //!    owe one route notice per distinct route with a state-1 entry, commit
-//!    synchronously, and poke [`NoticePump`] when supplied.
+//!    synchronously, and drain the owed notices as the caller's [`NoticeDrain`] says.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -39,10 +39,8 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
     StatementLog,
 };
-use crate::broker::enqueue_task::ScheduleFireLineage;
+use crate::broker::enqueue_task::{NoticeDrain, ScheduleFireLineage};
 use crate::broker::error::BrokerError;
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
@@ -727,12 +725,11 @@ impl StartWorkflowError {
 pub async fn start_workflow(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     item: &PreparedWorkflowStart,
     mode: StartMode,
 ) -> Result<StartWorkflowAnswer, StartWorkflowError> {
-    let answer =
-        start_items_in_tx(pool, log, notice_pump, std::slice::from_ref(item), mode).await?;
+    let answer = start_items_in_tx(pool, log, drain, std::slice::from_ref(item), mode).await?;
     let outcome = answer.items.into_iter().next().ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: "start_workflow",
@@ -747,11 +744,11 @@ pub async fn start_workflow(
 pub async fn start_workflow_batch(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     batch: &PreparedWorkflowStartBatch,
     mode: StartMode,
 ) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
-    start_items_in_tx(pool, log, notice_pump, &batch.items, mode).await
+    start_items_in_tx(pool, log, drain, &batch.items, mode).await
 }
 
 #[derive(Clone)]
@@ -877,7 +874,7 @@ fn is_unique_violation(failure: &StatementFailure) -> bool {
 async fn start_items_in_tx(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     items: &[PreparedWorkflowStart],
     mode: StartMode,
 ) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
@@ -914,9 +911,7 @@ async fn start_items_in_tx(
     commit_start_tx(tx, deadline).await?;
 
     if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        drain.after_commit();
     }
 
     Ok(applied.answer)

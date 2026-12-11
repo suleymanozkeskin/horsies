@@ -1085,6 +1085,7 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::NoticeDrain;
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::core_pool_for_test_url;
     use crate::broker::registries::{
@@ -1830,9 +1831,15 @@ mod tests {
         let item = WorkflowStartItem::new("host.wf", Some(1), rc_id, b"{}".to_vec());
         let prepared =
             prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
-        let started = start_workflow(&pool, StatementLog::Off, None, &prepared, StartMode::Fresh)
-            .await
-            .unwrap();
+        let started = start_workflow(
+            &pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap();
         let run_id = match started.item {
             crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
                 workflow_run_id,

@@ -36,6 +36,7 @@ use crate::broker::claims::{
     ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey, TaskRunInputRow,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
@@ -263,7 +264,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                 request.worker_id,
                 entry.claim_generation,
                 Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                notice_pump,
+                NoticeDrain::of_held_pools(notice_pump),
             )
             .await?;
             if missing_body_seen.insert(entry.task_name_id) {
@@ -324,7 +325,7 @@ pub(crate) async fn run_claim_and_begin_pass(
                     request.worker_id,
                     entry.claim_generation,
                     Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                    notice_pump,
+                    NoticeDrain::of_held_pools(notice_pump),
                 )
                 .await?;
                 outcome.codec_refused_task_run_ids.push(entry.task_run_id);
@@ -370,8 +371,14 @@ pub(crate) async fn run_claim_and_begin_pass(
         .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
 
-    let begun_batch =
-        begin_attempt_batch(pool, log, request.worker_id, &begin_items, notice_pump).await?;
+    let begun_batch = begin_attempt_batch(
+        pool,
+        log,
+        request.worker_id,
+        &begin_items,
+        NoticeDrain::of_held_pools(notice_pump),
+    )
+    .await?;
 
     // 4. Route each begun/reconciled attempt.
     for item in ready_for_begin {
@@ -627,7 +634,7 @@ pub(crate) async fn begin_attempt_confirmation(
         log,
         worker_id,
         std::slice::from_ref(&item),
-        notice_pump,
+        NoticeDrain::of_held_pools(notice_pump),
     )
     .await?;
     let Some(outcome) = batch.outcomes.get(&id) else {

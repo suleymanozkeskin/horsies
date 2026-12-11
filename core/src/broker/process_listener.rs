@@ -47,6 +47,11 @@ pub const TASK_DONE_CHANNEL: &str = "task_done";
 /// notice); the payload is the run id.
 pub const RUN_DONE_CHANNEL: &str = "run_done";
 
+/// The channel of workflow run changes: every write of a change notice of a
+/// workflow run (its end, a state change, a published value) owes this
+/// notice while a waiter row of the fact exists; the payload is the run id.
+pub const RUN_CHANGE_CHANNEL: &str = "run_change";
+
 /// The prefix of the worker boot's session check channel; a 32-digit hex id
 /// follows it.
 pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "horsies_check_";
@@ -912,7 +917,7 @@ mod tests {
 
     #[test]
     fn the_fixed_channels_fit_the_channel_limit() {
-        for name in [TASK_DONE_CHANNEL, RUN_DONE_CHANNEL] {
+        for name in [TASK_DONE_CHANNEL, RUN_DONE_CHANNEL, RUN_CHANGE_CHANNEL] {
             assert_eq!(fixed_channel(name).as_str(), name);
         }
         let generated = format!(

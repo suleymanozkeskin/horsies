@@ -12,6 +12,7 @@ use super::calls_tests::{asks_then_ends_with_an_open_step, drive_into_ending};
 use super::tests::{at, count, durable, request, send, state_of, turn};
 use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_signal_in_tx,
     outbox_signal_or_start_in_tx, outbox_start_batch_in_tx, outbox_start_in_tx,
@@ -735,9 +736,15 @@ async fn a_held_signal_or_start_stores_the_refusals_of_the_open_runs_signal_and_
         WorkflowStartItem::new("dur.limited", Some(1), h.workflow_class_id, b"{}".to_vec());
     holder.declared_run_limit = Some(DeclaredRunLimit::whole("held.refuse"));
     let holder = prepare_workflow_start(&holder, &Default::default()).expect("holder");
-    let _holder = start_workflow(&h.pool, StatementLog::Off, None, &holder, StartMode::Fresh)
-        .await
-        .expect("the holder takes the place");
+    let _holder = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &holder,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the holder takes the place");
     let mut limited = keyed_item(&h, "dur.limited", "limited-1");
     limited.declared_run_limit = Some(DeclaredRunLimit::whole("held.refuse"));
 

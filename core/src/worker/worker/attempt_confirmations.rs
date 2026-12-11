@@ -13,6 +13,7 @@
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::broker::claims::{release_attempt, BeginAttemptOutcome, ReleaseAttemptOutcome};
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::worker::claim_pass::{
     begin_attempt_confirmation, AttemptConfirmation, AttemptConfirmationBegun, PreparedBegunAttempt,
 };
@@ -84,7 +85,7 @@ impl WorkerCoordinator {
             self.worker_id,
             claimed.claim_generation,
             None,
-            self.notice_pump.as_ref(),
+            NoticeDrain::of_held_pools(self.notice_pump.as_ref()),
         )
         .await?;
         Ok(released)

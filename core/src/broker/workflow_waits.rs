@@ -37,6 +37,13 @@ use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, PayloadFilter, WakeEvent, WakeSubscription};
 
+mod change;
+
+pub use change::{
+    wait_workflow_run_change, ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused,
+    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, CHANGE_TOKEN_BYTES,
+};
+
 /// The slice of a wait between two reads when no notice arrives.
 pub const DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE: Duration = Duration::from_secs(1);
 
@@ -290,5 +297,7 @@ async fn wait_one_slice(subscription: Subscription, wait_for: Duration) -> Subsc
     }
 }
 
+#[cfg(test)]
+mod change_tests;
 #[cfg(test)]
 mod tests;

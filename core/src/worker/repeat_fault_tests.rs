@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{repeat_workflow_start, OutcomeUnknownWorkflowStart, RepeatOutcome};
@@ -112,7 +113,14 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
         .expect("a valid start");
     lose_next_commit_reply(&proxy);
-    let lost = start_workflow(&pool, StatementLog::Off, None, &prepared, StartMode::Fresh).await;
+    let lost = start_workflow(
+        &pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await;
     assert!(
         matches!(lost, Err(StartWorkflowError::OutcomeUnknown { .. })),
         "got {lost:?}"
@@ -124,9 +132,14 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     .to_text()
     .expect("the repeat text");
     let parsed = OutcomeUnknownWorkflowStart::parse(&text).expect("parse the repeat text");
-    let repaired = repeat_workflow_start(&h.pool, StatementLog::Off, None, &parsed.start)
-        .await
-        .expect("the repeat");
+    let repaired = repeat_workflow_start(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &parsed.start,
+    )
+    .await
+    .expect("the repeat");
     let RepeatOutcome::Repaired {
         first_call_committed: true,
         answer,

@@ -38,6 +38,7 @@ use super::support::{
 };
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::{
@@ -124,10 +125,16 @@ async fn start(h: &GraphTestHarness, workflow: &str) -> Uuid {
     let item = WorkflowStartItem::new(workflow, Some(1), h.workflow_class_id, b"{}".to_vec());
     let prepared =
         prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start");
-    match start_workflow(&h.pool, LOG, None, &prepared, StartMode::Fresh)
-        .await
-        .expect("the start")
-        .item
+    match start_workflow(
+        &h.pool,
+        LOG,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the start")
+    .item
     {
         StartWorkflowItemOutcome::Started {
             workflow_run_id, ..
@@ -292,9 +299,15 @@ async fn populate(h: &GraphTestHarness) {
         &PrepareWorkflowStartConfig::default(),
     )
     .expect("a start batch");
-    let _started = start_workflow_batch(&h.pool, StatementLog::Off, None, &batch, StartMode::Fresh)
-        .await
-        .expect("the population's start batch");
+    let _started = start_workflow_batch(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &batch,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the population's start batch");
     let _durable = h.start_graph(DURABLE, 1, b"{}").await;
     let begun = h.begin_next_wake_up_of(DURABLE).await;
     let options = DurableRunOptions {

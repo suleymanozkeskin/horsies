@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::output_chunks::{
     append_output_chunk, append_output_end_marker, AppendOutputChunkRequest,
@@ -129,7 +130,7 @@ pub async fn release_claimed_attempt(
     worker_id: i32,
     claim_generation: i64,
     delay: Option<Duration>,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
 ) -> Result<ReleaseAttemptOutcome, BrokerError> {
     release_attempt(
         pool,
@@ -138,7 +139,7 @@ pub async fn release_claimed_attempt(
         worker_id,
         claim_generation,
         delay,
-        notice_pump,
+        drain,
     )
     .await
 }
@@ -233,7 +234,7 @@ mod tests {
             fx.ids.worker_id,
             rel_gen,
             None,
-            None,
+            NoticeDrain::LeaveInOutbox,
         )
         .await
         .unwrap();

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::detail::tests::sample_detail;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowEventKind};
 use crate::db::{CheckoutClass, IsolationLevel};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
@@ -370,7 +371,7 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
     let started = crate::broker::workflow_start::start_workflow(
         &h.pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         crate::broker::workflow_start::StartMode::Fresh,
     )

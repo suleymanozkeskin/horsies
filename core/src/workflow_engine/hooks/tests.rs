@@ -22,6 +22,7 @@ use super::start::{start_end_hooks_in, HookStartInput};
 use super::targets::read_hook_targets_in;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::registries::{EndHookDeadline, WorkflowRunDeadline};
 use crate::broker::registries::{
@@ -1356,7 +1357,7 @@ async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_name
     let named = match start_workflow(
         &h.pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
     )
@@ -1378,7 +1379,7 @@ async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_name
     let extended = match start_workflow(
         &h.pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
     )

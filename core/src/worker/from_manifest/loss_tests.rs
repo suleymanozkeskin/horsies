@@ -1828,9 +1828,15 @@ async fn begin_the_retry_on_a_worker_that_is_lost(
         .find(|row| row.task_run_id == run)
         .expect("the lost worker claimed the retry");
     let items = [BeginAttemptItem::from_claimed(row, None)];
-    let begun = begin_attempt_batch(pool, StatementLog::Off, worker_id, &items, None)
-        .await
-        .expect("begin the retry");
+    let begun = begin_attempt_batch(
+        pool,
+        StatementLog::Off,
+        worker_id,
+        &items,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("begin the retry");
     assert!(
         matches!(
             begun.outcomes.get(&run),
