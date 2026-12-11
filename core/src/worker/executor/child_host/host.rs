@@ -28,6 +28,7 @@ use super::run::HostContext;
 use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
+    SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
 use super::workflows::ChildWorkflows;
@@ -49,6 +50,9 @@ use crate::worker::executor::protocol::{
     StartHookLimit, TaskSendPool, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
+use crate::worker::executor::wake_up_host::{
+    publish_body_hosting, BodyHosting, SeatThreadRefused, SeatThreads,
+};
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -617,8 +621,55 @@ fn wake_up_database_of(
 /// What the serve loop of a child kind needs beyond the shared context.
 enum Serving {
     Isolated,
-    SharedAsync { watch: PollWatch, seats: usize },
-    SharedThread { seats: usize },
+    SharedAsync {
+        watch: PollWatch,
+        seats: usize,
+    },
+    /// `threads` are the seat threads, started at boot.
+    SharedThread {
+        seats: usize,
+        threads: SeatThreads,
+    },
+}
+
+/// Why a boot step that starts threads failed.
+#[derive(Debug)]
+enum BootThreadsError {
+    /// A thread or a socket of the child's own service failed.
+    Service(io::Error),
+    /// A seat thread of a shared thread child was refused.
+    SeatThread(SeatThreadRefused),
+}
+
+impl From<io::Error> for BootThreadsError {
+    fn from(error: io::Error) -> Self {
+        Self::Service(error)
+    }
+}
+
+impl From<SeatThreadRefused> for BootThreadsError {
+    fn from(refused: SeatThreadRefused) -> Self {
+        Self::SeatThread(refused)
+    }
+}
+
+impl BootThreadsError {
+    /// The boot report of this failure: its cause (a resource shortage for
+    /// a clearable errno), the name of its error, and its detail. Pure.
+    fn boot_report(&self) -> (ReportedBootCause, &'static str, String) {
+        match self {
+            Self::Service(error) => (
+                shortage_or(error, ReportedBootCause::ThreadStartRefused),
+                "ThreadStartFailed",
+                error.to_string(),
+            ),
+            Self::SeatThread(refused) => (
+                shortage_or(&refused.source, ReportedBootCause::ThreadStartRefused),
+                "SeatThreadStartFailed",
+                refused.to_string(),
+            ),
+        }
+    }
 }
 
 /// Whether the watch thread of a task child of `kind` reads the host loop
@@ -638,10 +689,16 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 
 /// Start the writer thread, the watch thread (the poll watch of a shared
 /// async child; the host loop watch of a shared thread child whose app
-/// gives a host loop), the run lease watch of `held`, and the control
-/// thread, which records the leases. The writer and the control thread end
-/// the process through `exit`; the lease watch ends it at once
-/// (`run_lease::start_lease_watch`).
+/// gives a host loop), the seat threads of a shared thread child (one per
+/// seat), the run lease watch of `held`, and the control thread, which
+/// records the leases. The writer and the control thread end the process
+/// through `exit`; the lease watch ends it at once
+/// (`run_lease::start_lease_watch`). It publishes how this process hosts
+/// its wake-up bodies ([`publish_body_hosting`]).
+///
+/// Errors: the first thread that the OS refused, as [`BootThreadsError`];
+/// the child reports it and exits. A refused seat thread is its own cause,
+/// never a stuck occupant.
 fn start_threads(
     socket: &UnixStream,
     reader: FrameReader,
@@ -649,29 +706,37 @@ fn start_threads(
     event_loop: &EventLoopWatch,
     exit: &ProcessExit,
     held: &HeldRuns,
-) -> io::Result<(
-    FrameWriter,
-    Serving,
-    tokio::sync::mpsc::Receiver<ParentFrame>,
-)> {
+) -> Result<
+    (
+        FrameWriter,
+        Serving,
+        tokio::sync::mpsc::Receiver<ParentFrame>,
+    ),
+    BootThreadsError,
+> {
     let seats = seats_of(kind);
     let bound =
         MailboxBound::for_seats(NonZeroUsize::new(seats).unwrap_or(NonZeroUsize::MIN)).get();
     let writer = FrameWriter::start(socket.try_clone()?, bound, exit.clone())?;
     let serving = match (kind, host_loop_watched(kind, event_loop)) {
-        (TaskChild::Isolated(_), _) => Serving::Isolated,
-        (TaskChild::SharedAsync(_), host) => Serving::SharedAsync {
-            watch: PollWatch::start(writer.clone(), host)?,
-            seats,
-        },
-        (TaskChild::SharedThread(_), HostLoopWatched::NotWatched) => {
-            Serving::SharedThread { seats }
+        (TaskChild::Isolated(_), _) => {
+            publish_body_hosting(BodyHosting::RuntimeTasks);
+            Serving::Isolated
         }
-        (TaskChild::SharedThread(_), host @ HostLoopWatched::Watched(_)) => {
-            // The watch of the main thread runs on its own thread; no run
-            // registers polls on it.
-            let _main_thread_watch = PollWatch::start(writer.clone(), host)?;
-            Serving::SharedThread { seats }
+        (TaskChild::SharedAsync(_), host) => {
+            let watch = PollWatch::start(writer.clone(), host)?;
+            publish_body_hosting(BodyHosting::TimedRuntimeTasks(Arc::new(watch.clone())));
+            Serving::SharedAsync { watch, seats }
+        }
+        (TaskChild::SharedThread(_), host) => {
+            if let HostLoopWatched::Watched(_) = &host {
+                // The watch of the main thread runs on its own thread; no
+                // run registers polls on it.
+                let _main_thread_watch = PollWatch::start(writer.clone(), host)?;
+            }
+            let threads = start_seat_threads(seats)?;
+            publish_body_hosting(BodyHosting::SeatThreads(threads.clone()));
+            Serving::SharedThread { seats, threads }
         }
     };
     let clock = RunLeaseClock::new();
@@ -684,6 +749,12 @@ fn start_threads(
         LeaseIntake::Record(clock),
     )?;
     Ok((writer, serving, frames))
+}
+
+/// Starts one thread per seat of a shared thread child.
+fn start_seat_threads(seats: usize) -> Result<SeatThreads, SeatThreadRefused> {
+    let seats = NonZeroUsize::new(seats).unwrap_or(NonZeroUsize::MIN);
+    SeatThreads::start(seats, SEAT_THREAD_NAME)
 }
 
 /// What the worker does after a start hook of a child failed: the end of
@@ -883,8 +954,8 @@ fn boot_and_serve_tasks(
         match start_threads(socket, reader, kind, &app.event_loop, &app.exit, &held_runs) {
             Ok(threads) => threads,
             Err(error) => {
-                let cause = shortage_or(&error, ReportedBootCause::ThreadStartRefused);
-                return boot_failed(socket, cause, "ThreadStartFailed", &error.to_string());
+                let (cause, error_name, detail) = error.boot_report();
+                return boot_failed(socket, cause, error_name, &detail);
             }
         };
     let pid = std::process::id();
@@ -906,8 +977,8 @@ fn boot_and_serve_tasks(
             Serving::SharedAsync { watch, seats } => {
                 serve_shared_async(context, watch, &mut frames, seats).await
             }
-            Serving::SharedThread { seats } => {
-                serve_shared_thread(context, &mut frames, seats).await
+            Serving::SharedThread { seats, threads } => {
+                serve_shared_thread(context, &mut frames, seats, threads).await
             }
         }
     });
@@ -1323,6 +1394,48 @@ mod tests {
         );
         assert_eq!(four.get(), 4);
         assert_eq!(shared_thread_send_pool.get(), 3);
+    }
+
+    /// A thread child starts one thread per seat: as many jobs as seats run
+    /// at once.
+    #[test]
+    fn a_thread_child_starts_the_seat_threads_of_its_seats_at_boot() {
+        let seats = 3;
+        let threads = start_seat_threads(seats).expect("the seat threads start");
+        let meeting = Arc::new(std::sync::Barrier::new(seats + 1));
+        for _ in 0..seats {
+            let at = Arc::clone(&meeting);
+            threads
+                .run(Box::new(move || {
+                    let _leader = at.wait();
+                }))
+                .expect("a seat takes the job");
+        }
+        let _leader = meeting.wait();
+    }
+
+    /// An OS refusal of a seat thread is a named boot failure: a clearable
+    /// errno is a resource shortage, and the error name is its own, not the
+    /// name of a failure of the child's service threads.
+    #[test]
+    fn a_refused_seat_thread_is_a_boot_failure_with_its_own_name_and_cause() {
+        let refused = SeatThreadRefused {
+            index: 2,
+            seats: 4,
+            source: io::Error::from_raw_os_error(libc::EAGAIN),
+        };
+        let (cause, name, detail) = BootThreadsError::SeatThread(refused).boot_report();
+        assert_eq!(
+            cause,
+            ReportedBootCause::ResourceShortage(ShortageErrno::Eagain)
+        );
+        assert_eq!(name, "SeatThreadStartFailed");
+        assert!(detail.contains("seat thread 2 of 4"), "{detail}");
+        let service = BootThreadsError::Service(io::Error::other("no socket"));
+        let (cause, name, detail) = service.boot_report();
+        assert_eq!(cause, ReportedBootCause::ThreadStartRefused);
+        assert_eq!(name, "ThreadStartFailed");
+        assert_eq!(detail, "no socket");
     }
 
     /// Each start hook gets the facts that the child passes: every hook of

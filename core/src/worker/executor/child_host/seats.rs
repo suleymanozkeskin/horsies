@@ -112,7 +112,8 @@ use super::run::{
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
-    RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
+    RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, Watched, WorkWait,
+    ISOLATED_LEFTOVER_GRACE,
 };
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
@@ -128,7 +129,9 @@ use crate::worker::executor::protocol::{
     SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
     LOOP_BLOCK_LIMIT,
 };
-use crate::worker::executor::wake_up_host::{WakeUpControlSignal, WakeUpEnginePanic};
+use crate::worker::executor::wake_up_host::{
+    BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
+};
 use crate::Execution;
 
 /// How often the poll watch reads the polls in progress.
@@ -137,7 +140,10 @@ const POLL_WATCH_THREAD_NAME: &str = "horsies-child-poll-watch";
 /// The location of a `loop_blocked` report of a host loop: the core does
 /// not see the code that the host runs.
 const HOST_LOOP_LOCATION: &str = "the event loop of the host program";
-const SEAT_THREAD_NAME: &str = "horsies-child-seat";
+/// The name of the seat threads of a shared thread child.
+pub(super) const SEAT_THREAD_NAME: &str = "horsies-child-seat";
+/// The location of a `loop_blocked` report of a wake-up body.
+const WAKE_UP_BODY_LOCATION: &str = "wake_up_body";
 
 /// The longest wait of a seat thread whose body returned after an operator
 /// cancel, for the serve loop to queue the `cancel_fired` frame of the run,
@@ -1490,8 +1496,18 @@ enum BlockReport {
     Reported,
 }
 
+/// What the poll watch times under one dispatch number.
+#[derive(Clone, Copy)]
+enum WatchedOccupant {
+    /// The body and the work of a task run.
+    Run(RunRef),
+    /// The body of a wake-up: it belongs to no task run, so a report of it
+    /// names no run.
+    WakeUp,
+}
+
 struct WatchedRun {
-    run: RunRef,
+    occupant: WatchedOccupant,
     /// The poll starts of the run's body and of each piece of its work.
     polls: RunPolls,
     report: BlockReport,
@@ -1563,10 +1579,11 @@ impl PollWatch {
             HostCulprit::Unknown => LoopCulprit::Unknown,
             HostCulprit::Run(task_id) => lock_runs(&self.runs)
                 .values()
-                .find(|watched| watched.run.task_id == task_id)
-                .map_or(LoopCulprit::Unknown, |watched| {
-                    LoopCulprit::Run(watched.run)
-                }),
+                .find_map(|watched| match watched.occupant {
+                    WatchedOccupant::Run(run) if run.task_id == task_id => Some(run),
+                    WatchedOccupant::Run(_) | WatchedOccupant::WakeUp => None,
+                })
+                .map_or(LoopCulprit::Unknown, LoopCulprit::Run),
         };
         ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit,
@@ -1582,7 +1599,21 @@ impl PollWatch {
         lock_runs(&self.runs).insert(
             run.dispatch,
             WatchedRun {
-                run,
+                occupant: WatchedOccupant::Run(run),
+                polls: polls.clone(),
+                report: BlockReport::NotReported,
+            },
+        );
+        polls
+    }
+
+    /// Watch the polls of the body of the wake-up with `dispatch`.
+    fn register_wake_up(&self, dispatch: DispatchNumber) -> RunPolls {
+        let polls = RunPolls::new(self.epoch);
+        lock_runs(&self.runs).insert(
+            dispatch,
+            WatchedRun {
+                occupant: WatchedOccupant::WakeUp,
                 polls: polls.clone(),
                 report: BlockReport::NotReported,
             },
@@ -1618,14 +1649,46 @@ impl PollWatch {
             };
             if blocked_ms >= limit && watched.report == BlockReport::NotReported {
                 watched.report = BlockReport::Reported;
+                let culprit = match watched.occupant {
+                    WatchedOccupant::Run(run) => LoopCulprit::Run(run),
+                    WatchedOccupant::WakeUp => LoopCulprit::Unknown,
+                };
                 frames.push(ChildFrame::LoopBlocked(LoopBlockedFrame {
-                    culprit: LoopCulprit::Run(watched.run),
+                    culprit,
                     blocked_ms,
                     location,
                 }));
             }
         }
         frames
+    }
+}
+
+/// Leaves the poll watch when the timed body of a wake-up is dropped.
+struct LeaveWatch {
+    watch: PollWatch,
+    dispatch: DispatchNumber,
+}
+
+impl Drop for LeaveWatch {
+    fn drop(&mut self) {
+        self.watch.unregister(self.dispatch);
+    }
+}
+
+impl TimedBodies for PollWatch {
+    fn timed(&self, dispatch: DispatchNumber, body: BodyFuture) -> BodyFuture {
+        let polls = self.register_wake_up(dispatch);
+        let started = polls.start_of(0, WAKE_UP_BODY_LOCATION);
+        let timed = Watched::new(body, started, self.epoch);
+        let leave = LeaveWatch {
+            watch: self.clone(),
+            dispatch,
+        };
+        Box::pin(async move {
+            let _leave = leave;
+            timed.await
+        })
     }
 }
 
@@ -1667,10 +1730,13 @@ impl ThreadSeatCancel {
     }
 }
 
+/// Serves the runs of a shared thread child: each takes a seat, and runs
+/// as one job on the seat thread that `threads` started at boot.
 pub(super) async fn serve_shared_thread(
     context: HostContext,
     frames: &mut mpsc::Receiver<ParentFrame>,
     seats: usize,
+    threads: SeatThreads,
 ) -> TaskServeEnd {
     // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
@@ -1768,15 +1834,13 @@ pub(super) async fn serve_shared_thread(
             cancel: seat_cancel,
             core_stop: core_stop.clone(),
         };
-        let started = thread::Builder::new()
-            .name(SEAT_THREAD_NAME.to_owned())
-            .spawn(move || thread_seat(&seat, &run, work));
-        if let Err(error) = started {
+        let job: SeatJob = Box::new(move || thread_seat(&seat, &run, work));
+        if let Err(refused) = threads.run(job) {
             // No start was written: the row is still CLAIMED.
             let frame = SharedResultFrame {
                 run: run_ref,
                 end: SeatEnd::Finished(RunEnd::WorkerFailure(FailureDetail::cut(&format!(
-                    "the OS refused a seat thread: {error}"
+                    "the seat threads of the child cannot take the run: {refused}"
                 )))),
                 started_at: AttemptStart::NotReported,
                 rss: read_rss(),
@@ -1785,6 +1849,14 @@ pub(super) async fn serve_shared_thread(
             end_seat_run(&context.writer, &in_flight, &cancels, frame).await;
         }
     }
+}
+
+/// The seat threads of a thread child of `seats` seats, for the tests of
+/// the serve loop.
+#[cfg(test)]
+pub(super) fn seat_threads_for_test(seats: usize) -> SeatThreads {
+    let seats = std::num::NonZeroUsize::new(seats).expect("a test has a seat");
+    SeatThreads::start(seats, SEAT_THREAD_NAME).expect("the test seat threads start")
 }
 
 /// A cancel of the thread run `target` for `cause` (an operator cancel, or

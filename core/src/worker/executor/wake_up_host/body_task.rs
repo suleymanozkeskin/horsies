@@ -1,19 +1,25 @@
 //! The engine task of one run of a wake-up body, as a task of the runtime
-//! or on a blocking thread of the runtime.
+//! or on a seat thread of the child.
 //!
 //! - A body on a shared thread seat is a blocking function: it runs on a
-//!   blocking thread, so a body that blocks its thread holds no thread of
-//!   the runtime. A body that blocked a runtime thread can hold the thread
-//!   that last turned the timer and I/O driver of the runtime while the
-//!   other runtime threads sleep, so the host's time limit and cancel grace
-//!   would not fire and the child would send no `wake_up_stuck`.
-//! - Every other body runs as a task of the runtime.
+//!   seat thread that the child started at boot ([`SeatThreads`]), so a
+//!   body that blocks its thread holds no thread of the runtime. A body
+//!   that blocked a runtime thread can hold the thread that last turned the
+//!   timer and I/O driver of the runtime while the other runtime threads
+//!   sleep, so the host's time limit and cancel grace would not fire and
+//!   the child would send no `wake_up_stuck`.
+//! - Every other body runs as a task of the runtime. In a shared async
+//!   child its polls are timed by the poll watch of the child
+//!   ([`TimedBodies`]), as the polls of a task body are.
 //! - [`BodyTask::abort`] drops the body at its next await in both places. A
-//!   thread cannot be stopped from outside, so a body on a blocking thread
-//!   is dropped by its own select on the abort token when its thread comes
+//!   thread cannot be stopped from outside, so a body on a seat thread is
+//!   dropped by its own select on the abort token when its thread comes
 //!   back to the runtime.
-//! - Effects: it starts one task or one blocking thread per run of a body;
-//!   it writes nothing.
+//! - A body that cannot start (the process has no seat threads, or none is
+//!   alive) ends at once as an engine panic with its cause, so the child
+//!   ends itself.
+//! - Effects: it starts one task, or queues one job for a seat thread, per
+//!   run of a body; it writes nothing.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,20 +31,26 @@
 )]
 
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use tokio::sync::oneshot;
 use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+use super::body_hosting::{
+    process_body_hosting, BodyFuture, BodyHosting, SeatJob, SeatThreads, TimedBodies,
+};
 use super::WakeUpBodyDecision;
+use crate::worker::executor::protocol::DispatchNumber;
 
 /// Where the engine of a wake-up body runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpBodyPlace {
     /// A task of the runtime: an isolated seat, or a shared async seat.
     RuntimeTask,
-    /// A blocking thread of the runtime: a shared thread seat.
+    /// A seat thread of the child: a shared thread seat.
     BlockingThread,
 }
 
@@ -56,11 +68,12 @@ pub(super) enum BodyEnd {
 /// The join of the engine of one run of a body.
 enum BodyJoin {
     Runtime(JoinHandle<WakeUpBodyDecision>),
-    /// `None`: the body was dropped at the abort token.
-    Blocking {
-        join: JoinHandle<Option<WakeUpBodyDecision>>,
+    SeatThread {
+        ended: oneshot::Receiver<BodyEnd>,
         abort: CancellationToken,
     },
+    /// The body did not start: this is its end, taken at the first poll.
+    NotStarted(Option<BodyEnd>),
 }
 
 /// The engine task of one run of a wake-up body.
@@ -69,28 +82,51 @@ pub(super) struct BodyTask {
 }
 
 impl BodyTask {
-    /// Starts `body` at `place`. Must run inside the child's runtime.
-    pub(super) fn start<F>(place: WakeUpBodyPlace, body: F) -> Self
+    /// Starts `body` at `place` of this process's hosting. `dispatch` names
+    /// the wake-up of a shared child. Must run inside the child's runtime.
+    pub(super) fn start<F>(
+        place: WakeUpBodyPlace,
+        dispatch: Option<DispatchNumber>,
+        body: F,
+    ) -> Self
     where
         F: Future<Output = WakeUpBodyDecision> + Send + 'static,
     {
-        let join = match place {
-            WakeUpBodyPlace::RuntimeTask => BodyJoin::Runtime(tokio::spawn(body)),
-            WakeUpBodyPlace::BlockingThread => {
-                let runtime = tokio::runtime::Handle::current();
-                let abort = CancellationToken::new();
-                let dropped_at = abort.clone();
-                let join = tokio::task::spawn_blocking(move || {
-                    runtime.block_on(async move {
-                        tokio::select! {
-                            biased;
-                            () = dropped_at.cancelled() => None,
-                            decision = body => Some(decision),
-                        }
-                    })
-                });
-                BodyJoin::Blocking { join, abort }
+        Self::start_in(&process_body_hosting(), place, dispatch, body)
+    }
+
+    /// [`Self::start`] in `hosting`.
+    pub(super) fn start_in<F>(
+        hosting: &BodyHosting,
+        place: WakeUpBodyPlace,
+        dispatch: Option<DispatchNumber>,
+        body: F,
+    ) -> Self
+    where
+        F: Future<Output = WakeUpBodyDecision> + Send + 'static,
+    {
+        let join = match (place, hosting) {
+            (WakeUpBodyPlace::RuntimeTask, BodyHosting::TimedRuntimeTasks(timing)) => {
+                BodyJoin::Runtime(tokio::spawn(timed_or_plain(
+                    timing.as_ref(),
+                    dispatch,
+                    body,
+                )))
             }
+            (
+                WakeUpBodyPlace::RuntimeTask,
+                BodyHosting::RuntimeTasks | BodyHosting::SeatThreads(_),
+            ) => BodyJoin::Runtime(tokio::spawn(body)),
+            (WakeUpBodyPlace::BlockingThread, BodyHosting::SeatThreads(threads)) => {
+                on_seat_thread(threads, body)
+            }
+            (
+                WakeUpBodyPlace::BlockingThread,
+                BodyHosting::RuntimeTasks | BodyHosting::TimedRuntimeTasks(_),
+            ) => BodyJoin::NotStarted(Some(BodyEnd::Panicked(
+                "a wake-up body of a thread seat started in a child that has no seat threads"
+                    .to_owned(),
+            ))),
         };
         Self { join }
     }
@@ -99,8 +135,60 @@ impl BodyTask {
     pub(super) fn abort(&self) {
         match &self.join {
             BodyJoin::Runtime(join) => join.abort(),
-            BodyJoin::Blocking { abort, .. } => abort.cancel(),
+            BodyJoin::SeatThread { abort, .. } => abort.cancel(),
+            BodyJoin::NotStarted(_) => {}
         }
+    }
+}
+
+/// `body` with its polls timed by `timing` when the wake-up has a dispatch
+/// number (a shared child); else `body`. Pure apart from the registration.
+fn timed_or_plain<F>(
+    timing: &dyn TimedBodies,
+    dispatch: Option<DispatchNumber>,
+    body: F,
+) -> BodyFuture
+where
+    F: Future<Output = WakeUpBodyDecision> + Send + 'static,
+{
+    match dispatch {
+        Some(dispatch) => timing.timed(dispatch, Box::pin(body)),
+        None => Box::pin(body),
+    }
+}
+
+/// Queues the engine of `body` for a seat thread: the thread blocks on the
+/// runtime for the body, which is dropped at the abort token. A panic of
+/// the engine gives its text as the end.
+fn on_seat_thread<F>(threads: &SeatThreads, body: F) -> BodyJoin
+where
+    F: Future<Output = WakeUpBodyDecision> + Send + 'static,
+{
+    let runtime = tokio::runtime::Handle::current();
+    let abort = CancellationToken::new();
+    let dropped_at = abort.clone();
+    let (report, ended) = oneshot::channel();
+    let job: SeatJob = Box::new(move || {
+        let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            runtime.block_on(async move {
+                tokio::select! {
+                    biased;
+                    () = dropped_at.cancelled() => None,
+                    decision = body => Some(decision),
+                }
+            })
+        }));
+        let end = match run {
+            Ok(Some(decision)) => BodyEnd::Decided(decision),
+            Ok(None) => BodyEnd::Aborted,
+            Err(payload) => BodyEnd::Panicked(panic_text(payload.as_ref())),
+        };
+        // The receiver is gone when the host dropped the task: no one waits.
+        let _unread = report.send(end);
+    });
+    match threads.run(job) {
+        Ok(()) => BodyJoin::SeatThread { ended, abort },
+        Err(refused) => BodyJoin::NotStarted(Some(BodyEnd::Panicked(refused.to_string()))),
     }
 }
 
@@ -113,11 +201,15 @@ impl Future for BodyTask {
                 Ok(decision) => BodyEnd::Decided(decision),
                 Err(failed) => end_of_failed_join(failed),
             }),
-            BodyJoin::Blocking { join, .. } => Pin::new(join).poll(cx).map(|joined| match joined {
-                Ok(Some(decision)) => BodyEnd::Decided(decision),
-                Ok(None) => BodyEnd::Aborted,
-                Err(failed) => end_of_failed_join(failed),
+            BodyJoin::SeatThread { ended, .. } => Pin::new(ended).poll(cx).map(|received| {
+                received.unwrap_or_else(|_job_dropped| {
+                    BodyEnd::Panicked("the seat thread ended before it gave an end".to_owned())
+                })
             }),
+            BodyJoin::NotStarted(end) => match end.take() {
+                Some(end) => Poll::Ready(end),
+                None => Poll::Pending,
+            },
         }
     }
 }
@@ -126,22 +218,27 @@ impl Future for BodyTask {
 /// abort, or the stop of the runtime). Pure.
 fn end_of_failed_join(failed: JoinError) -> BodyEnd {
     match failed.try_into_panic() {
-        Ok(payload) => BodyEnd::Panicked(
-            match (
-                payload.downcast_ref::<&str>(),
-                payload.downcast_ref::<String>(),
-            ) {
-                (Some(text), _) => (*text).to_owned(),
-                (None, Some(text)) => text.clone(),
-                (None, None) => "the panic payload is not text".to_owned(),
-            },
-        ),
+        Ok(payload) => BodyEnd::Panicked(panic_text(payload.as_ref())),
         Err(_cancelled) => BodyEnd::Aborted,
+    }
+}
+
+/// The text of a panic payload, or a fixed text for a payload that is not
+/// text. Pure.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    match (
+        payload.downcast_ref::<&str>(),
+        payload.downcast_ref::<String>(),
+    ) {
+        (Some(text), _) => (*text).to_owned(),
+        (None, Some(text)) => text.clone(),
+        (None, None) => "the panic payload is not text".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -160,11 +257,19 @@ mod tests {
         panic!("engine defect")
     }
 
+    /// The hosting of a shared thread child with two seat threads.
+    fn thread_hosting() -> BodyHosting {
+        let seats = std::num::NonZeroUsize::new(2).expect("2 is above 0");
+        BodyHosting::SeatThreads(SeatThreads::start(seats, "body-test").expect("threads start"))
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_timer_of_the_host_fires_while_a_body_on_a_blocking_thread_blocks_it() {
+    async fn a_timer_of_the_host_fires_while_a_body_on_a_seat_thread_blocks_it() {
         let started = Instant::now();
-        let body = BodyTask::start(
+        let body = BodyTask::start_in(
+            &thread_hosting(),
             WakeUpBodyPlace::BlockingThread,
+            None,
             blocking_body(Duration::from_secs(4)),
         );
         tokio::pin!(body);
@@ -189,17 +294,85 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_body_on_either_place_gives_its_decision_and_a_panic_gives_its_text() {
+        let hosting = thread_hosting();
         for place in [
             WakeUpBodyPlace::RuntimeTask,
             WakeUpBodyPlace::BlockingThread,
         ] {
-            let decided = BodyTask::start(place, blocking_body(Duration::ZERO)).await;
+            let decided =
+                BodyTask::start_in(&hosting, place, None, blocking_body(Duration::ZERO)).await;
             assert_eq!(
                 decided,
                 BodyEnd::Decided(WakeUpBodyDecision::Yield { steps_recorded: 0 })
             );
-            let panicked = BodyTask::start(place, panicking_body()).await;
+            let panicked = BodyTask::start_in(&hosting, place, None, panicking_body()).await;
             assert_eq!(panicked, BodyEnd::Panicked("engine defect".to_owned()));
         }
+    }
+
+    /// A thread-seat body in a process with no seat threads does not run:
+    /// it ends as an engine panic that names the cause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_seat_body_in_a_child_with_no_seat_threads_ends_with_its_cause() {
+        let ended = BodyTask::start_in(
+            &BodyHosting::RuntimeTasks,
+            WakeUpBodyPlace::BlockingThread,
+            None,
+            blocking_body(Duration::ZERO),
+        )
+        .await;
+        match ended {
+            BodyEnd::Panicked(cause) => assert!(cause.contains("no seat threads"), "{cause}"),
+            other @ (BodyEnd::Decided(_) | BodyEnd::Aborted) => {
+                panic!("the body must not run: {other:?}")
+            }
+        }
+    }
+
+    /// A timing that records the dispatch numbers it was given.
+    struct Recording {
+        dispatches: std::sync::Mutex<Vec<DispatchNumber>>,
+    }
+
+    impl TimedBodies for Recording {
+        fn timed(&self, dispatch: DispatchNumber, body: BodyFuture) -> BodyFuture {
+            self.dispatches
+                .lock()
+                .expect("the test lock")
+                .push(dispatch);
+            body
+        }
+    }
+
+    /// The body of a wake-up of a shared async child is timed under its
+    /// dispatch number; a body with no dispatch number (an isolated seat)
+    /// is not timed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runtime_body_of_a_shared_async_child_is_timed_under_its_dispatch_number() {
+        let timing = Arc::new(Recording {
+            dispatches: std::sync::Mutex::new(Vec::new()),
+        });
+        let hosting = BodyHosting::TimedRuntimeTasks(Arc::clone(&timing) as Arc<dyn TimedBodies>);
+        let dispatch = DispatchNumber::new(7).expect("7 is a dispatch number");
+        let timed = BodyTask::start_in(
+            &hosting,
+            WakeUpBodyPlace::RuntimeTask,
+            Some(dispatch),
+            blocking_body(Duration::ZERO),
+        )
+        .await;
+        let plain = BodyTask::start_in(
+            &hosting,
+            WakeUpBodyPlace::RuntimeTask,
+            None,
+            blocking_body(Duration::ZERO),
+        )
+        .await;
+        let decided = BodyEnd::Decided(WakeUpBodyDecision::Yield { steps_recorded: 0 });
+        assert_eq!((timed, plain), (decided.clone(), decided));
+        assert_eq!(
+            *timing.dispatches.lock().expect("the test lock"),
+            [dispatch]
+        );
     }
 }

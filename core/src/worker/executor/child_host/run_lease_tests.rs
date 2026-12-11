@@ -32,7 +32,8 @@ use super::run_lease::{
     LeaseVerdict, RunLeaseClock, LEASE_END_LOG_BOUND, LEASE_WATCH_TICK,
 };
 use super::seats::{
-    serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
+    seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread, PollWatch,
+    TaskServeEnd,
 };
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
@@ -475,7 +476,15 @@ fn serve_probe(kind: ServeKind) {
                 )
                 .await
             }
-            ServeKind::SharedThread => serve_shared_thread(context, &mut frames, PROBE_SEATS).await,
+            ServeKind::SharedThread => {
+                serve_shared_thread(
+                    context,
+                    &mut frames,
+                    PROBE_SEATS,
+                    seat_threads_for_test(PROBE_SEATS),
+                )
+                .await
+            }
         };
         drop(parent);
         panic!("the serve loop ended with {end:?} before the lease watch ended the probe");
@@ -1226,7 +1235,15 @@ async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
                 let watch = PollWatch::without_thread(Instant::now());
                 serve_shared_async(context, watch, &mut frames, PROBE_SEATS).await
             }
-            SharedLoop::Thread => serve_shared_thread(context, &mut frames, PROBE_SEATS).await,
+            SharedLoop::Thread => {
+                serve_shared_thread(
+                    context,
+                    &mut frames,
+                    PROBE_SEATS,
+                    seat_threads_for_test(PROBE_SEATS),
+                )
+                .await
+            }
         }
     };
     let script = async {

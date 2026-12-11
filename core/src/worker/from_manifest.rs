@@ -66,6 +66,8 @@ mod exit_tests;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]
+mod host_tests;
+#[cfg(test)]
 mod loss_tests;
 #[cfg(test)]
 mod notice_tests;
