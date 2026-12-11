@@ -2725,6 +2725,7 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::NoticeDrain;
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::core_pool_for_test_url;
     use crate::broker::registries::{
@@ -2951,17 +2952,22 @@ mod tests {
             &cfg,
         )
         .unwrap();
-        let g_id =
-            match start_workflow(&fx.pool, StatementLog::Off, None, &g_prep, StartMode::Fresh)
-                .await
-                .unwrap()
-                .item
-            {
-                StartWorkflowItemOutcome::Started {
-                    workflow_run_id, ..
-                } => workflow_run_id,
-                other => panic!("expected Started, got {other:?}"),
-            };
+        let g_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &g_prep,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
 
         let d_prep = prepare_workflow_start(
             &WorkflowStartItem::new(
@@ -2973,17 +2979,22 @@ mod tests {
             &cfg,
         )
         .unwrap();
-        let d_id =
-            match start_workflow(&fx.pool, StatementLog::Off, None, &d_prep, StartMode::Fresh)
-                .await
-                .unwrap()
-                .item
-            {
-                StartWorkflowItemOutcome::Started {
-                    workflow_run_id, ..
-                } => workflow_run_id,
-                other => panic!("expected Started, got {other:?}"),
-            };
+        let d_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &d_prep,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
 
         // Read open graph run (with no retention_class_hint to exercise multi-class discovery).
         match read_workflow_run(&fx.pool, StatementLog::Off, g_id, None, None)
@@ -3270,10 +3281,16 @@ mod tests {
             br#"{"secret":"abc"}"#.to_vec(),
         );
         let prep = prepare_workflow_start(&item, &cfg).unwrap();
-        let wf_id = match start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
-            .await
-            .unwrap()
-            .item
+        let wf_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
         {
             StartWorkflowItemOutcome::Started {
                 workflow_run_id, ..
@@ -3397,17 +3414,22 @@ mod tests {
         item.workflow_run_id = Some(gen.mint().unwrap());
         item.once = Some(SendOnce::forever("survives-drop").unwrap());
         let prep = prepare_workflow_start(&item, &cfg).unwrap();
-        let wf_id =
-            match start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Repeat)
-                .await
-                .unwrap()
-                .item
-            {
-                StartWorkflowItemOutcome::Started {
-                    workflow_run_id, ..
-                } => workflow_run_id,
-                other => panic!("expected Started, got {other:?}"),
-            };
+        let wf_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            StartMode::Repeat,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
 
         // Open key read.
         assert_eq!(
@@ -3491,17 +3513,22 @@ mod tests {
                 &cfg,
             )
             .unwrap();
-            let id =
-                match start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
-                    .await
-                    .unwrap()
-                    .item
-                {
-                    StartWorkflowItemOutcome::Started {
-                        workflow_run_id, ..
-                    } => workflow_run_id,
-                    other => panic!("expected Started, got {other:?}"),
-                };
+            let id = match start_workflow(
+                &fx.pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep,
+                StartMode::Fresh,
+            )
+            .await
+            .unwrap()
+            .item
+            {
+                StartWorkflowItemOutcome::Started {
+                    workflow_run_id, ..
+                } => workflow_run_id,
+                other => panic!("expected Started, got {other:?}"),
+            };
             all_ids.push(id);
         }
 
@@ -3603,21 +3630,32 @@ mod tests {
         let cfg = PrepareWorkflowStartConfig::default();
         let pg = prepare_workflow_start(&graph_item, &cfg).unwrap();
         let pd = prepare_workflow_start(&dur_item, &cfg).unwrap();
-        let graph_id =
-            match start_workflow(&fx.pool, StatementLog::Off, None, &pg, StartMode::Fresh)
-                .await
-                .unwrap()
-                .item
-            {
-                StartWorkflowItemOutcome::Started {
-                    workflow_run_id, ..
-                } => workflow_run_id,
-                other => panic!("expected Started graph run, got {other:?}"),
-            };
-        let dur_id = match start_workflow(&fx.pool, StatementLog::Off, None, &pd, StartMode::Fresh)
-            .await
-            .unwrap()
-            .item
+        let graph_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &pg,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started graph run, got {other:?}"),
+        };
+        let dur_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &pd,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
         {
             StartWorkflowItemOutcome::Started {
                 workflow_run_id, ..

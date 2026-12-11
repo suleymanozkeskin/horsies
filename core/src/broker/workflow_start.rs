@@ -25,6 +25,7 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::NoticeDrain;
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::core_pool_for_test_url;
     use crate::broker::registries::{
@@ -281,7 +282,7 @@ mod tests {
         let graph_ans = start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared_graph,
             StartMode::Fresh,
         )
@@ -413,7 +414,7 @@ mod tests {
         let durable_ans = start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared_durable,
             StartMode::Fresh,
         )
@@ -510,9 +511,15 @@ mod tests {
             &cfg,
         )
         .unwrap();
-        let ans = start_workflow_batch(&fx.pool, StatementLog::Off, None, &batch, StartMode::Fresh)
-            .await
-            .expect("commit 3-item workflow batch");
+        let ans = start_workflow_batch(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &batch,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("commit 3-item workflow batch");
         assert_eq!(ans.items.len(), 3);
 
         let feed_count: i16 = fx
@@ -558,7 +565,7 @@ mod tests {
         let conflict_err = start_workflow_batch(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &conflict_batch,
             StartMode::Fresh,
         )
@@ -603,7 +610,7 @@ mod tests {
         let full_err = start_workflow_batch(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &full_batch,
             StartMode::Fresh,
         )
@@ -649,9 +656,15 @@ mod tests {
         );
         zero_item.once = Some(SendOnce::new("keep-zero", 0).unwrap());
         let p1 = prepare_workflow_start(&zero_item, &cfg).unwrap();
-        let a1 = start_workflow(&fx.pool, StatementLog::Off, None, &p1, StartMode::Fresh)
-            .await
-            .unwrap();
+        let a1 = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p1,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap();
         let run1 = match a1.item {
             StartWorkflowItemOutcome::Started {
                 workflow_run_id, ..
@@ -663,7 +676,7 @@ mod tests {
         let a1_replay = start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &p1_replay,
             StartMode::Fresh,
         )
@@ -684,7 +697,7 @@ mod tests {
         let err = start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &p_conflict,
             StartMode::Fresh,
         )
@@ -712,9 +725,15 @@ mod tests {
         assert_eq!(end_status, "ENDED");
 
         let p2 = prepare_workflow_start(&zero_conflict, &cfg).unwrap();
-        let a2 = start_workflow(&fx.pool, StatementLog::Off, None, &p2, StartMode::Fresh)
-            .await
-            .expect("expired keep=0 key must move to new workflow run");
+        let a2 = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p2,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("expired keep=0 key must move to new workflow run");
         match a2.item {
             StartWorkflowItemOutcome::Started {
                 workflow_run_id, ..
@@ -733,17 +752,22 @@ mod tests {
         );
         pos_item.once = Some(SendOnce::new("keep-pos", 3600).unwrap());
         let p_pos = prepare_workflow_start(&pos_item, &cfg).unwrap();
-        let pos_id =
-            match start_workflow(&fx.pool, StatementLog::Off, None, &p_pos, StartMode::Fresh)
-                .await
-                .unwrap()
-                .item
-            {
-                StartWorkflowItemOutcome::Started {
-                    workflow_run_id, ..
-                } => workflow_run_id,
-                other => panic!("expected Started, got {other:?}"),
-            };
+        let pos_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p_pos,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
         let _ = fx
             .db
             .client()
@@ -757,7 +781,7 @@ mod tests {
         match start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &p_pos_rep,
             StartMode::Fresh,
         )
@@ -787,17 +811,22 @@ mod tests {
         forever_item.once = Some(SendOnce::forever("keep-forever").unwrap());
         let p_for = prepare_workflow_start(&forever_item, &cfg).unwrap();
         let for_digest = p_for.once.as_ref().unwrap().key_digest;
-        let for_id =
-            match start_workflow(&fx.pool, StatementLog::Off, None, &p_for, StartMode::Fresh)
-                .await
-                .unwrap()
-                .item
-            {
-                StartWorkflowItemOutcome::Started {
-                    workflow_run_id, ..
-                } => workflow_run_id,
-                other => panic!("expected Started, got {other:?}"),
-            };
+        let for_id = match start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p_for,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap()
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
         let _ = fx
             .db
             .client()
@@ -826,7 +855,7 @@ mod tests {
             start_workflow(
                 &fx.pool,
                 StatementLog::Off,
-                None,
+                NoticeDrain::LeaveInOutbox,
                 &p_for_rep,
                 StartMode::Fresh
             )
@@ -853,7 +882,14 @@ mod tests {
             race_item.once = Some(SendOnce::new("race-6-way", 3600).unwrap());
             let prepared = prepare_workflow_start(&race_item, &cfg).unwrap();
             handles.push(tokio::spawn(async move {
-                start_workflow(&pool, StatementLog::Off, None, &prepared, StartMode::Fresh).await
+                start_workflow(
+                    &pool,
+                    StatementLog::Off,
+                    NoticeDrain::LeaveInOutbox,
+                    &prepared,
+                    StartMode::Fresh,
+                )
+                .await
             }));
         }
 
@@ -908,9 +944,15 @@ mod tests {
                 item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(600));
             }
             let prep = prepare_workflow_start(&item, &cfg).unwrap();
-            let ans = start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
-                .await
-                .expect("start wait-limited workflow");
+            let ans = start_workflow(
+                &fx.pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep,
+                StartMode::Fresh,
+            )
+            .await
+            .expect("start wait-limited workflow");
             match ans.item {
                 StartWorkflowItemOutcome::Started {
                     workflow_run_id,
@@ -990,7 +1032,7 @@ mod tests {
         let _ = start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &r1_prep,
             StartMode::Fresh,
         )
@@ -1008,7 +1050,7 @@ mod tests {
         let err = start_workflow(
             &fx.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &r2_prep,
             StartMode::Fresh,
         )
@@ -1028,9 +1070,15 @@ mod tests {
         let mut delayed_refuse = r1.clone();
         delayed_refuse.due = WorkflowStartDue::AfterDelay(Duration::from_secs(300));
         let d_prep = prepare_workflow_start(&delayed_refuse, &cfg).unwrap();
-        let d_ans = start_workflow(&fx.pool, StatementLog::Off, None, &d_prep, StartMode::Fresh)
-            .await
-            .expect("delayed limited start enters state 7");
+        let d_ans = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &d_prep,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("delayed limited start enters state 7");
         let delayed_id = match d_ans.item {
             StartWorkflowItemOutcome::Started {
                 workflow_run_id,
@@ -1110,9 +1158,15 @@ mod tests {
         let item =
             WorkflowStartItem::new("wf.durable", Some(1), fx.period_class_id, b"{}".to_vec());
         let prep = prepare_workflow_start(&item, &cfg).unwrap();
-        let ans = start_workflow(&fx.pool, StatementLog::Off, None, &prep, StartMode::Fresh)
-            .await
-            .unwrap();
+        let ans = start_workflow(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            StartMode::Fresh,
+        )
+        .await
+        .unwrap();
         let (wf_id, route_id) = match ans.item {
             StartWorkflowItemOutcome::Started {
                 workflow_run_id,
@@ -1345,9 +1399,14 @@ mod tests {
         assert!(OutcomeUnknownWorkflowStartBatch::parse(&tok_text).is_err());
 
         // 2. Repeat when first call DID NOT commit (open range) -> commits now (first_call_committed = false).
-        let rep1 = repeat_workflow_start(&fx.pool, StatementLog::Off, None, &prep)
-            .await
-            .expect("repeat commits uncommitted workflow");
+        let rep1 = repeat_workflow_start(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+        )
+        .await
+        .expect("repeat commits uncommitted workflow");
         let committed_id = match rep1 {
             RepeatOutcome::Repaired {
                 first_call_committed,
@@ -1365,9 +1424,14 @@ mod tests {
         };
 
         // 3. Repeat again when first call ALREADY committed -> probes leaf, returns first_call_committed = true!
-        let rep2 = repeat_workflow_start(&fx.pool, StatementLog::Off, None, &prep)
-            .await
-            .expect("repeat repairs already-committed workflow");
+        let rep2 = repeat_workflow_start(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+        )
+        .await
+        .expect("repeat repairs already-committed workflow");
         match rep2 {
             RepeatOutcome::Repaired {
                 first_call_committed,
@@ -1428,10 +1492,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let rep_closed =
-            repeat_workflow_start_batch(&fx.pool, StatementLog::Off, None, &past_batch)
-                .await
-                .unwrap();
+        let rep_closed = repeat_workflow_start_batch(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &past_batch,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             rep_closed,
             RepeatOutcome::RefusedFirstCallNotCommitted {
@@ -1449,10 +1517,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let rep_purged =
-            repeat_workflow_start_batch(&fx.pool, StatementLog::Off, None, &past_batch)
-                .await
-                .unwrap();
+        let rep_purged = repeat_workflow_start_batch(
+            &fx.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &past_batch,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             rep_purged,
             RepeatOutcome::OutcomeUnknowable {
@@ -1559,9 +1631,15 @@ mod tests {
         start_item.declared_run_limit = Some(DeclaredRunLimit::creating_run("lim.tree", None));
         let prep =
             prepare_workflow_start(&start_item, &PrepareWorkflowStartConfig::default()).unwrap();
-        let started = start_workflow(&pool, StatementLog::Off, None, &prep, StartMode::Fresh)
-            .await
-            .expect("start registered tree workflow");
+        let started = start_workflow(
+            &pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("start registered tree workflow");
         assert!(matches!(
             started.item,
             StartWorkflowItemOutcome::Started { .. }

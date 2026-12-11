@@ -15,6 +15,7 @@ use crate::broker::claims::{
     WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
@@ -739,7 +740,7 @@ impl GraphTestHarness {
         match start_workflow(
             &self.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             StartMode::Fresh,
         )
@@ -939,7 +940,7 @@ impl GraphTestHarness {
             StatementLog::Off,
             self.ids.worker_id,
             &[begin_item],
-            None,
+            NoticeDrain::LeaveInOutbox,
         )
         .await
         .expect("begin_attempt_batch");

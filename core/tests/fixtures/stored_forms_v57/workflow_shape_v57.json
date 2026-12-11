@@ -1,0 +1,206 @@
+{
+  "form": "The stored codes of the workflow frontier: the step kind of a recorded step (`horsies_workflow_run_steps.kind`, 1 to 19 with no gap), the quarantine reason of a run (1 to 16 with no gap) and the run state (1 to 10 with no gap). The text is the code as the database stores it and the name as the clients read it.",
+  "step_kinds": [
+    {
+      "code": 1,
+      "label": "queued_task"
+    },
+    {
+      "code": 2,
+      "label": "inline_task"
+    },
+    {
+      "code": 3,
+      "label": "database_task"
+    },
+    {
+      "code": 4,
+      "label": "child_workflow"
+    },
+    {
+      "code": 5,
+      "label": "sleep"
+    },
+    {
+      "code": 6,
+      "label": "signal_wait"
+    },
+    {
+      "code": 7,
+      "label": "recorded_command"
+    },
+    {
+      "code": 8,
+      "label": "published_value"
+    },
+    {
+      "code": 9,
+      "label": "recorded_value"
+    },
+    {
+      "code": 10,
+      "label": "signal_reply"
+    },
+    {
+      "code": 11,
+      "label": "recorded_read"
+    },
+    {
+      "code": 12,
+      "label": "signal_or_start"
+    },
+    {
+      "code": 13,
+      "label": "wait_first"
+    },
+    {
+      "code": 14,
+      "label": "wait_all"
+    },
+    {
+      "code": 15,
+      "label": "stop_steps"
+    },
+    {
+      "code": 16,
+      "label": "signal"
+    },
+    {
+      "code": 17,
+      "label": "join_node"
+    },
+    {
+      "code": 18,
+      "label": "send"
+    },
+    {
+      "code": 19,
+      "label": "start"
+    }
+  ],
+  "quarantine_reasons": [
+    {
+      "code": 1,
+      "name": "WORKFLOW_CODE_RAISED"
+    },
+    {
+      "code": 2,
+      "name": "JOURNAL_MISMATCH"
+    },
+    {
+      "code": 3,
+      "name": "STEP_INPUT_CHANGED"
+    },
+    {
+      "code": 4,
+      "name": "WAKE_UP_CRASH_LIMIT_REACHED"
+    },
+    {
+      "code": 5,
+      "name": "STEP_NOT_IN_DEFINITIONS"
+    },
+    {
+      "code": 6,
+      "name": "SEGMENT_FULL"
+    },
+    {
+      "code": 7,
+      "name": "RECORD_UNREADABLE"
+    },
+    {
+      "code": 8,
+      "name": "GRAPH_BUILDER_NOT_ON_WORKER"
+    },
+    {
+      "code": 9,
+      "name": "WAKE_UP_END_NOT_RECORDED"
+    },
+    {
+      "code": 10,
+      "name": "NEW_SEGMENT_VERSION_NOT_REGISTERED"
+    },
+    {
+      "code": 11,
+      "name": "GRAPH_BUILD_REFUSED"
+    },
+    {
+      "code": 12,
+      "name": "DURABLE_SUSPEND_SWALLOWED"
+    },
+    {
+      "code": 13,
+      "name": "END_HOOK_TARGET_NOT_IN_DEFINITIONS"
+    },
+    {
+      "code": 14,
+      "name": "STEP_START_DEPLOYMENT_PROBLEM"
+    },
+    {
+      "code": 15,
+      "name": "OBSERVED_RUN_NOT_IN_DEFINITIONS"
+    },
+    {
+      "code": 16,
+      "name": "SENT_RUN_NOT_IN_DEFINITIONS"
+    }
+  ],
+  "run_states": [
+    {
+      "code": 1,
+      "name": "ACTIVE"
+    },
+    {
+      "code": 2,
+      "name": "PAUSED"
+    },
+    {
+      "code": 3,
+      "name": "QUARANTINED"
+    },
+    {
+      "code": 4,
+      "name": "ENDING"
+    },
+    {
+      "code": 5,
+      "name": "QUARANTINED_WHILE_ENDING"
+    },
+    {
+      "code": 6,
+      "name": "QUARANTINED_WHILE_PAUSED"
+    },
+    {
+      "code": 7,
+      "name": "COMPLETED"
+    },
+    {
+      "code": 8,
+      "name": "FAILED"
+    },
+    {
+      "code": 9,
+      "name": "CANCELLED"
+    },
+    {
+      "code": 10,
+      "name": "EXPIRED"
+    }
+  ],
+  "refused_codes": {
+    "step_kind": [
+      0,
+      20,
+      -1
+    ],
+    "quarantine_reason": [
+      0,
+      17,
+      -1
+    ],
+    "run_state": [
+      0,
+      11,
+      -1
+    ]
+  }
+}

@@ -34,6 +34,7 @@
 use std::time::Duration as StdDuration;
 
 use super::*;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
@@ -200,7 +201,7 @@ async fn a_traced_start_stores_its_trace_id_and_carrier_on_the_run_row() {
     let answer = start_workflow(
         &fx.pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
     )
@@ -236,9 +237,15 @@ async fn a_batch_with_a_refused_item_writes_no_run_of_the_batch() {
         &PrepareWorkflowStartConfig::default(),
     )
     .expect("prepare the batch");
-    let refusal = start_workflow_batch(&fx.pool, StatementLog::Off, None, &batch, StartMode::Fresh)
-        .await
-        .expect_err("a deadline before the due time refuses the batch");
+    let refusal = start_workflow_batch(
+        &fx.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &batch,
+        StartMode::Fresh,
+    )
+    .await
+    .expect_err("a deadline before the due time refuses the batch");
     assert!(
         matches!(refusal, StartWorkflowError::DeadlineNotAfterDueTime { .. }),
         "{refusal:?}"

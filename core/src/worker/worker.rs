@@ -1553,9 +1553,15 @@ mod tests {
             let item = WorkflowStartItem::new("coord.wf", Some(1), rc_id, b"{}".to_vec());
             let prep =
                 prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
-            let ans = start_workflow(&main_pool, StatementLog::Off, None, &prep, StartMode::Fresh)
-                .await
-                .unwrap();
+            let ans = start_workflow(
+                &main_pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep,
+                StartMode::Fresh,
+            )
+            .await
+            .unwrap();
             match ans.item {
                 crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
                     workflow_run_id,

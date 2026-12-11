@@ -366,7 +366,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         fx.ids.worker_id,
         capped_claimed[0].claim_generation,
         None,
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("release attempt");
@@ -996,9 +996,15 @@ async fn begin_attempt_batch_group_a_all_classifications() {
         },
     ];
 
-    let res = begin_attempt_batch(&fx.core, StatementLog::Off, fx.ids.worker_id, &batch, None)
-        .await
-        .expect("Group A batch begin");
+    let res = begin_attempt_batch(
+        &fx.core,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &batch,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("Group A batch begin");
 
     // Verify t_clear: Begun AND deadline cleared to NULL.
     let clear_begun_at = match &res.outcomes[&t_clear] {
@@ -1101,7 +1107,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
             ),
             BeginAttemptItem::from_claimed(&by_id[&t_keep], Some(2)),
         ],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .expect("repeat begin for AlreadyBegun");
@@ -1437,9 +1443,15 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         .map(|c| BeginAttemptItem::from_claimed(c, None))
         .collect();
 
-    let res = begin_attempt_batch(&core, StatementLog::Off, ids.worker_id, &begin_items, None)
-        .await
-        .expect("Group B batch begin");
+    let res = begin_attempt_batch(
+        &core,
+        StatementLog::Off,
+        ids.worker_id,
+        &begin_items,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("Group B batch begin");
 
     assert!(matches!(
         res.outcomes[&s_active],
@@ -1529,7 +1541,7 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
             BeginAttemptItem::from_claimed(&by_id[&t1], None),
             BeginAttemptItem::from_claimed(&by_id[&t2], None),
         ],
-        None,
+        NoticeDrain::LeaveInOutbox,
     )
     .await
     .unwrap();

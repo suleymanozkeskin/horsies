@@ -434,8 +434,16 @@ fn compare_workflow_fact(
                 SeenToken::PublishStep(step) => step,
                 SeenToken::NotSeenYet | SeenToken::State(_) | SeenToken::PublishCount(_) => 0,
             };
+            // A graph node 0 publishes at step 0: with nothing seen yet, any
+            // published row is past the token.
+            let is_past = |step_seq: i32| match token {
+                SeenToken::NotSeenYet => true,
+                SeenToken::PublishStep(_) | SeenToken::State(_) | SeenToken::PublishCount(_) => {
+                    step_seq > seen_step
+                }
+            };
             match &row.published {
-                Some((step_seq, stored)) if *step_seq > seen_step => {
+                Some((step_seq, stored)) if is_past(*step_seq) => {
                     MemberFactRead::Changed(ObservedFact::WorkflowPublished {
                         step_seq: *step_seq,
                         stored_value: stored.clone(),
@@ -826,7 +834,7 @@ static OLDEST_NOTICES: TypedStatement = TypedStatement::new(
 static WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
     "change_waiters_of_notice",
     "SELECT waiter_run_id, waiter_retention_class_id FROM horsies.horsies_run_change_waiters \
-     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
+     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 AND waiter_step_seq > 0 \
      ORDER BY waiter_run_id LIMIT $4",
     &[
         ParameterType::Uuid,
@@ -870,7 +878,7 @@ static DELETE_SPENT_NOTICE: TypedStatement = TypedStatement::new(
      WHERE n.target_id = $1 AND n.fact_kind = $2 AND n.value_name_id = $3 \
        AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
                        WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
-                         AND w.value_name_id = n.value_name_id)",
+                         AND w.value_name_id = n.value_name_id AND w.waiter_step_seq > 0)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,

@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::close_eligible_ranges;
 use crate::broker::registries::{
     EndHookDeadline, HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
@@ -105,7 +106,7 @@ async fn start_in(h: &GraphTestHarness, range: &CoveredWorkflowRange) -> Uuid {
     let _started = start_workflow(
         &h.pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Repeat,
     )

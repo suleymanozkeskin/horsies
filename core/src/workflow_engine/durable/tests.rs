@@ -11,6 +11,7 @@ use crate::broker::claims::{
     SkippedTaskNameIds, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -358,7 +359,7 @@ impl DurableFixture {
         let started = start_workflow(
             &self.pool,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             StartMode::Fresh,
         )

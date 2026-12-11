@@ -30,6 +30,7 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, WaitTarget,
@@ -132,7 +133,15 @@ pub(super) async fn start_when_open(
     let prepared = prepare_workflow_start(&item, &Default::default()).expect("prepare");
     let started = tokio::time::timeout(BOOT_WAIT, async {
         loop {
-            match start_workflow(pool, StatementLog::Off, None, &prepared, StartMode::Fresh).await {
+            match start_workflow(
+                pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                StartMode::Fresh,
+            )
+            .await
+            {
                 Err(StartWorkflowError::IdRangeNotOpen { .. }) => tokio::time::sleep(POLL).await,
                 other => break other.expect("the start writes"),
             }

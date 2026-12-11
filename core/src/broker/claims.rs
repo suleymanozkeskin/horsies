@@ -37,9 +37,8 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
     query_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::owed_notices::NoticePump;
-use crate::broker::pools::OpenPools;
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::SeatEndCode;
 use crate::core::defaults::MONITORING_LIST_CAP;
@@ -3273,7 +3272,7 @@ pub(crate) async fn begin_attempt_batch(
     log: StatementLog,
     worker_id: i32,
     items: &[BeginAttemptItem],
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
 ) -> Result<BeginBatchResult, BrokerError> {
     if items.is_empty() {
         return Ok(BeginBatchResult::default());
@@ -3307,9 +3306,7 @@ pub(crate) async fn begin_attempt_batch(
     }
 
     if emitted_notices {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        drain.after_commit();
     }
 
     Ok(BeginBatchResult { outcomes })
@@ -3329,7 +3326,7 @@ pub async fn release_attempt(
     worker_id: i32,
     claim_generation: i64,
     delay: Option<Duration>,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
 ) -> Result<ReleaseAttemptOutcome, BrokerError> {
     let delay_us: Option<i64> = match delay {
         Some(d) if !d.is_zero() => Some(duration_to_micros_i64(d, "release delay")?),
@@ -3362,9 +3359,7 @@ pub async fn release_attempt(
         }
     };
     if parsed == ReleaseAttemptOutcome::Released {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        drain.after_commit();
     }
     Ok(parsed)
 }
