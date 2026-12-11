@@ -522,3 +522,6 @@ pub fn prepare_task_rerun_from_source(
         },
     )))
 }
+
+#[cfg(test)]
+mod tests;

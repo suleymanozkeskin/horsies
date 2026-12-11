@@ -206,3 +206,6 @@ pub fn outcome_task_run_id(outcome: &CallerRerunOutcome) -> Option<Uuid> {
         CallerRerunOutcome::Refused(_) => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

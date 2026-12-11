@@ -33,7 +33,7 @@ impl ValueCodec for TagXorCodec {
     }
 }
 
-fn sample_run(origin: TaskRunOrigin, root_override: Option<Uuid>) -> TaskRunRecord {
+pub(super) fn sample_run(origin: TaskRunOrigin, root_override: Option<Uuid>) -> TaskRunRecord {
     let now = Utc::now();
     let is_wf = origin.has_workflow_owner();
     let id = if is_wf {
@@ -88,7 +88,7 @@ fn sample_run(origin: TaskRunOrigin, root_override: Option<Uuid>) -> TaskRunReco
     }
 }
 
-fn sample_end(run: &TaskRunRecord, outcome: RunEndKind) -> TaskRunEndRecord {
+pub(super) fn sample_end(run: &TaskRunRecord, outcome: RunEndKind) -> TaskRunEndRecord {
     let now = Utc::now();
     TaskRunEndRecord {
         task_run_id: run.task_run_id,
