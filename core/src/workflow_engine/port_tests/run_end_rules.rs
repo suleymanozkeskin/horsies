@@ -10,3 +10,663 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::broker::claims::BeginAttemptOutcome;
+use crate::broker::registries::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use crate::broker::workflow_reads::WorkflowStepState;
+use crate::catalog::{EndingTaskPolicy, LimitPlace, WorkflowRunState};
+use crate::core::history::reads::DecodedValue;
+use crate::workflow_engine::args_merge::NodeInputBinding;
+use crate::workflow_engine::durable::{DurableBodyResult, DurableTurnOutcome};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::port_tests::run_end_support::{
+    begin_claimed, claim_without_begin, durable_spec, failed_code, pump_graph_of,
+    pump_graph_until_idle, queue_entry_of, send_test_signal, step_of,
+};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
+};
+
+const INCLUDE_RUNNING: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
+    running_steps: EndingTaskPolicy::IncludeRunning,
+};
+
+#[tokio::test]
+async fn a_skipped_node_skips_its_own_dependent_and_an_ended_edge_still_runs() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.fail", |_| TaskHandlerOutcome::fail("USER_ERR", "boom"));
+    h.on_task("t.c", |_| {
+        TaskHandlerOutcome::ok_json(&json!("tolerant_ran"))
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "bad", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(
+                    1,
+                    "skipped_first",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+                GraphNodeSpec::task(
+                    2,
+                    "skipped_second",
+                    GraphTaskNodeSpec::new("t.b"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+                GraphNodeSpec::task(
+                    3,
+                    "tolerant",
+                    GraphTaskNodeSpec::new("t.c"),
+                    vec![GraphEdge::ended(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(2), GraphEdge::succeeded(3)]),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    for skipped in ["skipped_first", "skipped_second"] {
+        let step = step_of(&h, run, skipped).await;
+        assert_eq!(step.state, WorkflowStepState::Skipped, "{skipped}");
+        assert!(step.task_run_id.is_none(), "{skipped} starts no task run");
+    }
+    let tolerant = step_of(&h, run, "tolerant").await;
+    assert_eq!(tolerant.state, WorkflowStepState::Succeeded);
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_skips_the_unstarted_nodes_and_sets_the_end_time_of_the_run() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "running", GraphTaskNodeSpec::new("t.slow"), vec![]),
+                GraphNodeSpec::task(
+                    1,
+                    "unstarted",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0), GraphEdge::ended(1)]),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let report = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(report.running_attempts.len(), 1);
+
+    h.command_applies(run, INCLUDE_RUNNING).await;
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+    let ending = h.read_run(run, None).await;
+    assert_eq!(ending.run.state, WorkflowRunState::Ending);
+    assert!(
+        ending.run.ended_at.is_none(),
+        "an ending run has no end time"
+    );
+    let unstarted = step_of(&h, run, "unstarted").await;
+    assert_eq!(unstarted.state, WorkflowStepState::Skipped);
+
+    let outcome = TaskHandlerOutcome::ok_json(&json!("late"));
+    h.finish_running_attempt(&report.running_attempts[0], outcome, None)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let ended = h.read_run(run, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Cancelled);
+    let ended_at = ended.run.ended_at.expect("the end time of the run");
+    let ending_started_at = ended
+        .run
+        .ending_started_at
+        .expect("the start of the ending");
+    assert!(ending_started_at <= ended_at && ended.run.started_at <= ending_started_at);
+    h.teardown().await;
+}
+
+fn sleep_then_task_graph() -> GraphBlueprint {
+    GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::sleep(
+                0,
+                "nap",
+                GraphTimerTarget::after_duration(Duration::from_secs(60)),
+                vec![],
+            ),
+            GraphNodeSpec::task(
+                1,
+                "after_nap",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![GraphEdge::succeeded(0)],
+            ),
+        ],
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+    }
+}
+
+#[tokio::test]
+async fn a_sleep_that_comes_due_while_the_run_is_paused_resolves_and_starts_no_step() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.main", 1, |_| Ok(sleep_then_task_graph()));
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    h.advance_clock(61).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    let nap = step_of(&h, run, "nap").await;
+    assert_eq!(
+        nap.state,
+        WorkflowStepState::Succeeded,
+        "the sleep resolves"
+    );
+    let after = step_of(&h, run, "after_nap").await;
+    assert!(after.task_run_id.is_none(), "a paused run starts no step");
+    assert_ne!(after.state, WorkflowStepState::Started);
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_signal_wait_resolves_while_the_run_is_paused() {
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.sig", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::signal_wait(0, "approval", approval_wait(3600), vec![]),
+                GraphNodeSpec::task(
+                    1,
+                    "after_approval",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let run = h.start_graph("wf.sig", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    send_test_signal(&h, run, "wf.sig", "approval", br#"{"ok":true}"#)
+        .await
+        .expect("a paused run accepts the signal");
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    let wait = step_of(&h, run, "approval").await;
+    assert_eq!(
+        wait.state,
+        WorkflowStepState::Succeeded,
+        "the wait resolves"
+    );
+    let after = step_of(&h, run, "after_approval").await;
+    assert!(after.task_run_id.is_none(), "a paused run starts no step");
+
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
+    GraphSignalWaitNodeSpec {
+        signal_name: "approval".to_owned(),
+        match_key_digest: None,
+        until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
+        publish_as: None,
+    }
+}
+
+#[tokio::test]
+async fn a_node_after_a_timed_out_signal_wait_reads_signal_wait_timed_out() {
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.install_test_clock().await;
+    h.on_task("t.b", |ctx: &TaskExecContext| {
+        TaskHandlerOutcome::ok_json(&ctx.plain_json())
+    });
+    h.register_builder("wf.sig", 1, |_| {
+        let mut inspector = GraphTaskNodeSpec::new("t.b");
+        inspector
+            .input_bindings
+            .push(NodeInputBinding::NodeOutcome {
+                field: "wait".to_owned(),
+                source_step_seq: 0,
+            });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::signal_wait(0, "approval", approval_wait(60), vec![]),
+                GraphNodeSpec::task(1, "inspector", inspector, vec![GraphEdge::ended(0)]),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let run = h.start_graph("wf.sig", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.advance_clock(61).await;
+    let _ = h.drive_until_quiescent(None, 30).await;
+
+    let ended = h.read_run(run, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Completed);
+    let Some(DecodedValue::Decoded(raw)) = ended.result_or_error else {
+        panic!("the inspector output is decoded");
+    };
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).expect("JSON output");
+    assert_eq!(parsed["wait"]["kind"], "err");
+    assert_eq!(parsed["wait"]["code"], "SIGNAL_WAIT_TIMED_OUT");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_step_parked_at_its_begin_returns_unchanged_at_the_resume() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("ran")));
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = pump_graph_of(&h, "wf.main")
+        .await
+        .expect("the build wake-up");
+    let claimed = claim_without_begin(&h).await;
+    let before = queue_entry_of(&h, claimed.task_run_id)
+        .await
+        .expect("entry");
+    assert_eq!(before.state, 2, "claimed");
+
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let begin = begin_claimed(&h, &claimed).await;
+    assert_eq!(begin, BeginAttemptOutcome::RunPaused);
+    let parked = queue_entry_of(&h, claimed.task_run_id)
+        .await
+        .expect("entry");
+    assert_eq!(parked.state, 4, "parked");
+
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+    let back = queue_entry_of(&h, claimed.task_run_id)
+        .await
+        .expect("entry");
+    assert_eq!(back.state, 1, "waiting again");
+    assert_eq!(back.due_at, before.due_at, "the due time is unchanged");
+    assert_eq!(back.claims, before.claims, "the claim count is unchanged");
+
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+fn parent_of_one_child(child: &'static str) -> GraphBlueprint {
+    GraphBlueprint {
+        nodes: vec![GraphNodeSpec::child(
+            0,
+            "child_call",
+            GraphChildNodeSpec::new(child),
+            vec![],
+        )],
+        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+    }
+}
+
+async fn durable_child_harness(child: &str) -> GraphTestHarness {
+    let mut cfg = HarnessConfig::default().with_workflow(durable_spec(child));
+    cfg.error_codes.push("APP_DECLARED_ERR".to_owned());
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.register_builder("wf.main", 1, |_| Ok(parent_of_one_child("wf.dchild")));
+    h
+}
+
+#[tokio::test]
+async fn a_durable_childs_declared_error_reaches_the_graph_parent_step() {
+    let h = durable_child_harness("wf.dchild").await;
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = pump_graph_of(&h, "wf.main")
+        .await
+        .expect("the build wake-up");
+
+    let child_turn = h
+        .durable_turn_of("wf.dchild", |_ctx| {
+            Box::pin(async move {
+                Ok(DurableBodyResult::Failed {
+                    error_code: "APP_DECLARED_ERR".to_owned(),
+                    error_message: Some("declared by the child".to_owned()),
+                    error_data: None,
+                })
+            })
+        })
+        .await;
+    assert!(matches!(
+        child_turn.outcome,
+        DurableTurnOutcome::Failed { .. }
+    ));
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+
+    let step = step_of(&h, run, "child_call").await;
+    assert_eq!(step.state, WorkflowStepState::Failed);
+    assert_eq!(failed_code(&step), Some("APP_DECLARED_ERR"));
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Failed
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_system_failure_of_a_child_reaches_the_graph_parent_step() {
+    let h = durable_child_harness("wf.dchild").await;
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = pump_graph_of(&h, "wf.main")
+        .await
+        .expect("the build wake-up");
+    let child = step_of(&h, run, "child_call")
+        .await
+        .child_workflow_run_id
+        .expect("the child run");
+
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(child, fail).await;
+    let child_turn = h
+        .durable_turn_of("wf.dchild", |_ctx| {
+            Box::pin(async move { unreachable!("an ending run never replays its body") })
+        })
+        .await;
+    assert!(matches!(
+        child_turn.outcome,
+        DurableTurnOutcome::Failed { .. }
+    ));
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+
+    let step = step_of(&h, run, "child_call").await;
+    assert_eq!(step.state, WorkflowStepState::Failed);
+    assert_eq!(failed_code(&step), Some("FAILED_BY_OPERATOR"));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_parent_cancel_reaches_a_grandchild_and_every_level_ends_cancelled() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.grandchild", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "slow",
+                GraphTaskNodeSpec::new("t.slow"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    h.register_builder("wf.child", 1, |_| Ok(parent_of_one_child("wf.grandchild")));
+    h.register_builder("wf.main", 1, |_| Ok(parent_of_one_child("wf.child")));
+
+    let root = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let report = h.drive_until_quiescent(None, 60).await;
+    assert_eq!(report.running_attempts.len(), 1, "the grandchild task runs");
+    let child = step_of(&h, root, "child_call").await.child_workflow_run_id;
+    let child = child.expect("the child run");
+    let grandchild = step_of(&h, child, "child_call").await.child_workflow_run_id;
+    let grandchild = grandchild.expect("the grandchild run");
+
+    h.command_applies(root, INCLUDE_RUNNING).await;
+    let _ = h.drive_until_quiescent(None, 60).await;
+    let outcome = TaskHandlerOutcome::ok_json(&json!("late"));
+    h.finish_running_attempt(&report.running_attempts[0], outcome, None)
+        .await;
+    let _ = h.drive_until_quiescent(None, 60).await;
+
+    for level in [root, child, grandchild] {
+        let run = h.read_run(level, None).await;
+        assert_eq!(run.run.state, WorkflowRunState::Cancelled, "{level}");
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_any_of_join_over_child_nodes_completes_at_the_first_success() {
+    let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph("wf.child_slow"));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("fast")));
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.on_task("t.b", |_| TaskHandlerOutcome::ok_json(&json!("after_any")));
+    h.register_builder("wf.child", 1, |_| Ok(task_graph("t.a")));
+    h.register_builder("wf.child_slow", 1, |_| Ok(task_graph("t.slow")));
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::child(0, "fast", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::child(1, "slow", GraphChildNodeSpec::new("wf.child_slow"), vec![]),
+                GraphNodeSpec::task(
+                    2,
+                    "after_any",
+                    GraphTaskNodeSpec::new("t.b"),
+                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                )
+                .with_join_rule(GraphJoinRule::AnyOf),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let report = h.drive_until_quiescent(None, 80).await;
+    assert_eq!(
+        report.running_attempts.len(),
+        1,
+        "the slow child still runs"
+    );
+    let after = step_of(&h, run, "after_any").await;
+    assert_eq!(
+        after.state,
+        WorkflowStepState::Succeeded,
+        "AnyOf fired at the first success"
+    );
+    assert_eq!(
+        step_of(&h, run, "slow").await.state,
+        WorkflowStepState::Started
+    );
+
+    let outcome = TaskHandlerOutcome::ok_json(&json!("slow_done"));
+    h.finish_running_attempt(&report.running_attempts[0], outcome, None)
+        .await;
+    let _ = h.drive_until_quiescent(None, 60).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+fn task_graph(task: &'static str) -> GraphBlueprint {
+    GraphBlueprint {
+        nodes: vec![GraphNodeSpec::task(
+            0,
+            "work",
+            GraphTaskNodeSpec::new(task),
+            vec![],
+        )],
+        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+    }
+}
+
+#[tokio::test]
+async fn a_child_node_at_a_full_wait_limit_waits_in_line_and_starts_when_a_place_frees() {
+    let cfg = HarnessConfig::default()
+        .with_run_limit(RunLimitDeclaration {
+            name: "lim.child_wait".to_owned(),
+            initial_max_open: 1,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Wait,
+        })
+        .with_workflow(
+            WorkflowSpecConfig::graph("wf.lim_child").with_run_limit(RunLimitBinding {
+                limit_name: "lim.child_wait".to_owned(),
+                scope: RunLimitScope::WholeLimit,
+            }),
+        );
+    let mut h = GraphTestHarness::new(cfg).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    h.on_task("t.slow", move |_| {
+        match seen.fetch_add(1, Ordering::SeqCst) {
+            0 => TaskHandlerOutcome::LeaveRunning,
+            _ => TaskHandlerOutcome::ok_json(&json!("second_done")),
+        }
+    });
+    h.register_builder("wf.lim_child", 1, |_| Ok(task_graph("t.slow")));
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::child(0, "first", GraphChildNodeSpec::new("wf.lim_child"), vec![]),
+                GraphNodeSpec::child(1, "second", GraphChildNodeSpec::new("wf.lim_child"), vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let report = h.drive_until_quiescent(None, 60).await;
+    assert_eq!(
+        report.running_attempts.len(),
+        1,
+        "only the first child runs"
+    );
+    let first = step_of(&h, run, "first").await;
+    let second = step_of(&h, run, "second").await;
+    let first_run = h
+        .read_run(first.child_workflow_run_id.expect("first child"), None)
+        .await;
+    let second_run = h
+        .read_run(second.child_workflow_run_id.expect("second child"), None)
+        .await;
+    assert_eq!(first_run.run.limit_place, LimitPlace::HoldsPlace);
+    assert_eq!(second_run.run.limit_place, LimitPlace::WaitsForPlace);
+    assert_eq!(
+        second.state,
+        WorkflowStepState::Started,
+        "the step waits in line"
+    );
+
+    let outcome = TaskHandlerOutcome::ok_json(&json!("first_done"));
+    h.finish_running_attempt(&report.running_attempts[0], outcome, None)
+        .await;
+    let _ = h.drive_until_quiescent(None, 80).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+#[ignore = "a run with a timer past its next wake-up is not re-armed to its run deadline, and a paused run ignores a passed deadline: see the report of the part 3 build"]
+async fn a_paused_graph_run_whose_deadline_passes_ends_expired() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.main", 1, |_| Ok(sleep_then_task_graph()));
+    let mut item = crate::broker::workflow_start::WorkflowStartItem::new(
+        "wf.main",
+        Some(1),
+        h.workflow_class_id,
+        b"{}".to_vec(),
+    );
+    item.deadline =
+        crate::broker::workflow_start::WorkflowStartDeadline::AfterDue(Duration::from_secs(30));
+    let prepared = crate::broker::workflow_start::prepare_workflow_start(
+        &item,
+        &crate::broker::workflow_start::PrepareWorkflowStartConfig::default(),
+    )
+    .expect("a valid start");
+    let started = crate::broker::workflow_start::start_workflow(
+        &h.pool,
+        crate::broker::core_rows::StatementLog::Off,
+        None,
+        &prepared,
+        crate::broker::workflow_start::StartMode::Fresh,
+    )
+    .await
+    .expect("the start");
+    let crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+        workflow_run_id: run,
+        ..
+    } = started.item
+    else {
+        panic!("expected a started run");
+    };
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+
+    h.advance_clock(31).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let ended = h.read_run(run, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Expired);
+    assert!(ended.run.ended_at.is_some());
+    h.teardown().await;
+}

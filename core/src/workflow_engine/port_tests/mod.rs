@@ -15,5 +15,6 @@ mod output_skipped;
 mod parent_propagation;
 mod pause_resume_cancel;
 mod run_end_rules;
+pub(crate) mod run_end_support;
 mod subworkflow_lifecycle;
 mod subworkflow_matrix;
