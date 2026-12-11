@@ -22,8 +22,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, Flow, Generation,
-    KillReason, KillSent, RunHold, RunRef, RunStopReport, RunWork, SeatRun, SeatRuns,
+    lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, DrainSeat, Flow, Generation,
+    GenerationExit, GenerationRole, KillReason, KillSent, RunHold, RunRef, RunStopReport, RunWork,
+    SeatRun, SeatRuns,
 };
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, LiveDispatches, StopCause, StopRouting,
@@ -284,7 +285,8 @@ impl Slot {
 
     /// One step of the slot loop of the generation.
     async fn step(&mut self) -> Flow {
-        serve_step(&self.pool, 0, &mut self.generation).await
+        let role = GenerationRole::Serving(DrainSeat::Free);
+        serve_step(&self.pool, 0, &role, &mut self.generation).await
     }
 
     /// One step that must go on: no loss, no end of the generation.
@@ -303,7 +305,7 @@ impl Slot {
                 .await
                 .expect("the step ends in the real wait");
             match step {
-                Flow::Lost(lost) => return lost,
+                Flow::End(GenerationExit::Lost(lost)) => return lost,
                 Flow::Continue => {}
                 _ => panic!("the generation ended with no loss"),
             }
@@ -593,7 +595,7 @@ async fn a_progress_count_that_does_not_grow_is_refused_by_the_slot_as_out_of_tu
     assert_eq!(end_work(&slot.report_of(1)), Some(10));
 
     slot.send_frames(&[progress(1, 10)]).await;
-    let Flow::Lost(lost) = slot.step().await else {
+    let Flow::End(GenerationExit::Lost(lost)) = slot.step().await else {
         panic!("the slot did not refuse the frame")
     };
     assert_eq!(lost.cause, LossCause::ProtocolViolation);
@@ -608,7 +610,7 @@ async fn a_progress_frame_of_a_run_that_is_not_in_flight_is_refused_by_the_slot(
     let mut slot = Slot::start(1).await;
     let _answer = slot.add_run(1, Duration::ZERO);
     slot.send_frames(&[progress(2, 10)]).await;
-    let Flow::Lost(lost) = slot.step().await else {
+    let Flow::End(GenerationExit::Lost(lost)) = slot.step().await else {
         panic!("the slot did not refuse the frame")
     };
     assert_eq!(lost.cause, LossCause::ProtocolViolation);

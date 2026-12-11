@@ -19,7 +19,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::board::{ChildLayout, PoolBoard, SlotPhase};
+use super::board::{ChildLayout, DrainingChild, PoolBoard, SlotPhase};
 use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, TaskOrigin};
 use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
@@ -1180,6 +1180,13 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
                 lines.push(format!("    {}", process_line(pid.as_pid_t())));
             }
             SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => {}
+        }
+        match board.draining_child(index) {
+            DrainingChild::Draining { pid, runs } => lines.push(format!(
+                "    draining beside it with {runs} runs: {}",
+                process_line(pid.as_pid_t())
+            )),
+            DrainingChild::NoDrainingChild => {}
         }
     }
     lines

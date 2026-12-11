@@ -2,7 +2,8 @@
 //!
 //! - `ISOLATED`: the isolated slots that are not down.
 //! - A shared class: every seat of a slot that is booting, open or retiring;
-//!   the runs of a closing slot; nothing for a down slot.
+//!   the runs of a closing slot; nothing for a down slot; and, beside each,
+//!   the runs of the child that drains beside the slot's child.
 
 use std::collections::BTreeMap;
 
@@ -63,11 +64,24 @@ pub enum SlotService {
     Down,
 }
 
-/// One shared slot: its state and its seats.
+/// The seats of the child of a shared slot that drains beside the slot's
+/// child, as the claim sees them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainingSeats {
+    NoDrainingChild,
+    /// The draining child holds `runs` seats until its occupants end.
+    Draining {
+        runs: u32,
+    },
+}
+
+/// One shared slot: the state of the child that it serves, the seats of a
+/// child, and the seats of its draining child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedSlotService {
     pub service: SlotService,
     pub seats: u32,
+    pub draining: DrainingSeats,
 }
 
 /// The capacity of one budget in a claim pass.
@@ -120,14 +134,22 @@ pub fn isolated_capacity(slots: &[SlotService]) -> u32 {
     u32::try_from(in_service).unwrap_or(u32::MAX)
 }
 
-/// The capacity of a shared budget.
+/// The capacity of a shared budget: the seats of the child that each slot
+/// serves, and the runs of its draining child.
 pub fn shared_capacity(slots: &[SharedSlotService]) -> u32 {
     slots
         .iter()
-        .map(|slot| match slot.service {
-            SlotService::Booting | SlotService::InService | SlotService::Retiring => slot.seats,
-            SlotService::Closing { runs } => runs,
-            SlotService::Down => 0,
+        .map(|slot| {
+            let serving = match slot.service {
+                SlotService::Booting | SlotService::InService | SlotService::Retiring => slot.seats,
+                SlotService::Closing { runs } => runs,
+                SlotService::Down => 0,
+            };
+            let draining = match slot.draining {
+                DrainingSeats::NoDrainingChild => 0,
+                DrainingSeats::Draining { runs } => runs,
+            };
+            serving.saturating_add(draining)
         })
         .fold(0_u32, u32::saturating_add)
 }

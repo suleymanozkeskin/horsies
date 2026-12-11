@@ -5,7 +5,10 @@
 //! A slot task tells a replacement once per generation, after the
 //! generation ended and only when the pools still serve: a child that left
 //! at the stop or the failure of the pools is not replaced, and a boot that
-//! gave no child replaced none.
+//! gave no child replaced none. A shared child that drained beside its
+//! replacement is told by the task of its drain at its end, with the reason
+//! that it left for; its slot booted the replacement when it began to
+//! drain.
 
 use super::board::PoolBoard;
 use crate::telemetry::labels::ReplaceReason;
@@ -51,9 +54,10 @@ pub(super) fn reason_of_loss(lost: &ChildLost) -> ReplaceReason {
 }
 
 /// Tell the telemetry of `board` that slot `index` replaces `child`, which
-/// left for `leave`. The caller boots the next child of the slot after it.
-/// A generation with no booted child, and a child that left at the stop of
-/// the pools, tell nothing.
+/// left for `leave`. The caller boots the next child of the slot after it,
+/// or booted it when `child` began to drain beside it. A generation with no
+/// booted child, and a child that left at the stop of the pools, tell
+/// nothing.
 pub(super) fn tell_replaced(
     board: &PoolBoard,
     index: usize,

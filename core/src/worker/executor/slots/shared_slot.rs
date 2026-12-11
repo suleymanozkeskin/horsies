@@ -26,7 +26,9 @@
 //!   thread seat ran it past its limit) makes its child drain: the child
 //!   takes no new run, and the worker kills it when only stuck runs remain
 //!   in it, or at the `max_drain_time` of its pool after it began to drain,
-//!   whichever comes first.
+//!   whichever comes first. While it drains, the slot boots a replacement
+//!   child that serves new runs: the draining generation moves to its own
+//!   task ([`drain`]), and a slot holds at most two children.
 //! - At a loss whose exit was seen, a run whose end is its own (a body that
 //!   returned, a lost claim) ends with it; every other run is an occupant
 //!   of the child's exit, and each gets its share of one report of the
@@ -59,13 +61,12 @@
 use std::sync::Arc;
 
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::board::SlotPhase;
 use super::booting::{boot_child, BootSlot, Booted};
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
-use super::defects::{
-    count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
-};
+use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
 use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause, ReportedEnd};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
@@ -77,7 +78,7 @@ use super::seat_runs::{
 };
 use super::shared::{
     Accepting, QueuedSeatOccupant, QueuedSeatRun, QueuedSeatWakeUp, SeatOccupants,
-    SharedPoolShared, Take,
+    SharedPoolShared, SlotRole, Take,
 };
 use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
 use super::shared_wake_up::{
@@ -99,6 +100,10 @@ use crate::worker::executor::supervisor::{
     LossCause, MailboxBound, SendFailure,
 };
 use crate::worker::probation::ChildExitTrigger;
+
+mod drain;
+
+use drain::{DrainingGeneration, SlotDrain};
 
 /// Whether the runner beats of a run go on.
 enum Beats {
@@ -176,6 +181,24 @@ struct Generation {
 }
 
 impl Generation {
+    /// A new generation on the ready child of `channel`, open, with no
+    /// occupant, on children of `seats` seats.
+    fn new(channel: ChildChannel, seats: std::num::NonZeroUsize) -> Self {
+        Self {
+            channel,
+            cancel_bell: CancelBell::default(),
+            runs: SeatRuns::new(seats),
+            wake_ups: SeatWakeUps::new(),
+            service: ChildService::Open,
+            child_after: ChildAfterFrame::ServesOn,
+            kill: KillSent::NotSent,
+            tasks_done: 0,
+            defect: None,
+            ready: ReadyNotice::Pending,
+            drain: DrainClock::NotDraining,
+        }
+    }
+
     /// The occupants of the child: its runs and its wake-ups.
     fn occupant_count(&self) -> usize {
         self.runs.count().saturating_add(self.wake_ups.count())
@@ -226,11 +249,23 @@ enum SlotEvent {
     DrainTimeLimit,
     /// The worker routed a linger signal to a wake-up of the child.
     WakeUpSignal,
+    /// The child that drained beside this one ended: the drain of the slot
+    /// is free.
+    DrainEnded,
 }
 
-/// Whether the generation goes on, and how it ends.
+/// Whether the generation goes on, moves to the drain of its slot, or
+/// ends.
 enum Flow {
     Continue,
+    /// The child drains, and the drain of its slot is free: the generation
+    /// moves to the drain, and the slot boots its replacement.
+    HandOff,
+    End(GenerationExit),
+}
+
+/// How a generation ends.
+enum GenerationExit {
     /// The child, closing for this reason, has no run: retire it.
     Retire(CloseReason),
     /// The child said that it ends itself and has no run: wait for its
@@ -242,47 +277,130 @@ enum Flow {
     Lost(ChildLost),
 }
 
+/// Whether the drain of a slot is free: no child of the slot drains beside
+/// the child that the slot task serves.
+#[derive(Clone)]
+enum DrainSeat {
+    Free,
+    /// A child of the slot drains in its own task; `ended` is cancelled
+    /// when that task ends.
+    Taken {
+        ended: CancellationToken,
+    },
+}
+
+/// The role of a generation in its slot.
+#[derive(Clone)]
+enum GenerationRole {
+    /// The slot task serves the generation: it takes new runs while it is
+    /// open, and it moves to the drain of the slot when it drains and
+    /// `drain` is free.
+    Serving(DrainSeat),
+    /// The generation drains in its own task beside the serving one: it
+    /// never takes a run.
+    Draining,
+}
+
+impl GenerationRole {
+    /// The loads that the generation writes in placement.
+    fn slot_role(&self) -> SlotRole {
+        match self {
+            Self::Serving(_) => SlotRole::Serving,
+            Self::Draining => SlotRole::Draining,
+        }
+    }
+}
+
+/// How the slot task's serve of one generation ended.
+enum SharedServed {
+    /// The pools stop or failed during the boot.
+    PoolEnded,
+    /// The generation ended in the slot task.
+    Ended(GenerationEnd),
+    /// The child drains: the generation moves to the drain of the slot.
+    Drains(Box<DrainingGeneration>),
+}
+
+/// What a slot task does after a generation ended.
+enum SlotNext {
+    BootNext,
+    Return,
+}
+
 /// The slot task: boot a child, serve it, replace it, until the pools stop
-/// or fail. `local` is the slot's number in its pool. A defect costs the
-/// child and its runs; [`SLOT_DEFECT_LIMIT`] defects with no finished task
-/// between them fail the pools.
+/// or fail; then wait for the end of the child that drains beside it.
+/// `local` is the slot's number in its pool. A defect costs the child and
+/// its runs; [`SLOT_DEFECT_LIMIT`] defects with no finished task between
+/// them fail the pools.
 ///
 /// [`SLOT_DEFECT_LIMIT`]: super::defects::SLOT_DEFECT_LIMIT
 pub(super) async fn run_shared_slot(pool: Arc<SharedPoolShared>, local: usize) {
+    let defects = SharedSlotDefects::default();
+    let mut drain = SlotDrain::Free;
+    serve_slot(&pool, local, &defects, &mut drain).await;
+    drain.finish().await;
+}
+
+/// Boot and serve the generations of slot `local` until the pools stop or
+/// fail. A generation that drains moves to `drain`, and the slot boots its
+/// replacement at once.
+async fn serve_slot(
+    pool: &Arc<SharedPoolShared>,
+    local: usize,
+    defects: &SharedSlotDefects,
+    drain: &mut SlotDrain,
+) {
     let index = pool.first + local;
-    let mut defects = SlotDefects::default();
     loop {
         let mut child = GenerationChild::NotBooted;
-        let served = CatchPanic::new(boot_and_serve(&pool, local, &mut defects, &mut child)).await;
-        let (defect, leave) = match served {
-            Ok(Served::PoolEnded) => return,
-            Ok(Served::Generation(GenerationEnd::Ended(leave))) => (None, leave),
-            Ok(Served::Generation(GenerationEnd::Defect(defect))) => {
-                (Some(defect), ChildLeave::For(ReplaceReason::SlotDefect))
+        let served = CatchPanic::new(boot_and_serve(pool, local, defects, &mut child, drain)).await;
+        let next = match served {
+            Ok(SharedServed::PoolEnded) => SlotNext::Return,
+            Ok(SharedServed::Ended(end)) => after_generation(pool, local, defects, child, end),
+            Ok(SharedServed::Drains(draining)) => {
+                drain.start(pool, local, *draining, defects);
+                SlotNext::BootNext
             }
             Err(payload) => {
                 // The child of the generation was dropped with it; its
                 // channel kills it on drop.
                 pool.board.set(index, SlotPhase::Retiring);
-                (
-                    Some(SlotDefect::panicked(payload.as_ref())),
-                    ChildLeave::For(ReplaceReason::SlotDefect),
-                )
+                let end = GenerationEnd::Defect(SlotDefect::panicked(payload.as_ref()));
+                after_generation(pool, local, defects, child, end)
             }
         };
-        pool.publish_load(local, Accepting::NotOpen, SeatOccupants::default());
-        if let Some(defect) = defect {
-            match count_defect(&pool.board, index, &mut defects, defect) {
-                AfterDefect::BootAgain => {}
-                AfterDefect::PoolFailed => return,
-            }
+        match next {
+            SlotNext::BootNext => {}
+            SlotNext::Return => return,
         }
-        match pool.board.not_serving() {
-            true => return,
-            false => {
-                tell_replaced(&pool.board, index, child, leave);
-                pool.board.set(index, SlotPhase::Booting);
-            }
+    }
+}
+
+/// After the generation of `child` ended in the slot task with `end`:
+/// count its defect, tell its replacement, and boot the next child unless
+/// the pools stop or failed.
+fn after_generation(
+    pool: &SharedPoolShared,
+    local: usize,
+    defects: &SharedSlotDefects,
+    child: GenerationChild,
+    end: GenerationEnd,
+) -> SlotNext {
+    let index = pool.first + local;
+    pool.publish_load(local, Accepting::NotOpen, SeatOccupants::default());
+    let leave = match end {
+        GenerationEnd::Ended(leave) => leave,
+        GenerationEnd::Defect(defect) => match defects.count(&pool.board, index, defect) {
+            AfterDefect::BootAgain => ChildLeave::For(ReplaceReason::SlotDefect),
+            AfterDefect::PoolFailed => return SlotNext::Return,
+        },
+    };
+    match pool.board.not_serving() {
+        true => SlotNext::Return,
+        false => {
+            tell_replaced(&pool.board, index, child, leave);
+            pool.board.set(index, SlotPhase::Booting);
+            SlotNext::BootNext
         }
     }
 }
@@ -292,9 +410,10 @@ pub(super) async fn run_shared_slot(pool: Arc<SharedPoolShared>, local: usize) {
 async fn boot_and_serve(
     pool: &Arc<SharedPoolShared>,
     local: usize,
-    defects: &mut SlotDefects,
+    defects: &SharedSlotDefects,
     child: &mut GenerationChild,
-) -> Served {
+    drain: &mut SlotDrain,
+) -> SharedServed {
     let boot = BootSlot {
         board: &pool.board,
         index: pool.first + local,
@@ -309,72 +428,94 @@ async fn boot_and_serve(
     match boot_child(&boot).await {
         Booted::Child(channel) => {
             *child = GenerationChild::Booted(channel.pid());
-            Served::Generation(serve_generation(pool, local, channel, defects).await)
+            serve_generation(pool, local, channel, defects, drain).await
         }
-        Booted::PoolStopped | Booted::PoolFailed => Served::PoolEnded,
+        Booted::PoolStopped | Booted::PoolFailed => SharedServed::PoolEnded,
     }
 }
 
-/// Serve runs on one child until it is lost, killed, or closed and drained.
-/// A panic while the child serves is a defect: the child is killed, and
-/// every run of it ends as at a loss.
+/// Serve runs on one child until it is lost, killed, or closed and drained,
+/// or until it drains while the drain of its slot is free: then it moves
+/// to the drain. A panic while the child serves is a defect: the child is
+/// killed, and every run of it ends as at a loss.
 async fn serve_generation(
     pool: &Arc<SharedPoolShared>,
     local: usize,
     channel: ChildChannel,
-    defects: &mut SlotDefects,
-) -> GenerationEnd {
-    let mut generation = Generation {
-        channel,
-        cancel_bell: CancelBell::default(),
-        runs: SeatRuns::new(pool.seats),
-        wake_ups: SeatWakeUps::new(),
-        service: ChildService::Open,
-        child_after: ChildAfterFrame::ServesOn,
-        kill: KillSent::NotSent,
-        tasks_done: 0,
-        defect: None,
-        ready: ReadyNotice::Pending,
-        drain: DrainClock::NotDraining,
-    };
+    defects: &SharedSlotDefects,
+    drain: &mut SlotDrain,
+) -> SharedServed {
+    let mut generation = Generation::new(channel, pool.seats);
     let mut finished_seen: u64 = 0;
-    let flow = loop {
-        let step = CatchPanic::new(serve_step(pool, local, &mut generation)).await;
-        if generation.tasks_done > finished_seen {
-            finished_seen = generation.tasks_done;
-            defects.task_finished();
-        }
+    let exit = loop {
+        drain.settle().await;
+        let role = GenerationRole::Serving(drain.seat());
+        let step = CatchPanic::new(serve_step(pool, local, &role, &mut generation)).await;
+        note_finished(&generation, &mut finished_seen, defects);
         match step {
             Ok(Flow::Continue) => {}
-            Ok(ended) => break ended,
+            Ok(Flow::HandOff) => {
+                return SharedServed::Drains(Box::new(DrainingGeneration::of(generation)));
+            }
+            Ok(Flow::End(exit)) => break exit,
             Err(payload) => {
                 let defect = SlotDefect::panicked(payload.as_ref());
-                break Flow::Lost(kill_at_defect(&mut generation, defect).await);
+                break GenerationExit::Lost(kill_at_defect(&mut generation, defect).await);
             }
         }
     };
-    pool.board.set(pool.first + local, SlotPhase::Retiring);
+    let end = end_generation(pool, local, SlotRole::Serving, generation, exit).await;
+    SharedServed::Ended(end)
+}
+
+/// Start the defect count of the slot again when a task finished on the
+/// child of `generation` since `finished_seen`, its count of the last
+/// step.
+fn note_finished(generation: &Generation, finished_seen: &mut u64, defects: &SharedSlotDefects) {
+    if generation.tasks_done > *finished_seen {
+        *finished_seen = generation.tasks_done;
+        defects.task_finished();
+    }
+}
+
+/// End the generation of slot `local` in `role` by `exit`: the end path of
+/// its child, its occupants each with its end, and the release of its load
+/// once the exit is seen. Returns why the child left, or the defect that
+/// ended it.
+async fn end_generation(
+    pool: &Arc<SharedPoolShared>,
+    local: usize,
+    role: SlotRole,
+    mut generation: Generation,
+    exit: GenerationExit,
+) -> GenerationEnd {
     // The runs of the child stay taken and live until its exit is seen: a
     // kill that was not delivered, or a loss whose exit is not seen, leaves
     // a child that may still run them.
     let occupants = generation.occupants();
-    pool.publish_load(local, Accepting::NotOpen, occupants.clone());
-    let exit = generation.channel.exit_watch();
+    match role {
+        SlotRole::Serving => {
+            pool.board.set(pool.first + local, SlotPhase::Retiring);
+            pool.publish_load(local, Accepting::NotOpen, occupants.clone());
+        }
+        SlotRole::Draining => pool.publish_draining_load(local, occupants.clone()),
+    }
+    let exit_watch = generation.channel.exit_watch();
     let defect = generation.defect.take();
-    let leave = match flow {
-        Flow::Retire(reason) => {
+    let leave = match exit {
+        GenerationExit::Retire(reason) => {
             retire(generation).await;
             leave_at_close(reason)
         }
-        Flow::AwaitOwnEnd => {
+        GenerationExit::AwaitOwnEnd => {
             end_child_that_ends_itself(generation).await;
             ChildLeave::For(ReplaceReason::CoreStopped)
         }
-        Flow::KillPastDeadlines(reason) => {
+        GenerationExit::KillPastDeadlines(reason) => {
             kill_past_deadlines(pool, generation, reason).await;
             leave_at_close(reason)
         }
-        Flow::Lost(lost) => {
+        GenerationExit::Lost(lost) => {
             // Every defect sets `defect` and kills the child: the runs end
             // as at a loss by a defect, not by a kill of the worker.
             let lost = match &defect {
@@ -388,9 +529,8 @@ async fn serve_generation(
             lose_child(pool, generation, lost).await;
             ChildLeave::For(reason)
         }
-        Flow::Continue => unreachable!("the serve loop ends only with an end of the generation"),
     };
-    pool.release_after_exit(local, occupants, exit);
+    pool.release_after_exit(local, role, occupants, exit_watch);
     match defect {
         Some(defect) => GenerationEnd::Defect(defect),
         None => GenerationEnd::Ended(leave),
@@ -429,20 +569,31 @@ fn reason_of_shared_loss(kill: KillSent, lost: &ChildLost) -> ReplaceReason {
     }
 }
 
-/// One step of a generation: take runs, decide its end, or act on the next
+/// One step of a generation in `role`: take runs (a serving generation
+/// only), decide its end or its move to the drain, or act on the next
 /// event.
-async fn serve_step(pool: &SharedPoolShared, local: usize, generation: &mut Generation) -> Flow {
+async fn serve_step(
+    pool: &SharedPoolShared,
+    local: usize,
+    role: &GenerationRole,
+    generation: &mut Generation,
+) -> Flow {
     cancel_wake_ups_at_stop(pool, generation).await;
-    pull_runs(pool, local, generation).await;
-    publish(pool, local, generation);
-    note_ready(pool, generation);
-    match after_change(pool, generation) {
-        Flow::Continue => {}
-        ended => return ended,
+    match role {
+        GenerationRole::Serving(_) => {
+            pull_runs(pool, local, generation).await;
+            publish_serving(pool, local, generation);
+            note_ready(pool, generation);
+        }
+        GenerationRole::Draining => publish_draining(pool, local, generation),
     }
-    match next_event(pool, local, generation).await {
+    match after_change(pool, role, generation) {
+        Flow::Continue => {}
+        ended @ (Flow::HandOff | Flow::End(_)) => return ended,
+    }
+    match next_event(pool, local, role, generation).await {
         SlotEvent::Frame(wait) => on_wait(pool, local, generation, wait).await,
-        SlotEvent::Wake => Flow::Continue,
+        SlotEvent::Wake | SlotEvent::DrainEnded => Flow::Continue,
         SlotEvent::CancelRequest => {
             send_cancels(pool.kind, generation).await;
             Flow::Continue
@@ -490,8 +641,9 @@ async fn kill_at_defect(generation: &mut Generation, defect: SlotDefect) -> Chil
     generation.channel.lost_for(LossCause::SlotDefect)
 }
 
-/// Publish the slot's phase on the board and its load to placement.
-fn publish(pool: &SharedPoolShared, local: usize, generation: &Generation) {
+/// Publish the phase of the child that the slot serves on the board, and
+/// its load to placement.
+fn publish_serving(pool: &SharedPoolShared, local: usize, generation: &Generation) {
     let pid = generation.channel.pid();
     let runs = generation.occupant_count();
     let accepting = match (generation.service, generation.kill, generation.child_after) {
@@ -511,6 +663,16 @@ fn publish(pool: &SharedPoolShared, local: usize, generation: &Generation) {
     pool.publish_load(local, accepting, generation.occupants());
 }
 
+/// Publish the occupants of the child that drains beside the child of the
+/// slot: its own entry on the board and in placement, never the entry of
+/// the child that the slot serves.
+fn publish_draining(pool: &SharedPoolShared, local: usize, generation: &Generation) {
+    let runs = u32::try_from(generation.occupant_count()).unwrap_or(u32::MAX);
+    pool.board
+        .set_draining_runs(pool.first + local, generation.channel.pid(), runs);
+    pool.publish_draining_load(local, generation.occupants());
+}
+
 /// The first time in a generation that the child is open with a free seat,
 /// after its load is published: note the ready child on the board once, so
 /// the claim loop runs a pass that places a task on it.
@@ -528,11 +690,13 @@ fn note_ready(pool: &SharedPoolShared, generation: &mut Generation) {
     }
 }
 
-/// Wait for the next frame, a backstop, a placement, the stop or the drain
-/// deadline.
+/// Wait for the next frame, a backstop, a placement, the stop, the drain
+/// deadline, or the end of the child that drains beside a serving child
+/// that drains too.
 async fn next_event(
     pool: &SharedPoolShared,
     local: usize,
+    role: &GenerationRole,
     generation: &mut Generation,
 ) -> SlotEvent {
     let bound = generation
@@ -551,7 +715,10 @@ async fn next_event(
         DrainClock::NotDraining => None,
     };
     let drain_limit = drain_kill && drain_kill_at.is_some();
+    let await_drain_end =
+        drain_limit && matches!(role, GenerationRole::Serving(DrainSeat::Taken { .. }));
     tokio::select! {
+        () = drain_seat_frees(role), if await_drain_end => SlotEvent::DrainEnded,
         wait = generation.channel.await_frame(bound) => SlotEvent::Frame(wait),
         () = cancel_bell.rung(), if drain_kill => SlotEvent::CancelRequest,
         () = wake_up_bell.rung(), if drain_kill => SlotEvent::WakeUpSignal,
@@ -565,10 +732,26 @@ async fn next_event(
     }
 }
 
+/// Wait until the task of the child that drains beside the slot's serving
+/// child ends. A role with no draining child beside it never ends the wait.
+async fn drain_seat_frees(role: &GenerationRole) {
+    match role {
+        GenerationRole::Serving(DrainSeat::Taken { ended }) => ended.cancelled().await,
+        GenerationRole::Serving(DrainSeat::Free) | GenerationRole::Draining => {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 /// After every change: wait for the exit of a child that ends itself and
-/// has no run, retire a closing child with no run, or kill a closing child
-/// with no run that has time left.
-fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
+/// has no run, retire a closing child with no run, kill a closing child
+/// with no run that has time left, or move a draining child that the slot
+/// serves to the drain of its slot.
+fn after_change(
+    pool: &SharedPoolShared,
+    role: &GenerationRole,
+    generation: &mut Generation,
+) -> Flow {
     if pool.board.not_serving() {
         generation.service.close_for_pool_stop();
     }
@@ -576,7 +759,7 @@ fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
     let ends_with_no_run =
         generation.child_after == ChildAfterFrame::EndsItself && generation.occupant_count() == 0;
     if ends_with_no_run {
-        return Flow::AwaitOwnEnd;
+        return Flow::End(GenerationExit::AwaitOwnEnd);
     }
     let reason = match generation.service {
         ChildService::Open => return Flow::Continue,
@@ -587,9 +770,31 @@ fn after_change(pool: &SharedPoolShared, generation: &mut Generation) -> Flow {
         generation.kill,
         generation.all_out_of_time(pool.kind),
     ) {
-        (0, _, _) => Flow::Retire(reason),
-        (_, KillSent::NotSent, true) => Flow::KillPastDeadlines(reason),
-        (_, KillSent::NotSent, false) | (_, KillSent::Sent(_), _) => Flow::Continue,
+        (0, _, _) => Flow::End(GenerationExit::Retire(reason)),
+        (_, KillSent::NotSent, true) => Flow::End(GenerationExit::KillPastDeadlines(reason)),
+        (_, KillSent::NotSent, false) => {
+            hand_off_or_continue(role, generation.drain, pool.board.not_serving())
+        }
+        (_, KillSent::Sent(_), _) => Flow::Continue,
+    }
+}
+
+/// Whether a closing child with an occupant that has time left, which was
+/// not killed, moves to the drain of its slot: a child that the slot serves
+/// moves when it drains (its drain clock runs), the drain of its slot is
+/// free, and the pools serve (`not_serving` false), so the slot boots its
+/// replacement. A child that drains while another child of its slot drains
+/// stays with the slot task until that one ended: the slot never runs a
+/// third child. Pure.
+fn hand_off_or_continue(role: &GenerationRole, drain: DrainClock, not_serving: bool) -> Flow {
+    match (role, drain, not_serving) {
+        (GenerationRole::Serving(DrainSeat::Free), DrainClock::Draining { .. }, false) => {
+            Flow::HandOff
+        }
+        (GenerationRole::Serving(DrainSeat::Free), DrainClock::Draining { .. }, true)
+        | (GenerationRole::Serving(_), DrainClock::NotDraining, _)
+        | (GenerationRole::Serving(DrainSeat::Taken { .. }), DrainClock::Draining { .. }, _)
+        | (GenerationRole::Draining, _, _) => Flow::Continue,
     }
 }
 
@@ -667,7 +872,7 @@ async fn pull_runs(pool: &SharedPoolShared, local: usize, generation: &mut Gener
         if !can_take {
             return;
         }
-        publish(pool, local, generation);
+        publish_serving(pool, local, generation);
         match pool.take_for(local) {
             Take::Run(queued) => match *queued {
                 QueuedSeatOccupant::Attempt(run) => send_run(pool, generation, run).await,
@@ -1059,10 +1264,12 @@ async fn on_wait(
                     error = %bad,
                     "a shared child sent a frame out of turn: {bad}; killing it",
                 );
-                Flow::Lost(generation.channel.discard_violating_child().await)
+                Flow::End(GenerationExit::Lost(
+                    generation.channel.discard_violating_child().await,
+                ))
             }
         },
-        FrameWait::Lost(lost) => Flow::Lost(lost),
+        FrameWait::Lost(lost) => Flow::End(GenerationExit::Lost(lost)),
         FrameWait::Expired => {
             note_wake_up_bounds(generation);
             run_backstops(generation).await;

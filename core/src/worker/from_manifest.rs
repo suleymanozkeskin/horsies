@@ -62,6 +62,8 @@ mod child_exits;
 mod claimed;
 mod confirmations;
 #[cfg(test)]
+mod drain_tests;
+#[cfg(test)]
 mod exit_tests;
 #[cfg(test)]
 mod fresh_child_tests;

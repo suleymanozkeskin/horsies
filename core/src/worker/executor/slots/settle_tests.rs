@@ -134,7 +134,11 @@ fn a_worker_with_only_isolated_children_refuses_an_unusable_shared_row_in_an_iso
 /// seats are its capacity.
 #[test]
 fn a_worker_with_only_shared_children_has_their_seats_as_its_capacity() {
-    let shared = |service, seats| SharedSlotService { service, seats };
+    let shared = |service, seats| SharedSlotService {
+        service,
+        seats,
+        draining: DrainingSeats::NoDrainingChild,
+    };
     for (shared_async, shared_thread, budget) in [
         (2, 0, ExecutionClass::SharedAsync),
         (0, 2, ExecutionClass::SharedThread),

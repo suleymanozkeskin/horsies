@@ -166,6 +166,32 @@ impl SlotLoad {
     }
 }
 
+/// The load of the child of a slot that drains beside the slot's child: it
+/// takes no new occupant, and its occupants stay taken until its exit.
+#[derive(Debug, Clone)]
+enum DrainingLoad {
+    NoDrainingChild,
+    Draining(SeatOccupants),
+}
+
+impl DrainingLoad {
+    /// The occupants of the draining child: none when no child drains.
+    fn occupants(&self) -> Option<&SeatOccupants> {
+        match self {
+            Self::NoDrainingChild => None,
+            Self::Draining(occupants) => Some(occupants),
+        }
+    }
+}
+
+/// Which child of a slot a load belongs to: the child that the slot
+/// serves, or the child that drains beside it in its own task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotRole {
+    Serving,
+    Draining,
+}
+
 /// What a slot got from the FIFO.
 pub(super) enum Take {
     Run(Box<QueuedSeatOccupant>),
@@ -178,7 +204,10 @@ pub(super) enum Take {
 /// seen yet, and the run numbers, under one lock.
 struct Placer {
     queue: VecDeque<QueuedSeatOccupant>,
+    /// The load of the child that each slot serves.
     loads: Vec<SlotLoad>,
+    /// The load of the child that drains beside the child of each slot.
+    draining: Vec<DrainingLoad>,
     /// The occupants of a child that left its slot before its exit was
     /// seen, by the ticket of their [`LingeringRuns`]: the child may still
     /// run them.
@@ -230,26 +259,22 @@ impl Placer {
     }
 
     /// The seats that are taken now, and the tasks that a child of the pool
-    /// runs or may still run: the runs of every child, open or not, the
-    /// runs of children whose exit is not seen yet, and the tasks that wait
-    /// for a seat.
+    /// runs or may still run: the runs of every child, open, closing or
+    /// draining, the runs of children whose exit is not seen yet, and the
+    /// tasks that wait for a seat.
     fn taken(&self) -> PoolTaken {
-        let lingering = self.lingering.values().map(SeatOccupants::seats);
-        let taken = self
-            .loads
-            .iter()
-            .map(|load| load.occupants.seats())
-            .chain(lingering)
+        let held = || {
+            self.loads
+                .iter()
+                .map(|load| &load.occupants)
+                .chain(self.draining.iter().filter_map(DrainingLoad::occupants))
+                .chain(self.lingering.values())
+        };
+        let taken = held()
+            .map(SeatOccupants::seats)
             .fold(self.queue.len(), usize::saturating_add);
-        let live_task_ids = self
-            .loads
-            .iter()
-            .flat_map(|load| load.occupants.task_ids.iter())
-            .chain(
-                self.lingering
-                    .values()
-                    .flat_map(|occupants| occupants.task_ids.iter()),
-            )
+        let live_task_ids = held()
+            .flat_map(|occupants| occupants.task_ids.iter())
             .copied()
             .collect();
         PoolTaken {
@@ -350,6 +375,7 @@ impl SharedPoolShared {
             placer: Mutex::new(Placer {
                 queue: VecDeque::new(),
                 loads: vec![SlotLoad::no_run(); count],
+                draining: vec![DrainingLoad::NoDrainingChild; count],
                 lingering: BTreeMap::new(),
                 next_lingering: 1,
                 last_dispatch: 0,
@@ -405,8 +431,47 @@ impl SharedPoolShared {
         }
     }
 
-    /// Slot `local` ends its child, which held `occupants` when it left:
-    /// its slot takes no occupant now. The occupants stay taken (and the
+    /// Slot `local` hands the child that it served, with `occupants`, to
+    /// its drain: under one lock the occupants move from the load of the
+    /// slot to its draining load, so the claim never counts them twice or
+    /// not at all. The slot takes no occupant until its replacement opens.
+    ///
+    /// # Panics
+    ///
+    /// When a child of the slot drains already: the slot task hands a child
+    /// off only while its drain is free, so a second one is a defect.
+    pub(super) fn hand_off_to_drain(&self, local: usize, occupants: SeatOccupants) {
+        let mut placer = lock(&self.placer);
+        if let DrainingLoad::Draining(earlier) = &placer.draining[local] {
+            panic!(
+                "slot {local} of the {} pool handed off a child while another drained with {} \
+                 occupants: a slot holds at most one draining child",
+                self.class,
+                earlier.seats()
+            );
+        }
+        placer.loads[local] = SlotLoad::no_run();
+        placer.draining[local] = DrainingLoad::Draining(occupants);
+    }
+
+    /// Publish the occupants of the child that drains beside the child of
+    /// slot `local`. A draining child takes no new occupant, so placement
+    /// picks no slot for it.
+    pub(super) fn publish_draining_load(&self, local: usize, occupants: SeatOccupants) {
+        lock(&self.placer).draining[local] = DrainingLoad::Draining(occupants);
+    }
+
+    /// The task of the draining child of slot `local` ended: no child of
+    /// the slot drains. After the release of its occupants
+    /// ([`Self::release_after_exit`]) this changes nothing; after a panic of
+    /// the task, which dropped the child (its channel kills it), it drops
+    /// the occupants, as the slot task does at its own panic.
+    pub(super) fn clear_draining_load(&self, local: usize) {
+        lock(&self.placer).draining[local] = DrainingLoad::NoDrainingChild;
+    }
+
+    /// The child of slot `local` in `role` ends, and held `occupants` when
+    /// it left: its load is empty now. The occupants stay taken (and the
     /// tasks live) until `exit` shows the child's exit, at the latest until
     /// the pool stops: a kill that was not delivered, or an exit that was
     /// not seen, leaves a child that may still run them. The wait does not
@@ -414,13 +479,17 @@ impl SharedPoolShared {
     pub(super) fn release_after_exit(
         self: &Arc<Self>,
         local: usize,
+        role: SlotRole,
         occupants: SeatOccupants,
         exit: watch::Receiver<ExitState>,
     ) {
         let exited = *exit.borrow() != ExitState::Running;
         let lingering = {
             let mut placer = lock(&self.placer);
-            placer.loads[local] = SlotLoad::no_run();
+            match role {
+                SlotRole::Serving => placer.loads[local] = SlotLoad::no_run(),
+                SlotRole::Draining => placer.draining[local] = DrainingLoad::NoDrainingChild,
+            }
             match (exited, occupants.is_empty()) {
                 (true, _) | (false, true) => None,
                 (false, false) => {
@@ -711,14 +780,18 @@ impl SharedPool {
         lock(&self.shared.placer).taken()
     }
 
-    /// The service of each slot with its seats, for the claim budget.
+    /// The service of each slot with its seats and the seats of its
+    /// draining child, for the claim budget.
     #[cfg(test)]
     pub fn service(&self) -> Vec<SharedSlotService> {
-        self.slot_states()
+        self.shared
+            .board
+            .shared_slots_of(self.shared.class)
             .iter()
-            .map(|phase| SharedSlotService {
-                service: phase.service(),
+            .map(|children| SharedSlotService {
+                service: children.phase.service(),
                 seats: u32::try_from(self.shared.seats.get()).unwrap_or(u32::MAX),
+                draining: children.draining.seats(),
             })
             .collect()
     }

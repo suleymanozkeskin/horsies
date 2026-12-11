@@ -394,12 +394,17 @@ async fn a_thread_child_above_its_memory_limit_is_replaced() {
 // Deadlines
 // ---------------------------------------------------------------------------
 
-/// Python `TestDeadline::test_a_deadline_closes_the_child_and_a_neighbour_with_time_left_finishes`:
-/// the first deadline closes the child, which counts its runs and takes no
-/// new task; the kill waits for the neighbour, and the run whose deadline
-/// closed the child times out with an isolated retry.
+/// Python `TestDeadline::test_a_deadline_closes_the_child_and_a_neighbour_with_time_left_finishes`,
+/// with the replacement that spawns while the child drains: the first
+/// deadline closes the thread child, which drains with its two runs beside
+/// a replacement; the claim counts the runs of the drained child and the
+/// seats of the replacement. A task submitted then runs on the replacement
+/// before the neighbour ends; the kill waits for the neighbour, and the run
+/// whose deadline closed the child ends stuck with an isolated retry. No
+/// third child boots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deadline_closes_the_thread_child_and_its_neighbour_finishes_first() {
+async fn a_deadline_drains_the_thread_child_beside_a_replacement_and_its_neighbour_finishes_first()
+{
     let dir = TestDir::new();
     let late = thread_task(1);
     let neighbour = thread_task(2);
@@ -421,26 +426,32 @@ async fn a_deadline_closes_the_thread_child_and_its_neighbour_finishes_first() {
     );
     let first_child = serving(&board, 0).await;
     let late_answer = submit_shared(&pool, &late, short_work());
-    let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
+    let mut neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     until(
-        "the child closes at the deadline",
+        "the child drains at the deadline beside its replacement",
         STATE_WAIT,
         &[Shown::Board(&board), Shown::Tickets(&dir)],
-        || matches!(board.phase(0), SlotPhase::Closing { .. }),
+        || {
+            board.draining_child(0)
+                == DrainingChild::Draining {
+                    pid: first_child,
+                    runs: 2,
+                }
+        },
     )
     .await;
-    let mut later_answer = submit_shared(&pool, &later, long_work());
-
-    assert_eq!(shared_capacity(&pool.service()), 2);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(not_answered(&mut later_answer));
+    assert_eq!(shared_capacity(&pool.service()), 5);
+    assert_eq!(
+        answer_of(submit_shared(&pool, &later, long_work())).await,
+        reported(3)
+    );
+    assert!(not_answered(&mut neighbour_answer));
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
     assert_eq!(
         seat_end_of(&answer_of(late_answer).await, &late),
         SeatEndCode::StuckChildKilled
     );
-    assert_eq!(answer_of(later_answer).await, reported(3));
     ended(first_child.as_pid_t()).await;
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;

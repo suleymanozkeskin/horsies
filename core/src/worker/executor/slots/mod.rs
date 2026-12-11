@@ -8,7 +8,8 @@
 //! - [`board`]: every slot of the worker, of every kind: the one view of
 //!   the restart rules, the pool failure and the stop.
 //! - [`pool`] and [`isolated`]: the isolated children and their slots.
-//! - [`shared`] and the shared slot task: the shared children of one kind.
+//! - [`shared`] and the shared slot task: the shared children of one kind,
+//!   with the child of a slot that drains beside its replacement.
 //! - [`defects`]: slot defects, and the pool failure after repeated ones.
 //! - [`start`]: the wait for the first generation, and the memory baseline
 //!   guard of each kind of child.
@@ -134,11 +135,14 @@ pub use attempt_begin::{
 };
 #[cfg(test)]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
-pub use board::{ChildLayout, ChildRss, DownState, PoolBoard, PoolFailure, SlotPhase};
+pub use board::{
+    ChildLayout, ChildRss, DownState, DrainingChild, PoolBoard, PoolFailure, SharedSlotChildren,
+    SlotPhase,
+};
 pub(crate) use budgets::PoolTaken;
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
-pub use budgets::{ClaimClasses, FreeCapacity, PoolService, SharedSlotService};
+pub use budgets::{ClaimClasses, DrainingSeats, FreeCapacity, PoolService, SharedSlotService};
 pub use child_exit::{
     ChildExitReport, ChildExitShare, SettledChildExit, SlotOccupant, WakeUpExitShare,
     WakeUpSettlement, WakeUpSlotOccupant,

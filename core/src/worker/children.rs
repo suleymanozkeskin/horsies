@@ -532,15 +532,17 @@ impl ChildrenView {
     /// The service state of every slot, for the claim plan of the worker
     /// ([`PoolService::plan`]): an isolated slot counts unless it is down; a
     /// shared slot counts its seats while it boots, serves or retires, the
-    /// runs of a closing child, nothing when down.
+    /// runs of a closing child, nothing when down, and the runs of the child
+    /// that drains beside its child.
     pub fn service(&self) -> PoolService {
         let shared = |class: ExecutionClass, seats: u32| -> Vec<SharedSlotService> {
             self.board
-                .phases_of(class)
+                .shared_slots_of(class)
                 .iter()
-                .map(|phase| SharedSlotService {
-                    service: phase.service(),
+                .map(|children| SharedSlotService {
+                    service: children.phase.service(),
                     seats,
+                    draining: children.draining.seats(),
                 })
                 .collect()
         };

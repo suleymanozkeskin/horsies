@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::scripted::{
     act_on_runs, answer_of, boot, ended, layout, leftover_cancel, leftover_stuck, loop_blocked,
     ok_envelope, process_ended, read_frame, reported, run_ref, run_stuck, send, send_later,
-    serving, shared_async_init, shared_config, shared_result, shared_result_with_rss,
+    serving, serving_pid, shared_async_init, shared_config, shared_result, shared_result_with_rss,
     shared_timed_out, shell, start_shared, started_at, submit_shared, task, ticket, tickets, until,
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
@@ -651,9 +651,10 @@ async fn the_backstop_kills_a_frozen_async_child_and_its_neighbour_ends_as_a_nei
 
 /// Python `TestDeadline::test_the_backstop_leaves_a_live_child_whose_task_is_stuck`
 /// and `TestNamedCulpritAtAKill::test_a_stuck_task_killed_at_the_drain_deadline_retries_isolated`:
-/// a child that reported a run stuck is alive, so the backstops pass it;
-/// the drain deadline of the stop kills it before its `max_drain_time`, and
-/// both runs end lost at the worker's stop (never blamed).
+/// a child that reported a run stuck is alive, so the backstops pass it,
+/// and it drains beside its replacement; the drain deadline of the stop
+/// kills it before its `max_drain_time`, and both runs end lost at the
+/// worker's stop (never blamed).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_reported_a_run_stuck_survives_the_backstops_and_ends_at_the_drain_kill() {
     let stuck = shared_task(1);
@@ -682,10 +683,10 @@ async fn a_child_that_reported_a_run_stuck_survives_the_backstops_and_ends_at_th
     let mut neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     until(
-        "the child closes",
+        "the child drains beside its replacement",
         STATE_WAIT,
         &[Shown::Board(&board)],
-        || matches!(board.phase(0), SlotPhase::Closing { .. }),
+        || board.draining_child(0) == DrainingChild::Draining { pid, runs: 2 },
     )
     .await;
     tokio::time::sleep_until((started + Duration::from_secs(12)).into()).await;
@@ -785,12 +786,19 @@ async fn the_backstop_of_an_ended_run_kills_nothing() {
 // The stop of a run
 // ---------------------------------------------------------------------------
 
-/// Python `TestTheStopOfARun::test_a_stuck_task_closes_the_child_and_is_killed_when_only_stuck_tasks_are_left`:
-/// the stuck run closes its child, which counts its two runs; once the
-/// neighbour ends, only the stuck run is left, the child is killed, and the
-/// stuck run times out with an isolated retry.
+/// Python `TestTheStopOfARun::test_a_stuck_task_closes_the_child_and_is_killed_when_only_stuck_tasks_are_left`,
+/// with the replacement that spawns while the child drains: the stuck run
+/// makes its child drain, and the child goes on in its own task with its
+/// two runs while the slot boots a replacement. The board keeps the drained
+/// child as the slot's draining child and the phase of the slot serves the
+/// replacement; the claim counts the seats of both, and only the free seats
+/// of the replacement are free. A task submitted then runs on the
+/// replacement while the drained child holds its runs. Once the neighbour
+/// ends, only the stuck run is left, the child is killed, and the stuck run
+/// ends with seat end 14; the slot's phase still serves the replacement,
+/// and no third child boots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stuck_run_waits_for_its_neighbour_then_the_child_is_killed() {
+async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_task() {
     let dir = TestDir::new();
     let neighbour = shared_task(1);
     let stuck = shared_task(2);
@@ -819,18 +827,33 @@ async fn a_stuck_run_waits_for_its_neighbour_then_the_child_is_killed() {
         shared_config(shell(&script), shared_async_init(2)),
     );
     let first_child = serving(&board, 0).await;
-    let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
+    let mut neighbour_answer = submit_shared(&pool, &neighbour, long_work());
     let mut stuck_answer = submit_shared(&pool, &stuck, short_work());
 
     until(
-        "the child closes at the stuck run",
+        "the child drains beside its open replacement",
         STATE_WAIT,
         &[Shown::Board(&board), Shown::Tickets(&dir)],
-        || matches!(board.phase(0), SlotPhase::Closing { .. }),
+        || {
+            board.draining_child(0)
+                == DrainingChild::Draining {
+                    pid: first_child,
+                    runs: 2,
+                }
+                && pool.free_seats() == 2
+        },
     )
     .await;
+    let replacement = serving_pid(&board, 0).expect("the replacement serves");
+    assert_ne!(replacement, first_child);
+    assert_eq!(shared_capacity(&pool.service()), 4);
+    assert_eq!(pool.taken().taken, 2);
 
-    assert_eq!(shared_capacity(&pool.service()), 2);
+    assert_eq!(
+        answer_of(submit_shared(&pool, &next, long_work())).await,
+        reported(3)
+    );
+    assert!(not_answered(&mut neighbour_answer));
     assert!(not_answered(&mut stuck_answer));
     assert_eq!(answer_of(neighbour_answer).await, reported(1));
     assert_eq!(
@@ -838,10 +861,15 @@ async fn a_stuck_run_waits_for_its_neighbour_then_the_child_is_killed() {
         SeatEndCode::StuckChildKilled,
     );
     ended(first_child.as_pid_t()).await;
-    assert_eq!(
-        answer_of(submit_shared(&pool, &next, long_work())).await,
-        reported(3)
-    );
+    until(
+        "the drain of the slot ends",
+        STATE_WAIT,
+        &[Shown::Board(&board)],
+        || board.draining_child(0) == DrainingChild::NoDrainingChild,
+    )
+    .await;
+    assert_eq!(board.phase(0), SlotPhase::Serving { pid: replacement });
+    assert_eq!(pool.taken().taken, 0);
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
 }

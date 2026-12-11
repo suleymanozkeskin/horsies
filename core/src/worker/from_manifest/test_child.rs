@@ -105,18 +105,41 @@ pub(super) fn core_test_child_command(pid_directory: &Path) -> ChildCommand {
     }
 }
 
-/// The pids that the children recorded in `pid_directory`.
+/// The pids that the children recorded in `pid_directory`: the files named
+/// `<pid>.pid`. The boot failure flag ([`fail_the_next_boot`]) is no pid
+/// file.
 pub(super) fn recorded_child_pids(pid_directory: &Path) -> Vec<libc::pid_t> {
     let entries = std::fs::read_dir(pid_directory).expect("read the pid directory");
     entries
-        .map(|entry| {
-            let name = entry.expect("a pid file").file_name();
+        .map(|entry| entry.expect("a file of the pid directory").file_name())
+        .filter_map(|name| {
             name.to_string_lossy()
-                .trim_end_matches(".pid")
-                .parse()
-                .expect("a pid file is named by its pid")
+                .strip_suffix(".pid")
+                .map(|pid| pid.parse().expect("a pid file is named by its pid"))
         })
         .collect()
+}
+
+/// The name of the boot failure flag in the pid directory of a core test
+/// child.
+const BOOT_FAILURE_FLAG: &str = "fail-next-boot";
+
+/// The exit code of a core test child that found the boot failure flag: no
+/// exit code of the child protocol, so the worker sees a child that ended
+/// before it was ready.
+const BOOT_FAILURE_EXIT_CODE: i32 = 3;
+
+/// Makes the next core test child that starts with `pid_directory` end
+/// before its ready frame: it finds the flag, removes it, and exits with
+/// [`BOOT_FAILURE_EXIT_CODE`]. A later child boots as usual.
+pub(super) fn fail_the_next_boot(pid_directory: &Path) {
+    std::fs::write(pid_directory.join(BOOT_FAILURE_FLAG), b"").expect("write the boot flag");
+}
+
+/// Whether the boot failure flag of `pid_directory` is still there: no
+/// child took it yet.
+pub(super) fn next_boot_still_fails(pid_directory: &Path) -> bool {
+    pid_directory.join(BOOT_FAILURE_FLAG).exists()
 }
 
 /// In child mode: serves the worker that started this process with the
@@ -132,6 +155,7 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
         return;
     };
     record_pid(&arguments);
+    fail_boot_when_flagged(&arguments);
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {
@@ -153,6 +177,21 @@ fn record_pid(arguments: &[OsString]) {
     let directory = PathBuf::from(&arguments[at + 1]);
     let file = directory.join(format!("{}.pid", std::process::id()));
     std::fs::write(file, b"").expect("the child records its pid");
+}
+
+/// Ends this child before its ready frame when its pid directory holds the
+/// boot failure flag, which it removes first ([`fail_the_next_boot`]).
+fn fail_boot_when_flagged(arguments: &[OsString]) {
+    let Some(at) = arguments
+        .iter()
+        .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
+    else {
+        panic!("a core test child is started with its pid directory");
+    };
+    let flag = PathBuf::from(&arguments[at + 1]).join(BOOT_FAILURE_FLAG);
+    if std::fs::remove_file(flag).is_ok() {
+        std::process::exit(BOOT_FAILURE_EXIT_CODE);
+    }
 }
 
 /// The app of the core test child.

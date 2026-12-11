@@ -87,7 +87,7 @@ const CUT_LENGTH: Duration = Duration::from_millis(1_500);
 /// ends: the doorbell of the send rings at once, not at the next claim turn
 /// of the worker (its safety poll), which drains the notices that no sender
 /// drained.
-async fn send_attempts_when_open(
+pub(super) async fn send_attempts_when_open(
     pool: &CorePool,
     task_name: &str,
     class: i16,
@@ -360,7 +360,7 @@ const BLOCKING_PAST_EVERY_BOUND_MS: u64 = 60_000;
 const HOLD_PAST_EVERY_BOUND_MS: u64 = 25_000;
 
 /// Waits until the attempt of `run` began on a child.
-async fn until_begun(database: &TestDatabase, run: Uuid) {
+pub(super) async fn until_begun(database: &TestDatabase, run: Uuid) {
     until("the attempt begins", END_WAIT, || async {
         database
             .client()

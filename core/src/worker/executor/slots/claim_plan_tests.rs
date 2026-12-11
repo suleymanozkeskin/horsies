@@ -43,11 +43,12 @@ fn unserved(plan: ClaimPlan) -> Vec<ExecutionClass> {
 fn service_of(board: &PoolBoard, async_seats: u32, thread_seats: u32) -> PoolService {
     let shared = |class: ExecutionClass, seats: u32| -> Vec<SharedSlotService> {
         board
-            .phases_of(class)
+            .shared_slots_of(class)
             .iter()
-            .map(|phase| SharedSlotService {
-                service: phase.service(),
+            .map(|children| SharedSlotService {
+                service: children.phase.service(),
                 seats,
+                draining: children.draining.seats(),
             })
             .collect()
     };
@@ -251,6 +252,7 @@ fn the_plan_follows_a_change_of_the_slots() {
     service.shared_async.push(SharedSlotService {
         service: SlotService::Booting,
         seats: 3,
+        draining: DrainingSeats::NoDrainingChild,
     });
     assert_eq!(service.plan().budgets(), vec![ISOLATED, SHARED_ASYNC]);
     assert_eq!(

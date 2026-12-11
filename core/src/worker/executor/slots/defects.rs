@@ -17,6 +17,7 @@ use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use super::board::{PoolBoard, PoolFailure};
@@ -145,6 +146,31 @@ impl SlotDefects {
 
     pub fn in_a_row(&self) -> u32 {
         self.in_a_row
+    }
+}
+
+/// The defect count of a shared slot, whose generations run in two tasks:
+/// the slot task, and the task of the child that drains beside it. One
+/// count under one lock: a defect of either counts against the slot, and a
+/// task finished on either starts the count again.
+#[derive(Debug, Clone, Default)]
+pub(super) struct SharedSlotDefects(Arc<Mutex<SlotDefects>>);
+
+impl SharedSlotDefects {
+    fn lock(&self) -> MutexGuard<'_, SlotDefects> {
+        // A poisoned lock means a panic while the count was held; the count
+        // is still a valid value.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A task finished on a child of the slot: the count starts again.
+    pub(super) fn task_finished(&self) {
+        self.lock().task_finished();
+    }
+
+    /// Log and count a defect of slot `index` ([`count_defect`]).
+    pub(super) fn count(&self, board: &PoolBoard, index: usize, defect: SlotDefect) -> AfterDefect {
+        count_defect(board, index, &mut self.lock(), defect)
     }
 }
 

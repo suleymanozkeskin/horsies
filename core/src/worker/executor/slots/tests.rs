@@ -301,7 +301,11 @@ fn capacity_counts_what_can_serve() {
         ]),
         3
     );
-    let shared = |service, seats| SharedSlotService { service, seats };
+    let shared = |service, seats| SharedSlotService {
+        service,
+        seats,
+        draining: DrainingSeats::NoDrainingChild,
+    };
     assert_eq!(
         shared_capacity(&[
             shared(SlotService::InService, 10),
@@ -310,6 +314,20 @@ fn capacity_counts_what_can_serve() {
             shared(SlotService::Down, 10),
         ]),
         23
+    );
+    let beside = |service, runs| SharedSlotService {
+        service,
+        seats: 10,
+        draining: DrainingSeats::Draining { runs },
+    };
+    assert_eq!(
+        shared_capacity(&[
+            beside(SlotService::Booting, 2),
+            beside(SlotService::InService, 1),
+            beside(SlotService::Down, 3),
+        ]),
+        26,
+        "a draining child counts its runs beside the seats of its slot's child"
     );
     let pool = PoolService {
         isolated: vec![SlotService::InService, SlotService::Down],
@@ -352,6 +370,7 @@ fn booting_shared(count: usize, seats: u32) -> Vec<SharedSlotService> {
         SharedSlotService {
             service: SlotService::Booting,
             seats,
+            draining: DrainingSeats::NoDrainingChild,
         };
         count
     ]
@@ -402,6 +421,7 @@ fn the_budgets_of_a_pass_are_the_capacity_in_service() {
         shared_async: vec![SharedSlotService {
             service: SlotService::InService,
             seats: 40,
+            draining: DrainingSeats::NoDrainingChild,
         }],
         shared_thread: Vec::new(),
     };
@@ -433,6 +453,7 @@ fn a_down_slot_leaves_its_budget_and_keeps_the_routes() {
         shared_thread: vec![SharedSlotService {
             service: SlotService::Down,
             seats: 4,
+            draining: DrainingSeats::NoDrainingChild,
         }],
     };
     assert_eq!(
