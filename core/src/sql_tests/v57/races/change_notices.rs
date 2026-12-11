@@ -29,7 +29,7 @@ use super::harness::{
 };
 use super::support::{signals_fixture, DURABLE};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::expiry_and_orphans::run_deadline_pass;
 use crate::catalog::WorkflowRunState;
 use crate::core::history::enqueue::{
@@ -67,9 +67,15 @@ async fn sent_task(h: &GraphTestHarness, deadline: Option<TaskSendDeadline>) -> 
     let mut item = TaskSendItem::new(TASK, h.task_class_id, b"\"x\"".to_vec());
     item.deadline = deadline;
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send");
-    let answer = send_task(&h.pool, StatementLog::Off, None, &prepared, SendMode::Fresh)
-        .await
-        .expect("the send");
+    let answer = send_task(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("the send");
     match answer.item {
         SendItemOutcome::Sent { task_run_id, .. } => TaskRunLocation {
             task_run_id,

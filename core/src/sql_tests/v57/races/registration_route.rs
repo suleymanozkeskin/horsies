@@ -21,7 +21,7 @@ use super::support::{checkout_statement, pid_in};
 use super::task_support::{plain_item, sent, PLAIN_TASK};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, send_task, SendItemOutcome, SendMode, SendTxPolicy,
+    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendMode, SendTxPolicy,
 };
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
@@ -135,7 +135,13 @@ async fn a_send_that_waits_for_a_key_row_while_a_registration_commits_keeps_the_
     .expect("a keyed send that holds the key row");
     let mut deploy_client = crate::test_support::connect(fx.pool.url()).await;
     let (waited, ()) = tokio::join!(
-        send_task(&fx.core, StatementLog::Off, None, &second, SendMode::Fresh),
+        send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &second,
+            SendMode::Fresh
+        ),
         async {
             let _send_waits = wait_until_blocked_by(&observer, key_holder, LockWait::Row).await;
             let _deployed = finishes_without_waiting(

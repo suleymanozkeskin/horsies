@@ -22,7 +22,7 @@ use super::support::{
     database_clock, install_lock_census, noted_transactions, print_census_by_phase, Phase,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task_batch, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task_batch, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -147,9 +147,15 @@ async fn send_batch(h: &GraphTestHarness, size: usize, tag: &str, due: TaskSendD
         .collect();
     let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &PrepareSendConfig::default())
         .expect("a send batch");
-    let answer = send_task_batch(&h.pool, StatementLog::Off, None, &batch, SendMode::Fresh)
-        .await
-        .expect("the send batch");
+    let answer = send_task_batch(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &batch,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("the send batch");
     assert!(
         answer
             .items

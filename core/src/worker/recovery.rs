@@ -818,7 +818,7 @@ pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: u32, trace_i
 #[cfg(test)]
 mod dead_worker_releaser_tests {
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::catalog::{AttemptEndedBy, RunEndKind};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
@@ -877,10 +877,16 @@ mod dead_worker_releaser_tests {
             item.max_attempts = max_attempts;
             let prepared = prepare_task_send(&item, &cfg).unwrap();
             async move {
-                match send_task(core, StatementLog::Off, None, &prepared, SendMode::Fresh)
-                    .await
-                    .unwrap()
-                    .item
+                match send_task(
+                    core,
+                    StatementLog::Off,
+                    NoticeDrain::LeaveInOutbox,
+                    &prepared,
+                    SendMode::Fresh,
+                )
+                .await
+                .unwrap()
+                .item
                 {
                     SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
                     other => panic!("expected Sent, got {other:?}"),
@@ -1367,7 +1373,7 @@ mod dead_worker_releaser_tests {
         let sent = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             SendMode::Fresh,
         )

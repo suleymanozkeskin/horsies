@@ -3152,7 +3152,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendLimitDisposition};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendLimitDisposition};
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::broker::run_limits::run_arrival_pass;
@@ -3539,9 +3539,15 @@ mod tests {
         );
         holder_spec.declared_run_limit = Some(whole_limit.clone());
         let holder = prepare_one(&holder_spec);
-        let _ = send_task(&fx.core, StatementLog::Off, None, &holder, SendMode::Fresh)
-            .await
-            .expect("fill refuse_whole place");
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &holder,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("fill refuse_whole place");
 
         // Second session locks the horsies_run_limit_keys row AND the
         // LOCK_NS_LIMIT_KEY advisory lock exclusively, simulating an active

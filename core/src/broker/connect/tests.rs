@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use super::*;
-use crate::broker::client_family::RecordedFamily;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::{
     install_lock_key, SchemaContent, SchemaRefusal, BASELINE_MIGRATION_VERSION,
@@ -97,7 +96,9 @@ const LOCK_STATE_READS: u32 = 500;
 const LOCK_STATE_PAUSE: Duration = Duration::from_millis(20);
 
 /// Waits until `database` has an advisory lock on the install lock key in
-/// `mode` whose grant is `granted`.
+/// `mode` whose grant is `granted`. An advisory lock belongs to its
+/// database, and the tests of other databases take the same key, so the
+/// read names the database of the test.
 ///
 /// # Panics
 ///
@@ -110,6 +111,8 @@ async fn wait_for_install_lock_state(database: &TestDatabase, mode: &str, grante
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM pg_locks \
                      WHERE locktype = 'advisory' AND mode = $1 AND granted = $2 \
+                       AND database = (SELECT oid FROM pg_database \
+                                       WHERE datname = current_database()) \
                        AND classid::bigint = (($3::bigint >> 32) & 4294967295) \
                        AND objid::bigint = ($3::bigint & 4294967295))",
                 &[&mode, &granted, &key],
@@ -214,11 +217,12 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
         ),
         (
             ProcessConnectError::FamilyRefused(FamilyMismatch {
-                stored: RecordedFamily::NotRecorded,
+                stored: ClientFamily::Python,
                 own: ClientFamily::Rust,
             }),
             false,
         ),
+        (ProcessConnectError::NoClientFamily, false),
         (ProcessConnectError::SchemaMissing, false),
         (
             ProcessConnectError::InstallLockWaitExpired {
@@ -240,12 +244,12 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
     }
 }
 
-/// A database with no schema `horsies` is `DATABASE_SCHEMA_OBJECT_MISSING`;
-/// a schema that is not this build's chain at the install is
-/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a database that records another client
-/// family is `DATABASE_OF_OTHER_CLIENT_FAMILY`, at the install and at the
-/// family read; a database with no family row and a wait that expired
-/// have no deploy code.
+/// A database with no schema `horsies` (or an empty one) is
+/// `DATABASE_SCHEMA_OBJECT_MISSING`; a schema that is not this build's chain
+/// at the install, and a schema that records no client family at the family
+/// read, are `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a database that records
+/// another client family is `DATABASE_OF_OTHER_CLIENT_FAMILY`, at the
+/// install and at the family read; a wait that expired has no deploy code.
 #[test]
 fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
     assert_eq!(
@@ -271,19 +275,24 @@ fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
     );
     assert_eq!(
         ProcessConnectError::FamilyRefused(FamilyMismatch {
-            stored: RecordedFamily::Recorded(ClientFamily::TypeScript),
+            stored: ClientFamily::TypeScript,
             own: ClientFamily::Rust,
         })
         .deploy_code(),
         Some(DeployCode::DatabaseOfOtherClientFamily)
     );
     assert_eq!(
-        ProcessConnectError::FamilyRefused(FamilyMismatch {
-            stored: RecordedFamily::NotRecorded,
-            own: ClientFamily::Rust,
-        })
+        ProcessConnectError::NoClientFamily.deploy_code(),
+        Some(DeployCode::DatabaseSchemaNotOwnChain)
+    );
+    assert_eq!(
+        ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            }
+        ))
         .deploy_code(),
-        None
+        Some(DeployCode::DatabaseSchemaNotOwnChain)
     );
     assert_eq!(
         ProcessConnectError::InstallLockWaitExpired {
@@ -426,7 +435,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
         matches!(
             &reading,
             ProcessConnectError::FamilyRefused(FamilyMismatch {
-                stored: RecordedFamily::Recorded(ClientFamily::Python),
+                stored: ClientFamily::Python,
                 own: ClientFamily::Rust,
             })
         ),
@@ -472,6 +481,176 @@ async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_in
     );
     assert!(!refused.is_retryable());
     assert!(!holds_the_schema(&database).await);
+    database.drop().await;
+}
+
+/// An app handle that does not install treats an empty schema `horsies`
+/// (created by a DBA before any install) as a missing schema: it is refused
+/// as `DATABASE_SCHEMA_OBJECT_MISSING`, not retryable, and the schema stays
+/// empty.
+#[tokio::test]
+async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_horsies_as_a_missing_schema() {
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute("CREATE SCHEMA horsies")
+        .await
+        .expect("create the empty schema");
+
+    let refused = connect_app(database.url(), SchemaMode::ObserveOnly)
+        .await
+        .err()
+        .expect("an empty schema admits no reader");
+
+    assert!(
+        matches!(&refused, ProcessConnectError::SchemaMissing),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.deploy_code(),
+        Some(DeployCode::DatabaseSchemaObjectMissing)
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(schema_objects(&database).await, Some(0));
+    database.drop().await;
+}
+
+/// The relations, functions and types of the schema `horsies`; `None` when
+/// the schema does not exist.
+async fn schema_objects(database: &TestDatabase) -> Option<i64> {
+    database
+        .client()
+        .query_opt(
+            "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid) \
+                  + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid) \
+                  + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid) \
+             FROM pg_namespace n WHERE n.nspname = 'horsies'",
+            &[],
+        )
+        .await
+        .expect("read the schema horsies")
+        .map(|row| row.get(0))
+}
+
+/// The rows of `horsies_client_family`; `None` when the table is gone.
+async fn family_rows(database: &TestDatabase) -> Option<i64> {
+    let present: bool = database
+        .client()
+        .query_one(
+            "SELECT to_regclass('horsies.horsies_client_family') IS NOT NULL",
+            &[],
+        )
+        .await
+        .expect("read the catalog")
+        .get(0);
+    match present {
+        false => None,
+        true => Some(
+            database
+                .client()
+                .query_one("SELECT count(*) FROM horsies.horsies_client_family", &[])
+                .await
+                .expect("count the family rows")
+                .get(0),
+        ),
+    }
+}
+
+/// Connects an installing worker and an app handle that does not install
+/// to `database`, and checks that each is refused as a schema that records
+/// no client family: `DATABASE_SCHEMA_NOT_OWN_CHAIN`, not retryable.
+async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str) {
+    let installing = connect_worker(database.url())
+        .await
+        .err()
+        .expect("a chain with no family row refuses the install");
+    let reading = connect_app(database.url(), SchemaMode::ObserveOnly)
+        .await
+        .err()
+        .expect("a chain with no family row refuses the family read");
+    assert!(
+        matches!(
+            &installing,
+            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+                SchemaRefusal::NotOwnChain {
+                    content: SchemaContent::NoClientFamily
+                }
+            ))
+        ),
+        "{state}: {installing:?}"
+    );
+    assert!(
+        matches!(&reading, ProcessConnectError::NoClientFamily),
+        "{state}: {reading:?}"
+    );
+    for refused in [&installing, &reading] {
+        assert!(!refused.is_retryable(), "{state}: {refused:?}");
+        assert_eq!(
+            refused.deploy_code(),
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+            "{state}: {refused:?}"
+        );
+    }
+}
+
+/// The install writes the family row with the chain, so a chain whose
+/// family row was deleted, or whose family table was dropped, is not this
+/// build's chain: the install and the family read both refuse it as
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and no connect writes a family row.
+#[tokio::test]
+async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_chain() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute("DELETE FROM horsies.horsies_client_family", &[])
+        .await
+        .expect("delete the family row");
+    assert_no_family_is_not_own_chain(&database, "no family row").await;
+    assert_eq!(family_rows(&database).await, Some(0), "no row was written");
+
+    database
+        .client()
+        .batch_execute("DROP TABLE horsies.horsies_client_family")
+        .await
+        .expect("drop the family table");
+    assert_no_family_is_not_own_chain(&database, "no family table").await;
+    assert_eq!(family_rows(&database).await, None, "no table was created");
+    database.drop().await;
+}
+
+/// A stored family that the table CHECK refuses cannot exist, so its read
+/// is a defect: the installing connect and the connect that does not
+/// install both fail loud (a panic), with no catalog error.
+#[tokio::test]
+async fn a_stored_family_that_its_check_refuses_fails_each_connect_loud() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_client_family \
+                 DROP CONSTRAINT horsies_client_family_family_known; \
+             UPDATE horsies.horsies_client_family SET family = 'COBOL'",
+        )
+        .await
+        .expect("store a family that the CHECK refuses");
+    let url = database.url().to_owned();
+    let installing = tokio::spawn({
+        let url = url.clone();
+        async move { connect_worker(&url).await.map(|_connected| ()) }
+    })
+    .await;
+    let reading = tokio::spawn(async move {
+        connect_app(&url, SchemaMode::ObserveOnly)
+            .await
+            .map(|_connected| ())
+    })
+    .await;
+    for (connect, joined) in [("installing", installing), ("reading", reading)] {
+        match joined {
+            Err(failure) if failure.is_panic() => {}
+            other => panic!("the {connect} connect did not fail loud: {other:?}"),
+        }
+    }
     database.drop().await;
 }
 

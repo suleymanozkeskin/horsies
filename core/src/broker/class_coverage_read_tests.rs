@@ -11,7 +11,7 @@ use crate::broker::class_coverage_reads::{
     read_class_coverage, read_class_report, read_partition_range_coverage,
 };
 use crate::broker::core_rows::{ReadUnit, StatementLog};
-use crate::broker::enqueue_task::{send_task, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::registries::ExecutionMode;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::Execution;
@@ -76,9 +76,15 @@ async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams(
     ] {
         let item = TaskSendItem::new(task_name, fx.period_14d_class, body.to_vec());
         let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-        let _ = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-            .await
-            .unwrap();
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
     }
 
     // Worker 1 serves ONLY `default` with 2 isolated seats and 0 shared_async seats.
@@ -145,9 +151,15 @@ async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams(
     // Send another isolated task on `default` so the stream still appears in report.
     let item2 = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":4}"#.to_vec());
     let prep2 = prepare_task_send(&item2, &PrepareSendConfig::default()).unwrap();
-    let _ = send_task(&fx.core, StatementLog::Off, None, &prep2, SendMode::Fresh)
-        .await
-        .unwrap();
+    let _ = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep2,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap();
 
     let report = read_class_report(&fx.core, StatementLog::Off, ReadUnit::Reaper)
         .await

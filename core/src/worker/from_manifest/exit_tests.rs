@@ -32,7 +32,9 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode, SendTaskError};
+use crate::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
+};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec};
 use crate::catalog::{engine_written_error_codes, RunEndKind};
@@ -140,7 +142,15 @@ pub(super) async fn send_tasks(
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
         let outcome = tokio::time::timeout(BOOT_WAIT, async {
             loop {
-                match send_task(pool, StatementLog::Off, None, &prepared, SendMode::Fresh).await {
+                match send_task(
+                    pool,
+                    StatementLog::Off,
+                    NoticeDrain::LeaveInOutbox,
+                    &prepared,
+                    SendMode::Fresh,
+                )
+                .await
+                {
                     Err(SendTaskError::IdRangeNotOpen { .. }) => tokio::time::sleep(POLL).await,
                     other => break other.expect("the send writes"),
                 }

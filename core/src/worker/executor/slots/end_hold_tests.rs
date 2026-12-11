@@ -285,25 +285,33 @@ fn function_text<'a>(source: &'a str, signature: &str) -> &'a str {
 /// In each slot that runs a task, the attempt takes its hand-over (the
 /// placement notice of `child_took_it`) after the dispatch guard is held
 /// and before any path drops it: the hand-over starts while the dispatch
-/// still counts for liveness.
+/// still counts for liveness. The isolated slot holds the dispatch in its
+/// own function, `hold_in_the_beats`, which `run_one` calls.
 #[test]
 fn each_slot_takes_the_hand_over_while_it_holds_the_dispatch() {
+    let isolated = include_str!("isolated.rs");
+    assert!(
+        function_text(isolated, "fn hold_in_the_beats(").contains(".live.hold("),
+        "hold_in_the_beats holds the dispatch"
+    );
     let slots = [
         (
-            include_str!("isolated.rs"),
+            isolated,
             "async fn run_one(",
+            "hold_in_the_beats(",
             "drop(held)",
         ),
         (
             include_str!("shared_slot.rs"),
             "async fn send_run(",
+            ".live.hold(",
             "drop(held)",
         ),
     ];
-    for (source, signature, guard_drop) in slots {
+    for (source, signature, hold_call, guard_drop) in slots {
         let body = function_text(source, signature);
         let hold = body
-            .find(".live.hold(")
+            .find(hold_call)
             .unwrap_or_else(|| panic!("{signature} holds a dispatch"));
         let took = body
             .find("answer.child_took_it(")

@@ -14,7 +14,7 @@ use super::dispatch::{
 };
 use super::outcome::OutcomeWriter;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::catalog::{BuiltInCode, RunEndKind};
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -55,7 +55,7 @@ pub(super) async fn make_claimed_task(
     let task_id = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )

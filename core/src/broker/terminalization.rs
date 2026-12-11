@@ -1503,7 +1503,7 @@ mod tests {
     use chrono::Duration as ChronoDuration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::catalog::ChildProcessExitKind;
     use crate::core::history::enqueue::{
         prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
@@ -1565,7 +1565,7 @@ mod tests {
         let ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             SendMode::Fresh,
         )

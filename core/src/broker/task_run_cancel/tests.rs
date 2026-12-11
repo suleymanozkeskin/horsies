@@ -3,7 +3,7 @@
 
 use super::test_cancels::cancel_of;
 use super::*;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::terminalization::end_task_run;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
@@ -39,7 +39,7 @@ async fn send_plain(fx: &TaskSendFixture, tag: &str) -> Uuid {
     match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )

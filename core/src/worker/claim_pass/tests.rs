@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -66,7 +66,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     let hosted_id = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &hosted_prep,
         SendMode::Fresh,
     )
@@ -87,7 +87,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     let unhosted_id = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &unhosted_prep,
         SendMode::Fresh,
     )
@@ -196,10 +196,16 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         br#"{"secret":1}"#.to_vec(),
     );
     let prep1 = prepare_task_send(&item1, &cfg).unwrap();
-    let t_refused = match send_task(&fx.core, StatementLog::Off, None, &prep1, SendMode::Fresh)
-        .await
-        .unwrap()
-        .item
+    let t_refused = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep1,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap()
+    .item
     {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
         other => panic!("expected Sent, got {other:?}"),

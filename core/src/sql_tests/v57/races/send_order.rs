@@ -16,7 +16,7 @@
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::task_support::{end_row, plain_item, sent, take_entry};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendMode, SendTaskError};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::core::task::SendOnce;
@@ -59,8 +59,9 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
     second.priority = NEW_PAIR_PRIORITY;
     let second = prepare_task_send(&second, &PrepareSendConfig::default()).expect("a valid send");
     let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
+    let drain = NoticeDrain::LeaveInOutbox;
     let (answer, ()) = tokio::join!(
-        send_task(&fx.core, StatementLog::Off, None, &second, SendMode::Fresh),
+        send_task(&fx.core, StatementLog::Off, drain, &second, SendMode::Fresh),
         async {
             let _send_waits = wait_until_blocked_by(&observer, pair.pid(), LockWait::Row).await;
             let ended = finishes_without_waiting(

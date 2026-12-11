@@ -872,7 +872,7 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::checkout_batch;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::catalog::RunEndKind;
@@ -891,7 +891,7 @@ mod tests {
         match send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             SendMode::Fresh,
         )

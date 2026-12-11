@@ -23,7 +23,7 @@
 //!    `horsies_feed_pending` in ONE statement, batch-insert
 //!    `horsies_attempt_queue` in ascending `task_run_id` order, owe one route
 //!    notice per distinct route with a state-1 entry, commit synchronously,
-//!    and poke [`NoticePump`] when supplied.
+//!    and drain the owed notices as the caller's [`NoticeDrain`] says.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -704,15 +704,41 @@ impl SendTaskError {
     }
 }
 
+/// What a send does with the notices that its commit owes: the doorbells of
+/// the routes that it wrote a waiting entry to.
+#[derive(Clone, Copy)]
+pub enum NoticeDrain<'a> {
+    /// The send pokes the notice pump of these open pools after its commit,
+    /// and the pump sends the owed notices at once. Every send of the core
+    /// outside its tests drains.
+    Pump(&'a Arc<OpenPools>),
+    /// The send leaves the owed notices in the outbox: a test that sends
+    /// with no open pools. The doorbells ring when the test drains the
+    /// outbox itself, or at the claim turn of a worker (its safety poll).
+    #[cfg(test)]
+    LeaveInOutbox,
+}
+
+impl NoticeDrain<'_> {
+    /// Drains the notices that a committed send owes, as this drain says.
+    fn after_commit(self) {
+        match self {
+            Self::Pump(open_pools) => NoticePump::poke(open_pools),
+            #[cfg(test)]
+            Self::LeaveInOutbox => {}
+        }
+    }
+}
+
 /// Sends a single prepared task run in one synchronous transaction.
 pub async fn send_task(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
     mode: SendMode,
 ) -> Result<SendTaskAnswer, SendTaskError> {
-    let answer = send_items_in_tx(pool, log, notice_pump, std::slice::from_ref(item), mode).await?;
+    let answer = send_items_in_tx(pool, log, drain, std::slice::from_ref(item), mode).await?;
     let outcome = answer.items.into_iter().next().ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: "send_task",
@@ -728,11 +754,11 @@ pub async fn send_task(
 pub async fn send_task_batch(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
-    send_items_in_tx(pool, log, notice_pump, &batch.items, mode).await
+    send_items_in_tx(pool, log, drain, &batch.items, mode).await
 }
 
 struct RegisteredTaskMeta {
@@ -1000,7 +1026,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
 async fn send_items_in_tx(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     items: &[PreparedTaskSend],
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
@@ -1046,9 +1072,7 @@ async fn send_items_in_tx(
     commit_send_tx(tx, deadline).await?;
 
     if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
-        if let Some(open_pools) = notice_pump {
-            NoticePump::poke(open_pools);
-        }
+        drain.after_commit();
     }
 
     Ok(applied.answer)
@@ -2320,6 +2344,63 @@ mod tests {
         }
     }
 
+    /// The owed rows of the doorbell channel of `route_id`.
+    async fn owed_doorbells(fx: &TaskSendFixture, route_id: i32) -> i64 {
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1")
+            .bind(format!("horsies_route_{route_id}"))
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the owed doorbells")
+    }
+
+    /// The route of a sent item.
+    fn sent_route(answer: SendTaskAnswer) -> i32 {
+        match answer.item {
+            SendItemOutcome::Sent { route_id, .. } => route_id,
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+
+    /// A send that drains through the pump of its open pools sends the
+    /// doorbell that its commit owes: once the pump is idle, the outbox
+    /// holds no row of its route. A send that names `LeaveInOutbox` keeps
+    /// its doorbell in the outbox.
+    #[tokio::test]
+    async fn a_send_that_drains_sends_its_doorbell_and_one_that_leaves_it_keeps_it_owed() {
+        let fx = TaskSendFixture::new().await;
+        let handle = crate::test_support::core_handle(fx.pool.url());
+        let open = handle.pools().expect("the pools open");
+        let config = PrepareSendConfig::default();
+        let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        let drained = prepare_task_send(&item, &config).expect("prepare the drained send");
+        let answer = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::Pump(&open),
+            &drained,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("the drained send commits");
+        let route_id = sent_route(answer);
+        crate::test_support::owed_notices::pump_until_idle(open.notices()).await;
+        assert_eq!(owed_doorbells(&fx, route_id).await, 0);
+
+        let kept = prepare_task_send(&item, &config).expect("prepare the kept send");
+        let answer = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &kept,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("the kept send commits");
+        assert_eq!(sent_route(answer), route_id);
+        assert_eq!(owed_doorbells(&fx, route_id).await, 1);
+        let _closed = handle.close().await;
+    }
+
     #[tokio::test]
     async fn plain_send_writes_task_run_queue_feed_event_notice_and_route_priority() {
         let fx = TaskSendFixture::new().await;
@@ -2337,7 +2418,7 @@ mod tests {
         let answer = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             SendMode::Fresh,
         )
@@ -2438,9 +2519,15 @@ mod tests {
             TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"k":0}"#.to_vec());
         item0.once = Some(SendOnce::new("order-keep-0", 0).unwrap());
         let prep0 = prepare_task_send(&item0, &cfg).unwrap();
-        let ans0 = send_task(&fx.core, StatementLog::Off, None, &prep0, SendMode::Fresh)
-            .await
-            .expect("initial keep=0 send commits");
+        let ans0 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep0,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("initial keep=0 send commits");
         let first_id = match ans0.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
@@ -2451,7 +2538,7 @@ mod tests {
         let ans0_replay = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep0_replay,
             SendMode::Fresh,
         )
@@ -2473,7 +2560,7 @@ mod tests {
         let err0 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep0_diff,
             SendMode::Fresh,
         )
@@ -2495,7 +2582,7 @@ mod tests {
         let ans0_reuse = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep0_reuse,
             SendMode::Fresh,
         )
@@ -2515,9 +2602,15 @@ mod tests {
             TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"k":30}"#.to_vec());
         item30.once = Some(SendOnce::new("order-keep-30d", thirty_days).unwrap());
         let prep30 = prepare_task_send(&item30, &cfg).unwrap();
-        let ans30 = send_task(&fx.core, StatementLog::Off, None, &prep30, SendMode::Fresh)
-            .await
-            .expect("initial keep=30d send commits");
+        let ans30 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep30,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("initial keep=30d send commits");
         let kept_id = match ans30.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
@@ -2530,7 +2623,7 @@ mod tests {
         let ans30_r1 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep30_r1,
             SendMode::Fresh,
         )
@@ -2552,7 +2645,7 @@ mod tests {
         let conflict = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep30_diff,
             SendMode::Fresh,
         )
@@ -2601,7 +2694,7 @@ mod tests {
         let ans30_after_drop = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep30_after_drop,
             SendMode::Fresh,
         )
@@ -2625,7 +2718,7 @@ mod tests {
         let ans30_expired = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep30_expired,
             SendMode::Fresh,
         )
@@ -2692,9 +2785,15 @@ mod tests {
             })
             .collect();
         let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &cfg).unwrap();
-        let ans = send_task_batch(&fx.core, StatementLog::Off, None, &batch, SendMode::Fresh)
-            .await
-            .expect("1,000-item batch commits");
+        let ans = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &batch,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("1,000-item batch commits");
         assert_eq!(ans.items.len(), 1_000);
 
         let task_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
@@ -2736,7 +2835,7 @@ mod tests {
         let seed_ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_seed,
             SendMode::Fresh,
         )
@@ -2755,7 +2854,7 @@ mod tests {
         let _ = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_refuse,
             SendMode::Fresh,
         )
@@ -2788,7 +2887,7 @@ mod tests {
         let err = send_task_batch(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &conflict_batch,
             SendMode::Fresh,
         )
@@ -2833,7 +2932,7 @@ mod tests {
         let err = send_task_batch(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &refuse_batch,
             SendMode::Fresh,
         )
@@ -2875,7 +2974,7 @@ mod tests {
         let mixed_ans = send_task_batch(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &mixed_batch,
             SendMode::Fresh,
         )
@@ -2907,7 +3006,7 @@ mod tests {
         let skew_err = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_skew,
             SendMode::Fresh,
         )
@@ -2929,7 +3028,7 @@ mod tests {
         let far_at_ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_far_at,
             SendMode::Fresh,
         )
@@ -2944,7 +3043,7 @@ mod tests {
         let far_delay_ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_far_delay,
             SendMode::Fresh,
         )
@@ -2960,9 +3059,15 @@ mod tests {
             scope: DeadlineScope::BeforeFirstAttempt,
         });
         let prep_dl = prepare_task_send(&bad_dl, &cfg).unwrap();
-        let dl_err = send_task(&fx.core, StatementLog::Off, None, &prep_dl, SendMode::Fresh)
-            .await
-            .unwrap_err();
+        let dl_err = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_dl,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(
             dl_err,
             SendTaskError::DeadlineNotAfterDueTime { .. }
@@ -2975,7 +3080,7 @@ mod tests {
         let mis_err = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_mis,
             SendMode::Fresh,
         )
@@ -2994,7 +3099,14 @@ mod tests {
         let db_item = TaskSendItem::new("db_step_task", fx.period_14d_class, b"x".to_vec());
         let prep_db = prepare_task_send(&db_item, &cfg).unwrap();
         assert!(matches!(
-            send_task(&fx.core, StatementLog::Off, None, &prep_db, SendMode::Fresh).await,
+            send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep_db,
+                SendMode::Fresh
+            )
+            .await,
             Err(SendTaskError::TaskNotQueued { .. })
         ));
 
@@ -3014,16 +3126,28 @@ mod tests {
         assert_ne!(prep_c1.encoded_input, prep_c2.encoded_input);
         assert_eq!(prep_c1.request_digest, prep_c2.request_digest);
 
-        let a1 = send_task(&fx.core, StatementLog::Off, None, &prep_c1, SendMode::Fresh)
-            .await
-            .expect("first codec send commits");
+        let a1 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_c1,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("first codec send commits");
         let id1 = match a1.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
         };
-        let a2 = send_task(&fx.core, StatementLog::Off, None, &prep_c2, SendMode::Fresh)
-            .await
-            .expect("second codec send replays by plain digest");
+        let a2 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_c2,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("second codec send replays by plain digest");
         assert_eq!(
             a2.item,
             SendItemOutcome::Replayed {
@@ -3053,7 +3177,7 @@ mod tests {
         let ans_forever = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_forever,
             SendMode::Fresh,
         )
@@ -3101,9 +3225,15 @@ mod tests {
             TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"k":90}"#.to_vec());
         item90.once = Some(SendOnce::new("order-keep-90d", ninety_days).unwrap());
         let prep90 = prepare_task_send(&item90, &cfg).unwrap();
-        let ans90 = send_task(&fx.core, StatementLog::Off, None, &prep90, SendMode::Fresh)
-            .await
-            .expect("90-day keep send commits");
+        let ans90 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep90,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("90-day keep send commits");
         let id90 = match ans90.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
@@ -3141,7 +3271,7 @@ mod tests {
         let ans90_day60 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep90_day60,
             SendMode::Fresh,
         )
@@ -3166,7 +3296,7 @@ mod tests {
         let ans90_day91 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep90_day91,
             SendMode::Fresh,
         )
@@ -3189,7 +3319,7 @@ mod tests {
         let ans_forever_replay = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_forever_replay,
             SendMode::Fresh,
         )
@@ -3211,7 +3341,7 @@ mod tests {
         let conflict_err = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_forever_conflict,
             SendMode::Fresh,
         )

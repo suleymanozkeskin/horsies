@@ -520,7 +520,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::core::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
@@ -571,7 +571,7 @@ mod tests {
         let ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item, &cfg).unwrap(),
             SendMode::Fresh,
         )

@@ -191,9 +191,7 @@ pub use crate::core::history::identity::key_horizon::{
     KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS, KEY_HORIZON_MIN_MICROS,
 };
 
-pub use crate::broker::client_family::{
-    ClientFamily, FamilyCheckFailure, RecordedFamily, UnknownStoredFamily,
-};
+pub use crate::broker::client_family::{ClientFamily, FamilyCheckFailure, RecordedFamily};
 pub use crate::broker::installation::{
     InstallationId, InstallationQueryFailure, InstallationRecheck, InstallationReset,
     RecordedInstallation, ResetAfterFailure,

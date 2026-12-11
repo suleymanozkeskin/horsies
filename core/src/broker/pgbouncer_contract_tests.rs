@@ -29,7 +29,7 @@ use crate::broker::connect::{
     ProcessConnection,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::broker::process_listener::ProcessListener;
@@ -293,7 +293,7 @@ async fn send_probe(connection: &ProcessConnection, retention_class: i16) -> uui
     let answer = send_task(
         open.main(),
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )

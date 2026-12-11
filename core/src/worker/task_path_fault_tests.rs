@@ -29,7 +29,8 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
-    send_task, send_task_batch, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError,
+    send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+    SendTaskError,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
@@ -539,7 +540,7 @@ async fn send_and_claim_begin(
     let sent = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )
@@ -633,12 +634,24 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
         None,
     )
     .await;
-    let _ = send_task(&fx.core, StatementLog::Off, None, &p1, SendMode::Fresh)
-        .await
-        .expect("send p1");
-    let _ = send_task(&fx.core, StatementLog::Off, None, &p2, SendMode::Fresh)
-        .await
-        .expect("send p2");
+    let _ = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &p1,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send p1");
+    let _ = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &p2,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send p2");
 
     let (route_id, queue_id) = route_for_queue_mode(&fx, "default", ExecutionMode::Isolated).await;
     let claimed = claim_attempts(
@@ -809,9 +822,15 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
             Some(whole_limit.clone()),
         )
         .await;
-        let ans = send_task(&fx.core, StatementLog::Off, None, &p, SendMode::Fresh)
-            .await
-            .expect("send limited task");
+        let ans = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send limited task");
         match ans.item {
             SendItemOutcome::Sent {
                 task_run_id, limit, ..
@@ -919,7 +938,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     let _ = send_task_batch(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared_batch,
         SendMode::Fresh,
     )
@@ -2015,7 +2034,14 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
         let b = Arc::clone(&barrier_a);
         handles_a.push(tokio::spawn(async move {
             let _ = b.wait().await;
-            send_task(&pool, StatementLog::Off, None, &prepared, SendMode::Fresh).await
+            send_task(
+                &pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
         }));
     }
     let mut admitted_refuse = 0usize;
@@ -2066,7 +2092,14 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
         let b = Arc::clone(&barrier_b);
         handles_b.push(tokio::spawn(async move {
             let _ = b.wait().await;
-            send_task(&pool, StatementLog::Off, None, &prepared, SendMode::Fresh).await
+            send_task(
+                &pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
         }));
     }
     let mut admitted_wait = 0usize;
@@ -2117,9 +2150,15 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
             Some(DeclaredRunLimit::whole("refuse_delayed")),
         )
         .await;
-        let ans = send_task(&fx.core, StatementLog::Off, None, &p, SendMode::Fresh)
-            .await
-            .expect("send delayed limited task");
+        let ans = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send delayed limited task");
         match ans.item {
             SendItemOutcome::Sent {
                 task_run_id,
@@ -2434,7 +2473,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let err_a = send_task(
         &proxy_pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &send_a,
         SendMode::Fresh,
     )
@@ -2453,9 +2492,14 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let parsed_a =
         OutcomeUnknownTaskSend::parse(&repeat_text_a).expect("parse OutcomeUnknownTaskSend text");
 
-    let repaired_a = repeat_task_send(&fx.core, StatementLog::Off, None, &parsed_a.send)
-        .await
-        .expect("repeat_task_send repairs committed send");
+    let repaired_a = repeat_task_send(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &parsed_a.send,
+    )
+    .await
+    .expect("repeat_task_send repairs committed send");
     match repaired_a {
         RepeatOutcome::Repaired {
             first_call_committed: true,
@@ -2471,9 +2515,14 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let _ = fx
         .end_task_run_completed(expected_id_a, fx.period_14d_class)
         .await;
-    let post_end = repeat_task_send(&fx.core, StatementLog::Off, None, &parsed_a.send)
-        .await
-        .expect("post-end repeat succeeds");
+    let post_end = repeat_task_send(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &parsed_a.send,
+    )
+    .await
+    .expect("post-end repeat succeeds");
     assert!(matches!(
         post_end,
         RepeatOutcome::Repaired {
@@ -2501,7 +2550,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let err_b = send_task(
         &proxy_pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &send_b,
         SendMode::Fresh,
     )
@@ -2525,9 +2574,14 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
             .expect("check rolled back row");
     assert_eq!(pre_repeat_exists, 0);
 
-    let repaired_b = repeat_task_send(&fx.core, StatementLog::Off, None, &send_b)
-        .await
-        .expect("repeat after pre-commit reset applies cleanly");
+    let repaired_b = repeat_task_send(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &send_b,
+    )
+    .await
+    .expect("repeat after pre-commit reset applies cleanly");
     assert!(matches!(
         repaired_b,
         RepeatOutcome::Repaired {
@@ -2578,7 +2632,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let err_batch = send_task_batch(
         &proxy_pool,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared_batch,
         SendMode::Fresh,
     )
@@ -2599,10 +2653,14 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     let parsed_batch = OutcomeUnknownTaskSendBatch::parse(&batch_text)
         .expect("parse OutcomeUnknownTaskSendBatch text");
 
-    let repaired_batch =
-        repeat_task_send_batch(&fx.core, StatementLog::Off, None, &parsed_batch.batch)
-            .await
-            .expect("repeat_task_send_batch repairs committed batch");
+    let repaired_batch = repeat_task_send_batch(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &parsed_batch.batch,
+    )
+    .await
+    .expect("repeat_task_send_batch repairs committed batch");
     match repaired_batch {
         RepeatOutcome::Repaired {
             first_call_committed: true,
@@ -2650,7 +2708,14 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
         let b = Arc::clone(&barrier);
         handles.push(tokio::spawn(async move {
             let _ = b.wait().await;
-            send_task(&pool, StatementLog::Off, None, &prepared, SendMode::Fresh).await
+            send_task(
+                &pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
         }));
     }
 
@@ -2758,7 +2823,7 @@ async fn begun_through(
     let sent = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )

@@ -1355,7 +1355,8 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{
-        send_task, send_task_batch, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError,
+        send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+        SendTaskError,
     };
     use crate::core::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimit, PrepareSendConfig,
@@ -1381,9 +1382,15 @@ mod tests {
             );
             item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_whole"));
             let prep = prepare_task_send(&item, &cfg).unwrap();
-            let ans = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-                .await
-                .expect("wait_whole send succeeds");
+            let ans = send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep,
+                SendMode::Fresh,
+            )
+            .await
+            .expect("wait_whole send succeeds");
             match ans.item {
                 SendItemOutcome::Sent {
                     task_run_id, limit, ..
@@ -1467,18 +1474,30 @@ mod tests {
         let mut item = TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"a".to_vec());
         item.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
         let p1 = prepare_task_send(&item, &cfg).unwrap();
-        let a1 = send_task(&fx.core, StatementLog::Off, None, &p1, SendMode::Fresh)
-            .await
-            .expect("first refuse_whole send holds place");
+        let a1 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p1,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("first refuse_whole send holds place");
         let id1 = match a1.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
         };
 
         let p2 = prepare_task_send(&item, &cfg).unwrap();
-        let err = send_task(&fx.core, StatementLog::Off, None, &p2, SendMode::Fresh)
-            .await
-            .unwrap_err();
+        let err = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p2,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, SendTaskError::RunLimitFull { .. }));
 
         let run_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
@@ -1489,11 +1508,15 @@ mod tests {
 
         fx.end_task_run_completed(id1, fx.period_14d_class).await;
         let p3 = prepare_task_send(&item, &cfg).unwrap();
-        assert!(
-            send_task(&fx.core, StatementLog::Off, None, &p3, SendMode::Fresh)
-                .await
-                .is_ok()
-        );
+        assert!(send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p3,
+            SendMode::Fresh
+        )
+        .await
+        .is_ok());
     }
 
     #[tokio::test]
@@ -1507,9 +1530,15 @@ mod tests {
         wait_item.declared_run_limit = Some(DeclaredRunLimit::whole("wait_reuse"));
         let t0 = fx.db_now().await;
         let p1 = prepare_task_send(&wait_item, &cfg).unwrap();
-        let a1 = send_task(&fx.core, StatementLog::Off, None, &p1, SendMode::Fresh)
-            .await
-            .unwrap();
+        let a1 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p1,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
         let h1 = match a1.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
@@ -1527,9 +1556,15 @@ mod tests {
 
         // Next WAIT send at T0 + 10s gets place with due_at == reuse_from (~T0 + 60s).
         let p2 = prepare_task_send(&wait_item, &cfg).unwrap();
-        let a2 = send_task(&fx.core, StatementLog::Off, None, &p2, SendMode::Fresh)
-            .await
-            .unwrap();
+        let a2 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &p2,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
         let (h2, may_run_from) = match a2.item {
             SendItemOutcome::Sent {
                 task_run_id,
@@ -1585,9 +1620,15 @@ mod tests {
         ref_item.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_reuse"));
         ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
         let pr1 = prepare_task_send(&ref_item, &cfg).unwrap();
-        let ar1 = send_task(&fx.core, StatementLog::Off, None, &pr1, SendMode::Fresh)
-            .await
-            .unwrap();
+        let ar1 = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &pr1,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
         let r1 = match ar1.item {
             SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
             other => panic!("expected Sent, got {other:?}"),
@@ -1599,7 +1640,14 @@ mod tests {
         ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
         let pr2 = prepare_task_send(&ref_item, &cfg).unwrap();
         assert!(matches!(
-            send_task(&fx.core, StatementLog::Off, None, &pr2, SendMode::Fresh).await,
+            send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &pr2,
+                SendMode::Fresh
+            )
+            .await,
             Err(SendTaskError::RunLimitFull { .. })
         ));
 
@@ -1607,11 +1655,15 @@ mod tests {
         fx.advance_clock(Duration::from_secs(55)).await;
         ref_item.task_run_id = Some(fx.mint_id_at_db_now().await);
         let pr3 = prepare_task_send(&ref_item, &cfg).unwrap();
-        assert!(
-            send_task(&fx.core, StatementLog::Off, None, &pr3, SendMode::Fresh)
-                .await
-                .is_ok()
-        );
+        assert!(send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &pr3,
+            SendMode::Fresh
+        )
+        .await
+        .is_ok());
     }
 
     #[tokio::test]
@@ -1626,7 +1678,7 @@ mod tests {
         let _ = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&ref_direct, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -1639,7 +1691,7 @@ mod tests {
         let ans_ref_del = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_ref_del,
             SendMode::Fresh,
         )
@@ -1692,7 +1744,7 @@ mod tests {
         let ans_h2 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&wait_item, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -1710,7 +1762,7 @@ mod tests {
         let ans_d2 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&wait_del, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -1737,7 +1789,7 @@ mod tests {
         let ans_direct = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&direct_after, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -1832,9 +1884,15 @@ mod tests {
             }
         }
         let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &cfg).unwrap();
-        let _ = send_task_batch(&fx.core, StatementLog::Off, None, &batch, SendMode::Fresh)
-            .await
-            .expect("seed 70 keys x 2 runs");
+        let _ = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &batch,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("seed 70 keys x 2 runs");
 
         let facts_before = read_run_limit_facts(&fx.core, StatementLog::Off, "wait_per_field")
             .await

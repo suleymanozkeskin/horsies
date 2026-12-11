@@ -21,7 +21,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskAnswer,
+    send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskAnswer,
     SendTaskBatchAnswer, SendTaskError,
 };
 use crate::broker::error::BrokerError;
@@ -1531,14 +1531,14 @@ enum ClassMeta {
 pub async fn repeat_task_send(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
     let batch = PreparedTaskSendBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
     };
-    match repeat_task_send_batch(pool, log, notice_pump, &batch).await? {
+    match repeat_task_send_batch(pool, log, drain, &batch).await? {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -1588,7 +1588,7 @@ pub async fn repeat_task_send(
 pub async fn repeat_task_send_batch(
     pool: &CorePool,
     log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
+    drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
     if batch.items.is_empty() {
@@ -1639,7 +1639,7 @@ pub async fn repeat_task_send_batch(
     drop(conn);
 
     // 3. Open range(s): execute send_task_batch with SendMode::Repeat.
-    match send_task_batch(pool, log, notice_pump, batch, SendMode::Repeat).await {
+    match send_task_batch(pool, log, drain, batch, SendMode::Repeat).await {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
@@ -3180,9 +3180,15 @@ mod tests {
             TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"a":1}"#.to_vec());
         item_a.task_run_id = Some(mint_task_id_at(t0.timestamp_millis()).unwrap());
         let prep_a = prepare_task_send(&item_a, &cfg).unwrap();
-        let _ = send_task(&fx.core, StatementLog::Off, None, &prep_a, SendMode::Fresh)
-            .await
-            .expect("commit item A");
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_a,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("commit item A");
 
         let token_a = OutcomeUnknownTaskSend {
             send: prep_a.clone(),
@@ -3190,9 +3196,14 @@ mod tests {
         .to_text()
         .unwrap();
         let parsed_a = OutcomeUnknownTaskSend::parse(&token_a).unwrap();
-        let rep_a = repeat_task_send(&fx.core, StatementLog::Off, None, &parsed_a.send)
-            .await
-            .expect("repeat committed item A");
+        let rep_a = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &parsed_a.send,
+        )
+        .await
+        .expect("repeat committed item A");
         assert!(matches!(
             rep_a,
             RepeatOutcome::Repaired {
@@ -3234,7 +3245,14 @@ mod tests {
 
         // Fresh send fails skew check.
         assert!(matches!(
-            send_task(&fx.core, StatementLog::Off, None, &prep_b, SendMode::Fresh).await,
+            send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prep_b,
+                SendMode::Fresh
+            )
+            .await,
             Err(SendTaskError::ClientClockSkewTooLarge { .. })
         ));
 
@@ -3245,9 +3263,14 @@ mod tests {
         .to_text()
         .unwrap();
         let parsed_b = OutcomeUnknownTaskSend::parse(&token_b).unwrap();
-        let rep_b1 = repeat_task_send(&fx.core, StatementLog::Off, None, &parsed_b.send)
-            .await
-            .expect("repeat uncommitted item B in open range");
+        let rep_b1 = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &parsed_b.send,
+        )
+        .await
+        .expect("repeat uncommitted item B in open range");
         assert!(matches!(
             rep_b1,
             RepeatOutcome::Repaired {
@@ -3259,9 +3282,14 @@ mod tests {
         ));
 
         // Second repeat finds committed item B (first_call_committed = true).
-        let rep_b2 = repeat_task_send(&fx.core, StatementLog::Off, None, &parsed_b.send)
-            .await
-            .expect("second repeat finds committed item B");
+        let rep_b2 = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &parsed_b.send,
+        )
+        .await
+        .expect("second repeat finds committed item B");
         assert!(matches!(
             rep_b2,
             RepeatOutcome::Repaired {
@@ -3277,10 +3305,14 @@ mod tests {
         .to_text()
         .unwrap();
         let parsed_batch = OutcomeUnknownTaskSendBatch::parse(&token_batch).unwrap();
-        let rep_batch_1 =
-            repeat_task_send_batch(&fx.core, StatementLog::Off, None, &parsed_batch.batch)
-                .await
-                .expect("first batch repeat commits");
+        let rep_batch_1 = repeat_task_send_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &parsed_batch.batch,
+        )
+        .await
+        .expect("first batch repeat commits");
         assert!(matches!(
             rep_batch_1,
             RepeatOutcome::Repaired {
@@ -3288,10 +3320,14 @@ mod tests {
                 ref answer,
             } if answer.items.len() == 3
         ));
-        let rep_batch_2 =
-            repeat_task_send_batch(&fx.core, StatementLog::Off, None, &parsed_batch.batch)
-                .await
-                .expect("second batch repeat sees committed");
+        let rep_batch_2 = repeat_task_send_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &parsed_batch.batch,
+        )
+        .await
+        .expect("second batch repeat sees committed");
         assert!(matches!(
             rep_batch_2,
             RepeatOutcome::Repaired {
@@ -3319,9 +3355,14 @@ mod tests {
         assert!(close_rep.closed_count() >= 1);
 
         // Even while CLOSED, repeating committed item A STILL returns first_call_committed = true!
-        let rep_a_closed = repeat_task_send(&fx.core, StatementLog::Off, None, &prep_a)
-            .await
-            .expect("repeat committed item A in closed range");
+        let rep_a_closed = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_a,
+        )
+        .await
+        .expect("repeat committed item A in closed range");
         assert!(matches!(
             rep_a_closed,
             RepeatOutcome::Repaired {
@@ -3331,9 +3372,14 @@ mod tests {
         ));
 
         // 3. Uncommitted item in CLOSED range -> RefusedFirstCallNotCommitted!
-        let rep_closed = repeat_task_send(&fx.core, StatementLog::Off, None, &prep_closed)
-            .await
-            .expect("repeat uncommitted item in closed range");
+        let rep_closed = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_closed,
+        )
+        .await
+        .expect("repeat uncommitted item in closed range");
         let closed_range_id = match rep_closed {
             RepeatOutcome::RefusedFirstCallNotCommitted {
                 retention_class_id,
@@ -3351,9 +3397,14 @@ mod tests {
             .execute(&fx.pool)
             .await
             .unwrap();
-        let rep_detaching = repeat_task_send(&fx.core, StatementLog::Off, None, &prep_closed)
-            .await
-            .expect("repeat in detaching range");
+        let rep_detaching = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_closed,
+        )
+        .await
+        .expect("repeat in detaching range");
         assert_eq!(
             rep_detaching,
             RepeatOutcome::OutcomeUnknowable {
@@ -3397,9 +3448,14 @@ mod tests {
             "expected leaf {leaf_ident} to be physically dropped"
         );
 
-        let rep_dropped = repeat_task_send(&fx.core, StatementLog::Off, None, &prep_closed)
-            .await
-            .expect("repeat after leaf drop handles 42P01 cleanly");
+        let rep_dropped = repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep_closed,
+        )
+        .await
+        .expect("repeat after leaf drop handles 42P01 cleanly");
         assert_eq!(
             rep_dropped,
             RepeatOutcome::OutcomeUnknowable {

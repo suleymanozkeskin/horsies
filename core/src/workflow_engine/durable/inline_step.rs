@@ -1449,6 +1449,36 @@ async fn finish_inline_failure_tx(
 // Lost inline attempt recovery (`ended_by = 2`) on the next wake-up
 // ---------------------------------------------------------------------------
 
+/// The leaves of one workflow run that the recovery of its lost inline
+/// attempts reads and writes, named for its retention class and period.
+pub(crate) struct LostInlineLeaves<'a> {
+    pub(crate) run: &'a str,
+    pub(crate) steps: &'a str,
+    pub(crate) outcomes: &'a str,
+    pub(crate) wake_ups: &'a str,
+    pub(crate) task_runs: &'a str,
+    pub(crate) superseded: &'a str,
+}
+
+/// The workflow run whose lost inline attempts a wake-up recovers: its id,
+/// its retention class, the claim generation of the wake-up that recovers
+/// them, and its leaves.
+pub(crate) struct LostInlineRun<'a> {
+    pub(crate) workflow_run_id: Uuid,
+    pub(crate) retention_class_id: i16,
+    pub(crate) current_claim_generation: i64,
+    pub(crate) leaves: LostInlineLeaves<'a>,
+}
+
+/// The step counters of the workflow run that the end of a lost attempt's
+/// step moves: the recovery writes them to the run row, and the caller
+/// keeps them for the rest of its wake-up.
+pub(crate) struct RunStepCounters<'a> {
+    pub(crate) next_ended_rank: &'a mut i32,
+    pub(crate) open_steps: &'a mut i32,
+    pub(crate) failed_steps: &'a mut i32,
+}
+
 /// Recovers any inline step whose `inline_attempt_claim_generation` belongs to
 /// an older wake-up generation inside the caller's locked `X(R)` transaction.
 ///
@@ -1459,158 +1489,235 @@ async fn finish_inline_failure_tx(
 /// same code with the exit facts of the record. It retries only when the
 /// stored retry policy of its task run names its error code and attempts
 /// are left ([`lost_attempt_retries`]).
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
-    outcomes_leaf: &str,
-    wake_ups_leaf: &str,
-    task_runs_leaf: &str,
-    sup_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    current_claim_generation: i64,
-    next_ended_rank: &mut i32,
-    open_steps: &mut i32,
-    failed_steps: &mut i32,
+    run: &LostInlineRun<'_>,
+    counters: &mut RunStepCounters<'_>,
     steps: &mut [RecordedStepRow],
     deadline: WorkDeadline,
 ) -> Result<LostInlineRecoveryReport, BrokerError> {
     let mut report = LostInlineRecoveryReport::default();
-
     for step in steps.iter_mut() {
-        if step.kind != DurableStepKind::InlineTask || step.state != DurableStepState::Started {
+        let Some(lost) = LostInlineAttempt::of_step(step, run.current_claim_generation) else {
             continue;
+        };
+        let generation = lost.generation;
+        match recover_lost_inline_step(tx, log, run, counters, step, lost, deadline).await? {
+            StepRecovery::EndNotRecorded => {
+                report.wake_up_end_not_recorded_gen = Some(generation);
+                return Ok(report);
+            }
+            StepRecovery::NotEnded => {}
+            StepRecovery::RetryWaits => report.recovered_steps.push(step.step_seq),
+            StepRecovery::StepFailed => {
+                report.recovered_steps.push(step.step_seq);
+                report.terminal_failed_steps.push(step.step_seq);
+            }
         }
-        let (Some(older_gen), Some(claimed_at), Some(began_at)) = (
+    }
+    Ok(report)
+}
+
+/// The live facts of an inline attempt that an older wake-up began and did
+/// not end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LostInlineAttempt {
+    generation: i64,
+    claimed_at: DateTime<Utc>,
+    began_at: DateTime<Utc>,
+    task_run_id: Uuid,
+}
+
+impl LostInlineAttempt {
+    /// The lost attempt of `step`: a started inline step with a task run
+    /// whose live attempt facts name a generation older than
+    /// `current_generation`. `None` for every other step. Pure.
+    fn of_step(step: &RecordedStepRow, current_generation: i64) -> Option<Self> {
+        let started_inline = matches!(step.kind, DurableStepKind::InlineTask)
+            && matches!(step.state, DurableStepState::Started);
+        let (true, Some(generation), Some(claimed_at), Some(began_at), Some(task_run_id)) = (
+            started_inline,
             step.inline_attempt_claim_generation,
             step.inline_attempt_claimed_at,
             step.inline_attempt_began_at,
+            step.task_run_id,
         ) else {
-            continue;
+            return None;
         };
-        if older_gen >= current_claim_generation {
-            continue;
-        }
-        let Some(task_run_id) = step.task_run_id else {
-            continue;
-        };
-
-        // Read the ended wake-up row for `older_gen`.
-        let wu_sql = format!(
-            "SELECT worker_id, ended_how, exit_kind, exit_value \
-             FROM horsies.{wake_ups_leaf} \
-             WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3"
-        );
-        let wu_rows = match query_unnamed_in(
-            tx,
-            log,
-            "durable_inline_recover_read_wake_up",
-            &wu_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Int8,
-                ParameterType::Int2,
-            ],
-            &[&workflow_run_id, &older_gen, &retention_class_id],
-            deadline,
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(err) if is_undefined_table(&err) => Vec::new(),
-            Err(err) => return Err(BrokerError::from(err)),
-        };
-
-        let Some(record) = wu_rows.first().map(lost_wake_up_record).transpose()? else {
-            // Missing wake-up fact row for an older inline attempt -> defect 15.
-            report.wake_up_end_not_recorded_gen = Some(older_gen);
-            return Ok(report);
-        };
-        let LostWakeUpRecord {
-            worker_id: older_worker_id,
-            ended_how: wake_ended_how,
-            exit_facts: record_exit_facts,
-        } = record;
-        let (attempt_seat_end, built_in_code) = match lost_inline_end(wake_ended_how) {
-            LostInlineEnd::EndNotRecorded => {
-                report.wake_up_end_not_recorded_gen = Some(older_gen);
-                return Ok(report);
-            }
-            LostInlineEnd::Recorded { seat_end, code } => (seat_end, code),
-        };
-        let attempt_exit_facts = match attempt_seat_end.requires_exit_facts() {
-            true => Some(record_exit_facts.unwrap_or_else(|| {
-                panic!(
-                    "the wake-up record of workflow run {workflow_run_id} generation {older_gen} \
-                     ends with {wake_ended_how:?} and holds no exit facts, which its CHECK requires"
-                )
-            })),
+        match generation < current_generation {
+            true => Some(Self {
+                generation,
+                claimed_at,
+                began_at,
+                task_run_id,
+            }),
             false => None,
-        };
+        }
+    }
+}
 
-        // Read task_name_id, max_attempts and the stored options from horsies_task_runs_<leaf>.
-        let tr_sql = format!(
-            "SELECT t.task_name_id, t.max_attempts, o.options \
-             FROM horsies.{task_runs_leaf} t \
-             JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
-             WHERE t.id = $1 AND t.retention_class_id = $2"
-        );
-        let tr_rows = query_unnamed_in(
-            tx,
-            log,
-            "durable_inline_recover_read_task",
-            &tr_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&task_run_id, &retention_class_id],
-            deadline,
-        )
-        .await?;
-        let Some(tr_row) = tr_rows.first() else {
-            continue;
-        };
-        let task_name_id: i32 =
-            get_col(tr_row, "durable_inline_recover_read_task", "task_name_id")?;
-        let max_attempts: i16 =
-            get_col(tr_row, "durable_inline_recover_read_task", "max_attempts")?;
-        let stored_options: Vec<u8> =
-            get_col(tr_row, "durable_inline_recover_read_task", "options")?;
+/// What the recovery of one lost inline attempt did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepRecovery {
+    /// The wake-up record of the attempt's generation is missing, or it
+    /// names no end (a defect): the run is quarantined, and the recovery
+    /// stops.
+    EndNotRecorded,
+    /// The attempt was not ended: its task run row is missing, or its end
+    /// did not apply (a lost claim, a state conflict, a missing leaf).
+    NotEnded,
+    /// The attempt ended, and its retry waits.
+    RetryWaits,
+    /// The attempt ended its task run, and its step failed with the code of
+    /// the loss.
+    StepFailed,
+}
 
-        let sup_sql = format!(
-            "SELECT count(*)::smallint AS cnt \
-             FROM horsies.{sup_leaf} \
-             WHERE task_run_id = $1 AND retention_class_id = $2"
-        );
-        let prior_sup: i16 = match query_unnamed_in(
-            tx,
-            log,
-            "durable_inline_recover_count_sup",
-            &sup_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&task_run_id, &retention_class_id],
-            deadline,
+/// Recovers the lost attempt `lost` of `step`: reads the wake-up record of
+/// its generation and its task run, writes its end (a retry when its policy
+/// names its code and attempts are left), and clears its live facts or
+/// fails its step. Writes in `tx`; it does not commit.
+async fn recover_lost_inline_step(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    counters: &mut RunStepCounters<'_>,
+    step: &mut RecordedStepRow,
+    lost: LostInlineAttempt,
+    deadline: WorkDeadline,
+) -> Result<StepRecovery, BrokerError> {
+    // A missing wake-up record of an older inline attempt is defect 15.
+    let Some(record) = read_lost_wake_up_record(tx, log, run, lost.generation, deadline).await?
+    else {
+        return Ok(StepRecovery::EndNotRecorded);
+    };
+    let Some(end) = lost_attempt_end(&record, run.workflow_run_id, lost.generation) else {
+        return Ok(StepRecovery::EndNotRecorded);
+    };
+    let Some(task) = read_lost_task_run(tx, log, run, lost.task_run_id, deadline).await? else {
+        return Ok(StepRecovery::NotEnded);
+    };
+    let prior = count_superseded_attempts(tx, log, run, lost.task_run_id, deadline).await?;
+    let facts = LostAttemptFacts {
+        lost,
+        record_worker_id: record.worker_id,
+        record_seat_end: record.ended_how,
+        end,
+        task,
+        attempt: prior.saturating_add(1).clamp(1, 32_767),
+    };
+    let message = facts.message();
+    let _error_code_id =
+        lookup_error_code_id_in(tx, log, facts.end.code.as_str(), deadline).await?;
+    let ended_at = match end_lost_attempt(tx, log, run, &facts, &message, deadline).await? {
+        LostAttemptWrite::NotApplied => return Ok(StepRecovery::NotEnded),
+        LostAttemptWrite::RetryWaits => None,
+        LostAttemptWrite::Ended { ended_at } => Some(ended_at),
+    };
+    step.inline_attempt_claimed_at = None;
+    step.inline_attempt_began_at = None;
+    step.inline_attempt_claim_generation = None;
+    let Some(ended_at) = ended_at else {
+        clear_inline_live_facts(tx, log, run, step.step_seq, deadline).await?;
+        return Ok(StepRecovery::RetryWaits);
+    };
+    let failure = LostStepFailure {
+        ended_at,
+        code: facts.end.code.as_str(),
+        message: &message,
+    };
+    fail_step_of_lost_attempt(tx, log, run, counters, step, &failure, deadline).await?;
+    Ok(StepRecovery::StepFailed)
+}
+
+/// The end of a lost inline attempt: its seat end, its error code and the
+/// exit facts of its child, when its seat end follows a child exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LostAttemptEnd {
+    seat_end: SeatEndCode,
+    code: BuiltInCode,
+    exit_facts: Option<ExitFacts>,
+}
+
+/// The end of an inline attempt lost in the wake-up of `record`
+/// (generation `generation` of `workflow_run_id`): [`lost_inline_end`],
+/// with the exit facts of the record. `None` when the record names no end.
+/// Pure.
+///
+/// # Panics
+///
+/// When the record ends with a seat end that follows a child exit and holds
+/// no exit facts, which its CHECK requires (a defect of the store).
+fn lost_attempt_end(
+    record: &LostWakeUpRecord,
+    workflow_run_id: Uuid,
+    generation: i64,
+) -> Option<LostAttemptEnd> {
+    let (seat_end, code) = match lost_inline_end(record.ended_how) {
+        LostInlineEnd::EndNotRecorded => return None,
+        LostInlineEnd::Recorded { seat_end, code } => (seat_end, code),
+    };
+    let exit_facts = match seat_end.requires_exit_facts() {
+        true => Some(record.exit_facts.unwrap_or_else(|| {
+            panic!(
+                "the wake-up record of workflow run {workflow_run_id} generation {generation} \
+                 ends with {:?} and holds no exit facts, which its CHECK requires",
+                record.ended_how
+            )
+        })),
+        false => None,
+    };
+    Some(LostAttemptEnd {
+        seat_end,
+        code,
+        exit_facts,
+    })
+}
+
+/// The facts of a lost attempt's task run that its end needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LostTaskRun {
+    task_name_id: i32,
+    max_attempts: i16,
+    stored_options: Vec<u8>,
+}
+
+/// What the recovery knows of one lost attempt when it writes its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LostAttemptFacts {
+    lost: LostInlineAttempt,
+    /// The worker of the wake-up record of the attempt's generation.
+    record_worker_id: i32,
+    /// The seat end of that wake-up record.
+    record_seat_end: SeatEndCode,
+    end: LostAttemptEnd,
+    task: LostTaskRun,
+    /// The number of the lost attempt: one more than its superseded
+    /// attempts.
+    attempt: i16,
+}
+
+impl LostAttemptFacts {
+    /// The error message of the end. Pure.
+    fn message(&self) -> String {
+        format!(
+            "recovered lost inline step attempt {} from wake-up generation {} (ended_how={})",
+            self.attempt,
+            self.lost.generation,
+            self.record_seat_end.to_db_code()
         )
-        .await
-        {
-            Ok(rows) => rows
-                .first()
-                .map(|r| get_col::<i16>(r, "durable_inline_recover_count_sup", "cnt"))
-                .transpose()?
-                .unwrap_or(0),
-            Err(err) if is_undefined_table(&err) => 0,
-            Err(err) => return Err(BrokerError::from(err)),
+    }
+
+    /// The end of the attempt for `run`, with `message`: a retry with no
+    /// delay when its stored policy names its code and attempts are left
+    /// ([`lost_attempt_retries`]). Pure.
+    fn task_end(&self, run: &LostInlineRun<'_>, message: &str) -> DirectStepTaskEnd {
+        let count = LostAttemptCount {
+            attempt: self.attempt,
+            max_attempts: self.task.max_attempts,
         };
-        let lost_attempt = prior_sup.saturating_add(1).clamp(1, 32_767);
-        let retry_cfg = match lost_attempt_retries(
-            LostAttemptCount {
-                attempt: lost_attempt,
-                max_attempts,
-            },
-            &stored_options,
-            built_in_code,
-        ) {
+        let retry = match lost_attempt_retries(count, &self.task.stored_options, self.end.code) {
             LostAttemptRetry::Retries => Some(EndTaskRunRetry {
                 delay: Duration::ZERO,
                 retry_route_id: None,
@@ -1618,194 +1725,413 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             }),
             LostAttemptRetry::Ends => None,
         };
-
-        let code_str = built_in_code.as_str();
-        let _ = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
-        let msg = format!(
-            "recovered lost inline step attempt {} from wake-up generation {} (ended_how={})",
-            lost_attempt,
-            older_gen,
-            wake_ended_how.to_db_code()
-        );
-
-        let end_res = end_direct_step_task_in_tx(
-            tx,
-            log,
-            &DirectStepTaskEnd {
-                task_run_id,
-                workflow_run_id,
-                retention_class_id,
-                invocation: 2,
-                task_name_id,
-                worker_id: older_worker_id,
-                claim_generation: older_gen,
-                claimed_at,
-                began_at,
-                attempt: lost_attempt,
-                ended_by: AttemptEndedBy::Recovery,
-                outcome: RunEndKind::Failed,
-                ended_how: attempt_seat_end,
-                exit_facts: attempt_exit_facts,
-                error_code: Some(code_str.to_owned()),
-                error_message: Some(msg.clone()),
-                error_data: None,
-                retry: retry_cfg,
-            },
-            deadline,
-        )
-        .await
-        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
-
-        let (ended_at, will_retry) = match end_res {
-            EndTaskRunItemOutcome::Applied {
-                ended_at,
-                next_attempt,
-                ..
-            }
-            | EndTaskRunItemOutcome::AlreadyApplied {
-                ended_at,
-                next_attempt,
-                ..
-            } => (ended_at, next_attempt.is_some()),
-            _ => continue,
-        };
-
-        step.inline_attempt_claimed_at = None;
-        step.inline_attempt_began_at = None;
-        step.inline_attempt_claim_generation = None;
-        report.recovered_steps.push(step.step_seq);
-
-        if will_retry {
-            let clear_sql = format!(
-                "UPDATE horsies.{steps_leaf} \
-                 SET inline_attempt_claimed_at = NULL, \
-                     inline_attempt_began_at = NULL, \
-                     inline_attempt_claim_generation = NULL \
-                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_inline_recover_clear_live",
-                &clear_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                ],
-                &[&workflow_run_id, &step.step_seq, &retention_class_id],
-                deadline,
-            )
-            .await?;
-        } else {
-            let err_id = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
-            let env = encode_step_error_envelope(code_str, Some(&msg), None);
-            let rank = *next_ended_rank;
-            *next_ended_rank += 1;
-            *open_steps = (*open_steps - 1).max(0);
-            *failed_steps += 1;
-
-            let ins_out_sql = format!(
-                "INSERT INTO horsies.{outcomes_leaf} ( \
-                     workflow_run_id, recorded_at, signal_seq, step_seq, \
-                     error_code_id, outcome_kind, retention_class_id, envelope \
-                 ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
-                 ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_inline_recover_insert_outcome",
-                &ins_out_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Bytea,
-                ],
-                &[
-                    &workflow_run_id,
-                    &ended_at,
-                    &step.step_seq,
-                    &err_id,
-                    &retention_class_id,
-                    &env,
-                ],
-                deadline,
-            )
-            .await?;
-
-            let upd_step_sql = format!(
-                "UPDATE horsies.{steps_leaf} \
-                 SET state = 5::smallint, \
-                     ended_at = $4, \
-                     ended_rank = $5, \
-                     inline_attempt_claimed_at = NULL, \
-                     inline_attempt_began_at = NULL, \
-                     inline_attempt_claim_generation = NULL \
-                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3"
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_inline_recover_mark_failed",
-                &upd_step_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int4,
-                ],
-                &[
-                    &workflow_run_id,
-                    &step.step_seq,
-                    &retention_class_id,
-                    &ended_at,
-                    &rank,
-                ],
-                deadline,
-            )
-            .await?;
-
-            let upd_run_sql = format!(
-                "UPDATE horsies.{run_leaf} \
-                 SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
-                 WHERE id = $1 AND retention_class_id = $2"
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_inline_recover_update_run",
-                &upd_run_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int2,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                ],
-                &[
-                    &workflow_run_id,
-                    &retention_class_id,
-                    &*open_steps,
-                    &*failed_steps,
-                    &*next_ended_rank,
-                ],
-                deadline,
-            )
-            .await?;
-
-            step.state = DurableStepState::Failed;
-            step.ended_at = Some(ended_at);
-            step.ended_rank = Some(rank);
-            report.terminal_failed_steps.push(step.step_seq);
+        DirectStepTaskEnd {
+            task_run_id: self.lost.task_run_id,
+            workflow_run_id: run.workflow_run_id,
+            retention_class_id: run.retention_class_id,
+            invocation: 2,
+            task_name_id: self.task.task_name_id,
+            worker_id: self.record_worker_id,
+            claim_generation: self.lost.generation,
+            claimed_at: self.lost.claimed_at,
+            began_at: self.lost.began_at,
+            attempt: self.attempt,
+            ended_by: AttemptEndedBy::Recovery,
+            outcome: RunEndKind::Failed,
+            ended_how: self.end.seat_end,
+            exit_facts: self.end.exit_facts,
+            error_code: Some(self.end.code.as_str().to_owned()),
+            error_message: Some(message.to_owned()),
+            error_data: None,
+            retry,
         }
     }
+}
 
-    Ok(report)
+/// What the end write of a lost attempt gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LostAttemptWrite {
+    /// The end did not apply: the claim is gone, the state forbids it, no
+    /// task run exists, or a leaf is missing.
+    NotApplied,
+    /// The attempt ended (now or in an earlier transaction), and its retry
+    /// waits.
+    RetryWaits,
+    /// The attempt ended its task run at `ended_at` (now or earlier).
+    Ended { ended_at: DateTime<Utc> },
+}
+
+/// Writes the end of the lost attempt of `facts` with `message`
+/// ([`LostAttemptFacts::task_end`]). Writes in `tx`; it does not commit.
+///
+/// Errors: the end function failed; its error text as a
+/// [`BrokerError::HistoryReadContract`].
+async fn end_lost_attempt(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    facts: &LostAttemptFacts,
+    message: &str,
+    deadline: WorkDeadline,
+) -> Result<LostAttemptWrite, BrokerError> {
+    let end = facts.task_end(run, message);
+    let outcome = end_direct_step_task_in_tx(tx, log, &end, deadline)
+        .await
+        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+    Ok(match outcome {
+        EndTaskRunItemOutcome::Applied {
+            ended_at,
+            next_attempt,
+            ..
+        }
+        | EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt,
+            ..
+        } => match next_attempt {
+            Some(_) => LostAttemptWrite::RetryWaits,
+            None => LostAttemptWrite::Ended { ended_at },
+        },
+        EndTaskRunItemOutcome::LostClaim { .. }
+        | EndTaskRunItemOutcome::SourceStateConflict { .. }
+        | EndTaskRunItemOutcome::TaskAbsent
+        | EndTaskRunItemOutcome::MissingLeaf { .. } => LostAttemptWrite::NotApplied,
+    })
+}
+
+/// The wake-up record of generation `generation` of the run (`None`: no
+/// record, or no leaf of it).
+///
+/// Errors: the read failed, or a column does not decode.
+///
+/// # Panics
+///
+/// As [`lost_wake_up_record`], for a record outside its CHECKs.
+async fn read_lost_wake_up_record(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    generation: i64,
+    deadline: WorkDeadline,
+) -> Result<Option<LostWakeUpRecord>, BrokerError> {
+    let sql = format!(
+        "SELECT worker_id, ended_how, exit_kind, exit_value \
+         FROM horsies.{wake_ups_leaf} \
+         WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3",
+        wake_ups_leaf = run.leaves.wake_ups,
+    );
+    let rows = match query_unnamed_in(
+        tx,
+        log,
+        "durable_inline_recover_read_wake_up",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int8,
+            ParameterType::Int2,
+        ],
+        &[&run.workflow_run_id, &generation, &run.retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => Vec::new(),
+        Err(err) => return Err(BrokerError::from(err)),
+    };
+    rows.first().map(lost_wake_up_record).transpose()
+}
+
+/// The task run `task_run_id` of a lost attempt: its task name, its
+/// attempts and its stored options (`None`: no row).
+///
+/// Errors: the read failed, or a column does not decode.
+async fn read_lost_task_run(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<Option<LostTaskRun>, BrokerError> {
+    const STATEMENT: &str = "durable_inline_recover_read_task";
+    let sql = format!(
+        "SELECT t.task_name_id, t.max_attempts, o.options \
+         FROM horsies.{task_runs_leaf} t \
+         JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+         WHERE t.id = $1 AND t.retention_class_id = $2",
+        task_runs_leaf = run.leaves.task_runs,
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &run.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(LostTaskRun {
+        task_name_id: get_col(row, STATEMENT, "task_name_id")?,
+        max_attempts: get_col(row, STATEMENT, "max_attempts")?,
+        stored_options: get_col(row, STATEMENT, "options")?,
+    }))
+}
+
+/// The superseded attempts of `task_run_id` (0 when its leaf is missing).
+///
+/// Errors: the read failed, or the count does not decode.
+async fn count_superseded_attempts(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<i16, BrokerError> {
+    const STATEMENT: &str = "durable_inline_recover_count_sup";
+    let sql = format!(
+        "SELECT count(*)::smallint AS cnt \
+         FROM horsies.{superseded_leaf} \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+        superseded_leaf = run.leaves.superseded,
+    );
+    match query_unnamed_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &run.retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => Ok(rows
+            .first()
+            .map(|row| get_col::<i16>(row, STATEMENT, "cnt"))
+            .transpose()?
+            .unwrap_or(0)),
+        Err(err) if is_undefined_table(&err) => Ok(0),
+        Err(err) => Err(BrokerError::from(err)),
+    }
+}
+
+/// Clears the live attempt facts of step `step_seq` of the run, whose lost
+/// attempt's retry waits. Writes in `tx`; it does not commit.
+async fn clear_inline_live_facts(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    step_seq: i32,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE horsies.{steps_leaf} \
+         SET inline_attempt_claimed_at = NULL, \
+             inline_attempt_began_at = NULL, \
+             inline_attempt_claim_generation = NULL \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
+        steps_leaf = run.leaves.steps,
+    );
+    execute_unnamed_in(
+        tx,
+        log,
+        "durable_inline_recover_clear_live",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+        ],
+        &[&run.workflow_run_id, &step_seq, &run.retention_class_id],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The failure of the step of a lost attempt that ended its task run: when
+/// it ended, its error code and its message.
+struct LostStepFailure<'a> {
+    ended_at: DateTime<Utc>,
+    code: &'a str,
+    message: &'a str,
+}
+
+/// The ended step of a lost attempt: its number, its end and its ended
+/// rank.
+struct EndedLostStep {
+    step_seq: i32,
+    ended_at: DateTime<Utc>,
+    rank: i32,
+}
+
+/// Fails `step`, whose lost attempt ended its task run with `failure`: its
+/// failed outcome, the step row (state failed, its end and rank, no live
+/// facts), and the run's step counters, which it moves in `counters` and
+/// writes. Writes in `tx`; it does not commit.
+async fn fail_step_of_lost_attempt(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    counters: &mut RunStepCounters<'_>,
+    step: &mut RecordedStepRow,
+    failure: &LostStepFailure<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let error_code_id = lookup_error_code_id_in(tx, log, failure.code, deadline).await?;
+    let envelope = encode_step_error_envelope(failure.code, Some(failure.message), None);
+    let rank = *counters.next_ended_rank;
+    *counters.next_ended_rank += 1;
+    *counters.open_steps = (*counters.open_steps - 1).max(0);
+    *counters.failed_steps += 1;
+    let ended = EndedLostStep {
+        step_seq: step.step_seq,
+        ended_at: failure.ended_at,
+        rank,
+    };
+    insert_lost_step_outcome(tx, log, run, &ended, error_code_id, &envelope, deadline).await?;
+    mark_lost_step_failed(tx, log, run, &ended, deadline).await?;
+    write_run_step_counters(tx, log, run, counters, deadline).await?;
+    step.state = DurableStepState::Failed;
+    step.ended_at = Some(failure.ended_at);
+    step.ended_rank = Some(rank);
+    Ok(())
+}
+
+/// Inserts the failed outcome of the ended step `ended` with the error code
+/// `error_code_id` and the step error `envelope` (no second outcome of the
+/// step). Writes in `tx`; it does not commit.
+async fn insert_lost_step_outcome(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    ended: &EndedLostStep,
+    error_code_id: i32,
+    envelope: &[u8],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "INSERT INTO horsies.{outcomes_leaf} ( \
+             workflow_run_id, recorded_at, signal_seq, step_seq, \
+             error_code_id, outcome_kind, retention_class_id, envelope \
+         ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
+         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING",
+        outcomes_leaf = run.leaves.outcomes,
+    );
+    execute_unnamed_in(
+        tx,
+        log,
+        "durable_inline_recover_insert_outcome",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Bytea,
+        ],
+        &[
+            &run.workflow_run_id,
+            &ended.ended_at,
+            &ended.step_seq,
+            &error_code_id,
+            &run.retention_class_id,
+            &envelope,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Marks the ended step `ended` failed (state 5, its end and rank, no live
+/// attempt facts). Writes in `tx`; it does not commit.
+async fn mark_lost_step_failed(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    ended: &EndedLostStep,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE horsies.{steps_leaf} \
+         SET state = 5::smallint, \
+             ended_at = $4, \
+             ended_rank = $5, \
+             inline_attempt_claimed_at = NULL, \
+             inline_attempt_began_at = NULL, \
+             inline_attempt_claim_generation = NULL \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
+        steps_leaf = run.leaves.steps,
+    );
+    execute_unnamed_in(
+        tx,
+        log,
+        "durable_inline_recover_mark_failed",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+        ],
+        &[
+            &run.workflow_run_id,
+            &ended.step_seq,
+            &run.retention_class_id,
+            &ended.ended_at,
+            &ended.rank,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes the step counters `counters` to the run row. Writes in `tx`; it
+/// does not commit.
+async fn write_run_step_counters(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &LostInlineRun<'_>,
+    counters: &RunStepCounters<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE horsies.{run_leaf} \
+         SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
+         WHERE id = $1 AND retention_class_id = $2",
+        run_leaf = run.leaves.run,
+    );
+    execute_unnamed_in(
+        tx,
+        log,
+        "durable_inline_recover_update_run",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int4,
+            ParameterType::Int4,
+        ],
+        &[
+            &run.workflow_run_id,
+            &run.retention_class_id,
+            &*counters.open_steps,
+            &*counters.failed_steps,
+            &*counters.next_ended_rank,
+        ],
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// The wake-up record of the generation of a lost inline attempt: its

@@ -944,26 +944,10 @@ async fn run_one(
 ) -> AfterRun {
     let task_id = work.task_id();
     let bell = CancelBell::default();
-    let child = SlotHeldChild::of(channel, &shared.spawner);
     let key = AttemptFenceKey::new(task_id, work.claim_generation());
-    let held = match shared.live.hold(key, bell.clone(), Some(child)) {
+    let held = match hold_in_the_beats(shared, channel, key, &bell, log, answer) {
         Ok(held) => held,
-        Err(RegistryClosed) => {
-            // No beat would cover the task: it is not sent, and the child
-            // is killed with the slot's lost-child path.
-            tracing::error!(
-                task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
-                pid = channel.pid().get(),
-                "the runner heartbeats failed closed; the task is not sent",
-            );
-            answer.send(AttemptEnd::NotDispatched(
-                NotRunCause::RunnerBeatsFailedClosed,
-            ));
-            return AfterRun::ChildGone {
-                finished: TasksFinished::NoTask,
-                reason: ReplaceReason::KilledByParent,
-            };
-        }
+        Err(after) => return after,
     };
     let Some(frame) = frame_of_work(work, shared.config.worker_id).await else {
         // The hold of the dispatch ends with this return: no child took it.
@@ -977,80 +961,203 @@ async fn run_one(
         IsolatedWork::Run => CancelWatch::Watching(&bell, &held),
         IsolatedWork::Refusal(_) => CancelWatch::NotWatching,
     };
-    // The lease is computed right before the send, so the child's lease
-    // ends no later than the window of the beat watchdog.
-    let parent_frame = ParentFrame::Run {
-        run: frame,
-        run_lease: held.run_lease(),
-    };
-    let sent = channel.send(&parent_frame).await;
-    // The input is not kept once the frame is written.
-    drop(parent_frame);
+    let sent = send_run_frame(channel, frame, &held).await;
     let timeout = match bounds.deadline {
         IsolatedDeadline::NoDeadline => None,
         IsolatedDeadline::After(timeout) => Some(timeout),
     };
     let first = match sent {
-        Ok(()) => {
-            let until =
-                timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout.get()));
-            let mut clock = RunClock::Deadline { until };
-            loop {
-                match first_answer_or_cancel(shared, channel, clock.until(), watch).await {
-                    RunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(
-                        ChildFrame::IsolatedEndPath(end_path),
-                    ))) if end_path.task_id == task_id => {
-                        match clock.after(&end_path, Instant::now()) {
-                            Ok(next) => clock = next,
-                            Err(ProgressNotGrowing) => {
-                                break FirstAnswer::Wait(FrameWait::Frame(
-                                    ChildFrame::IsolatedEndPath(end_path),
-                                ))
-                            }
-                        }
-                        #[cfg(test)]
-                        super::end_path_clock_seen::note(task_id);
+        Ok(()) => match first_answer_of_sent_run(shared, channel, task_id, timeout, watch).await {
+            SentRunWait::Answer(first) => first,
+            SentRunWait::StopRequested { cause, until } => {
+                let stop = StopPhase {
+                    task_id,
+                    log,
+                    until,
+                    cancel_stop: bounds.cancel_stop,
+                    cause,
+                };
+                return end_after_stop(shared, channel, stop, held, answer).await;
+            }
+        },
+        Err(failure) => {
+            drop(held);
+            return end_at_send_failure(channel, task_id, log, failure, answer).await;
+        }
+    };
+    let run = SentRun {
+        task_id,
+        log,
+        timeout,
+    };
+    answer_first(shared, channel, run, first, held, answer).await
+}
+
+/// Holds the dispatch `key` in the runner beats with the bell `bell` and
+/// the child of `channel`. `Err`: the beats failed closed; no beat would
+/// cover the task, so it is not sent: it is answered `NotDispatched`, and
+/// the slot kills the child with its lost-child path.
+fn hold_in_the_beats(
+    shared: &PoolShared,
+    channel: &ChildChannel,
+    key: AttemptFenceKey,
+    bell: &CancelBell,
+    log: AttemptLog,
+    answer: &mut TaskAnswer,
+) -> Result<HeldDispatch, AfterRun> {
+    let child = SlotHeldChild::of(channel, &shared.spawner);
+    match shared.live.hold(key, bell.clone(), Some(child)) {
+        Ok(held) => Ok(held),
+        Err(RegistryClosed) => {
+            tracing::error!(
+                task_id = %key.task_run_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                pid = channel.pid().get(),
+                "the runner heartbeats failed closed; the task is not sent",
+            );
+            answer.send(AttemptEnd::NotDispatched(
+                NotRunCause::RunnerBeatsFailedClosed,
+            ));
+            Err(AfterRun::ChildGone {
+                finished: TasksFinished::NoTask,
+                reason: ReplaceReason::KilledByParent,
+            })
+        }
+    }
+}
+
+/// Sends the run frame `frame` to the child of `channel`, with the run
+/// lease of `held` computed right before the send, so the child's lease
+/// ends no later than the window of the beat watchdog. The input is not
+/// kept once the frame is written.
+async fn send_run_frame(
+    channel: &mut ChildChannel,
+    frame: RunFrame,
+    held: &HeldDispatch,
+) -> Result<(), SendFailure> {
+    let parent_frame = ParentFrame::Run {
+        run: frame,
+        run_lease: held.run_lease(),
+    };
+    let sent = channel.send(&parent_frame).await;
+    drop(parent_frame);
+    sent
+}
+
+/// What the wait for the first answer of a sent run gave.
+enum SentRunWait {
+    /// The child answered, the run's bound passed, or the pool's drain
+    /// deadline came.
+    Answer(FirstAnswer),
+    /// A stop was routed to the run for `cause` while the wait was bounded
+    /// by `until`.
+    StopRequested {
+        cause: StopCause,
+        until: Option<Instant>,
+    },
+}
+
+/// Waits for the first answer of the sent run of `task_id`, bounded by its
+/// `timeout` from now, then by the progress bound of its end path
+/// ([`RunClock`]), and by the drain deadline of the pool; `watch` names the
+/// bell of a stop of the run.
+async fn first_answer_of_sent_run(
+    shared: &PoolShared,
+    channel: &mut ChildChannel,
+    task_id: uuid::Uuid,
+    timeout: Option<TaskTimeoutMs>,
+    watch: CancelWatch<'_>,
+) -> SentRunWait {
+    let until = timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout.get()));
+    let mut clock = RunClock::Deadline { until };
+    loop {
+        match first_answer_or_cancel(shared, channel, clock.until(), watch).await {
+            RunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(
+                end_path,
+            )))) if end_path.task_id == task_id => {
+                match clock.after(&end_path, Instant::now()) {
+                    Ok(next) => clock = next,
+                    Err(ProgressNotGrowing) => {
+                        return SentRunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(
+                            ChildFrame::IsolatedEndPath(end_path),
+                        )))
                     }
-                    RunWait::Answer(first) => break first,
-                    RunWait::StopRequested(cause) => {
-                        let stop = StopPhase {
-                            task_id,
-                            log,
-                            until: clock.until(),
-                            cancel_stop: bounds.cancel_stop,
-                            cause,
-                        };
-                        return end_after_stop(shared, channel, stop, held, answer).await;
-                    }
+                }
+                #[cfg(test)]
+                super::end_path_clock_seen::note(task_id);
+            }
+            RunWait::Answer(first) => return SentRunWait::Answer(first),
+            RunWait::StopRequested(cause) => {
+                return SentRunWait::StopRequested {
+                    cause,
+                    until: clock.until(),
                 }
             }
         }
-        Err(SendFailure::Encode(error)) => {
-            // Nothing reached the child: the frame failed in the slot's
-            // own path, which is a defect (Python `_serve_slot`).
+    }
+}
+
+/// The end of a run whose frame could not be sent, after the slot dropped
+/// its hold. A frame that failed to encode never reached the child: it
+/// fails in the slot's own path, a defect (Python `_serve_slot`), and the
+/// child is killed. A write that failed or timed out loses the child.
+async fn end_at_send_failure(
+    channel: &mut ChildChannel,
+    task_id: uuid::Uuid,
+    log: AttemptLog,
+    failure: SendFailure,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    match failure {
+        SendFailure::Encode(error) => {
             tracing::error!(
                 task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
                 error = %error,
                 "the run frame could not be encoded: {error}",
             );
-            drop(held);
             let lost = defect_kill(channel).await;
             let end = end_of_loss(channel, lost, answer);
             answer.send(end);
-            return AfterRun::Defect(SlotDefect::frame_not_encoded(&error));
+            AfterRun::Defect(SlotDefect::frame_not_encoded(&error))
         }
-        Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
+        failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
             tracing::warn!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), failure = %failure, "the run frame could not be sent");
-            drop(held);
             let lost = lost_after_kill(channel).await;
             let end = end_of_unwritable_child(channel, lost, answer);
             answer.send(end);
-            return AfterRun::ChildGone {
+            AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
-            };
+            }
         }
-    };
+    }
+}
+
+/// A run whose frame the child took: its task, its log fields and its
+/// timeout.
+#[derive(Debug, Clone, Copy)]
+struct SentRun {
+    task_id: uuid::Uuid,
+    log: AttemptLog,
+    timeout: Option<TaskTimeoutMs>,
+}
+
+/// Answers the sent run `run` by its first answer `first`, with the hold of
+/// its dispatch `held`: a result of the run, a body that returned with work
+/// left, a frame out of turn, a loss of the child, its deadline, or the
+/// drain deadline of the pool.
+async fn answer_first(
+    shared: &PoolShared,
+    channel: &mut ChildChannel,
+    run: SentRun,
+    first: FirstAnswer,
+    held: HeldDispatch,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    let SentRun {
+        task_id,
+        log,
+        timeout,
+    } = run;
     match first {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::Result(result)))
             if result.task_id == task_id =>
@@ -1076,21 +1183,11 @@ async fn run_one(
             tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn");
             drop(held);
             let lost = channel.discard_violating_child().await;
-            let end = end_of_loss(channel, lost, answer);
-            answer.send(end);
-            AfterRun::ChildGone {
-                finished: TasksFinished::NoTask,
-                reason: reason_of_loss(&lost),
-            }
+            child_gone_at_loss(channel, lost, answer)
         }
         FirstAnswer::Wait(FrameWait::Lost(lost)) => {
             drop(held);
-            let end = end_of_loss(channel, lost, answer);
-            answer.send(end);
-            AfterRun::ChildGone {
-                finished: TasksFinished::NoTask,
-                reason: reason_of_loss(&lost),
-            }
+            child_gone_at_loss(channel, lost, answer)
         }
         FirstAnswer::Wait(FrameWait::Expired) => {
             drop(held);
@@ -1108,13 +1205,23 @@ async fn run_one(
             drop(held);
             shared.drain_kills.note([task_id]);
             let lost = lost_after_kill(channel).await;
-            let end = end_of_loss(channel, lost, answer);
-            answer.send(end);
-            AfterRun::ChildGone {
-                finished: TasksFinished::NoTask,
-                reason: reason_of_loss(&lost),
-            }
+            child_gone_at_loss(channel, lost, answer)
         }
+    }
+}
+
+/// Answers the run with the end of the loss `lost` of its child, and gives
+/// the child as gone for the cause of the loss.
+fn child_gone_at_loss(
+    channel: &ChildChannel,
+    lost: ChildLost,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    let end = end_of_loss(channel, lost, answer);
+    answer.send(end);
+    AfterRun::ChildGone {
+        finished: TasksFinished::NoTask,
+        reason: reason_of_loss(&lost),
     }
 }
 

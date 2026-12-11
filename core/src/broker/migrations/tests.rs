@@ -127,8 +127,9 @@ fn row(version: i64, checksum: &[u8]) -> AppliedMigration {
 /// Each bookkeeping state gives its own outcome: a version above the
 /// newest of this build is newer; a ledger with no row or with a version
 /// this build does not ship is not this build's chain; a baseline row of
-/// another checksum is edited; the baseline row of this build is current
-/// with its recorded family.
+/// another checksum is edited; the baseline row of this build with no
+/// family row is not this build's chain; the baseline row of this build is
+/// current with its recorded family.
 #[test]
 fn each_bookkeeping_state_is_classified_by_its_own_cause() {
     let baseline = embedded_baseline(BaselineForm::Compact);
@@ -160,8 +161,16 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
             }),
         ),
         (
+            bookkeeping(vec![row(own, &own_checksum)], RecordedFamily::NotRecorded),
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            }),
+        ),
+        (
             bookkeeping(vec![row(own, &own_checksum)], rust),
-            DatabaseState::Current { family: rust },
+            DatabaseState::Current {
+                family: ClientFamily::Rust,
+            },
         ),
         (
             bookkeeping(vec![row(own, &own_checksum), row(own + 1, &altered)], rust),
@@ -246,8 +255,8 @@ fn the_install_creates_and_binds_the_horsies_schema() {
 /// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, a newer chain to
 /// `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, a version of another checksum to
 /// `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, and another client family
-/// to `DATABASE_OF_OTHER_CLIENT_FAMILY`; a stored family that is not a
-/// family has no API deploy code.
+/// to `DATABASE_OF_OTHER_CLIENT_FAMILY`; a chain with no family row is not
+/// this build's chain.
 #[test]
 fn each_refusal_of_the_target_rule_has_its_deploy_code() {
     use crate::catalog::DeployCode;
@@ -290,10 +299,10 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
             Some(DeployCode::DatabaseOfOtherClientFamily),
         ),
         (
-            SchemaInstallError::UnknownStoredFamily(UnknownStoredFamily {
-                stored: "COBOL".to_owned(),
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
             }),
-            None,
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
         ),
     ];
     for (error, code) in cases {

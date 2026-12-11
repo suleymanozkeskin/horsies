@@ -22,8 +22,8 @@ use super::harness::{
 use super::support::{checkout_statement, durable, pid_in};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, send_task, SendItemOutcome, SendLimitDisposition, SendMode,
-    SendTxPolicy,
+    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition,
+    SendMode, SendTxPolicy,
 };
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
@@ -93,10 +93,16 @@ fn limited_item(h: &GraphTestHarness, tag: &str) -> TaskSendItem {
 async fn send_limited(h: &GraphTestHarness, tag: &str) -> SendLimitDisposition {
     let prepared =
         prepare_task_send(&limited_item(h, tag), &PrepareSendConfig::default()).expect("a send");
-    match send_task(&h.pool, StatementLog::Off, None, &prepared, SendMode::Fresh)
-        .await
-        .expect("the send")
-        .item
+    match send_task(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("the send")
+    .item
     {
         SendItemOutcome::Sent { limit, .. } => limit,
         other @ SendItemOutcome::Replayed { .. } => {

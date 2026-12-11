@@ -19,7 +19,7 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    send_task, send_task_batch, SendItemOutcome, SendMode, SendTaskError,
+    send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_lease_expiry_pass,
@@ -93,10 +93,16 @@ async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMod
 
 async fn send_item(fx: &TaskSendFixture, item: &TaskSendItem) -> SendItemOutcome {
     let prep = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare send");
-    send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-        .await
-        .expect("send task")
-        .item
+    send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send task")
+    .item
 }
 
 async fn drain_all_owed_notices(fx: &TaskSendFixture) {
@@ -149,9 +155,15 @@ async fn unkeyed_send_and_batch_write_zero_idempotency_key_rows() {
         &PrepareSendConfig::default(),
     )
     .expect("prepare unkeyed batch");
-    let batch_ans = send_task_batch(&fx.core, StatementLog::Off, None, &batch, SendMode::Fresh)
-        .await
-        .expect("send unkeyed batch");
+    let batch_ans = send_task_batch(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &batch,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send unkeyed batch");
     assert_eq!(batch_ans.items.len(), 3);
 
     let key_rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
@@ -183,7 +195,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
     let lim_err = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prep_lim,
         SendMode::Fresh,
     )
@@ -198,7 +210,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
     let task_err = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prep_task,
         SendMode::Fresh,
     )
@@ -217,20 +229,32 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
     let mut keyed = TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"k\":1}".to_vec());
     keyed.once = Some(SendOnce::new("replayed-single-key", 600).unwrap());
     let prep1 = prepare_task_send(&keyed, &cfg).unwrap();
-    let first_id = match send_task(&fx.core, StatementLog::Off, None, &prep1, SendMode::Fresh)
-        .await
-        .expect("first keyed send commits")
-        .item
+    let first_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep1,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("first keyed send commits")
+    .item
     {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
         other => panic!("expected Sent, got {other:?}"),
     };
 
     let prep2 = prepare_task_send(&keyed, &cfg).unwrap();
-    let replay_out = send_task(&fx.core, StatementLog::Off, None, &prep2, SendMode::Fresh)
-        .await
-        .expect("replayed keyed send succeeds")
-        .item;
+    let replay_out = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep2,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("replayed keyed send succeeds")
+    .item;
     assert_eq!(
         replay_out,
         SendItemOutcome::Replayed {
@@ -306,9 +330,15 @@ async fn unregistered_retention_class_refused_at_send_writes_zero_rows() {
     );
     item.once = Some(SendOnce::new("unregistered-retention-key", 600).unwrap());
     let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-    let err = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-        .await
-        .expect_err("unregistered retention class must be refused");
+    let err = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .expect_err("unregistered retention class must be refused");
     assert!(matches!(
         err,
         SendTaskError::RetentionClassNotRegistered {
@@ -1204,7 +1234,7 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
     let send_err = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prep_big,
         SendMode::Fresh,
     )
@@ -2061,7 +2091,7 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
     let send_zero_2 = send_task(
         &pool_b1,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prep_zero_2,
         SendMode::Fresh,
     )
@@ -2145,14 +2175,14 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
         send_task(
             &pool_b2,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_same,
             SendMode::Fresh
         ),
         send_task(
             &pool_c2,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep_diff,
             SendMode::Fresh
         ),

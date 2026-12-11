@@ -1017,7 +1017,7 @@ fn attempt_fence_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::broker::output_chunks::{
         append_output_chunk, read_output_chunks, AppendOutputChunkRequest, OutputChunkData,
         ReadOutputChunksRequest, ReadOutputOutcome,
@@ -1145,7 +1145,7 @@ mod tests {
             let id = match send_task(
                 &fx.core,
                 StatementLog::Off,
-                None,
+                NoticeDrain::LeaveInOutbox,
                 &prepared,
                 SendMode::Fresh,
             )

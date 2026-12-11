@@ -22,7 +22,7 @@ use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::loss_bodies::{
     ABORT_ONCE_STEP_FLOW, BLOCKING_STEP_FLOW, BLOCKING_TASK, INLINE_ABORT_ONCE_FLOW, INLINE_TASK,
-    NEIGHBOUR_BLOCKING_TASK, TIMEOUT_ONCE_STEP_FLOW, TIMEOUT_ONCE_TASK,
+    NEIGHBOUR_BLOCKING_TASK, STUCK_ONCE_FLOW, TIMEOUT_ONCE_STEP_FLOW, TIMEOUT_ONCE_TASK,
 };
 use super::test_child::{
     core_test_child_command, recorded_child_pids, ABORT_ONCE_TASK, CRASH_ONCE_FLOW, ECHO_TASK,
@@ -39,10 +39,13 @@ use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode, SendTaskError};
+use crate::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
+};
 use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowForm};
+use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
 use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::detail::DecodedValue;
@@ -83,7 +86,15 @@ async fn send_attempts_when_open(
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let sent = tokio::time::timeout(BOOT_WAIT, async {
         loop {
-            match send_task(pool, StatementLog::Off, None, &prepared, SendMode::Fresh).await {
+            match send_task(
+                pool,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
+            {
                 Err(SendTaskError::IdRangeNotOpen { .. }) => tokio::time::sleep(POLL).await,
                 other => break other.expect("the send writes"),
             }
@@ -1396,4 +1407,256 @@ async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_tas
     }
     let (_stopped, children) = worker.stop().await;
     assert!(children >= 2, "the killed child was replaced");
+}
+
+/// The wake-up time limit of the stuck wake-up test, well below the 60 s
+/// default (test configuration only): the worker's bound of the report of
+/// a wake-up starts with it.
+const STUCK_TEST_WAKE_UP_TIME_LIMIT_MS: u64 = 3_000;
+
+/// The wake-up time slice of the stuck wake-up test: the shortest that the
+/// manifest takes, below the time limit.
+const STUCK_TEST_WAKE_UP_TIME_SLICE_MS: u64 = 1_000;
+
+/// The wake-up linger of the stuck wake-up test: none, so the time limit
+/// passes the time slice and the linger.
+const STUCK_TEST_WAKE_UP_LINGER_MS: u64 = 0;
+
+/// The stored options of the neighbour of the stuck wake-up: a timeout of
+/// two minutes, past the worker's bound of the report of the stuck wake-up
+/// (its time limit, its cancel grace and the report margin) and the drain
+/// time, so the neighbour still has time left at the kill.
+const NEIGHBOUR_TIMEOUT_OF_TWO_MINUTES: &str = r#"{"timeout_ms": 120000}"#;
+
+/// The pause of the bodies of the stuck wake-up test: past every bound of
+/// the test, so only the kill of their child ends them.
+const PAUSE_PAST_THE_STUCK_TEST_MS: u64 = 300_000;
+
+/// The longest wait for the end of the run of the stuck wake-up test: the
+/// worker's bound of the report of the stuck wake-up, the drain time and
+/// the replacement wake-up, with room.
+const STUCK_RUN_END_WAIT: Duration = Duration::from_secs(150);
+
+/// The time that the database clock and the clock of the worker may differ
+/// over the run of the stuck wake-up test.
+const CLOCK_TOLERANCE: Duration = Duration::from_millis(250);
+
+/// The shortest time from the begin of the stuck wake-up to the kill of its
+/// draining child at `max_drain_time`: the wake-up is stuck at the earliest
+/// after its time limit and its cancel grace (the child's report; the
+/// worker's own bound adds the report margin), and the drain begins then.
+/// Less [`CLOCK_TOLERANCE`].
+fn kill_at_max_drain_time_floor() -> Duration {
+    let total_ms = STUCK_TEST_WAKE_UP_TIME_LIMIT_MS
+        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MS
+        + super::wake_up_seat_tests::SHARED_MAX_DRAIN_TIME_MS;
+    Duration::from_millis(total_ms).saturating_sub(CLOCK_TOLERANCE)
+}
+
+/// The definitions of the stuck wake-up test: the blocking neighbour task
+/// with its two-minute timeout, and the stuck-once function, both on shared
+/// thread seats.
+fn stuck_wake_up_definitions(
+    tasks: &[(&str, ExecutionMode)],
+) -> crate::worker::from_manifest::AppDefinitions {
+    let workflows = vec![Workflow {
+        name: STUCK_ONCE_FLOW,
+        form: WorkflowForm::DurableFunction,
+        mode: ExecutionMode::SharedThread,
+        steps: Vec::new(),
+    }];
+    let mut definitions = app_definitions(tasks, workflows);
+    for task in &mut definitions.tasks {
+        task.options =
+            TaskOptionsSpec::from_encoded(NEIGHBOUR_TIMEOUT_OF_TWO_MINUTES.as_bytes().to_vec());
+    }
+    definitions
+}
+
+/// A worker of the core test child on `database` with one isolated child
+/// and one shared thread child, the tasks `tasks` and `definitions`, whose
+/// wake-up time limit, time slice and linger are the values of the stuck
+/// wake-up test; its children record their pids in `pid_directory`.
+fn stuck_wake_up_worker(
+    database: &TestDatabase,
+    pid_directory: &TestDir,
+    tasks: &[(&str, ExecutionMode)],
+    definitions: crate::worker::from_manifest::AppDefinitions,
+) -> RunningWorker {
+    let command = core_test_child_command(pid_directory.path());
+    let children = Children {
+        isolated: 1,
+        shared_async: 0,
+        shared_thread: 1,
+    };
+    let mut document = manifest_document_of(database.url(), &command, &children, tasks);
+    document["recovery"]["wake_up_time_limit_ms"] = json!(STUCK_TEST_WAKE_UP_TIME_LIMIT_MS);
+    document["recovery"]["wake_up_time_slice_ms"] = json!(STUCK_TEST_WAKE_UP_TIME_SLICE_MS);
+    document["recovery"]["wake_up_linger_ms"] = json!(STUCK_TEST_WAKE_UP_LINGER_MS);
+    RunningWorker::start(parsed(&document), definitions)
+}
+
+/// The detail of `run` once it ended, within [`STUCK_RUN_END_WAIT`].
+async fn stuck_run_detail(pool: &CorePool, run: Uuid) -> WorkflowRunDetail {
+    tokio::time::timeout(STUCK_RUN_END_WAIT, async {
+        loop {
+            let read = read_workflow_run(pool, StatementLog::Off, run, None, None)
+                .await
+                .expect("read the run");
+            match read {
+                WorkflowReadOutcome::Found(detail) if detail.run.end_kind.is_some() => {
+                    break detail
+                }
+                WorkflowReadOutcome::Found(_) | WorkflowReadOutcome::Absent(_) => {
+                    tokio::time::sleep(POLL).await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the run ends within the end wait of the stuck wake-up test")
+}
+
+/// The wake-up record of `run` with the seat end `seat_end`: its
+/// generation, its begin and end, and its exit kind and value.
+async fn record_with_seat_end(
+    database: &TestDatabase,
+    run: Uuid,
+    seat_end: SeatEndCode,
+) -> (
+    i64,
+    chrono::DateTime<chrono::Utc>,
+    chrono::DateTime<chrono::Utc>,
+    (Option<i16>, Option<i32>),
+) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT wake_up_generation, began_at, ended_at, exit_kind, exit_value \
+             FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 AND ended_how = $2",
+            &[&run, &seat_end.to_db_code()],
+        )
+        .await
+        .expect("the record of the seat end");
+    (row.get(0), row.get(1), row.get(2), (row.get(3), row.get(4)))
+}
+
+/// The crash count and the placement of the wake-ups of `run`.
+async fn crash_count_and_placement(database: &TestDatabase, run: Uuid) -> (i16, i16) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT wake_up_crash_count, wake_up_placement FROM horsies.horsies_workflow_runs \
+             WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the run");
+    (row.get(0), row.get(1))
+}
+
+/// A wake-up on a shared thread seat whose body blocks its thread past its
+/// time limit cannot be stopped: it is stuck once its child reports it, or
+/// once the worker's bound of its report passes, and its child drains.
+/// Since a neighbour task still runs inside its own timeout, the worker
+/// kills the child at its `max_drain_time`, not at once. The stuck wake-up
+/// is a certain culprit (seat end 14, the signal of the kill, crash count
+/// 1, placement 2), the neighbour ends `NEIGHBOUR_STUCK`, and the run's
+/// next wake-up replaces the stuck one on the isolated child and ends the
+/// run. The test worker's wake-up time limit, time slice and linger are
+/// below their defaults.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_wake_up_on_a_shared_seat_is_replaced_at_the_max_drain_time_of_its_child() {
+    let tasks = [(NEIGHBOUR_BLOCKING_TASK, ExecutionMode::SharedThread)];
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let definitions = stuck_wake_up_definitions(&tasks);
+    let worker = stuck_wake_up_worker(&database, &pid_directory, &tasks, definitions);
+    let task_class = registered_class(&database).await;
+    let class = workflow_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let pause = json!({ "ms": PAUSE_PAST_THE_STUCK_TEST_MS }).to_string();
+    let neighbour = send_attempts_when_open(
+        &pool,
+        NEIGHBOUR_BLOCKING_TASK,
+        task_class,
+        pause.as_bytes(),
+        1,
+    );
+    let neighbour = neighbour.await;
+    until_begun(&database, neighbour).await;
+    let flags = TestDir::new();
+    let flag = flags.file("stuck-once");
+    std::fs::write(&flag, b"").expect("write the stuck flag");
+    let input = json!({ "ms": PAUSE_PAST_THE_STUCK_TEST_MS, "stuck_flag": flag }).to_string();
+    let run = start_when_open(&pool, STUCK_ONCE_FLOW, class, input.as_bytes()).await;
+    let drained = drain_run(&pool, RunDeadline::EachDrain).await;
+    assert!(
+        matches!(drained, DrainRunEnd::Emptied { .. }),
+        "{drained:?}"
+    );
+
+    let detail = stuck_run_detail(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(FLOW_OUTPUT.to_vec()))
+    );
+    assert_replaced_at_the_drain_time(&database, &pool, run, neighbour).await;
+    pool.close();
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let children = assert_nothing_left(pid_directory.path(), &database).await;
+    assert!(
+        children >= 3,
+        "the killed thread child was replaced: {children}"
+    );
+    database.drop().await;
+}
+
+/// The facts of the stuck wake-up test after the run ended: the stuck
+/// record and its kill at the drain time, the neighbour's end at the same
+/// kill, the records of the run, and its crash count and placement.
+async fn assert_replaced_at_the_drain_time(
+    database: &TestDatabase,
+    pool: &CorePool,
+    run: Uuid,
+    neighbour: Uuid,
+) {
+    let (stuck_generation, began, ended, exit) =
+        record_with_seat_end(database, run, SeatEndCode::StuckChildKilled).await;
+    assert_eq!(exit, (Some(1), Some(9)), "the signal of the kill");
+    let held = (ended - began).to_std().expect("ended after it began");
+    assert!(
+        held >= kill_at_max_drain_time_floor(),
+        "the kill came at the max drain time, not at once: {held:?}"
+    );
+    assert!(
+        held < Duration::from_millis(PAUSE_PAST_THE_STUCK_TEST_MS / 2),
+        "the kill ended the body, not its return: {held:?}"
+    );
+    let (last_generation, ..) =
+        record_with_seat_end(database, run, SeatEndCode::WorkflowRunEnded).await;
+    assert!(last_generation > stuck_generation);
+    let codes: Vec<SeatEndCode> = wake_up_records(database, run)
+        .await
+        .into_iter()
+        .map(|(code, _exit)| code)
+        .collect();
+    assert_eq!(
+        codes,
+        [SeatEndCode::StuckChildKilled, SeatEndCode::WorkflowRunEnded]
+    );
+    assert_eq!(crash_count_and_placement(database, run).await, (1, 2));
+    let neighbour_end = ended_run(pool, neighbour).await;
+    assert_eq!(neighbour_end.outcome, RunEndKind::Failed);
+    assert_eq!(neighbour_end.error_code.as_deref(), Some("NEIGHBOUR_STUCK"));
+    assert_eq!(
+        neighbour_end.ended_how,
+        Some(SeatEndCode::KilledAsNeighbourOfStuckOccupant.to_db_code())
+    );
+    assert_eq!(
+        (neighbour_end.exit_kind, neighbour_end.exit_value),
+        (Some(1), Some(9))
+    );
 }

@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use super::harness::count;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendLimitDisposition, SendMode};
+use crate::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+};
 use crate::catalog::BuiltInCode;
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
@@ -54,7 +56,7 @@ pub(super) async fn sent(
     let answer = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )

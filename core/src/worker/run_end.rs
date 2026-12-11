@@ -264,9 +264,9 @@ pub fn run_end_of(
 fn boot_cause(error: &WorkerError) -> WorkerBootCause {
     match error {
         WorkerError::Broker(BrokerError::SchemaRefused(_)) => WorkerBootCause::SchemaRefused,
-        WorkerError::Broker(
-            BrokerError::ClientFamilyMismatch { .. } | BrokerError::UnknownStoredFamily(_),
-        ) => WorkerBootCause::ClientFamilyRefused,
+        WorkerError::Broker(BrokerError::ClientFamilyMismatch { .. }) => {
+            WorkerBootCause::ClientFamilyRefused
+        }
         WorkerError::Broker(_)
         | WorkerError::History(_)
         | WorkerError::Beat(_)

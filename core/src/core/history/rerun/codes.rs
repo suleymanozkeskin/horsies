@@ -34,12 +34,8 @@ pub enum RerunErrorCode {
     /// could not be minted. Nothing was written. The text of the send's
     /// member of the same failure.
     ValidationFailed,
-    /// The database records another client family, or none. Nothing was
-    /// written.
+    /// The database records another client family. Nothing was written.
     ClientFamilyMismatch,
-    /// The family row holds a value that is not a client family: corrupt
-    /// stored data. Nothing was written.
-    UnknownStoredFamily,
     /// A row or stored data broke the rerun's contract. Nothing committed;
     /// the same call meets it again.
     ContractViolation,

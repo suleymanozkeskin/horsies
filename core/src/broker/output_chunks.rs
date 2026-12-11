@@ -781,7 +781,7 @@ mod tests {
     use chrono::Duration as ChronoDuration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::core::history::identity::uuid7::mint_task_id_at;
     use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
@@ -812,7 +812,7 @@ mod tests {
         let ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item, &cfg).unwrap(),
             SendMode::Fresh,
         )

@@ -15,7 +15,7 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{send_task, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::outbox::{
     call_answer_horsies, start_batch_in_caller_tx, start_in_caller_tx, AppliedCommandOutcome,
     CallAnswerOutcome, CallRefusedAtApply,
@@ -458,9 +458,15 @@ async fn a_change_wait_on_the_task_run_of_an_inline_step_is_refused_as_running_i
 async fn running_task_with_value(h: &GraphTestHarness) -> (RunningTestAttempt, i32) {
     let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");
-    let _sent = send_task(&h.pool, StatementLog::Off, None, &prepared, SendMode::Fresh)
-        .await
-        .expect("sent");
+    let _sent = send_task(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sent");
     let running = h.claim_and_begin_one_task().await.expect("a task is due");
     let client = crate::test_support::connect(h.db.url()).await;
     let _named = client

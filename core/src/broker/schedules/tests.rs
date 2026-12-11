@@ -6,7 +6,7 @@ use chrono::{Duration as ChronoDuration, Timelike};
 use tokio::sync::Barrier;
 
 use super::*;
-use crate::broker::enqueue_task::{send_task, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::history_reads::read_task_run_input;
 use crate::broker::partition_maintenance::close_eligible_ranges;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -1099,7 +1099,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     let blocker_ans = send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &blocker_prep,
         SendMode::Fresh,
     )

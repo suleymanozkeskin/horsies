@@ -189,8 +189,8 @@ pub enum BrokerError {
     #[error(transparent)]
     RetentionClassKey(RetentionClassKeyRefused),
 
-    /// The database records another client family, or none. Nothing was
-    /// written. Not retryable: the database stays of its family.
+    /// The database records another client family. Nothing was written.
+    /// Not retryable: the database stays of its family.
     #[error(
         "this database was installed by {stored}; this is the {} client, which writes only \
          into a database of its own family",
@@ -200,13 +200,6 @@ pub enum BrokerError {
         stored: crate::broker::client_family::RecordedFamily,
         own: crate::broker::client_family::ClientFamily,
     },
-
-    /// The family row of the database holds a value that is not a client
-    /// family: corrupt stored data. The install changed nothing, and no
-    /// write ran. Not retryable: the same row is refused again until it is
-    /// repaired.
-    #[error("{0}")]
-    UnknownStoredFamily(crate::broker::client_family::UnknownStoredFamily),
 
     /// The schema install refused the database: its migration chain is not
     /// one this build installs into (a newer, foreign, failed or changed
@@ -319,7 +312,6 @@ impl BrokerError {
             | Self::IncompleteTaskHistoryCutover
             | Self::InvalidConnectionSettings(_)
             | Self::ClientFamilyMismatch { .. }
-            | Self::UnknownStoredFamily(_)
             | Self::Serialization(_)
             | Self::InvalidStatus(_)
             | Self::InvalidExecutionClass(_)

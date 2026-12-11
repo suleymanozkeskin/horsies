@@ -58,7 +58,6 @@ impl HistoryLeafRefusal {
             | BrokerError::EnqueueContract(_)
             | BrokerError::RetentionClassKey(_)
             | BrokerError::ClientFamilyMismatch { .. }
-            | BrokerError::UnknownStoredFamily(_)
             | BrokerError::SchemaRefused(_)
             | BrokerError::InstallLock(_)
             | BrokerError::InstallCoverage(_)

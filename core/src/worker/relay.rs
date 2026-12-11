@@ -896,7 +896,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::enqueue_task::send_task;
+    use crate::broker::enqueue_task::{send_task, NoticeDrain};
     use crate::broker::outbox::{
         call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_batch_in_tx,
         outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppOutbox,
@@ -1161,7 +1161,7 @@ mod tests {
         let _ = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_one(&seed_key_spec),
             SendMode::Fresh,
         )
@@ -1181,7 +1181,7 @@ mod tests {
         let _ = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_one(&seed_limit_spec),
             SendMode::Fresh,
         )

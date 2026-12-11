@@ -70,6 +70,12 @@ pub(in crate::worker::from_manifest) const INLINE_TASK: &str = "app.tasks.inline
 pub(in crate::worker::from_manifest) const INLINE_ABORT_ONCE_FLOW: &str =
     "app.flows.inline_abort_once";
 
+/// The durable function that is stuck once: while the file that its input
+/// names exists (`{"ms": n, "stuck_flag": "<path>"}`), its body removes the
+/// file and blocks its thread for `ms`, with no way to stop it from
+/// outside; else it returns [`FLOW_OUTPUT`].
+pub(in crate::worker::from_manifest) const STUCK_ONCE_FLOW: &str = "app.flows.stuck_once";
+
 /// The attempts of the inline step of [`INLINE_ABORT_ONCE_FLOW`].
 const INLINE_STEP_ATTEMPTS: i16 = 2;
 
@@ -109,6 +115,7 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut ChildWorkflo
         (TIMEOUT_ONCE_STEP_FLOW, retried_step_flow(TIMEOUT_ONCE_TASK)),
         (ABORT_ONCE_STEP_FLOW, retried_step_flow(ABORT_ONCE_TASK)),
         (INLINE_ABORT_ONCE_FLOW, inline_abort_once_flow()),
+        (STUCK_ONCE_FLOW, stuck_once_flow()),
     ];
     for (name, body) in bodies {
         workflows
@@ -187,6 +194,21 @@ fn inline_abort_once_flow() -> DurableBody {
             Ok(DurableBodyResult::Completed(
                 json!({ "step": ended }).to_string().into_bytes(),
             ))
+        })
+    })
+}
+
+/// The durable function of [`STUCK_ONCE_FLOW`].
+fn stuck_once_flow() -> DurableBody {
+    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            let input = ctx.input().to_vec();
+            if let Some(flag) = flag_of(&input, "stuck_flag") {
+                if std::fs::remove_file(&flag).is_ok() {
+                    std::thread::sleep(pause_of(&input));
+                }
+            }
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })
     })
 }

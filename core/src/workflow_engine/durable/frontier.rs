@@ -75,7 +75,7 @@ use crate::workflow_engine::durable::database_step::{
 };
 use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineStepBodyError, InlineStepConfig,
-    InlineStepOutcome, InlineStepRequest,
+    InlineStepOutcome, InlineStepRequest, LostInlineLeaves, LostInlineRun, RunStepCounters,
 };
 use crate::workflow_engine::durable::linger::{read_linger, LingerReading, LingerWindow};
 use crate::workflow_engine::durable::origin::{
@@ -5218,21 +5218,28 @@ async fn phase1_reconcile_in_tx(
     step_hooks.lock_limit_keys_in(tx, log, deadline).await?;
 
     // 1. Recover any stale inline step attempts (`ended_by = 2`).
+    let lost_inline_run = LostInlineRun {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        current_claim_generation: begun.claim_generation,
+        leaves: LostInlineLeaves {
+            run: &leaves.run_leaf,
+            steps: &leaves.steps_leaf,
+            outcomes: &leaves.outcomes_leaf,
+            wake_ups: &leaves.wake_ups_leaf,
+            task_runs: task_runs_leaf,
+            superseded: sup_leaf,
+        },
+    };
     let inline_recovery = reconcile_lost_inline_steps_in_tx(
         tx,
         log,
-        &leaves.run_leaf,
-        &leaves.steps_leaf,
-        &leaves.outcomes_leaf,
-        &leaves.wake_ups_leaf,
-        task_runs_leaf,
-        sup_leaf,
-        begun.workflow_run_id,
-        begun.retention_class_id,
-        begun.claim_generation,
-        &mut run.next_ended_rank,
-        &mut run.open_steps,
-        &mut run.failed_steps,
+        &lost_inline_run,
+        &mut RunStepCounters {
+            next_ended_rank: &mut run.next_ended_rank,
+            open_steps: &mut run.open_steps,
+            failed_steps: &mut run.failed_steps,
+        },
         &mut steps,
         deadline,
     )

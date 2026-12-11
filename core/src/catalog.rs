@@ -229,7 +229,6 @@ mod tests {
                 "IDEMPOTENCY_KEY_REFUSED",
                 "VALIDATION_FAILED",
                 "CLIENT_FAMILY_MISMATCH",
-                "UNKNOWN_STORED_FAMILY",
                 "CONTRACT_VIOLATION",
                 "DRIVER_FAILED",
                 "NO_OPEN_TRANSACTION",

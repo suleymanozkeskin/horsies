@@ -22,7 +22,11 @@
 //!   state ([`SchemaRefusal`], [`SchemaInstallError::OtherFamily`]).
 //!
 //! The install is one transaction, so a bookkeeping row exists only for a
-//! version whose text committed: the bookkeeping records no failed run.
+//! version whose text committed: the bookkeeping records no failed run, and
+//! the chain never stands without its family row. A chain with no family
+//! row is not this build's chain ([`SchemaContent::NoClientFamily`]); a
+//! stored family that the table CHECK refuses is a defect, and its read
+//! fails loud.
 //!
 //! Install flow ([`install_schema_on`]):
 //! 1. Read the catalog and the bookkeeping with no lock. A database that
@@ -50,7 +54,7 @@ use tokio::time::{sleep, Instant};
 use tokio_postgres::error::SqlState;
 
 use crate::broker::client_family::{
-    recorded_family_from, ClientFamily, RecordedFamily, UnknownStoredFamily, RECORD_CLIENT_FAMILY,
+    recorded_family_from, ClientFamily, RecordedFamily, RECORD_CLIENT_FAMILY,
 };
 use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
@@ -315,7 +319,7 @@ impl InstallLockPlan {
 pub(crate) enum InstallRan {
     /// The baseline migration committed during this call.
     Migrations,
-    /// The baseline was already installed (or only missing bookkeeping metadata was completed).
+    /// The database holds this build's chain: nothing was written.
     NoMigration,
 }
 
@@ -329,8 +333,8 @@ static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
 
 /// `$1` the schema name ([`HORSIES_SCHEMA`]). `schema_empty`: the schema
 /// holds no relation (a sequence is one), function or type; true also when
-/// the schema does not exist.
-static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
+/// the schema does not exist. One row ([`catalog_columns_of`]).
+pub(crate) static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
     "read_schema_catalog",
     "SELECT
          to_regnamespace($1) IS NOT NULL AS schema_present,
@@ -460,7 +464,7 @@ pub(crate) enum DatabaseState {
     New(NewTarget),
     /// The bookkeeping is this build's chain; `family` is the recorded
     /// client family.
-    Current { family: RecordedFamily },
+    Current { family: ClientFamily },
     /// The bookkeeping is refused for the cause of the refusal.
     Unsupported(SchemaRefusal),
 }
@@ -485,9 +489,6 @@ pub enum SchemaInstallError {
         stored: ClientFamily,
         own: ClientFamily,
     },
-    /// The stored family value is not a recognized client family.
-    #[error("schema install refused: {0}")]
-    UnknownStoredFamily(#[from] UnknownStoredFamily),
     /// The install advisory lock could not be acquired or released cleanly.
     #[error("schema install lock: {0}")]
     Lock(InstallLockFailure),
@@ -527,7 +528,6 @@ impl SchemaInstallError {
         match self {
             SchemaInstallError::Refused(_)
             | SchemaInstallError::OtherFamily { .. }
-            | SchemaInstallError::UnknownStoredFamily(_)
             | SchemaInstallError::RowDecode(_) => false,
             SchemaInstallError::Lock(failure) => failure.is_retryable(),
             SchemaInstallError::Statement(failure)
@@ -541,15 +541,14 @@ impl SchemaInstallError {
     /// The API deploy code of the error: the code of a refusal
     /// ([`SchemaRefusal::deploy_code`]), and `DATABASE_OF_OTHER_CLIENT_FAMILY`
     /// for a database of another client family; `None` for every other
-    /// cause (a stored family that is not a family names no family). Pure.
+    /// cause. Pure.
     pub(crate) const fn deploy_code(&self) -> Option<crate::catalog::DeployCode> {
         match self {
             SchemaInstallError::Refused(refusal) => Some(refusal.deploy_code()),
             SchemaInstallError::OtherFamily { .. } => {
                 Some(crate::catalog::DeployCode::DatabaseOfOtherClientFamily)
             }
-            SchemaInstallError::UnknownStoredFamily(_)
-            | SchemaInstallError::Lock(_)
+            SchemaInstallError::Lock(_)
             | SchemaInstallError::Statement(_)
             | SchemaInstallError::RowDecode(_)
             | SchemaInstallError::InMigration { .. }
@@ -575,7 +574,6 @@ impl SchemaInstallError {
             }
             | SchemaInstallError::Refused(_)
             | SchemaInstallError::OtherFamily { .. }
-            | SchemaInstallError::UnknownStoredFamily(_)
             | SchemaInstallError::Lock(_)
             | SchemaInstallError::RowDecode(_)
             | SchemaInstallError::LockWaitExhausted { .. } => false,
@@ -600,9 +598,6 @@ impl From<SchemaInstallError> for BrokerError {
                 stored: RecordedFamily::Recorded(stored),
                 own,
             },
-            SchemaInstallError::UnknownStoredFamily(unknown) => {
-                BrokerError::UnknownStoredFamily(unknown)
-            }
             SchemaInstallError::Lock(failure) => BrokerError::InstallLock(failure),
             SchemaInstallError::Statement(failure) => BrokerError::Statement(failure),
             SchemaInstallError::InMigration { version, failure } => {
@@ -643,6 +638,9 @@ impl From<SchemaInstallError> for BrokerError {
 ///   [`SchemaRefusal::NotOwnChain`] with [`SchemaContent::OtherVersions`];
 /// - the baseline row of another checksum:
 ///   [`SchemaRefusal::MigrationEdited`];
+/// - this build's chain with no family row: [`SchemaRefusal::NotOwnChain`]
+///   with [`SchemaContent::NoClientFamily`] (the install writes the family
+///   row in the transaction that writes the chain);
 /// - otherwise [`DatabaseState::Current`] with the recorded family.
 fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -> DatabaseState {
     let Bookkeeping { applied, family } = bookkeeping;
@@ -662,13 +660,21 @@ fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -
     if row.version != own {
         return not_own_chain(versions);
     }
-    match row.checksum.as_slice() == baseline.checksum.as_slice() {
-        false => DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
+    match (
+        row.checksum.as_slice() == baseline.checksum.as_slice(),
+        family,
+    ) {
+        (false, _) => DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
             version: row.version,
             stored_checksum: row.checksum.clone(),
             own_checksum: baseline.checksum.to_vec(),
         }),
-        true => DatabaseState::Current { family },
+        (true, RecordedFamily::Recorded(family)) => DatabaseState::Current { family },
+        (true, RecordedFamily::NotRecorded) => {
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            })
+        }
     }
 }
 
@@ -689,13 +695,32 @@ async fn checkout(
         })
 }
 
-/// The columns of one catalog read, in its one snapshot.
+/// The columns of one catalog read ([`READ_SCHEMA_CATALOG`]), in its one
+/// snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CatalogColumns {
-    schema_present: bool,
-    schema_empty: bool,
-    migrations_table: bool,
-    family_table: bool,
+pub(crate) struct CatalogColumns {
+    /// The schema [`HORSIES_SCHEMA`] exists.
+    pub(crate) schema_present: bool,
+    /// The schema holds no relation, function or type (true also when it
+    /// does not exist).
+    pub(crate) schema_empty: bool,
+    /// The schema holds `horsies_migrations`.
+    pub(crate) migrations_table: bool,
+    /// The schema holds `horsies_client_family`.
+    pub(crate) family_table: bool,
+}
+
+/// The columns of the one row of [`READ_SCHEMA_CATALOG`].
+///
+/// Errors: a column that does not decode ([`RowDecodeError`]).
+pub(crate) fn catalog_columns_of(row: &Row) -> Result<CatalogColumns, RowDecodeError> {
+    let statement = &READ_SCHEMA_CATALOG;
+    Ok(CatalogColumns {
+        schema_present: column(row, statement, "schema_present")?,
+        schema_empty: column(row, statement, "schema_empty")?,
+        migrations_table: column(row, statement, "migrations_table")?,
+        family_table: column(row, statement, "family_table")?,
+    })
 }
 
 /// The catalog of the columns of one read. An object of the schema exists
@@ -736,12 +761,7 @@ async fn read_catalog(
     )
     .await?;
     let row = one_row(rows, statement)?;
-    Ok(schema_catalog_of(CatalogColumns {
-        schema_present: column(&row, statement, "schema_present")?,
-        schema_empty: column(&row, statement, "schema_empty")?,
-        migrations_table: column(&row, statement, "migrations_table")?,
-        family_table: column(&row, statement, "family_table")?,
-    }))
+    Ok(schema_catalog_of(catalog_columns_of(&row)?))
 }
 
 fn applied_migration(
@@ -753,6 +773,13 @@ fn applied_migration(
     Ok(AppliedMigration { version, checksum })
 }
 
+/// The bookkeeping rows and the recorded family of the schema.
+///
+/// Errors: a failed read or a row that does not decode.
+///
+/// # Panics
+///
+/// As [`recorded_family_from`], for a stored family that its CHECK refuses.
 async fn read_bookkeeping(
     connection: &mut PooledConnection,
     family_table: FamilyTable,
@@ -775,7 +802,7 @@ async fn read_bookkeeping(
         Some(row) => column(row, statement, "family")?,
         None => None,
     };
-    let family = recorded_family_from(family_text)?;
+    let family = recorded_family_from(family_text);
     let mut applied = Vec::with_capacity(rows.len());
     for row in &rows {
         applied.push(applied_migration(row, statement)?);
@@ -905,15 +932,11 @@ async fn run_install_once(
     let mut connection = checkout(pool, &READ_SCHEMA_CATALOG, deadline).await?;
     let state = read_state_on(&mut connection, baseline, log, deadline).await?;
     match state {
-        DatabaseState::Current {
-            family: RecordedFamily::Recorded(stored),
-        } if stored == own => {
+        DatabaseState::Current { family } if family == own => {
             confirm_ready_install(&mut connection, log, deadline).await?;
             return Ok(InstallRan::NoMigration);
         }
-        DatabaseState::Current {
-            family: RecordedFamily::Recorded(stored),
-        } => {
+        DatabaseState::Current { family: stored } => {
             return Err(RunFailure::Install(SchemaInstallError::OtherFamily {
                 stored,
                 own,
@@ -922,10 +945,7 @@ async fn run_install_once(
         DatabaseState::Unsupported(refusal) => {
             return Err(RunFailure::Install(SchemaInstallError::Refused(refusal)));
         }
-        DatabaseState::New(_)
-        | DatabaseState::Current {
-            family: RecordedFamily::NotRecorded,
-        } => {
+        DatabaseState::New(_) => {
             drop(connection);
         }
     }
@@ -971,9 +991,7 @@ async fn install_under_lock(
             .await?;
             Ok(InstallRan::Migrations)
         }
-        DatabaseState::Current {
-            family: RecordedFamily::Recorded(stored),
-        } if stored == own => {
+        DatabaseState::Current { family } if family == own => {
             confirm_ready_install(
                 &mut session.attempt.connection,
                 log,
@@ -982,25 +1000,12 @@ async fn install_under_lock(
             .await?;
             Ok(InstallRan::NoMigration)
         }
-        DatabaseState::Current {
-            family: RecordedFamily::NotRecorded,
-        } => {
-            let step_deadline = session.held.step_deadline();
-            record_family(&mut session.attempt.connection, own, log, step_deadline).await?;
-            confirm_ready_install(
-                &mut session.attempt.connection,
-                log,
-                session.held.step_deadline(),
-            )
-            .await?;
-            Ok(InstallRan::NoMigration)
+        DatabaseState::Current { family: stored } => {
+            Err(RunFailure::Install(SchemaInstallError::OtherFamily {
+                stored,
+                own,
+            }))
         }
-        DatabaseState::Current {
-            family: RecordedFamily::Recorded(stored),
-        } => Err(RunFailure::Install(SchemaInstallError::OtherFamily {
-            stored,
-            own,
-        })),
         DatabaseState::Unsupported(refusal) => {
             Err(RunFailure::Install(SchemaInstallError::Refused(refusal)))
         }
@@ -1179,23 +1184,6 @@ async fn confirm_ready_install(
         deadline,
     )
     .await?;
-    Ok(())
-}
-
-async fn record_family(
-    connection: &mut PooledConnection,
-    own: ClientFamily,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<(), StatementFailure> {
-    let family = own.as_str();
-    log.log(&RECORD_CLIENT_FAMILY);
-    let _recorded = connection
-        .execute(
-            &RECORD_CLIENT_FAMILY.bind().value(&family).finish(),
-            deadline,
-        )
-        .await?;
     Ok(())
 }
 

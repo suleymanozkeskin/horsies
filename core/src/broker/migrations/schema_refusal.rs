@@ -18,6 +18,11 @@ pub enum SchemaContent {
     /// which are not this build's chain: no row, a gap, or a version below
     /// this build's newest that this build does not ship.
     OtherVersions { versions: Vec<i64> },
+    /// The schema records no client family: `horsies_client_family` holds
+    /// no row, or the schema has no such table. The install writes the
+    /// family row in the transaction that writes the chain, so no install
+    /// of a horsies build made this schema.
+    NoClientFamily,
 }
 
 impl std::fmt::Display for SchemaContent {
@@ -29,6 +34,11 @@ impl std::fmt::Display for SchemaContent {
                 "horsies_migrations holds the versions {}; this build ships {}",
                 listed(versions),
                 listed(&shipped_versions())
+            ),
+            Self::NoClientFamily => write!(
+                f,
+                "it records no client family (no horsies_client_family row); an install writes \
+                 that row in the transaction that writes the chain"
             ),
         }
     }

@@ -22,7 +22,9 @@ use uuid::Uuid;
 
 use super::harness::BaselineDatabase;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendLimitDisposition, SendMode};
+use crate::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
+};
 use crate::broker::expiry_and_orphans::run_arrival_pass;
 use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
 use crate::broker::outbox::{
@@ -126,7 +128,7 @@ async fn send_and_fail_plain_task_in_class(
     let task_run_id = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )
@@ -203,7 +205,7 @@ async fn send_and_complete_plain_task(fx: &TaskSendFixture, task_name: &str) -> 
     let task_run_id = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
     )
@@ -731,7 +733,7 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
     let live_id = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &live_prep,
         SendMode::Fresh,
     )

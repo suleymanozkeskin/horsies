@@ -10,7 +10,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::queue_pauses::{
@@ -50,9 +50,15 @@ async fn route_id_for(client: &tokio_postgres::Client, queue_id: i16, mode: i16)
 async fn send_plain(fx: &TaskSendFixture, task_name: &str, payload: &[u8]) -> Uuid {
     let item = TaskSendItem::new(task_name, fx.period_14d_class, payload.to_vec());
     let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");
-    let ans = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-        .await
-        .expect("send succeeds");
+    let ans = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send succeeds");
     match ans.item {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
         other => panic!("expected Sent, got {other:?}"),
@@ -261,16 +267,28 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
     for i in 0..4 {
         let item = TaskSendItem::new("cap_task", fx.task_class, format!("{i}").into_bytes());
         let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-        let _ = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-            .await
-            .unwrap();
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
     }
     for i in 0..4 {
         let item = TaskSendItem::new("unlim_task", fx.task_class, format!("{i}").into_bytes());
         let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-        let _ = send_task(&fx.core, StatementLog::Off, None, &prep, SendMode::Fresh)
-            .await
-            .unwrap();
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
     }
 
     let routes = vec![
@@ -389,7 +407,7 @@ async fn claim_unlimited_cluster_claims_without_stripe_rows() {
         let _ = send_task(
             &unlim_fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prep,
             SendMode::Fresh,
         )
@@ -504,16 +522,28 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
     for i in 0..2 {
         let item = TaskSendItem::new("task_a", class_id, format!("a{i}").into_bytes());
         let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-        let _ = send_task(&core, StatementLog::Off, None, &prep, SendMode::Fresh)
-            .await
-            .unwrap();
+        let _ = send_task(
+            &core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
     }
     for i in 0..2 {
         let item = TaskSendItem::new("task_b", class_id, format!("b{i}").into_bytes());
         let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
-        let ans = send_task(&core, StatementLog::Off, None, &prep, SendMode::Fresh)
-            .await
-            .unwrap();
+        let ans = send_task(
+            &core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
         if let SendItemOutcome::Sent { task_run_id, .. } = ans.item {
             task_b_ids.insert(task_run_id);
         }
@@ -633,7 +663,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
     let t_high_prio = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &high_prep,
         SendMode::Fresh,
     )
@@ -780,7 +810,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     let t_clear = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prep_clear,
         SendMode::Fresh,
     )
@@ -803,7 +833,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     let t_keep = match send_task(
         &fx.core,
         StatementLog::Off,
-        None,
+        NoticeDrain::LeaveInOutbox,
         &prep_keep,
         SendMode::Fresh,
     )
@@ -828,10 +858,16 @@ async fn begin_attempt_batch_group_a_all_classifications() {
         scope: DeadlineScope::BeforeFirstAttempt,
     });
     let prep_dl = prepare_task_send(&item_dl, &PrepareSendConfig::default()).unwrap();
-    let t_dl_passed = match send_task(&fx.core, StatementLog::Off, None, &prep_dl, SendMode::Fresh)
-        .await
-        .unwrap()
-        .item
+    let t_dl_passed = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep_dl,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap()
+    .item
     {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
         other => panic!("expected Sent, got {other:?}"),

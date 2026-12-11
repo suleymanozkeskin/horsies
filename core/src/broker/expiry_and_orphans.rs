@@ -563,7 +563,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{
         prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
     };
@@ -586,7 +586,7 @@ mod tests {
         let ans_a = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item_a, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -617,7 +617,7 @@ mod tests {
         let ans_b = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item_b, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -639,7 +639,7 @@ mod tests {
             let _ = send_task(
                 &fx.core,
                 StatementLog::Off,
-                None,
+                NoticeDrain::LeaveInOutbox,
                 &prepare_task_send(&h, &cfg).unwrap(),
                 SendMode::Fresh,
             )
@@ -655,7 +655,7 @@ mod tests {
         let ans_c3 = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item_c3, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -736,7 +736,7 @@ mod tests {
         let ans = send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item, &cfg).unwrap(),
             SendMode::Fresh,
         )

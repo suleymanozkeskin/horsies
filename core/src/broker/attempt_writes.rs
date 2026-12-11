@@ -175,7 +175,7 @@ pub async fn write_attempt_published_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -199,7 +199,7 @@ mod tests {
         let rel_id = match send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item_rel, &cfg).unwrap(),
             SendMode::Fresh,
         )
@@ -245,7 +245,7 @@ mod tests {
         let run_id = match send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepare_task_send(&item_ok, &cfg).unwrap(),
             SendMode::Fresh,
         )

@@ -11,9 +11,9 @@
 //!    family; or, for a process that does not install, no schema statement;
 //! 3. the family admission of a process that does not install, on the main
 //!    pool ([`admit_family_on`]): a wait for the install lock in share mode
-//!    (a concurrent install is waited out), the check that the schema
-//!    `horsies` exists, and one read of the family row; an install has
-//!    admitted the family in step 2;
+//!    (a concurrent install is waited out), the catalog read of the schema
+//!    `horsies` (no schema, or an empty one, was never installed), and one
+//!    read of the family row; an install has admitted the family in step 2;
 //! 4. the installation id: one read on the main pool;
 //! 5. the session check of a worker ([`check_worker_session`]): `SELECT 1`
 //!    on a separate session pool, then the LISTEN probe of the session URL
@@ -35,7 +35,6 @@
 
 use crate::broker::client_family::{
     admit_family_on, ClientFamily, FamilyCheckError, FamilyCheckFailure, FamilyMismatch,
-    RecordedFamily, UnknownStoredFamily,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::installation::{
@@ -155,8 +154,7 @@ pub(crate) enum SchemaStepOutcome {
     /// This connect applied the baseline migration to a database with no
     /// horsies schema.
     Installed,
-    /// The database held this build's chain: nothing was migrated (a
-    /// missing family row was recorded, and nothing else was written).
+    /// The database held this build's chain: nothing was written.
     FoundInstalled,
     /// The process does not install: no schema statement ran.
     NotRun,
@@ -224,26 +222,33 @@ pub enum ProcessConnectError {
     /// [`SchemaInstallError::is_retryable`].
     #[error("{0}")]
     SchemaInstall(SchemaInstallError),
-    /// A process that does not install met a database of another family,
-    /// or a database with no family row. Not retryable.
+    /// A process that does not install met a database of another family
+    /// (`DATABASE_OF_OTHER_CLIENT_FAMILY`). Not retryable.
     #[error(
-        "this database records {}; this is the {} client, which writes only into a database \
-         of its own family",
-        .0.stored,
+        "this database was installed by the {} client; this is the {} client, which writes only \
+         into a database of its own family",
+        .0.stored.as_str(),
         .0.own.as_str()
     )]
     FamilyRefused(FamilyMismatch),
-    /// A process that does not install met a family row whose value is not
-    /// a family. Not retryable.
-    #[error("{0}")]
-    UnknownStoredFamily(UnknownStoredFamily),
-    /// A process that does not install met a database with no schema
-    /// `horsies` once no install ran: the database was never installed
-    /// (`DATABASE_SCHEMA_OBJECT_MISSING`). Not retryable: an installing
-    /// process must connect first.
+    /// A process that does not install met a schema `horsies` that holds
+    /// objects and records no client family: no `horsies_client_family`
+    /// row, or no such table. An install writes the row with the chain, so
+    /// the schema is not this build's chain (`DATABASE_SCHEMA_NOT_OWN_CHAIN`).
+    /// Not retryable.
     #[error(
-        "the database holds no schema horsies: it was never installed; a worker or a handle in \
-         schema mode MigrateAndValidate installs it"
+        "the schema horsies exists and does not hold the migration chain of this build: it \
+         records no client family (no horsies_client_family row); an install writes that row in \
+         the transaction that writes the chain"
+    )]
+    NoClientFamily,
+    /// A process that does not install met a database with no schema
+    /// `horsies`, or an empty one, once no install ran: the database was
+    /// never installed (`DATABASE_SCHEMA_OBJECT_MISSING`). Not retryable: an
+    /// installing process must connect first.
+    #[error(
+        "the database holds no schema horsies, or an empty one: it was never installed; a \
+         worker or a handle in schema mode MigrateAndValidate installs it"
     )]
     SchemaMissing,
     /// A process that does not install waited for the install lock in share
@@ -288,7 +293,7 @@ impl ProcessConnectError {
             Self::SettingsRefused(_)
             | Self::PoolSettings(_)
             | Self::FamilyRefused(_)
-            | Self::UnknownStoredFamily(_)
+            | Self::NoClientFamily
             | Self::SchemaMissing
             | Self::InstallationNotRecorded
             | Self::NoInstallationTable => false,
@@ -301,27 +306,20 @@ impl ProcessConnectError {
     }
 
     /// The API deploy code of the refusal: `DATABASE_SCHEMA_OBJECT_MISSING`
-    /// for a database with no schema `horsies`,
-    /// `DATABASE_OF_OTHER_CLIENT_FAMILY` for a database that records
+    /// for a database with no schema `horsies` or an empty one,
+    /// `DATABASE_SCHEMA_NOT_OWN_CHAIN` for a schema that records no client
+    /// family, `DATABASE_OF_OTHER_CLIENT_FAMILY` for a database that records
     /// another client family, and the code of a refused install
-    /// ([`SchemaInstallError::deploy_code`]). `None` for every other cause,
-    /// also for a database with no family row (it names no other family).
+    /// ([`SchemaInstallError::deploy_code`]). `None` for every other cause.
     /// Pure.
     pub(crate) fn deploy_code(&self) -> Option<DeployCode> {
         match self {
             Self::SchemaMissing => Some(DeployCode::DatabaseSchemaObjectMissing),
+            Self::NoClientFamily => Some(DeployCode::DatabaseSchemaNotOwnChain),
             Self::SchemaInstall(error) => error.deploy_code(),
-            Self::FamilyRefused(FamilyMismatch {
-                stored: RecordedFamily::Recorded(_),
-                ..
-            }) => Some(DeployCode::DatabaseOfOtherClientFamily),
-            Self::FamilyRefused(FamilyMismatch {
-                stored: RecordedFamily::NotRecorded,
-                ..
-            })
-            | Self::SettingsRefused(_)
+            Self::FamilyRefused(_) => Some(DeployCode::DatabaseOfOtherClientFamily),
+            Self::SettingsRefused(_)
             | Self::PoolSettings(_)
-            | Self::UnknownStoredFamily(_)
             | Self::InstallLockWaitExpired { .. }
             | Self::FamilyReadFailed(_)
             | Self::InstallationReadFailed(_)
@@ -344,9 +342,7 @@ const fn is_transient(transience: Transience) -> bool {
 fn family_error(error: FamilyCheckError) -> ProcessConnectError {
     match error {
         FamilyCheckError::Mismatch(mismatch) => ProcessConnectError::FamilyRefused(mismatch),
-        FamilyCheckError::UnknownStoredFamily(unknown) => {
-            ProcessConnectError::UnknownStoredFamily(unknown)
-        }
+        FamilyCheckError::NoClientFamily => ProcessConnectError::NoClientFamily,
         FamilyCheckError::SchemaMissing => ProcessConnectError::SchemaMissing,
         FamilyCheckError::InstallLockWaitExpired { waited } => {
             ProcessConnectError::InstallLockWaitExpired { waited }
@@ -370,6 +366,12 @@ fn family_error(error: FamilyCheckError) -> ProcessConnectError {
 /// first operation.
 ///
 /// Errors: [`ProcessConnectError`]; the pools are closed.
+///
+/// # Panics
+///
+/// When the family row holds a value that its table CHECK refuses: a
+/// defect of the stored data, not a refusal
+/// ([`crate::broker::client_family::recorded_family_from`]).
 pub(crate) async fn connect_process(
     config: &PostgresConfig,
     family: ClientFamily,
@@ -440,7 +442,7 @@ async fn run_connect_steps(
 ///
 /// Errors: [`ProcessConnectError::SchemaInstall`];
 /// [`ProcessConnectError::FamilyRefused`],
-/// [`ProcessConnectError::UnknownStoredFamily`],
+/// [`ProcessConnectError::NoClientFamily`],
 /// [`ProcessConnectError::SchemaMissing`],
 /// [`ProcessConnectError::InstallLockWaitExpired`],
 /// [`ProcessConnectError::FamilyReadFailed`].

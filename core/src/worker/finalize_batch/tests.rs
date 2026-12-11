@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
@@ -258,7 +258,7 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
         let task_run_id = match send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             SendMode::Fresh,
         )

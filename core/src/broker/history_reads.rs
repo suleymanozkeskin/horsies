@@ -1895,7 +1895,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::broker::output_chunks::{
         append_output_chunk, AppendOutputChunkRequest, OutputChunkData,
     };
@@ -1982,7 +1982,7 @@ mod tests {
         match send_task(
             &fx.core,
             StatementLog::Off,
-            None,
+            NoticeDrain::LeaveInOutbox,
             &prepared,
             SendMode::Fresh,
         )
