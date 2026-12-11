@@ -36,8 +36,8 @@ use super::run_work::{
     RunCancelState, WorkStopCause,
 };
 use super::seats::{
-    run_isolated, serve_isolated, serve_shared_async, serve_shared_thread, BodyStart, PollWatch,
-    RunAfter, RunGate, TaskServeEnd,
+    run_isolated, seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread,
+    BodyStart, PollWatch, RunAfter, RunGate, TaskServeEnd,
 };
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{
@@ -987,7 +987,7 @@ async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
         task_id,
     };
     let (parent, mut frames) = mpsc::channel(16);
-    let serve = serve_shared_thread(context, &mut frames, 2);
+    let serve = serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2));
     let script = async {
         let work = thread_work(LONG_TIMEOUT_MS);
         parent
@@ -1039,7 +1039,7 @@ async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_
         task_id,
     };
     let (parent, mut frames) = mpsc::channel(16);
-    let serve = serve_shared_thread(context, &mut frames, 2);
+    let serve = serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2));
     let script = async {
         let work = thread_work(SHORT_TIMEOUT_MS);
         parent
@@ -1567,7 +1567,9 @@ async fn serve_with_core(
                 let watch = PollWatch::without_thread(Instant::now());
                 serve_shared_async(context, watch, &mut frames, 2).await
             }
-            ServedKind::SharedThread => serve_shared_thread(context, &mut frames, 2).await,
+            ServedKind::SharedThread => {
+                serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2)).await
+            }
         }
     };
     let script = async {

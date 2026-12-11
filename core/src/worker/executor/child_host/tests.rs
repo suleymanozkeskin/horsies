@@ -588,6 +588,52 @@ fn a_blocked_poll_is_reported_once_with_its_run() {
     assert!(watch.blocked_reports().is_empty(), "reported once");
 }
 
+/// A poll of the body of a wake-up that holds its thread past the limit is
+/// reported once, as `loop_blocked`, with the location of a wake-up body and
+/// no run as the culprit (a wake-up belongs to no task run). The body
+/// leaves the watch when it ends, so a later read reports nothing.
+#[test]
+fn a_blocked_poll_of_a_wake_up_body_is_reported_once_with_no_run() {
+    use crate::worker::executor::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    const HELD: Duration = Duration::from_millis(600);
+    const LIMIT: Duration = Duration::from_millis(100);
+    let watch = PollWatch::without_thread(Instant::now());
+    let dispatch = DispatchNumber::new(9).unwrap();
+    let body = watch.timed(
+        dispatch,
+        Box::pin(async {
+            std::thread::sleep(HELD);
+            WakeUpBodyDecision::Yield { steps_recorded: 0 }
+        }),
+    );
+    let polling = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime")
+            .block_on(body)
+    });
+    std::thread::sleep(HELD / 3);
+    let reports = watch.blocked_reports_after(LIMIT);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    match &reports[0] {
+        ChildFrame::LoopBlocked(blocked) => {
+            assert_eq!(blocked.culprit, LoopCulprit::Unknown);
+            assert_eq!(blocked.location.as_str(), "wake_up_body");
+        }
+        other => panic!("expected a loop report, got {other:?}"),
+    }
+    assert!(
+        watch.blocked_reports_after(LIMIT).is_empty(),
+        "reported once"
+    );
+    let decision = polling.join().expect("the body ends");
+    assert_eq!(decision, WakeUpBodyDecision::Yield { steps_recorded: 0 });
+    assert!(
+        watch.blocked_reports_after(Duration::ZERO).is_empty(),
+        "the body left the watch"
+    );
+}
+
 /// #875 (Python: the loop watchdog names the run of the mark that the
 /// blocking code carries): a poll of work that a body started with
 /// `spawn_in_run` is timed under the body's run. Its block is reported with

@@ -30,7 +30,9 @@ use super::cancel_tests::{
 use super::deadline_hold;
 use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
-use super::seats::{serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd};
+use super::seats::{
+    seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
+};
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 use crate::core::task::ResultBlocks;
 use crate::worker::executor::protocol::{
@@ -376,7 +378,7 @@ where
             tokio::join!(serve, driver)
         }
         SeatKind::Thread => {
-            let serve = serve_shared_thread(context, &mut frames, 2);
+            let serve = serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2));
             tokio::join!(serve, driver)
         }
     };
