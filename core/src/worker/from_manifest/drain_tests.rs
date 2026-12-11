@@ -289,15 +289,16 @@ const SECOND_DRAIN_SETTLES: Duration = Duration::from_secs(3);
 /// A shared thread child drains, and its replacement drains too while the
 /// first still drains: the slot boots no third child until the first
 /// drained child ends. Then the second draining child moves to the drain
-/// of its slot, a third child boots, and each drained child is killed at
-/// its own `max_drain_time` with its stuck task (`TASK_STUCK`) and its
-/// neighbour (`NEIGHBOUR_STUCK`).
+/// of its slot, and a third child boots before the second drained child's
+/// own kill. Each drained child is killed at its own `max_drain_time` with
+/// its stuck task (`TASK_STUCK`) and its neighbour (`NEIGHBOUR_STUCK`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_drains_while_another_child_of_its_slot_drains_starts_no_third_child() {
     let worker = DrainWorker::start(DRAIN_OF_TWO_CHILDREN_MS).await;
     let (first_stuck, first_neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MS).await;
     worker.until_children(2).await;
     let (second_stuck, second_neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MS).await;
+    let second_began = std::time::Instant::now();
     tokio::time::sleep(SECOND_DRAIN_SETTLES).await;
 
     assert!(
@@ -306,6 +307,12 @@ async fn a_child_that_drains_while_another_child_of_its_slot_drains_starts_no_th
     );
     assert_eq!(worker.children(), 2, "no third child while both drain");
     worker.until_children(3).await;
+    assert!(
+        second_began.elapsed() < Duration::from_millis(DRAIN_OF_TWO_CHILDREN_MS),
+        "the third child booted when the first drained child ended, before the second one's \
+         kill: {:?}",
+        second_began.elapsed()
+    );
     for (stuck, neighbour) in [
         (first_stuck, first_neighbour),
         (second_stuck, second_neighbour),
