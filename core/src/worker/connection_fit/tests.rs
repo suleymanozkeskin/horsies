@@ -153,7 +153,8 @@ fn formula_counts_listener_and_worker_beat_without_liveness_lock() {
     let parent = profile.resolved_parent_pool().get();
     let async_pool = shared_async_pool_of(&profile);
     let thread_pool = shared_thread_pool_of(&profile);
-    let total = u64::from(parent) + 1 + 1 + 2 + 3 * u64::from(async_pool) + u64::from(thread_pool);
+    let total =
+        u64::from(parent) + 1 + 1 + 2 + 6 * u64::from(async_pool) + 2 * u64::from(thread_pool);
 
     let need = worker_connection_need(&profile, &direct());
     assert_eq!(need.listener, 1);
@@ -164,8 +165,8 @@ fn formula_counts_listener_and_worker_beat_without_liveness_lock() {
         format!(
             "parent pool max_size {parent} + listener 1 + worker beat 1 \
              + 2 isolated children x isolated.pool max_size 1 \
-             + 3 shared async children x shared_async.pool max_size {async_pool} \
-             + 1 shared thread children x shared_thread.pool max_size {thread_pool} = {total}"
+             + 6 shared async children (3 serving + 3 draining) x shared_async.pool max_size {async_pool} \
+             + 2 shared thread children (1 serving + 1 draining) x shared_thread.pool max_size {thread_pool} = {total}"
         )
     );
     assert!(!need.formula().contains("liveness lock"));
@@ -183,23 +184,74 @@ fn database_step_connections_are_counted_per_shared_child() {
     let parent = profile.resolved_parent_pool().get();
     let thread_pool = shared_thread_pool_of(&profile);
     // parent + listener (1) + worker beat (1) + isolated (1*1)
-    // + shared_async (2*(4+3)=14) + shared_thread (2*(thread_pool+2))
-    let expected = u64::from(parent) + 1 + 1 + 1 + 2 * (4 + 3) + 2 * (u64::from(thread_pool) + 2);
+    // + shared_async (4 children at the drain peak: 4*(4+3)=28)
+    // + shared_thread (4 children at the drain peak: 4*(thread_pool+2))
+    let expected = u64::from(parent) + 1 + 1 + 1 + 4 * (4 + 3) + 4 * (u64::from(thread_pool) + 2);
 
     let need = worker_connection_need(&profile, &direct());
     assert_eq!(need.total(), expected);
     assert!(
         need.formula()
-            .contains("2 shared async children x (shared_async.pool max_size 4 + database_step_connections 3)"),
+            .contains("4 shared async children (2 serving + 2 draining) x (shared_async.pool max_size 4 + database_step_connections 3)"),
         "{}",
         need.formula()
     );
     assert!(
         need.formula().contains(&format!(
-            "2 shared thread children x (shared_thread.pool max_size {thread_pool} + database_step_connections 2)"
+            "4 shared thread children (2 serving + 2 draining) x (shared_thread.pool max_size {thread_pool} + database_step_connections 2)"
         )),
         "{}",
         need.formula()
+    );
+}
+
+/// A shared slot holds the child that it serves and a draining child beside
+/// it, so the connection need counts two children per shared slot; an
+/// isolated child has no drain overlap.
+#[test]
+fn a_shared_slot_counts_the_connections_of_its_draining_child() {
+    let profile = WorkerProfile {
+        isolated: isolated(2),
+        shared_async: shared_async(3, 10, set_pool_size(4), 1),
+        shared_thread: shared_thread(2, 4, 0),
+        ..WorkerProfile::default()
+    };
+    let thread_pool = u64::from(shared_thread_pool_of(&profile));
+    let need = worker_connection_need(&profile, &direct());
+    let by_mode = |mode: ChildMode| {
+        *need
+            .child_pools
+            .iter()
+            .find(|pools| pools.mode == mode)
+            .expect("the mode has children")
+    };
+    let isolated_pools = by_mode(ChildMode::Isolated);
+    let async_pools = by_mode(ChildMode::SharedAsync);
+    let thread_pools = by_mode(ChildMode::SharedThread);
+    assert_eq!(
+        (isolated_pools.peak_children(), isolated_pools.connections()),
+        (2, 2)
+    );
+    assert_eq!(
+        (async_pools.peak_children(), async_pools.connections()),
+        (6, 6 * (4 + 1))
+    );
+    assert_eq!(
+        (thread_pools.peak_children(), thread_pools.connections()),
+        (4, 4 * thread_pool)
+    );
+    assert_eq!(async_pools.database_step_total(), 6);
+    assert_eq!(
+        async_pools.task_sends(),
+        6 * u64::from(DEFAULT_TASK_SEND_POOL)
+    );
+    let wake_up_connections: u64 = wake_up_seat_sizing(&profile)
+        .iter()
+        .map(WakeUpSeatPoolSizing::connections)
+        .sum();
+    assert_eq!(
+        wake_up_connections,
+        need.total() - u64::from(need.parent_pool) - 2
     );
 }
 
