@@ -30,10 +30,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, release_attempt,
-    BeginAttemptItem, BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, ReplacedAttempt, StopRequestFacts, TaskRunInputKey,
-    TaskRunInputRow,
+    begin_attempt_batch, claim_attempts, claim_wake_ups, read_replaced_wake_ups,
+    read_task_run_inputs, release_attempt, BeginAttemptItem, BeginAttemptOutcome,
+    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, ReplacedAttempt,
+    ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey, TaskRunInputRow,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -129,12 +129,14 @@ impl PreparedBegunAttempt {
     /// fresh-process confirmation of an attempt lost in a reused child
     /// (seat end 16, read from the stored superseded attempt row, so any
     /// worker keeps the rule, also after a restart of the worker that saw
-    /// the loss), or the last try of a task with retries. Pure.
+    /// the loss), or the last try of a task with retries on the `ISOLATED`
+    /// route of its queue (its route's mode, `execution_mode`). Pure.
     pub fn needs_fresh_isolated_child(&self) -> bool {
         needs_fresh_isolated_process(
             self.replaced_attempt.was_lost_in_a_reused_child(),
             self.attempt,
             self.max_attempts,
+            self.execution_mode,
         )
     }
 }
@@ -584,6 +586,10 @@ pub struct PreparedBegunWakeUp {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WakeUpClaimPassOutcome {
     pub ready_to_dispatch: Vec<PreparedBegunWakeUp>,
+    /// The claimed fresh-process confirmations (the record of the run's last
+    /// begun wake-up has seat end 16), not begun: each begins only once its
+    /// fresh isolated child is ready.
+    pub confirmations: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     pub worker_live: bool,
@@ -593,10 +599,22 @@ pub struct WakeUpClaimPassOutcome {
     pub cut_at_stop: bool,
 }
 
-/// Runs one wake-up claim -> version check -> synchronous `begin_wake_up` pass.
+/// Runs one wake-up claim -> version check -> probe of the replaced wake-up
+/// -> synchronous `begin_wake_up` pass.
 ///
 /// Zero prefetch: callers set `request.limit` to the exact number of currently
-/// free wake-up seats of the routes' execution mode.
+/// free wake-up seats of the routes' execution mode. Before the begins, one
+/// probe per pair of leaves reads the record of each claimed run's last
+/// begun wake-up ([`read_replaced_wake_ups`]): the stored fact of the
+/// fresh-process rule. A claimed entry whose replaced wake-up was lost in a
+/// reused child (seat end 16) is not begun here: it goes to
+/// `confirmations`, and begins only once its fresh isolated child is
+/// ready.
+///
+/// Errors: the claim, the probe, a release or a begin failed
+/// ([`BrokerError`]); the entries claimed and not yet begun stay claimed by
+/// the worker (the reconcile after a reconnect or the reaper releases
+/// them).
 pub async fn run_wake_up_claim_and_begin_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -621,37 +639,85 @@ pub async fn run_wake_up_claim_and_begin_pass(
         claimed_count: claim.claimed.len(),
         ..Default::default()
     };
-
     if claim.claimed.is_empty() {
         return Ok(outcome);
     }
-
     if stop.is_cancelled() {
         outcome.cut_at_stop = true;
         return Ok(outcome);
     }
-
-    let served_ids = if registered_versions.is_empty() {
-        None
-    } else {
-        Some(registered_versions.version_ids())
+    let keys: Vec<ReplacedWakeUpKey> = claim
+        .claimed
+        .iter()
+        .map(|entry| ReplacedWakeUpKey {
+            workflow_run_id: entry.workflow_run_id,
+            retention_class_id: entry.retention_class_id,
+        })
+        .collect();
+    let replaced = read_replaced_wake_ups(pool, log, &keys).await?;
+    let begins = WakeUpBegins {
+        pool,
+        log,
+        worker_id: request.worker_id,
+        registered_versions,
+        crash_limit,
+        replaced: &replaced,
     };
     let mut unserved_seen: HashSet<i32> = HashSet::new();
-
     for entry in claim.claimed {
         if stop.is_cancelled() {
             outcome.cut_at_stop = true;
             break;
         }
-        if !registered_versions.is_empty()
-            && !registered_versions.contains(entry.workflow_version_id)
-        {
-            let _ = release_wake_up_unhosted(
-                pool,
-                log,
+        begins
+            .begin_claimed(entry, &mut unserved_seen, &mut outcome)
+            .await?;
+    }
+    Ok(outcome)
+}
+
+/// What the begins of one wake-up claim pass share.
+struct WakeUpBegins<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    registered_versions: &'a RegisteredWorkflowVersions,
+    crash_limit: Option<i16>,
+    /// The probe of the replaced wake-ups of the claimed entries.
+    replaced: &'a ReplacedWakeUpRead,
+}
+
+impl WakeUpBegins<'_> {
+    /// Begins the claimed `entry` into `outcome`: a fresh-process
+    /// confirmation of a served version is kept not begun; an entry of a
+    /// version that this worker does not serve is released unhosted; a
+    /// begun one is ready to dispatch; every other answer of the begin is
+    /// counted as reconciled without dispatch.
+    ///
+    /// Errors: a release or the begin failed ([`BrokerError`]).
+    async fn begin_claimed(
+        &self,
+        entry: ClaimedWakeUp,
+        unserved_seen: &mut HashSet<i32>,
+        outcome: &mut WakeUpClaimPassOutcome,
+    ) -> Result<(), BrokerError> {
+        let versions = self.registered_versions;
+        let confirmation = self
+            .replaced
+            .found
+            .get(&entry.workflow_run_id)
+            .is_some_and(|replaced| replaced.was_lost_in_a_reused_child());
+        if confirmation && (versions.is_empty() || versions.contains(entry.workflow_version_id)) {
+            outcome.confirmations.push(entry);
+            return Ok(());
+        }
+        if !versions.is_empty() && !versions.contains(entry.workflow_version_id) {
+            let _released = release_wake_up_unhosted(
+                self.pool,
+                self.log,
                 entry.workflow_run_id,
                 entry.retention_class_id,
-                request.worker_id,
+                self.worker_id,
                 entry.claim_generation,
                 None,
                 None,
@@ -663,28 +729,42 @@ pub async fn run_wake_up_claim_and_begin_pass(
                     .push(entry.workflow_version_id);
             }
             outcome.reconciled_without_dispatch += 1;
-            continue;
+            return Ok(());
         }
-
+        let served_ids = match versions.is_empty() {
+            true => None,
+            false => Some(versions.version_ids()),
+        };
         let begin_res = begin_wake_up(
-            pool,
-            log,
+            self.pool,
+            self.log,
             &BeginWakeUpRequest {
                 workflow_run_id: entry.workflow_run_id,
                 retention_class_id: entry.retention_class_id,
-                worker_id: request.worker_id,
+                worker_id: self.worker_id,
                 claim_generation: entry.claim_generation,
-                served_version_ids: served_ids.clone(),
-                crash_limit,
+                served_version_ids: served_ids,
+                crash_limit: self.crash_limit,
             },
         )
         .await?;
+        self.note_begin(entry, begin_res, unserved_seen, outcome);
+        Ok(())
+    }
 
+    /// Notes the answer `begin_res` of the begin of `entry` in `outcome`.
+    fn note_begin(
+        &self,
+        entry: ClaimedWakeUp,
+        begin_res: BeginWakeUpOutcome,
+        unserved_seen: &mut HashSet<i32>,
+        outcome: &mut WakeUpClaimPassOutcome,
+    ) {
         match begin_res {
             BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => {
                 outcome
                     .ready_to_dispatch
-                    .push(build_prepared_wake_up(entry, &begun));
+                    .push(prepared_wake_up_of(entry, &begun));
             }
             BeginWakeUpOutcome::ReleasedToVersionRoute { target_version_id } => {
                 if unserved_seen.insert(target_version_id) {
@@ -704,11 +784,11 @@ pub async fn run_wake_up_claim_and_begin_pass(
             }
         }
     }
-
-    Ok(outcome)
 }
 
-fn build_prepared_wake_up(
+/// The begun wake-up of the claimed entry `claimed`, whose begin answered
+/// `begun`. Pure.
+pub fn prepared_wake_up_of(
     claimed: ClaimedWakeUp,
     begun: &crate::workflow_engine::wake_up::BegunWakeUp,
 ) -> PreparedBegunWakeUp {

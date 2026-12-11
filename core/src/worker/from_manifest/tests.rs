@@ -522,8 +522,9 @@ fn begun_attempt() -> PreparedBegunAttempt {
 
 /// An attempt runs alone in a fresh isolated child when the attempt that it
 /// replaces was lost in a reused child (seat end 16, stored on the
-/// superseded attempt row), or when it is the last try; any other attempt
-/// runs on any child.
+/// superseded attempt row), or when it is the last try on the `ISOLATED`
+/// route of its queue; the last try on a shared route and any other
+/// attempt run on any child of their route.
 #[test]
 fn an_attempt_that_replaces_a_loss_in_a_reused_child_needs_a_fresh_isolated_child() {
     let replaced_by = |seat_end: SeatEndCode| PreparedBegunAttempt {
@@ -539,9 +540,15 @@ fn an_attempt_that_replaces_a_loss_in_a_reused_child_needs_a_fresh_isolated_chil
         ..begun_attempt()
     };
     assert!(!first.needs_fresh_isolated_child());
-    let last_try = PreparedBegunAttempt {
+    let last_try_on = |execution_mode: ExecutionMode| PreparedBegunAttempt {
         attempt: 3,
+        replaced_attempt: ReplacedAttempt::Ended {
+            seat_end: SeatEndCode::BodyEnded,
+        },
+        execution_mode,
         ..begun_attempt()
     };
-    assert!(last_try.needs_fresh_isolated_child());
+    assert!(last_try_on(ExecutionMode::Isolated).needs_fresh_isolated_child());
+    assert!(!last_try_on(ExecutionMode::SharedAsync).needs_fresh_isolated_child());
+    assert!(!last_try_on(ExecutionMode::SharedThread).needs_fresh_isolated_child());
 }

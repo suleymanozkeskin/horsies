@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
-use crate::core::task::error::OperationalCode;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
@@ -184,24 +183,6 @@ impl fmt::Display for NotRunCause {
     }
 }
 
-/// The code of a run that a blocked event loop ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopKillCode {
-    /// The run held the blocked loop, before its deadline.
-    TaskBlockedLoop,
-    /// Another run held the loop; this run was beside it.
-    NeighbourBlockedLoop,
-}
-
-impl LoopKillCode {
-    pub fn code(self) -> OperationalCode {
-        match self {
-            Self::TaskBlockedLoop => OperationalCode::TaskBlockedLoop,
-            Self::NeighbourBlockedLoop => OperationalCode::NeighbourBlockedLoop,
-        }
-    }
-}
-
 /// How a shared async run that passed its deadline ended: in its child, read
 /// from the child's frames, or at a kill of its child by the worker. Stored
 /// as `cancel_end` in the `data` of its `TASK_TIMEOUT` error, for Python and
@@ -313,12 +294,6 @@ pub enum AttemptEnd {
         envelope: ResultEnvelopeText,
         start: AttemptStart,
     },
-    /// The worker code of the child failed, not the task. `start` is
-    /// `NotReported` when the failure came before the start write returned.
-    WorkerFailure {
-        detail: FailureDetail,
-        start: AttemptStart,
-    },
     /// The deadline decided. A result that came later was dropped. `seen`
     /// says whether the child reported the timeout in a result frame, with
     /// its start, or the worker killed the child at the deadline.
@@ -327,12 +302,6 @@ pub enum AttemptEnd {
         retry: RetryPlacement,
         cancel: TimeoutCancel,
         seen: TimeoutSeen,
-    },
-    /// A blocked event loop ended the run (a shared async child).
-    KilledForLoop {
-        code: LoopKillCode,
-        retry: RetryPlacement,
-        reason: FailureDetail,
     },
     /// The child exited, with its exit seen, while the run was in it with
     /// no end of its own: the run ends with the child's exit, which the
@@ -369,25 +338,52 @@ pub enum TimeoutSeen {
 /// message of the end of each occupant of the exit ([`super::child_exit`]).
 pub const LOST_CHILD_REASON_PREFIX: &str = "Worker child lost: ";
 
+/// What a child reported as the end of one run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportedEnd {
+    /// The end of the attempt: the task's result envelope.
+    Attempt(AttemptEnd),
+    /// The worker code of the child failed, not the task (`detail` names
+    /// the failure): a seat defect. The slot kills the child, and every
+    /// occupant of the child ends with seat end 25 and the exit facts of
+    /// the child's exit.
+    SeatDefect(FailureDetail),
+}
+
+#[cfg(test)]
+impl ReportedEnd {
+    /// The end of the attempt of a test that reports one.
+    ///
+    /// # Panics
+    ///
+    /// At a seat defect: the test expected the end of an attempt.
+    pub fn into_attempt(self) -> AttemptEnd {
+        match self {
+            Self::Attempt(end) => end,
+            Self::SeatDefect(detail) => panic!("a seat defect, not an attempt end: {detail:?}"),
+        }
+    }
+}
+
 impl AttemptEnd {
     /// The end that a result frame reports: `end`, with the start `start`
     /// of the frame. Pure.
-    pub fn reported(end: RunEnd, start: AttemptStart) -> Self {
+    pub fn reported(end: RunEnd, start: AttemptStart) -> ReportedEnd {
         match end {
-            RunEnd::Result(envelope) => Self::Result { envelope, start },
-            RunEnd::WorkerFailure(detail) => Self::WorkerFailure { detail, start },
+            RunEnd::Result(envelope) => ReportedEnd::Attempt(Self::Result { envelope, start }),
+            RunEnd::WorkerFailure(detail) => ReportedEnd::SeatDefect(detail),
         }
     }
 
     /// The end of a run whose body returned `returned` before its child
     /// ended, with the start of the attempt that the child reported. Pure.
-    pub fn returned(returned: BodyReturn) -> Self {
+    pub fn returned(returned: BodyReturn) -> ReportedEnd {
         let start = AttemptStart::Reported {
             started_at: returned.started_at,
         };
         match returned.end {
-            BodyEnd::Result(envelope) => Self::Result { envelope, start },
-            BodyEnd::WorkerFailure(detail) => Self::WorkerFailure { detail, start },
+            BodyEnd::Result(envelope) => ReportedEnd::Attempt(Self::Result { envelope, start }),
+            BodyEnd::WorkerFailure(detail) => ReportedEnd::SeatDefect(detail),
         }
     }
 }

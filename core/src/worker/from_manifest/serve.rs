@@ -26,6 +26,9 @@
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.
+//! - The registry refresh, every `REGISTRY_REFRESH_INTERVAL`: the takeover
+//!   of the task name rows and the cluster settings row of dead registrants
+//!   ([`run_registry_refresh`]).
 //! - Beside them: the relay of the held commands of the horsies database at
 //!   each relay notice, the relays of the separate app databases and, when
 //!   the manifest asks for it, the scheduler, until the serve stop.
@@ -56,7 +59,9 @@ use tokio_util::task::TaskTracker;
 use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
+use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
+use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd};
 use super::wake_ups::{
     dispatch_wake_up, UnhostedWakeUps, WakeUpDispatch, WakeUpService, WakeUpServiceParts,
@@ -66,7 +71,7 @@ use super::WorkerStopped;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
-use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, RungBudgets};
+use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungBudgets};
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ClaimedTask, ExecutionClass, FreeCapacity,
@@ -157,10 +162,11 @@ pub(super) async fn serve_until_stopped(
             }
             serve_stop.cancel();
         };
-        let ((), (), (), app_outbox_relays, held_command_relay, (), linger_wakes) = tokio::join!(
+        let ((), (), (), (), app_outbox_relays, held_command_relay, (), linger_wakes) = tokio::join!(
             ended,
             claim_loop(&serving, claim_wakes, &serve_stop),
             recovery_loop(&parts.coordinator, parts.recovery_every, &serve_stop),
+            run_registry_refresh(&parts.registry_refresh, &serve_stop),
             run_relays(&parts.coordinator, &serve_stop),
             relay_held_commands_at_notices(&parts.coordinator, held_commands, &serve_stop),
             parts.scheduler.run_until(&serve_stop),
@@ -175,14 +181,51 @@ pub(super) async fn serve_until_stopped(
     stop_serving(booted, attempts, services, &wake_ups).await
 }
 
-/// Claims wake-ups and attempts until `stop` is cancelled.
+/// Claims wake-ups and attempts until `stop` is cancelled. After a wait
+/// that took a gap of a reconnect of the listener, it first reconciles the
+/// wake-ups that the worker claimed ([`reconcile_claimed_wake_ups`]).
 async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
         match claim_once(serving, &std::mem::take(&mut rung), stop).await {
             ClaimStep::ClaimAgain => {}
-            ClaimStep::WaitForWork => rung = wait_for_work(serving, wakes, stop).await,
+            ClaimStep::WaitForWork => {
+                let taken = wait_for_work(serving, wakes, stop).await;
+                match taken.gap {
+                    ListenerGap::Reconnected => reconcile_claimed_wake_ups(serving).await,
+                    ListenerGap::NoGap => {}
+                }
+                rung = taken.rung;
+            }
         }
+    }
+}
+
+/// Releases each wake-up that the worker claimed and holds nowhere: no
+/// seat, no wait for a seat and no keep for a fresh confirmation holds it
+/// (the dispatched wake-ups, by run). A claim whose reply a dropped
+/// connection lost leaves such an entry, which no worker claims until this
+/// worker is declared dead; the release puts it back to waiting, due at
+/// once. Runs between claim steps, so no claim turn is in flight. A failed
+/// reconcile is logged with its cause; the next reconnect runs it again.
+async fn reconcile_claimed_wake_ups(serving: &Serving<'_>) {
+    let held = serving.dispatched.wake_ups.held_runs();
+    match serving
+        .coordinator
+        .reconcile_wake_ups_after_reconnect(&held)
+        .await
+    {
+        Ok(reconciled) => tracing::info!(
+            kept = reconciled.kept_hosted,
+            released = reconciled.released_unhosted,
+            skipped = reconciled.skipped,
+            "the claimed wake-ups of the worker were reconciled after a reconnect"
+        ),
+        Err(error) => tracing::warn!(
+            %error,
+            "the claimed wake-ups of the worker were not reconciled after a reconnect ({error}); \
+             the next reconnect reconciles them"
+        ),
     }
 }
 
@@ -321,8 +364,9 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
 
 /// Claims and begins, for each budget of the claim plan, the due wake-ups
 /// of the routes that the budget serves, strictly into its open seats (zero
-/// prefetch), and dispatches each to the pool of the budget. Returns how
-/// many it began.
+/// prefetch), and dispatches each to the pool of the budget; a claimed
+/// fresh-process confirmation goes to the isolated pool not begun. Returns
+/// how many it claimed for a seat.
 async fn claim_wake_ups(
     serving: &Serving<'_>,
     free: FreeCapacity,
@@ -370,13 +414,15 @@ async fn claim_wake_ups_of(
             return 0;
         }
     };
-    let begun = turn.ready_to_dispatch.len();
-    for dispatchable in turn.ready_to_dispatch {
-        let child = match dispatchable.requires_fresh_isolated_process {
-            true => ChildOfRun::FreshChild,
-            false => ChildOfRun::AnyChild,
-        };
-        dispatch_wake_up(dispatch, budget, dispatchable.wake_up, child);
+    let begun = turn
+        .ready_to_dispatch
+        .len()
+        .saturating_add(turn.confirmations.len());
+    for wake_up in turn.ready_to_dispatch {
+        dispatch_wake_up(dispatch, budget, wake_up);
+    }
+    for claimed in turn.confirmations {
+        dispatch_confirmation(dispatch, Confirmation::Claimed(claimed));
     }
     begun
 }
@@ -475,9 +521,7 @@ async fn settle_attempt(
         }
         own @ (AttemptEnd::NotDispatched(_)
         | AttemptEnd::Result { .. }
-        | AttemptEnd::WorkerFailure { .. }
         | AttemptEnd::TimedOut { .. }
-        | AttemptEnd::KilledForLoop { .. }
         | AttemptEnd::EndUnknown { .. }
         | AttemptEnd::Cancelled(_)
         | AttemptEnd::ClaimLost(_)) => paths.writer.settle(&task, own).await,
@@ -509,6 +553,13 @@ fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
     }
 }
 
+/// What a wait of the claim loop took: the budgets whose task route
+/// doorbells rang, and whether the listener reconnected.
+struct TakenWakes {
+    rung: RungBudgets,
+    gap: ListenerGap,
+}
+
 /// What ended a wait of the claim loop.
 enum WorkWake {
     /// A stop, a freed seat, a ready child or the safety poll.
@@ -522,12 +573,12 @@ enum WorkWake {
 /// takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes, which the
 /// next claim turn answers too. A listener that stopped is logged once; the
 /// loop then claims at the safety poll alone. Gives the budgets whose task
-/// route doorbells rang.
+/// route doorbells rang, and whether a gap of a reconnect was taken.
 async fn wait_for_work(
     serving: &Serving<'_>,
     wakes: &mut ClaimWakes,
     stop: &CancellationToken,
-) -> RungBudgets {
+) -> TakenWakes {
     let woke = tokio::select! {
         () = stop.cancelled() => WorkWake::Other,
         () = serving.freed.notified() => WorkWake::Other,
@@ -536,11 +587,13 @@ async fn wait_for_work(
         wake = wakes.next() => WorkWake::Claim(wake),
     };
     let mut rung = RungBudgets::default();
+    let mut gap = ListenerGap::NoGap;
     match woke {
         WorkWake::Other => {}
         WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
             note_wake(&mut rung, wake);
-            let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE, &mut rung);
+            gap = ListenerGap::of(wake);
+            let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE, &mut rung, &mut gap);
         }
         WorkWake::Claim(ClaimWake::ListenerStopped) => {
             tracing::error!(
@@ -550,7 +603,7 @@ async fn wait_for_work(
             wakes.note_listener_stopped();
         }
     }
-    rung
+    TakenWakes { rung, gap }
 }
 
 /// Runs one recovery turn every `every` until `stop` is cancelled.

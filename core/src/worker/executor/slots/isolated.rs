@@ -69,7 +69,7 @@ use super::defects::{
     TasksFinished,
 };
 use super::dispatch::{
-    AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, RetryPlacement,
+    AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, ReportedEnd, RetryPlacement,
     SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
 use super::isolated_wake_up::serve_wake_up;
@@ -88,8 +88,9 @@ use crate::worker::cancel_router::{
 };
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame, ChildFrame,
-    EndWork, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId, RssReading,
-    RunCancelledFrame, RunFrame, TaskTimeoutMs, ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY,
+    EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId,
+    ResultFrame, RssReading, RunCancelledFrame, RunFrame, TaskTimeoutMs, ISOLATED_LEFTOVER_GRACE,
+    STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
@@ -130,6 +131,9 @@ pub(super) enum AfterRun {
     },
     /// A slot defect: the child is killed and the task answered.
     Defect(SlotDefect),
+    /// No code ran on the child: a fresh-process confirmation that its
+    /// begin did not begin. The child serves on as it was.
+    NothingRan,
 }
 
 /// Whether the body of the task returned with work left on its loop
@@ -596,6 +600,11 @@ async fn serve_generation(
                 busy.release_after_exit(exit);
                 return GenerationEnd::Defect(defect);
             }
+            AfterRun::NothingRan => {
+                // The child ran nothing: it keeps its count of occupants.
+                tasks_done = tasks_done.saturating_sub(1);
+                drop(busy);
+            }
         }
     };
     shared.board.set(index, SlotPhase::Retiring);
@@ -1036,11 +1045,7 @@ async fn run_one(
             if result.task_id == task_id =>
         {
             drop(held);
-            answer.send(AttemptEnd::reported(result.end, result.started_at));
-            match result.child {
-                ChildAfterFrame::ServesOn => AfterRun::Serve { rss: result.rss },
-                ChildAfterFrame::EndsItself => AfterRun::EndsItself,
-            }
+            answer_result(channel, log, result, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::BodyReturned(returned)))
             if returned.task_id == task_id =>
@@ -1316,11 +1321,7 @@ async fn end_after_stop(
             // The run ended before the child read the cancel: its end is
             // written as without a cancel, and finds the row moved.
             drop(held);
-            answer.send(AttemptEnd::reported(result.end, result.started_at));
-            match result.child {
-                ChildAfterFrame::ServesOn => AfterRun::Serve { rss: result.rss },
-                ChildAfterFrame::EndsItself => AfterRun::EndsItself,
-            }
+            answer_result(channel, log, result, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::BodyReturned(returned)))
             if returned.task_id == task_id =>
@@ -1486,6 +1487,56 @@ async fn defect_kill(channel: &mut ChildChannel) -> ChildLost {
     channel.lost_for(LossCause::SlotDefect)
 }
 
+/// Answers the task of `answer` by the result frame `result` of its child:
+/// the end of its attempt, or, for a failure of the child's own worker
+/// code, the seat defect of [`end_at_reported_failure`].
+async fn answer_result(
+    channel: &mut ChildChannel,
+    log: AttemptLog,
+    result: ResultFrame,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    match AttemptEnd::reported(result.end, result.started_at) {
+        ReportedEnd::Attempt(end) => {
+            answer.send(end);
+            match result.child {
+                ChildAfterFrame::ServesOn => AfterRun::Serve { rss: result.rss },
+                ChildAfterFrame::EndsItself => AfterRun::EndsItself,
+            }
+        }
+        ReportedEnd::SeatDefect(detail) => {
+            end_at_reported_failure(channel, log, &detail, answer).await
+        }
+    }
+}
+
+/// After a run end that the child reported as a failure of its own worker
+/// code (`detail`): a seat defect. The slot kills the child (a child that
+/// said it ends itself is killed too: the kill only bounds its own exit),
+/// and the task ends with its share of the exit as the occupant of a seat
+/// defect: seat end 25 with the exit facts of the child's exit, once the
+/// exit is seen.
+async fn end_at_reported_failure(
+    channel: &mut ChildChannel,
+    log: AttemptLog,
+    detail: &FailureDetail,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    tracing::error!(
+        task_id = %answer.occupant.task_id,
+        attempt = log.attempt.get(),
+        trace_id = log.trace_id.log_field(),
+        pid = channel.pid().get(),
+        detail = detail.as_str(),
+        "the child reported a failure of its worker code for the task: a seat defect; the \
+         child is killed and the task ends with its exit",
+    );
+    let lost = defect_kill(channel).await;
+    let end = end_of_loss(channel, lost, answer);
+    answer.send(end);
+    AfterRun::Defect(SlotDefect::reported_by_child(detail))
+}
+
 /// After a panic while a task ran on the child: kill the child, and answer
 /// the task when the panic left it open, as at a loss (Python
 /// `_clear_slot`, `SlotHandle.loss_outcome`).
@@ -1522,7 +1573,13 @@ async fn end_after_return(
     held: HeldDispatch,
     answer: &mut TaskAnswer,
 ) -> AfterRun {
-    let returned_end = AttemptEnd::returned(returned);
+    let returned_end = match AttemptEnd::returned(returned) {
+        ReportedEnd::Attempt(end) => end,
+        ReportedEnd::SeatDefect(detail) => {
+            drop(held);
+            return end_at_reported_failure(channel, log, &detail, answer).await;
+        }
+    };
     answer.body_returned(returned_end.clone());
     let until = Some(Instant::now() + ISOLATED_LEFTOVER_BACKSTOP);
     match first_answer(shared, channel, until).await {

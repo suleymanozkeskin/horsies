@@ -919,6 +919,15 @@ pub enum RegistrationError {
     #[error("invalid registration declaration: {0}")]
     InvalidDeclaration(String),
 
+    /// A takeover by a worker that has no `horsies_workers` row.
+    #[error("worker {worker_id} is not registered; it takes no registry row over")]
+    WorkerNotRegistered { worker_id: i32 },
+
+    /// A takeover by a worker that the reaper declared dead (`dead_at` set):
+    /// a dead worker takes no registry row over.
+    #[error("worker {worker_id} was declared dead; it takes no registry row over")]
+    WorkerNotLive { worker_id: i32 },
+
     /// The new run hook targets of the registration would make more end hook
     /// target rows than [`HOOK_TARGET_ROWS_MAXIMUM`]; the registration rolled
     /// back. The check problem `END_HOOK_TARGET_MAXIMUM_REACHED`.
@@ -3374,6 +3383,12 @@ async fn register_worker_in_tx(
 // Dead-registrant CAS takeover helpers
 // ---------------------------------------------------------------------------
 
+/// Refuses a takeover by `worker_id` unless its worker row is live, read in
+/// the takeover's transaction `tx`, after the registry order lock.
+///
+/// Errors: [`RegistrationError::WorkerNotRegistered`] (no row),
+/// [`RegistrationError::WorkerNotLive`] (`dead_at` set),
+/// [`RegistrationError::Database`].
 async fn ensure_worker_is_live(
     tx: &Transaction<'_>,
     worker_id: i32,
@@ -3385,17 +3400,12 @@ async fn ensure_worker_is_live(
         )
         .await?
     else {
-        return Err(RegistrationError::InvalidDeclaration(format!(
-            "worker_id {worker_id} is not registered"
-        )));
+        return Err(RegistrationError::WorkerNotRegistered { worker_id });
     };
-    let is_live: bool = row.get(0);
-    if !is_live {
-        return Err(RegistrationError::InvalidDeclaration(format!(
-            "worker_id {worker_id} is not live"
-        )));
+    match row.get::<_, bool>(0) {
+        true => Ok(()),
+        false => Err(RegistrationError::WorkerNotLive { worker_id }),
     }
-    Ok(())
 }
 
 async fn takeover_dead_task_registrations_in_tx(

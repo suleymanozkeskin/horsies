@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
@@ -113,16 +113,33 @@ impl DispatchedAttempts {
 }
 
 /// The wake-ups that the worker dispatched to its pools, by workflow run,
-/// from the dispatch until each end is settled. Bounded by the wake-ups in
-/// flight: at most the isolated seats of the worker and the wake-ups that
-/// wait for them.
+/// from the dispatch until each end is settled, and the fresh-process
+/// confirmations that it claimed and has not begun. Bounded by the wake-ups
+/// in flight: at most the seats of the worker and the wake-ups that wait
+/// for them.
 #[derive(Debug, Default)]
-pub(super) struct DispatchedWakeUps(Mutex<HashMap<Uuid, PreparedBegunWakeUp>>);
+pub(super) struct DispatchedWakeUps(Mutex<HeldWakeUps>);
+
+/// The wake-ups that the worker holds, by workflow run.
+#[derive(Debug, Default)]
+struct HeldWakeUps {
+    /// The begun wake-ups, until each end is settled.
+    begun: HashMap<Uuid, PreparedBegunWakeUp>,
+    /// The claimed confirmations that wait for their fresh child, not
+    /// begun.
+    awaiting_begin: HashSet<Uuid>,
+}
+
+impl HeldWakeUps {
+    fn holds(&self, run: Uuid) -> bool {
+        self.begun.contains_key(&run) || self.awaiting_begin.contains(&run)
+    }
+}
 
 impl DispatchedWakeUps {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, PreparedBegunWakeUp>> {
-        // A poisoned lock means a panic while it was held; the map is
-        // still a valid value.
+    fn lock(&self) -> MutexGuard<'_, HeldWakeUps> {
+        // A poisoned lock means a panic while it was held; the maps are
+        // still valid values.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -130,18 +147,87 @@ impl DispatchedWakeUps {
     ///
     /// # Panics
     ///
-    /// When a wake-up of its run is dispatched already: a run has at most
-    /// one wake-up at a time, and its begin gave it to this worker.
+    /// When a wake-up of its run is held already: a run has at most one
+    /// wake-up at a time, and its begin gave it to this worker.
     pub(super) fn keep(&self, wake_up: PreparedBegunWakeUp) {
         let run = wake_up.workflow_run_id;
-        if self.lock().insert(run, wake_up).is_some() {
+        let mut held = self.lock();
+        if held.holds(run) {
             panic!("a second wake-up of workflow run {run} was dispatched by this worker");
+        }
+        let _absent = held.begun.insert(run, wake_up);
+    }
+
+    /// Holds the claimed confirmation of `run`, not begun, until it begins
+    /// or is released.
+    ///
+    /// # Panics
+    ///
+    /// When a wake-up of the run is held already: its claim gave it to this
+    /// worker alone.
+    pub(super) fn hold_unbegun(&self, run: Uuid) {
+        let mut held = self.lock();
+        if held.holds(run) {
+            panic!("the confirmation of workflow run {run} was claimed while this worker held it");
+        }
+        let _new = held.awaiting_begin.insert(run);
+    }
+
+    /// Keeps the confirmation `begun`, begun on its fresh child, in the
+    /// place of its claim that waited for the begin.
+    ///
+    /// # Panics
+    ///
+    /// When its run did not wait for a begin: the begin follows the hold.
+    pub(super) fn begun(&self, begun: PreparedBegunWakeUp) {
+        let run = begun.workflow_run_id;
+        let mut held = self.lock();
+        if !held.awaiting_begin.remove(&run) {
+            panic!(
+                "the confirmation of workflow run {run} began, and this worker held no claim of it"
+            );
+        }
+        let _absent = held.begun.insert(run, begun);
+    }
+
+    /// Forgets the wake-up of `workflow_run_id`: its end was settled, or
+    /// its claim was released.
+    pub(super) fn forget(&self, workflow_run_id: Uuid) {
+        let mut held = self.lock();
+        let _forgotten = held.begun.remove(&workflow_run_id);
+        let _released = held.awaiting_begin.remove(&workflow_run_id);
+    }
+
+    /// Keeps `kept`, the wake-up begun again for its fresh confirmation, in
+    /// the place of the wake-up of its run that it replaces, in one step:
+    /// the run stays held by this worker from the loss to the end of its
+    /// confirmation.
+    ///
+    /// # Panics
+    ///
+    /// When no wake-up of the run is kept: the replaced wake-up is kept
+    /// until its end was settled, which begins `kept`.
+    pub(super) fn replace_with_kept(&self, kept: PreparedBegunWakeUp) {
+        let run = kept.workflow_run_id;
+        if self.lock().begun.insert(run, kept).is_none() {
+            panic!(
+                "the wake-up of workflow run {run} was begun again for its fresh confirmation, \
+                 and no wake-up of the run was kept"
+            );
         }
     }
 
-    /// Forgets the wake-up of `workflow_run_id`: its end was settled.
-    pub(super) fn forget(&self, workflow_run_id: Uuid) {
-        let _forgotten = self.lock().remove(&workflow_run_id);
+    /// The runs whose wake-ups this worker holds: dispatched to a seat or
+    /// waiting for one, kept for a fresh confirmation, or claimed as a
+    /// confirmation that waits for its fresh child. Bounded by the wake-ups
+    /// in flight.
+    pub(super) fn held_runs(&self) -> HashSet<Uuid> {
+        let held = self.lock();
+        held.begun
+            .keys()
+            .chain(held.awaiting_begin.iter())
+            .copied()
+            .collect()
     }
 
     /// The wake-ups of `exit`, each with its begun wake-up.
@@ -151,11 +237,11 @@ impl DispatchedWakeUps {
     /// When a wake-up of the exit is not kept: it is dispatched, and kept
     /// until its own end, which waits for this settlement.
     fn wake_ups_of(&self, exit: &ChildExitReport) -> Vec<ExitedWakeUp> {
-        let kept = self.lock();
+        let held = self.lock();
         exit.wake_ups
             .iter()
             .map(|occupant| {
-                let Some(wake_up) = kept.get(&occupant.workflow_run_id) else {
+                let Some(wake_up) = held.begun.get(&occupant.workflow_run_id) else {
                     panic!(
                         "workflow run {} has a wake-up on an exited child that this worker did \
                          not dispatch",

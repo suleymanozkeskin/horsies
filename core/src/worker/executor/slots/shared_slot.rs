@@ -66,14 +66,14 @@ use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOcc
 use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
 };
-use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause};
+use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause, ReportedEnd};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
     check_due_backstop, deadline_state, shared_recycle, Backstop, CancelSend, ChildService,
     CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, LossSight,
-    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
-    StopStep,
+    RunResult, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
+    StopReportFrame, StopStep,
 };
 use super::shared::{
     Accepting, QueuedSeatOccupant, QueuedSeatRun, QueuedSeatWakeUp, SeatOccupants,
@@ -91,8 +91,8 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
-    CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, ParentFrame, ProcessId,
-    RssReading, RunRef, SharedResultFrame,
+    CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, FailureDetail, ParentFrame,
+    ProcessId, RssReading, RunRef, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, FrameWait,
@@ -1108,7 +1108,13 @@ async fn on_frame(
 ) -> Result<(), BadFrame> {
     let pid = generation.channel.pid().get();
     match frame {
-        ChildFrame::SharedResult(result) => on_result(pool, local, generation, result),
+        ChildFrame::SharedResult(result) => match on_result(pool, local, generation, result)? {
+            ResultStep::Ended => Ok(()),
+            ResultStep::SeatDefect { run, detail } => {
+                kill_at_reported_failure(generation, run, &detail).await;
+                Ok(())
+            }
+        },
         ChildFrame::DeadlineFired(run) => {
             let timeout = generation
                 .runs
@@ -1305,26 +1311,70 @@ fn on_end_progress(
     Ok(())
 }
 
+/// What a result frame of a run of the slot gave.
+enum ResultStep {
+    /// The run ended and was answered.
+    Ended,
+    /// The child reported a failure of its own worker code for the run
+    /// `run` (`detail`): a seat defect, which the slot ends by a kill.
+    SeatDefect { run: RunRef, detail: FailureDetail },
+}
+
 /// A run of the slot `local` ended: note the RSS of its frame on the board,
 /// answer it, count it, note a child that ends itself, and close the child
-/// at a recycle limit.
+/// at a recycle limit. A run end that the child reports as a failure of its
+/// own worker code answers nothing: it is a seat defect.
 fn on_result(
     pool: &SharedPoolShared,
     local: usize,
     generation: &mut Generation,
     result: SharedResultFrame,
-) -> Result<(), BadFrame> {
+) -> Result<ResultStep, BadFrame> {
     let rss = result.rss;
     let child = result.child;
     pool.board
         .note_rss(pool.first + local, generation.channel.pid(), rss);
-    let (seat, end) = generation
+    match generation
         .runs
         .end_run(result)
-        .map_err(BadFrame::OutOfTurn)?;
-    finish(seat, end);
-    note_occupant_finished(pool, generation, rss, child);
-    Ok(())
+        .map_err(BadFrame::OutOfTurn)?
+    {
+        RunResult::Ended(seat, end) => {
+            finish(seat, end);
+            note_occupant_finished(pool, generation, rss, child);
+            Ok(ResultStep::Ended)
+        }
+        RunResult::SeatDefect { run, detail } => Ok(ResultStep::SeatDefect { run, detail }),
+    }
+}
+
+/// After a run end that the child reported as a failure of its own worker
+/// code (`detail`, for the run `run`): a seat defect. The slot notes the
+/// defect and kills the child (a child that said it ends itself is killed
+/// too: the kill only bounds its own exit); the loss that follows ends
+/// every occupant of the child with seat end 25 and the exit facts of the
+/// child's exit.
+async fn kill_at_reported_failure(
+    generation: &mut Generation,
+    run: RunRef,
+    detail: &FailureDetail,
+) {
+    let log = generation
+        .runs
+        .get(run.dispatch)
+        .map(|seat| seat.attached.log);
+    tracing::error!(
+        task_id = %run.task_id,
+        attempt = log.map(|log| log.attempt.get()),
+        trace_id = log.and_then(|log| log.trace_id.log_field()),
+        pid = generation.channel.pid().get(),
+        occupants = generation.occupant_count(),
+        detail = detail.as_str(),
+        "the child reported a failure of its worker code for a task: a seat defect; the child \
+         is killed and every occupant ends with its exit",
+    );
+    generation.defect = Some(SlotDefect::reported_by_child(detail));
+    send_kill(generation, KillReason::SlotDefect).await;
 }
 
 /// Record a step of the stop of an async run, and close the child.
@@ -1455,8 +1505,11 @@ async fn read_until_exit(generation: &mut Generation) -> ChildLost {
         let remaining = until.saturating_duration_since(Instant::now());
         match generation.channel.await_frame(Some(remaining)).await {
             FrameWait::Frame(ChildFrame::SharedResult(result)) => {
-                if let Ok((seat, end)) = generation.runs.end_run(result) {
-                    finish(seat, end);
+                // A seat defect that the child reports now changes nothing:
+                // the kill was sent, and its loss ends the run.
+                match generation.runs.end_run(result) {
+                    Ok(RunResult::Ended(seat, end)) => finish(seat, end),
+                    Ok(RunResult::SeatDefect { .. }) | Err(_) => {}
                 }
             }
             FrameWait::Frame(ChildFrame::WakeUpEnded(ended)) => {
@@ -1630,7 +1683,12 @@ fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEn
             | RunStopReport::LeftoverStuckReported { returned },
             _,
             _,
-        ) => Some(AttemptEnd::returned(returned.clone())),
+        ) => match AttemptEnd::returned(returned.clone()) {
+            ReportedEnd::Attempt(end) => Some(end),
+            // A body that ran reports its result envelope; a failure of the
+            // child's worker code in its place ends the run with the exit.
+            ReportedEnd::SeatDefect(_) => None,
+        },
         (_, RunStopSent::Sent(StopCause::ClaimLost), KillSent::Sent(_)) => {
             Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
         }

@@ -185,7 +185,8 @@ fn a_cancel_report_out_of_turn_is_a_violation() {
     );
     let (_seat, end) = runs
         .end_run(cancelled_result(run, CancelledBody::Ran))
-        .unwrap();
+        .unwrap()
+        .ended();
     assert_eq!(end, cancelled(OperatorCancelEnd::ReturnedAfterSignal));
 }
 
@@ -219,7 +220,8 @@ fn an_async_run_alive_after_the_cancel_grace_is_dropped() {
     assert!(runs.all_out_of_time(SharedChildKind::Async));
     let (_seat, end) = runs
         .end_run(cancelled_result(run, CancelledBody::Ran))
-        .unwrap();
+        .unwrap()
+        .ended();
     assert_eq!(end, cancelled(OperatorCancelEnd::DroppedAfterGrace));
 }
 
@@ -266,7 +268,8 @@ fn a_deadline_before_the_cancel_ends_the_run_as_a_timeout() {
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::ServesOn,
         })
-        .unwrap();
+        .unwrap()
+        .ended();
     assert!(matches!(end, AttemptEnd::TimedOut { .. }), "{end:?}");
 }
 
@@ -315,7 +318,8 @@ fn after_the_cancel_the_deadline_adds_nothing() {
     assert!(threads.all_out_of_time(SharedChildKind::Thread));
     let (_seat, end) = threads
         .end_run(cancelled_result(run, CancelledBody::Ran))
-        .unwrap();
+        .unwrap()
+        .ended();
     assert_eq!(end, cancelled(OperatorCancelEnd::ReturnedAfterSignal));
 }
 

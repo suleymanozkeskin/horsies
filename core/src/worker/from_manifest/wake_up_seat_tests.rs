@@ -62,17 +62,20 @@ const ABORT_AFTER_MS: u64 = 1_000;
 
 /// One workflow of a test app: its name, its form, the mode of its
 /// wake-ups, and the targets that its steps may run.
-struct Workflow {
-    name: &'static str,
-    form: WorkflowForm,
-    mode: ExecutionMode,
-    steps: Vec<WaitTarget>,
+pub(super) struct Workflow {
+    pub(super) name: &'static str,
+    pub(super) form: WorkflowForm,
+    pub(super) mode: ExecutionMode,
+    pub(super) steps: Vec<WaitTarget>,
 }
 
 /// The definitions of [`definitions`] with the tasks `tasks` (name and
 /// mode, on the default queue), the workflows `workflows` (version 1 each,
 /// on the default queue) and the workflow class.
-fn app_definitions(tasks: &[(&str, ExecutionMode)], workflows: Vec<Workflow>) -> AppDefinitions {
+pub(super) fn app_definitions(
+    tasks: &[(&str, ExecutionMode)],
+    workflows: Vec<Workflow>,
+) -> AppDefinitions {
     let mut app = definitions();
     app.retention_classes = vec![
         task_class(),
@@ -144,21 +147,39 @@ const fn mode_text(mode: ExecutionMode) -> &'static str {
 }
 
 /// The children of a test profile.
-struct Children {
-    isolated: u32,
+pub(super) struct Children {
+    pub(super) isolated: u32,
     /// Shared async children of two seats each.
-    shared_async: u32,
+    pub(super) shared_async: u32,
+    /// Shared thread children of two seats each.
+    pub(super) shared_thread: u32,
 }
 
 /// The manifest of a worker on `database` whose children run `command`,
 /// with `children` and the tasks `tasks`.
-fn manifest_of(
+pub(super) fn manifest_of(
     database: &TestDatabase,
     command: &crate::worker::executor::supervisor::ChildCommand,
     children: &Children,
     tasks: &[(&str, ExecutionMode)],
 ) -> crate::worker_manifest::WorkerManifest {
-    let mut document = worker_document_on(database.url(), command);
+    parsed(&manifest_document_of(
+        database.url(),
+        command,
+        children,
+        tasks,
+    ))
+}
+
+/// The manifest text of [`manifest_of`] for a worker whose database is at
+/// `url`, as JSON.
+pub(super) fn manifest_document_of(
+    url: &str,
+    command: &crate::worker::executor::supervisor::ChildCommand,
+    children: &Children,
+    tasks: &[(&str, ExecutionMode)],
+) -> Value {
+    let mut document = worker_document_on(url, command);
     let profile = &mut document["profiles"]["one_isolated"];
     profile["isolated"] = match children.isolated {
         0 => json!({"kind": "NO_CHILDREN"}),
@@ -171,7 +192,10 @@ fn manifest_of(
     if children.shared_async > 0 {
         profile["shared_async"] = shared_async_children(children.shared_async);
     }
-    let seats = children.isolated + 2 * children.shared_async;
+    if children.shared_thread > 0 {
+        profile["shared_thread"] = shared_thread_children(children.shared_thread);
+    }
+    let seats = children.isolated + 2 * children.shared_async + 2 * children.shared_thread;
     profile["claim"]["per_queue_per_pass"] = json!({"kind": "TASKS", "tasks": seats});
     let mut manifest_tasks = serde_json::Map::new();
     for &(name, mode) in tasks {
@@ -181,7 +205,7 @@ fn manifest_of(
         );
     }
     document["tasks"] = Value::Object(manifest_tasks);
-    parsed(&document)
+    document
 }
 
 /// `count` shared async children of two seats, with a pool of one
@@ -195,32 +219,61 @@ fn shared_async_children(count: u32) -> Value {
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
         "executor": {"kind": "THREADS", "threads": 2},
         "task_send_pool": 1,
-        "max_drain_time_ms": 5000,
+        "max_drain_time_ms": SHARED_MAX_DRAIN_TIME_MS,
         "database_step_connections": 0
     })
 }
 
+/// `count` shared thread children of two seats, with a pool of one
+/// connection per seat and no database step connections, drained for at
+/// most [`SHARED_MAX_DRAIN_TIME_MS`].
+fn shared_thread_children(count: u32) -> Value {
+    json!({
+        "kind": "CHILDREN",
+        "count": count,
+        "seats": 2,
+        "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+        "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
+        "task_send_pool": 1,
+        "max_drain_time_ms": SHARED_MAX_DRAIN_TIME_MS,
+        "database_step_connections": 0
+    })
+}
+
+/// The `max_drain_time` of the shared children of the tests.
+pub(super) const SHARED_MAX_DRAIN_TIME_MS: u64 = 5_000;
+
 /// A worker of the core test child on a new database, with `children`, the
 /// tasks `tasks` and the workflows `workflows`.
-struct TestWorker {
-    database: TestDatabase,
-    pid_directory: TestDir,
-    worker: RunningWorker,
-    class: i16,
-    pool: crate::db::CorePool,
+pub(super) struct TestWorker {
+    pub(super) database: TestDatabase,
+    pub(super) pid_directory: TestDir,
+    pub(super) worker: RunningWorker,
+    pub(super) class: i16,
+    pub(super) pool: crate::db::CorePool,
 }
 
 impl TestWorker {
-    async fn start(
+    pub(super) async fn start(
         children: &Children,
         tasks: &[(&str, ExecutionMode)],
         workflows: Vec<Workflow>,
+    ) -> Self {
+        Self::start_with(children, tasks, app_definitions(tasks, workflows)).await
+    }
+
+    /// A worker of the core test child on a new database, with `children`,
+    /// the tasks `tasks` in its manifest, and `definitions`.
+    pub(super) async fn start_with(
+        children: &Children,
+        tasks: &[(&str, ExecutionMode)],
+        definitions: AppDefinitions,
     ) -> Self {
         let database = TestDatabase::create_empty().await;
         let pid_directory = TestDir::new();
         let command = core_test_child_command(pid_directory.path());
         let manifest = manifest_of(&database, &command, children, tasks);
-        let worker = RunningWorker::start(manifest, app_definitions(tasks, workflows));
+        let worker = RunningWorker::start(manifest, definitions);
         let class = workflow_class(&database).await;
         let pool = session_core_pool_for_test_url(database.url(), 2);
         Self {
@@ -234,7 +287,7 @@ impl TestWorker {
 
     /// Stops the worker cleanly, checks that nothing is left, drops the
     /// database and gives the stop and the count of children that ran.
-    async fn stop(self) -> (WorkerStopped, usize) {
+    pub(super) async fn stop(self) -> (WorkerStopped, usize) {
         self.pool.close();
         let stopped = self.worker.stop().await;
         assert_stopped_clean(&stopped);
@@ -272,6 +325,7 @@ async fn a_graph_with_a_task_a_join_and_a_child_node_runs_end_to_end_through_a_w
     let children = Children {
         isolated: 2,
         shared_async: 0,
+        shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
     let run = start_when_open(&worker.pool, GRAPH_FLOW, worker.class, b"{}").await;
@@ -313,6 +367,7 @@ async fn a_durable_function_runs_end_to_end_on_the_seats_of_a_shared_child() {
     let children = Children {
         isolated: 0,
         shared_async: 1,
+        shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
     let run = start_when_open(
@@ -386,6 +441,7 @@ async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
     let children = Children {
         isolated: 2,
         shared_async: 0,
+        shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
     let input = json!({ "ms": FAST_STEP_MS }).to_string();
@@ -419,6 +475,7 @@ async fn a_step_slower_than_the_linger_time_suspends_the_wake_up_at_the_linger_t
     let children = Children {
         isolated: 2,
         shared_async: 0,
+        shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
     let input = json!({ "ms": SLOW_STEP_MS }).to_string();
@@ -456,6 +513,7 @@ async fn a_step_with_no_free_seat_of_its_mode_suspends_the_wake_up_at_once() {
     let children = Children {
         isolated: 1,
         shared_async: 0,
+        shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
     let input = json!({ "ms": FAST_STEP_MS }).to_string();
@@ -497,6 +555,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     let children = Children {
         isolated: 1,
         shared_async: 1,
+        shared_thread: 0,
     };
     let flags = TestDir::new();
     let flag = flags.file("abort-once");

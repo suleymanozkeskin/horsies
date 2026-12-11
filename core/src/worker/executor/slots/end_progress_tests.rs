@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::dispatch::RetryPlacement;
 use super::dispatch::{
-    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, LoopKillCode, TimeoutCancel, TimeoutSeen,
+    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, TimeoutCancel, TimeoutSeen,
 };
 use super::reception_hold::*;
 use super::seat_runs::*;
@@ -273,9 +273,14 @@ fn the_result_of_a_run_in_its_end_path_ends_the_run_with_its_result() {
         let mut runs = runs_of(1, vec![seat(1, work, base(), end_path(10))]);
         let (_, end) = runs
             .end_run(result_frame(1, SeatEnd::Finished(RunEnd::from(returned()))))
-            .unwrap();
+            .unwrap()
+            .ended();
 
-        assert_eq!(end, AttemptEnd::returned(body_return()), "{work:?}");
+        assert_eq!(
+            end,
+            AttemptEnd::returned(body_return()).into_attempt(),
+            "{work:?}"
+        );
         assert_eq!(runs.count(), 0, "{work:?}");
     }
 }

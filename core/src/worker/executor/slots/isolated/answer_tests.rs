@@ -80,7 +80,8 @@ fn a_loss_after_the_return_keeps_what_the_body_returned() {
     let returned = AttemptEnd::returned(BodyReturn {
         end: BodyEnd::Result(ok_envelope(7)),
         started_at: started_at(),
-    });
+    })
+    .into_attempt();
     for loss in [
         lost(
             LossCause::SlotDefect,
@@ -140,7 +141,8 @@ fn a_loss_after_the_cancel_is_the_stop_requested_occupant_of_the_exit_unless_the
     let returned = AttemptEnd::returned(BodyReturn {
         end: BodyEnd::Result(ok_envelope(7)),
         started_at: started_at(),
-    });
+    })
+    .into_attempt();
     let mut returned_first = open_answer();
     returned_first.body_returned(returned.clone());
     returned_first.cancel_sent(StopCause::OperatorCancel);

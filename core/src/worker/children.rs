@@ -58,11 +58,11 @@ use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
-    dispatch_route, start_children, AttemptEnd, BaselineLimits, ChildLayout, ChildOfRun, ChildRss,
-    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState, ExecutionClass,
-    FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause,
-    PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool, SharedPoolConfig,
-    SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    dispatch_route, start_children, AttemptEnd, BaselineLimits, BeginOnReady, ChildLayout,
+    ChildOfRun, ChildRss, ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, DownState,
+    ExecutionClass, FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit,
+    NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
+    SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
@@ -591,6 +591,18 @@ pub struct WakeUpSeats {
 }
 
 impl WakeUpSeats {
+    /// Queues the fresh-process confirmation `begin`, claimed and not begun,
+    /// on the isolated pool: its slot begins it on a fresh child once that
+    /// child is ready. A worker with no isolated pool takes none:
+    /// `NotDispatched(NoChildOfItsKind)`, and the confirmation stays not
+    /// begun.
+    pub fn submit_confirmation(&self, begin: BeginOnReady) -> SubmittedWakeUp {
+        match &self.isolated {
+            Some(seats) => seats.submit_confirmation(begin),
+            None => SubmittedWakeUp::NotDispatched(NotRunCause::NoChildOfItsKind),
+        }
+    }
+
     /// Queues the begun wake-up `frame` that the budget `budget` claimed:
     /// on a fresh isolated child when `child` asks for one, else on a seat
     /// of the pool of the budget. Its end comes on the receiver of

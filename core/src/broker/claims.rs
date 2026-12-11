@@ -52,8 +52,13 @@ use crate::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 
+mod replaced_wake_ups;
 #[cfg(test)]
 mod tests;
+
+pub use replaced_wake_ups::{
+    read_replaced_wake_ups, ReplacedWakeUp, ReplacedWakeUpKey, ReplacedWakeUpRead,
+};
 
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;

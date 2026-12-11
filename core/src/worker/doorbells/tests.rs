@@ -113,22 +113,24 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
         .expect("a wake comes");
     assert!(matches!(first, ClaimWake::Rang(_)), "{first:?}");
     let mut rung = RungBudgets::default();
+    let mut gap = ListenerGap::NoGap;
     note_wake(&mut rung, first);
     assert_eq!(
-        wakes.take_pending(bound(1), &mut rung),
+        wakes.take_pending(bound(1), &mut rung, &mut gap),
         1,
         "the bound holds"
     );
     assert_eq!(
-        wakes.take_pending(bound(10), &mut rung),
+        wakes.take_pending(bound(10), &mut rung, &mut gap),
         2,
         "each channel held one pending signal for its two notices"
     );
     assert_eq!(
-        wakes.take_pending(bound(10), &mut rung),
+        wakes.take_pending(bound(10), &mut rung, &mut gap),
         0,
         "nothing is left"
     );
+    assert_eq!(gap, ListenerGap::NoGap, "no reconnect");
     assert!(rung.rang(ExecutionClass::Isolated));
     assert!(rung.rang(ExecutionClass::SharedAsync));
     assert!(
@@ -162,7 +164,11 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
         "a stopped listener never wakes the claim loop again"
     );
     assert_eq!(
-        wakes.take_pending(bound(10), &mut RungBudgets::default()),
+        wakes.take_pending(
+            bound(10),
+            &mut RungBudgets::default(),
+            &mut ListenerGap::NoGap
+        ),
         0
     );
 

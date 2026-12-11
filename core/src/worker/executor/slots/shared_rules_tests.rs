@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::dispatch::{AttemptEnd, BodyReturn, CancelEnd, LoopKillCode, TimeoutCancel};
+use super::dispatch::{AttemptEnd, BodyReturn, CancelEnd, TimeoutCancel};
 use super::pool::{MemoryLimit, TaskLimit};
 use super::reception_hold::ReceptionHold;
 use super::seat_runs::*;
@@ -150,7 +150,8 @@ fn an_async_run_reports_its_stop_in_order() {
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::ServesOn,
         })
-        .unwrap();
+        .unwrap()
+        .ended();
     assert_eq!(
         end,
         AttemptEnd::TimedOut {
@@ -259,8 +260,9 @@ fn a_return_with_left_work_keeps_what_it_returned() {
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::ServesOn,
         })
-        .unwrap();
-    assert_eq!(end, AttemptEnd::returned(body_return()));
+        .unwrap()
+        .ended();
+    assert_eq!(end, AttemptEnd::returned(body_return()).into_attempt());
 }
 
 #[test]

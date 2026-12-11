@@ -30,17 +30,17 @@
 )]
 
 use std::future::Future;
-use std::sync::PoisonError;
 
 use uuid::Uuid;
 
 use super::{
     ChildExitInput, ChildExitSettlement, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorError,
 };
+use crate::broker::claims::ClaimedWakeUp;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::events::RunTrace;
-use crate::worker::claim_pass::PreparedBegunWakeUp;
+use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
@@ -49,9 +49,10 @@ use crate::worker::probation::{
 };
 use crate::workflow_engine::wake_up::{
     begin_wake_up, keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
-    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, FreshConfirmationOutcome,
-    FreshConfirmationRequest, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
-    WakeUpReleaseOutcome, YieldWakeUpRequest,
+    release_unreached_confirmation, release_wake_up_unhosted, yield_wake_up, BeginWakeUpOutcome,
+    BeginWakeUpRequest, FreshConfirmationOutcome, FreshConfirmationRequest,
+    WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
+    YieldWakeUpRequest,
 };
 
 /// What the begin of a kept wake-up gave.
@@ -77,23 +78,13 @@ enum NotWrittenEnd {
 }
 
 impl WorkerCoordinator {
-    /// Notes each wake-up verdict of an exit in the wake-up probation and
-    /// writes the end of each wake-up by its verdict; gives how each write
-    /// ended.
+    /// Writes the end of each wake-up of an exit by its verdict; gives how
+    /// each write ended.
     pub(super) async fn settle_wake_up_verdicts(
         &self,
         exit: &ChildExitInput<'_>,
         verdicts: &[WakeUpProbationVerdict],
     ) -> Vec<(Uuid, WakeUpSettlement)> {
-        {
-            let mut probation = self
-                .wake_up_probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for verdict in verdicts {
-                probation.record_verdict(verdict);
-            }
-        }
         let mut wake_up_outcomes = Vec::with_capacity(verdicts.len());
         for verdict in verdicts {
             let exited = exited_wake_up(exit.wake_ups, verdict.workflow_run_id);
@@ -247,23 +238,6 @@ impl WorkerCoordinator {
         }
     }
 
-    /// Notes the end `ended_how` that the child of `wake_up` committed: a
-    /// wake-up that ran to its end in its child clears its fresh
-    /// confirmation or solo turn; a run that ended leaves the tracker.
-    pub fn note_wake_up_ended(&self, wake_up: &PreparedBegunWakeUp, ended_how: SeatEndCode) {
-        let mut probation = self
-            .wake_up_probation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match ended_how == SeatEndCode::WorkflowRunEnded {
-            true => probation.clear_terminal(wake_up.workflow_run_id),
-            false => {
-                let _was_on_probation: bool =
-                    probation.record_clean_solo_turn(wake_up.workflow_run_id);
-            }
-        }
-    }
-
     /// Writes the end that the child of `wake_up` could not commit
     /// (`not_written`): a clean end as a yield, a failure end by the
     /// release statement with its blame, each held and sent by the resend
@@ -359,6 +333,99 @@ impl WorkerCoordinator {
             | BeginWakeUpOutcome::RunAbsent
             | BeginWakeUpOutcome::Defect) => KeptWakeUpBegin::NothingToRun(other),
         })
+    }
+
+    /// Begins the claimed fresh-process confirmation `claimed` (its
+    /// replaced wake-up was lost in a reused child), on a fresh child that
+    /// is ready, held and sent by the resend rule of the end path.
+    ///
+    /// Errors: the errors of [`Self::held_wake_up_end`]; the entry stays
+    /// claimed by this worker, which stops for the two liveness causes.
+    pub async fn begin_claimed_confirmation(
+        &self,
+        claimed: &ClaimedWakeUp,
+    ) -> Result<KeptWakeUpBegin, WorkerCoordinatorError> {
+        let request = BeginWakeUpRequest {
+            workflow_run_id: claimed.workflow_run_id,
+            retention_class_id: claimed.retention_class_id,
+            worker_id: self.worker_id,
+            claim_generation: claimed.claim_generation,
+            served_version_ids: Some(self.registered_workflow_versions.version_ids()),
+            crash_limit: Some(self.wake_up_crash_limit()),
+        };
+        let (pool, log, request) = (&self.main_pool, self.log, &request);
+        let begun = self
+            .held_wake_up_end(claimed.workflow_run_id, move || {
+                begin_wake_up(pool, log, request)
+            })
+            .await?;
+        Ok(match begun {
+            BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => {
+                KeptWakeUpBegin::Begun(prepared_wake_up_of(claimed.clone(), &begun))
+            }
+            other @ (BeginWakeUpOutcome::EndedOwedE2 { .. }
+            | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+            | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+            | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+            | BeginWakeUpOutcome::LostClaim
+            | BeginWakeUpOutcome::RunAbsent
+            | BeginWakeUpOutcome::Defect) => KeptWakeUpBegin::NothingToRun(other),
+        })
+    }
+
+    /// Releases the claim `claim_generation` of `workflow_run_id`, never
+    /// begun, that no child took: back to waiting, due at once on its
+    /// route, with no wake-up record (`release_wake_up_unhosted` of a claim
+    /// that began nothing), held and sent by the resend rule of the end
+    /// path.
+    ///
+    /// Errors: the errors of the held wake-up end write; the entry stays
+    /// claimed by this worker for the reaper.
+    pub async fn release_unbegun_claim(
+        &self,
+        workflow_run_id: Uuid,
+        retention_class_id: i16,
+        claim_generation: i64,
+    ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
+        let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
+        self.held_wake_up_end(workflow_run_id, move || {
+            release_wake_up_unhosted(
+                pool,
+                log,
+                workflow_run_id,
+                retention_class_id,
+                worker_id,
+                claim_generation,
+                None,
+                None,
+            )
+        })
+        .await
+    }
+
+    /// Releases the begun fresh-process confirmation `wake_up` that never
+    /// reached its fresh child, with no wake-up record
+    /// ([`release_unreached_confirmation`]): the record of the loss in a
+    /// reused child stays the run's last record, so the next begin of the
+    /// run is again a fresh-process confirmation. Held and sent by the
+    /// resend rule of the end path.
+    ///
+    /// Errors: the errors of the held wake-up end write; the entry stays
+    /// claimed by this worker for the reaper.
+    pub async fn release_unreached_confirmation(
+        &self,
+        wake_up: &PreparedBegunWakeUp,
+    ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
+        let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
+        let (run, class, generation) = (
+            wake_up.workflow_run_id,
+            wake_up.retention_class_id,
+            wake_up.claim_generation,
+        );
+        self.held_wake_up_end(run, move || {
+            release_unreached_confirmation(pool, log, run, class, worker_id, generation)
+        })
+        .await
     }
 
     /// The run frame of the begun wake-up `wake_up`: its begin, its

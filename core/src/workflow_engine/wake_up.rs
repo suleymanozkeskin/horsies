@@ -112,6 +112,17 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_RELEASE_UNREACHED_CONFIRMATION: TypedStatement = TypedStatement::new(
+    "wake_up_call_release_unreached_confirmation",
+    "SELECT horsies_release_unreached_confirmation($1, $2, $3, $4) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_KEEP_FOR_FRESH_CONFIRMATION: TypedStatement = TypedStatement::new(
     "wake_up_call_keep_for_fresh_confirmation",
     "SELECT keep_status, new_claim_generation \
@@ -1256,6 +1267,55 @@ pub async fn release_wake_up_unhosted(
     .await
 }
 
+/// Releases the begun fresh-process confirmation `claim_generation` of
+/// `workflow_run_id`, which never reached its fresh child, with no wake-up
+/// record (`horsies_release_unreached_confirmation`): the run's begun
+/// generation goes back to the generation of its last record (the code-16
+/// record of the loss), so the next begin of the run is again a
+/// fresh-process confirmation; the entry waits again on its route, due at
+/// once, with its permits returned.
+///
+/// Outcomes: `Released`; `AlreadyEnded` (the entry was deleted);
+/// `LostClaim`, `WakeUpAbsent`, `RunAbsent` (nothing changed).
+///
+/// Errors: the checkout, the statement or its commit failed
+/// ([`BrokerError`]); a failure before the commit changed nothing.
+pub async fn release_unreached_confirmation(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    worker_id: i32,
+    claim_generation: i64,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_UNREACHED_CONFIRMATION, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let stmt = CALL_RELEASE_UNREACHED_CONFIRMATION
+        .bind()
+        .value(&workflow_run_id)
+        .value(&retention_class_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_in(&mut tx, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RELEASE_UNREACHED_CONFIRMATION)?;
+    let status: String = column(&row, &CALL_RELEASE_UNREACHED_CONFIRMATION, "status")?;
+    tx.commit(deadline).await?;
+    match status.as_str() {
+        "RELEASED" => Ok(WakeUpReleaseOutcome::Released),
+        "ALREADY_ENDED" => Ok(WakeUpReleaseOutcome::AlreadyEnded),
+        "LOST_CLAIM" => Ok(WakeUpReleaseOutcome::LostClaim),
+        "WAKE_UP_ABSENT" => Ok(WakeUpReleaseOutcome::WakeUpAbsent),
+        "RUN_ABSENT" => Ok(WakeUpReleaseOutcome::RunAbsent),
+        other => Err(RowDecodeError::Shape {
+            statement: CALL_RELEASE_UNREACHED_CONFIRMATION.name(),
+            reason: format!("unknown horsies_release_unreached_confirmation status {other:?}"),
+        }
+        .into()),
+    }
+}
+
 /// Records `SeatEndCode::LostInReusedChildProcess` (`16`) and keeps the entry
 /// claimed in place with permits held and a freshly minted `claim_generation`
 /// for immediate fresh-process confirmation.
@@ -1630,16 +1690,17 @@ pub async fn reconcile_lost_wake_up_reply(
 
 /// Scans `horsies_wake_up_queue` via `horsies_wake_up_queue_claimed_by_worker`
 /// after a worker reconnects and releases any entries claimed by `worker_id`
-/// that are NOT present in `locally_held` (`(workflow_run_id, claim_generation)`).
+/// whose runs `locally_held` does not name (the runs whose wake-ups the
+/// worker holds, at any of its claim generations).
 ///
-/// Locally hosted wake-ups stay untouched; unhosted claims are released cleanly
+/// Locally held wake-ups stay untouched; unhosted claims are released cleanly
 /// with `SeatEndCode::WorkerLost` (`10`) (recording code 10 if begun, or
 /// releasing permits with no wake-up fact if never begun).
 pub async fn reconcile_worker_claimed_wake_ups(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
-    locally_held: &HashSet<(Uuid, i64)>,
+    locally_held: &HashSet<Uuid>,
 ) -> Result<ReconciledWorkerWakeUps, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
@@ -1669,7 +1730,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
             summary.skipped += 1;
             continue;
         };
-        if locally_held.contains(&(workflow_run_id, gen_id)) {
+        if locally_held.contains(&workflow_run_id) {
             summary.kept_hosted += 1;
             continue;
         }
@@ -3108,7 +3169,7 @@ mod tests {
         // Case 3: worker reconnect reconciliation keeps `run_rolled_back` (locally hosted)
         // and releases `run_orphan` (not hosted) back to waiting (`state = 1`).
         let mut held = HashSet::new();
-        held.insert((run_rolled_back, gen_rolled));
+        held.insert(run_rolled_back);
         let recon =
             reconcile_worker_claimed_wake_ups(&fx.pool, StatementLog::Off, fx.worker_a, &held)
                 .await
@@ -3176,9 +3237,94 @@ mod tests {
         assert_eq!(q_row.get::<_, i32>(1), fx.route_fast_isolated);
         assert_eq!(q_row.get::<_, i64>(2), new_gen);
 
+        assert_unreached_confirmation_keeps_the_loss(&fx, run_rolled_back, gen_rolled, new_gen)
+            .await;
         let _ = gen_orphan;
         fx.pool.close();
         fx.db.drop().await;
+    }
+
+    /// The records of `run`, by generation, as `(generation, ended_how)`.
+    async fn records_of(fx: &WakeUpFixture, run: Uuid) -> Vec<(i64, i16)> {
+        fx.db
+            .client()
+            .query(
+                "SELECT wake_up_generation, ended_how FROM horsies_workflow_run_wake_ups \
+                 WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
+    }
+
+    /// The confirmation `new_gen` of `run` (kept after the loss of
+    /// `lost_gen` in a reused child) begins and never reaches its child:
+    /// its release writes no record, the run's begun generation goes back to
+    /// the generation of the loss, the entry waits again, and the probe of
+    /// the next claim reads the loss (seat end 16) again.
+    async fn assert_unreached_confirmation_keeps_the_loss(
+        fx: &WakeUpFixture,
+        run: Uuid,
+        lost_gen: i64,
+        new_gen: i64,
+    ) {
+        let before = records_of(fx, run).await;
+        assert_eq!(
+            before.last(),
+            Some(&(lost_gen, SeatEndCode::LostInReusedChildProcess.to_db_code()))
+        );
+        let request = BeginWakeUpRequest {
+            workflow_run_id: run,
+            retention_class_id: fx.period_class_id,
+            worker_id: fx.worker_a,
+            claim_generation: new_gen,
+            served_version_ids: None,
+            crash_limit: Some(3),
+        };
+        let begun = begin_wake_up(&fx.pool, StatementLog::Off, &request)
+            .await
+            .unwrap();
+        assert!(matches!(begun, BeginWakeUpOutcome::Begun(_)), "{begun:?}");
+        let released = release_unreached_confirmation(
+            &fx.pool,
+            StatementLog::Off,
+            run,
+            fx.period_class_id,
+            fx.worker_a,
+            new_gen,
+        )
+        .await
+        .unwrap();
+        assert_eq!(released, WakeUpReleaseOutcome::Released);
+        assert_eq!(records_of(fx, run).await, before, "no record was written");
+        let row = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT r.wake_up_state, r.wake_up_generation, q.state \
+                 FROM horsies_workflow_runs r JOIN horsies_wake_up_queue q \
+                   ON q.workflow_run_id = r.id WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i16>(0), 1, "no wake-up runs");
+        assert_eq!(row.get::<_, Option<i64>>(1), Some(lost_gen));
+        assert_eq!(row.get::<_, i16>(2), 1, "the entry waits");
+        let probe = crate::broker::claims::read_replaced_wake_ups(
+            &fx.pool,
+            StatementLog::Off,
+            &[crate::broker::claims::ReplacedWakeUpKey {
+                workflow_run_id: run,
+                retention_class_id: fx.period_class_id,
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(probe.found[&run].was_lost_in_a_reused_child());
     }
 
     #[tokio::test]

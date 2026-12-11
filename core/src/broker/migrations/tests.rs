@@ -940,6 +940,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_lease_expiry_pass",
         "horsies_quarantine_workflow_run",
         "horsies_release_attempt",
+        "horsies_release_unreached_confirmation",
         "horsies_release_wake_up",
         "horsies_renew_attempt_leases",
         "horsies_return_attempt_permits",

@@ -56,8 +56,8 @@ use uuid::Uuid;
 
 use super::dispatch::RetryPlacement;
 use super::dispatch::{
-    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, SecondCancelAfterSignal, TimeoutCancel,
-    TimeoutSeen,
+    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, ReportedEnd, SecondCancelAfterSignal,
+    TimeoutCancel, TimeoutSeen,
 };
 use super::pool::{MemoryLimit, TaskLimit};
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
@@ -65,9 +65,10 @@ use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef, RunStuckFrame, SeatEnd,
-    SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
+    CancelGraceMs, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
+    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef,
+    RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT,
+    STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
 
@@ -410,6 +411,34 @@ pub enum LoopBlockStep {
     AlreadyKilled,
 }
 
+/// What the result frame of a run of a shared child gave.
+#[derive(Debug)]
+pub enum RunResult<P> {
+    /// The run ended: it left the seats, with its end.
+    Ended(SeatRun<P>, AttemptEnd),
+    /// The child reported a failure of its own worker code for the run
+    /// `run` (`detail`): a seat defect. The run stays in flight; the slot
+    /// kills the child, and its exit ends every occupant with seat end 25.
+    SeatDefect { run: RunRef, detail: FailureDetail },
+}
+
+#[cfg(test)]
+impl<P> RunResult<P> {
+    /// The ended run and its end, for a test whose run ends.
+    ///
+    /// # Panics
+    ///
+    /// At a seat defect: the test expected the run to end.
+    pub fn ended(self) -> (SeatRun<P>, AttemptEnd) {
+        match self {
+            Self::Ended(seat, end) => (seat, end),
+            Self::SeatDefect { run, detail } => {
+                panic!("a seat defect of run {run:?}, not an end: {detail:?}")
+            }
+        }
+    }
+}
+
 /// The runs in flight on one shared child, by dispatch number; at most
 /// `seats` of them. `kill` is the named cause of a kill that the worker
 /// sent to the child.
@@ -504,14 +533,21 @@ impl<P> SeatRuns<P> {
     /// End the run of a result frame, and give its end (Python `_end_run`).
     /// A timeout end is valid only for a run with a deadline whose body did
     /// not return first. The timeout of an async run records how it ended
-    /// after its cancel signal.
-    pub fn end_run(
-        &mut self,
-        frame: SharedResultFrame,
-    ) -> Result<(SeatRun<P>, AttemptEnd), FrameOutOfTurn> {
+    /// after its cancel signal. A run end that the child reports as a
+    /// failure of its own worker code is a seat defect: the run stays in
+    /// flight, and the exit of the child that the slot kills ends it.
+    pub fn end_run(&mut self, frame: SharedResultFrame) -> Result<RunResult<P>, FrameOutOfTurn> {
         let seat = self.checked(frame.run)?;
         let end = match (frame.end, &seat.report, seat.work) {
-            (SeatEnd::Finished(end), _, _) => AttemptEnd::reported(end, frame.started_at),
+            (SeatEnd::Finished(end), _, _) => match AttemptEnd::reported(end, frame.started_at) {
+                ReportedEnd::Attempt(end) => end,
+                ReportedEnd::SeatDefect(detail) => {
+                    return Ok(RunResult::SeatDefect {
+                        run: frame.run,
+                        detail,
+                    })
+                }
+            },
             (SeatEnd::Cancelled(body), report, _) => {
                 cancelled_end_of(body, report, frame.started_at)
                     .ok_or(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder))?
@@ -557,7 +593,7 @@ impl<P> SeatRuns<P> {
             .runs
             .remove(&frame.run.dispatch)
             .expect("the run was found in flight just above");
-        Ok((seat, end))
+        Ok(RunResult::Ended(seat, end))
     }
 
     /// Mark that the deadline of a run fired (Python `_note_deadline`).

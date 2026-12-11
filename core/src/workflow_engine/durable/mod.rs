@@ -65,9 +65,7 @@ use crate::workflow_engine::quarantine::{
     render_quarantine_detail, QuarantineDetail, UnreadableRecord,
 };
 
-pub(crate) use database_step::{
-    cancel_pg_backend, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
-};
+pub(crate) use database_step::{execute_database_step, DatabaseStepTarget, DatabaseStepTx};
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
     DatabaseStepRetry, StepRetryPolicy, StepRetryPolicyRefused,

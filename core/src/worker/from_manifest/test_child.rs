@@ -40,7 +40,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 
-mod loss_bodies;
+pub(super) mod loss_bodies;
 mod segment_bodies;
 mod timer_bodies;
 

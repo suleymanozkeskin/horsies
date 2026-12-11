@@ -2,7 +2,7 @@
 //! settle of a child exit (probation, incident) -> unified 64-item end batch
 //! -> dead-worker recovery & task maintenance passes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, SkippedWorkflowRunIds,
-    WakeUpClaimRouteInput,
+    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp,
+    SkippedWorkflowRunIds, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -46,7 +46,7 @@ use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
     ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationVerdict,
-    RecordedIncident, WakeUpOccupantFacts, WakeUpProbationRouting, WakeUpProbationTracker,
+    RecordedIncident, WakeUpOccupantFacts, WakeUpProbationRouting,
 };
 use crate::worker::recovery::{
     run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
@@ -95,19 +95,14 @@ pub struct WorkerCoordinatorConfig {
     pub live_wake_ups: LiveWakeUps,
 }
 
-/// Dispatchable wake-up returned by [`WorkerCoordinator::run_wake_up_claim_turn`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DispatchableWakeUp {
-    pub wake_up: PreparedBegunWakeUp,
-    /// True when the wake-up must execute alone in a fresh isolated child
-    /// (`occupants_done == 0`), e.g. code-16 fresh confirmation.
-    pub requires_fresh_isolated_process: bool,
-}
-
 /// Outcome of one [`WorkerCoordinator::run_wake_up_claim_turn`] execution.
 #[derive(Debug, Clone, Default)]
 pub struct WorkerWakeUpClaimTurn {
-    pub ready_to_dispatch: Vec<DispatchableWakeUp>,
+    /// The begun wake-ups, for any seat of the budget that claimed them.
+    pub ready_to_dispatch: Vec<PreparedBegunWakeUp>,
+    /// The claimed fresh-process confirmations, not begun: each begins on a
+    /// fresh isolated child once that child is ready.
+    pub confirmations: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     pub worker_live: bool,
@@ -321,7 +316,6 @@ pub struct WorkerCoordinator {
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
     learned_skips: Mutex<LearnedSkips>,
-    wake_up_probation: Mutex<WakeUpProbationTracker>,
     live_wake_ups: LiveWakeUps,
     death_tracker: Mutex<OwnerDeathTracker>,
     reaper_options: ReaperPassOptions,
@@ -380,7 +374,6 @@ impl WorkerCoordinator {
             batcher,
             releaser,
             learned_skips: Mutex::new(LearnedSkips::new()),
-            wake_up_probation: Mutex::new(WakeUpProbationTracker::new()),
             live_wake_ups: config.live_wake_ups,
             death_tracker: Mutex::new(OwnerDeathTracker::new(config.owner_death_span)),
             reaper_options: config.reaper_options,
@@ -701,25 +694,9 @@ impl WorkerCoordinator {
         )
         .await?;
 
-        let ready_to_dispatch = {
-            let probation = self
-                .wake_up_probation
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            pass.ready_to_dispatch
-                .into_iter()
-                .map(|wake_up| {
-                    let requires_fresh = probation.requires_fresh_process(wake_up.workflow_run_id);
-                    DispatchableWakeUp {
-                        wake_up,
-                        requires_fresh_isolated_process: requires_fresh,
-                    }
-                })
-                .collect()
-        };
-
         Ok(WorkerWakeUpClaimTurn {
-            ready_to_dispatch,
+            ready_to_dispatch: pass.ready_to_dispatch,
+            confirmations: pass.confirmations,
             released_unserved_version_ids: pass.released_unserved_version_ids,
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
             worker_live: pass.worker_live,
@@ -750,14 +727,19 @@ impl WorkerCoordinator {
         .await
     }
 
-    /// Reconciles `horsies_wake_up_queue` rows claimed by this worker after a
-    /// database reconnect, releasing any unhosted claims while keeping every
-    /// wake-up still held in [`Self::live_wake_ups`] untouched.
+    /// Reconciles the wake-up entries that this worker claimed after a
+    /// reconnect: each entry of a run that `held_runs` does not name (no
+    /// seat, no wait for a seat and no keep for a fresh confirmation of this
+    /// worker holds it) is released, due again at once; the entries of the
+    /// held runs stay untouched.
+    ///
+    /// Errors: the read or a release failed ([`WorkerCoordinatorError`]);
+    /// the entries not yet released stay claimed by this worker.
     pub async fn reconcile_wake_ups_after_reconnect(
         &self,
+        held_runs: &HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
-        let held = self.live_wake_ups.held_keys();
-        reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, &held)
+        reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, held_runs)
             .await
             .map_err(WorkerCoordinatorError::from)
     }
@@ -1577,7 +1559,7 @@ mod tests {
         let by_id: HashMap<Uuid, PreparedBegunWakeUp> = turn
             .ready_to_dispatch
             .into_iter()
-            .map(|d| (d.wake_up.workflow_run_id, d.wake_up))
+            .map(|wake_up| (wake_up.workflow_run_id, wake_up))
             .collect();
         let held_0 = coord
             .live_wake_ups()
@@ -1664,13 +1646,22 @@ mod tests {
         }
 
         // Reconnect reconciliation keeps run 0 (hosted in LiveWakeUps) and releases nothing else.
-        let recon = coord.reconcile_wake_ups_after_reconnect().await.unwrap();
+        let held_runs = |live: &LiveWakeUps| -> HashSet<Uuid> {
+            live.held_keys().into_iter().map(|(run, _)| run).collect()
+        };
+        let recon = coord
+            .reconcile_wake_ups_after_reconnect(&held_runs(coord.live_wake_ups()))
+            .await
+            .unwrap();
         assert_eq!(recon.kept_hosted, 1);
         assert_eq!(recon.released_unhosted, 0);
 
         // Drop local guard for run 0 -> reconnect reconciliation now releases run 0!
         drop(held_0);
-        let recon2 = coord.reconcile_wake_ups_after_reconnect().await.unwrap();
+        let recon2 = coord
+            .reconcile_wake_ups_after_reconnect(&held_runs(coord.live_wake_ups()))
+            .await
+            .unwrap();
         assert_eq!(recon2.kept_hosted, 0);
         assert_eq!(recon2.released_unhosted, 1);
 

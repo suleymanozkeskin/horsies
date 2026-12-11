@@ -2359,3 +2359,45 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
 /// The statement that the cycle race checks out its start connection with.
 static REGISTRATION_TEST_CHECKOUT: crate::db::TypedStatement =
     crate::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);
+
+/// A takeover by a worker that the reaper declared dead is refused
+/// `WorkerNotLive`, and one by a worker id with no row `WorkerNotRegistered`:
+/// two causes, two variants. Neither writes a row.
+#[tokio::test]
+async fn a_takeover_by_a_dead_or_unknown_worker_is_refused_with_its_own_cause() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &empty_request("refused-takeover-worker"))
+        .await
+        .unwrap();
+    client
+        .execute(
+            "UPDATE horsies_workers SET dead_at = horsies_now() WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .unwrap();
+    let dead = takeover_dead_task_registrations(&mut client, ids.worker_id, &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(dead, RegistrationError::WorkerNotLive { worker_id } if worker_id == ids.worker_id),
+        "{dead:?}"
+    );
+    let dead_settings =
+        takeover_dead_cluster_settings(&mut client, ids.worker_id, &default_cluster_settings())
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(dead_settings, RegistrationError::WorkerNotLive { .. }),
+        "{dead_settings:?}"
+    );
+    let unknown = ids.worker_id + 1_000;
+    let absent = takeover_dead_task_registrations(&mut client, unknown, &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(absent, RegistrationError::WorkerNotRegistered { worker_id } if worker_id == unknown),
+        "{absent:?}"
+    );
+}

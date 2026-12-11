@@ -11,11 +11,17 @@
     clippy::unused_result_ok
 )]
 
+use std::future::Future;
+use std::pin::Pin;
+
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 use super::child_exit::WakeUpExitShare;
 use super::dispatch::NotRunCause;
-use crate::worker::executor::protocol::{ProcessId, WakeUpEndNotWrittenFrame, WakeUpEndedFrame};
+use crate::worker::executor::protocol::{
+    ProcessId, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame,
+};
 
 /// How one wake-up sent to a pool ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +42,82 @@ pub enum WakeUpEnd {
     /// kill wait: the child may still run the wake-up, so nothing is
     /// written.
     EndUnknown { pid: ProcessId },
+    /// A fresh-process confirmation that its begin did not begin: the begin
+    /// took another case of its closed set (the run ended, was quarantined
+    /// at its crash limit, the claim was lost, ...) and wrote what that
+    /// case owes. No child ran it, and nothing more is owed.
+    NotBegun,
+}
+
+/// The future of the begin of a fresh-process confirmation.
+pub type ConfirmationBeginFuture = Pin<Box<dyn Future<Output = ConfirmationBegin> + Send>>;
+
+/// What the begin of a fresh-process confirmation gave.
+#[derive(Debug)]
+pub enum ConfirmationBegin {
+    /// The confirmation began: its run frame goes to the fresh child.
+    Begun(WakeUpFrame),
+    /// The begin ran no wake-up and wrote what its case owes.
+    NotBegun,
+}
+
+/// A fresh-process confirmation (the wake-up after a loss in a reused
+/// child, seat end 16) that this worker claimed and did not begin: the
+/// isolated slot that takes it begins it only once its fresh child is
+/// ready, so a confirmation that never reaches a child was never begun.
+pub struct BeginOnReady {
+    workflow_run_id: Uuid,
+    begin: Box<dyn FnOnce() -> ConfirmationBeginFuture + Send>,
+}
+
+impl BeginOnReady {
+    /// The confirmation of `workflow_run_id`, begun by `begin`.
+    pub fn new(
+        workflow_run_id: Uuid,
+        begin: Box<dyn FnOnce() -> ConfirmationBeginFuture + Send>,
+    ) -> Self {
+        Self {
+            workflow_run_id,
+            begin,
+        }
+    }
+
+    pub fn workflow_run_id(&self) -> Uuid {
+        self.workflow_run_id
+    }
+
+    /// Begins the confirmation: the slot calls it once its fresh child is
+    /// ready.
+    pub(super) async fn begin(self) -> ConfirmationBegin {
+        (self.begin)().await
+    }
+}
+
+impl std::fmt::Debug for BeginOnReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BeginOnReady")
+            .field("workflow_run_id", &self.workflow_run_id)
+            .finish()
+    }
+}
+
+/// What a wake-up queued on an isolated slot carries.
+#[derive(Debug)]
+pub(super) enum WakeUpWork {
+    /// A begun wake-up: its run frame.
+    Begun(WakeUpFrame),
+    /// A fresh-process confirmation that the slot begins on its fresh
+    /// child.
+    BeginOnReady(BeginOnReady),
+}
+
+impl WakeUpWork {
+    pub(super) fn workflow_run_id(&self) -> Uuid {
+        match self {
+            Self::Begun(frame) => frame.workflow_run_id,
+            Self::BeginOnReady(begin) => begin.workflow_run_id(),
+        }
+    }
 }
 
 /// What a submitted wake-up gave.

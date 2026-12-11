@@ -44,7 +44,7 @@ use super::isolated::AfterRun;
 use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
+use super::wake_up_end::{ConfirmationBegin, WakeUpAnswer, WakeUpEnd, WakeUpWork};
 use crate::broker::registries::ExecutionMode;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
@@ -69,8 +69,11 @@ pub const WAKE_UP_REPORT_MARGIN: Duration =
         .saturating_add(SHARED_BACKSTOP_MARGIN);
 
 /// Runs the wake-up `queued` on the child of `channel`, which finished
-/// `occupants_done` occupants before it, and answers it. A panic while it
-/// runs is a defect: the child is killed and the wake-up answered here.
+/// `occupants_done` occupants before it, and answers it. A fresh-process
+/// confirmation is begun first, on this ready child; one that its begin did
+/// not begin is answered `NotBegun`, and the child ran nothing. A panic
+/// while it runs is a defect: the child is killed and the wake-up answered
+/// here.
 pub(super) async fn serve_wake_up(
     shared: &PoolShared,
     channel: &mut ChildChannel,
@@ -78,11 +81,21 @@ pub(super) async fn serve_wake_up(
     occupants_done: u64,
 ) -> AfterRun {
     let QueuedWakeUp {
-        frame,
+        work,
         child: _,
         answer,
     } = queued;
-    let mut answer = WakeUpSeatAnswer::new(answer, frame.workflow_run_id, occupants_done);
+    let mut answer = WakeUpSeatAnswer::new(answer, work.workflow_run_id(), occupants_done);
+    let frame = match work {
+        WakeUpWork::Begun(frame) => frame,
+        WakeUpWork::BeginOnReady(begin) => match begin.begin().await {
+            ConfirmationBegin::Begun(frame) => frame,
+            ConfirmationBegin::NotBegun => {
+                answer.send(WakeUpEnd::NotBegun);
+                return AfterRun::NothingRan;
+            }
+        },
+    };
     match CatchPanic::new(run_wake_up(shared, channel, frame, &mut answer)).await {
         Ok(after) => after,
         Err(payload) => {

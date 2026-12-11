@@ -5,8 +5,7 @@
 //! Each end produced by an isolated or shared slot maps to either:
 //! - `horsies_release_attempt` for [`AttemptEnd::NotDispatched`];
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` for
-//!   [`AttemptEnd::Result`], [`AttemptEnd::WorkerFailure`],
-//!   [`AttemptEnd::TimedOut`] and [`AttemptEnd::KilledForLoop`];
+//!   [`AttemptEnd::Result`] and [`AttemptEnd::TimedOut`];
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` with the
 //!   seat end `StoppedAtStopRequest` for [`AttemptEnd::Cancelled`]: the body
 //!   stopped at a stop request (a cancel, an ending, stop steps), and the end
@@ -31,8 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::dispatch::{
-    AttemptEnd, ClaimedTask, LoopKillCode, NotRunCause, RetryPlacement, Settlement, TerminalState,
-    WrittenEnd,
+    AttemptEnd, ClaimedTask, NotRunCause, RetryPlacement, Settlement, TerminalState, WrittenEnd,
 };
 use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
 use crate::broker::core_rows::StatementLog;
@@ -52,9 +50,6 @@ use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
 use crate::worker::held_ends::HeldEnds;
 use crate::worker::retry::{admit_retry, RetryAdmission};
 
-/// Fallback text when a child reports a worker failure without detail.
-const WORKER_FAILURE_FALLBACK: &str = "Worker failure";
-
 /// Sends of an unstarted claim release, the first included. A release
 /// that fails each time leaves the claim to its lease: the lease expiry
 /// pass returns it to the queue.
@@ -68,9 +63,6 @@ const DEFAULT_OUTCOME_FLUSHERS: usize = 4;
 
 /// Default queue capacity for an `OutcomeWriter`-owned batcher.
 const DEFAULT_OUTCOME_QUEUE_CAP: usize = 1_024;
-
-/// Signal number recorded for a worker kill (`SIGKILL`).
-const SIGKILL_VALUE: i32 = 9;
 
 /// The error code of the end of an attempt that stopped at a stop request.
 /// The end statement of a stop-requested row writes the code of its stopper
@@ -153,22 +145,6 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
             let text = envelope.to_text();
             decode_result_envelope(task, text.as_ref(), policy)
         }
-        AttemptEnd::WorkerFailure { detail, .. } => {
-            let message = if detail.as_str().is_empty() {
-                WORKER_FAILURE_FALLBACK.to_owned()
-            } else {
-                detail.as_str().to_owned()
-            };
-            ReadEnd::Failed {
-                seat_end: SeatEndCode::SeatDefect,
-                exit_facts: None,
-                error_code: BuiltInCode::AttemptLostSeatDefect.as_str().to_owned(),
-                error_message: message,
-                error_data: None,
-                retry_delay: None,
-                retry_placement: RetryPlacement::SameClass,
-            }
-        }
         AttemptEnd::TimedOut { timeout, retry, .. } => {
             let code = BuiltInCode::TaskTimeout.as_str().to_owned();
             let retry_delay = compute_retry_delay(task, Some(&code));
@@ -177,35 +153,6 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
                 exit_facts: None,
                 error_code: code,
                 error_message: format!("Task timed out after {} ms", timeout.get()),
-                error_data: None,
-                retry_delay,
-                retry_placement: retry,
-            }
-        }
-        AttemptEnd::KilledForLoop {
-            code,
-            retry,
-            reason,
-        } => {
-            let (seat_end, error_code) = match code {
-                LoopKillCode::TaskBlockedLoop => (
-                    SeatEndCode::BlockedSharedEventLoop,
-                    BuiltInCode::TaskBlockedEventLoop.as_str().to_owned(),
-                ),
-                LoopKillCode::NeighbourBlockedLoop => (
-                    SeatEndCode::KilledAsNeighbourOfBlockedLoop,
-                    BuiltInCode::NeighbourBlockedLoop.as_str().to_owned(),
-                ),
-            };
-            let retry_delay = compute_retry_delay(task, Some(&error_code));
-            ReadEnd::Failed {
-                seat_end,
-                exit_facts: Some(ExitFacts {
-                    kind: ChildProcessExitKind::OsSignal,
-                    value: Some(SIGKILL_VALUE),
-                }),
-                error_code,
-                error_message: reason.as_str().to_owned(),
                 error_data: None,
                 retry_delay,
                 retry_placement: retry,

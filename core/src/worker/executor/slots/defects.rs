@@ -7,7 +7,8 @@
 //!
 //! Defects:
 //! - a parent frame that cannot be encoded;
-//! - a panic of the slot task.
+//! - a panic of the slot task;
+//! - a run end that the child reports as a failure of its own worker code.
 //!
 //! A frame that cannot be written to the child is not a defect: it is a
 //! fault of the child, and the child is lost.
@@ -38,6 +39,17 @@ impl SlotDefect {
     pub fn frame_not_encoded(error: &FrameEncodeError) -> Self {
         Self {
             detail: BootFailureDetail::cut(&format!("a run frame could not be encoded: {error}")),
+        }
+    }
+
+    /// The child reported a failure of its own worker code for a run
+    /// (`detail`), not a failure of the task.
+    pub fn reported_by_child(detail: &crate::worker::executor::protocol::FailureDetail) -> Self {
+        Self {
+            detail: BootFailureDetail::cut(&format!(
+                "the child reported a failure of its worker code: {}",
+                detail.as_str()
+            )),
         }
     }
 

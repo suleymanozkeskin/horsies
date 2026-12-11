@@ -63,7 +63,7 @@ fn a_run_that_returned_keeps_what_it_returned_at_every_exit_that_was_seen() {
         for killed in every_exit() {
             assert_eq!(
                 own_end_at_exit(&report, killed),
-                Some(AttemptEnd::returned(returned())),
+                Some(AttemptEnd::returned(returned()).into_attempt()),
                 "{report:?}, {killed:?}"
             );
         }

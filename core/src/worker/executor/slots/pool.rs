@@ -23,7 +23,7 @@ use super::budgets::SlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
 use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
-use super::wake_up_end::{SubmittedWakeUp, WakeUpAnswer, WakeUpEnd};
+use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
 use crate::core::lifecycle::{AttemptPlacement, SlotWait};
 use crate::events::QueueName;
 use crate::worker::cancel_router::{
@@ -419,7 +419,7 @@ pub(super) struct QueuedRun {
 /// One wake-up that waits for a slot: the worker began it, and a child of
 /// the pool runs it.
 pub(super) struct QueuedWakeUp {
-    pub(super) frame: WakeUpFrame,
+    pub(super) work: WakeUpWork,
     /// The child the wake-up may start on.
     pub(super) child: ChildOfRun,
     pub(super) answer: WakeUpAnswer,
@@ -444,7 +444,7 @@ impl QueuedOccupant {
     fn busy(&self) -> BusyOccupant {
         match self {
             Self::Attempt(run) => BusyOccupant::Attempt(run.frame.task_id),
-            Self::WakeUp(wake_up) => BusyOccupant::WakeUp(wake_up.frame.workflow_run_id),
+            Self::WakeUp(wake_up) => BusyOccupant::WakeUp(wake_up.work.workflow_run_id()),
         }
     }
 
@@ -780,6 +780,19 @@ impl IsolatedWakeUpSeats {
     /// `child`. Its end comes on the receiver of [`SubmittedWakeUp::Queued`],
     /// exactly once.
     pub fn submit(&self, frame: WakeUpFrame, child: ChildOfRun) -> SubmittedWakeUp {
+        self.queue(WakeUpWork::Begun(frame), child)
+    }
+
+    /// Queues the fresh-process confirmation `begin`, not begun, for the
+    /// next idle slot, which begins it on a fresh child once that child is
+    /// ready. Its end comes on the receiver of [`SubmittedWakeUp::Queued`],
+    /// exactly once; an end of `NotDispatched` before the begin ran leaves
+    /// the confirmation not begun.
+    pub fn submit_confirmation(&self, begin: BeginOnReady) -> SubmittedWakeUp {
+        self.queue(WakeUpWork::BeginOnReady(begin), ChildOfRun::FreshChild)
+    }
+
+    fn queue(&self, work: WakeUpWork, child: ChildOfRun) -> SubmittedWakeUp {
         let (sender, receiver) = oneshot::channel();
         {
             let mut queue = lock(&self.shared.queue);
@@ -791,7 +804,7 @@ impl IsolatedWakeUpSeats {
                 return SubmittedWakeUp::NotDispatched(NotRunCause::QueueFull);
             }
             queue.runs.push_back(QueuedOccupant::WakeUp(QueuedWakeUp {
-                frame,
+                work,
                 child,
                 answer: WakeUpAnswer::new(sender),
             }));

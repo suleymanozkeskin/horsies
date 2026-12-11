@@ -34,9 +34,11 @@
 //! poll), the recovery turn (the reaper, the expiry, deadline, arrival,
 //! grow and idle key passes, the partition maintenance, the relay of the
 //! held commands of the horsies database, the change-waiter pass), the
-//! relay of the held commands at each relay notice, the relays of the
-//! separate app databases and, when the manifest asks for it, the
-//! scheduler. The graceful stop releases the begun wake-ups that no seat
+//! registry refresh (the takeover of the registry rows of dead
+//! registrants), the relay of the held commands at each relay notice, the
+//! relays of the separate app databases and, when the manifest asks for
+//! it, the scheduler. After a reconnect of the listener the claim loop
+//! releases the wake-ups that the worker claimed and holds nowhere. The graceful stop releases the begun wake-ups that no seat
 //! took, stops the pools by their drain timeout, stops the stop notice
 //! router, drops the subscriptions, waits for the attempt ends in flight
 //! before the end batcher closes, closes the relays, and closes every pool
@@ -57,6 +59,7 @@
 mod boot;
 mod child_exits;
 mod claimed;
+mod confirmations;
 #[cfg(test)]
 mod exit_tests;
 #[cfg(test)]
@@ -66,6 +69,9 @@ mod loss_tests;
 #[cfg(test)]
 mod notice_tests;
 mod notices;
+mod registry_refresh;
+#[cfg(test)]
+mod registry_refresh_tests;
 #[cfg(test)]
 mod segment_limit_tests;
 mod serve;
@@ -371,9 +377,9 @@ pub enum WorkerRunEnd {
 /// separate app database), may install the schema, registers the worker,
 /// its definitions and its served queues, writes the beats of the worker
 /// row, spawns and replaces child processes, claims and runs task attempts
-/// and wake-ups, writes their ends, runs the recovery passes, relays the
-/// held commands and the app outboxes, and runs the scheduler when the
-/// manifest asks for it.
+/// and wake-ups, writes their ends, runs the recovery passes, takes over
+/// the registry rows of dead registrants, relays the held commands and the
+/// app outboxes, and runs the scheduler when the manifest asks for it.
 ///
 /// It does not end the process: only the self-stop hook of `start` runs at
 /// a liveness self-stop. It installs no signal handler. It runs on the

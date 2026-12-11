@@ -137,8 +137,8 @@ pub use child_exit::{
     WakeUpSettlement, WakeUpSlotOccupant,
 };
 pub use dispatch::{
-    AttemptEnd, AttemptLog, CancelledEnd, Claimed, ClaimedTask, ExecutionClass, LoopKillCode,
-    NotRunCause, RetryFacts, RetryPlacement, Settlement, TaskOrigin, TerminalState, TimeoutSeen,
+    AttemptEnd, AttemptLog, CancelledEnd, Claimed, ClaimedTask, ExecutionClass, NotRunCause,
+    ReportedEnd, RetryFacts, RetryPlacement, Settlement, TaskOrigin, TerminalState, TimeoutSeen,
     WrittenEnd,
 };
 #[cfg(test)]
@@ -161,4 +161,7 @@ pub use start::{
     guard_new_kind_baselines, start_children, BaselineLimits, BaselineOverLimit, ChildrenStart,
     ChildrenStartFailed,
 };
-pub use wake_up_end::{wake_up_end, SubmittedWakeUp, WakeUpEnd};
+pub use wake_up_end::{
+    wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, SubmittedWakeUp,
+    WakeUpEnd,
+};

@@ -17,9 +17,10 @@
 //!      within `cancel_grace`.
 //! 3. **Body drop strictly before final commit**: on every exit path (clean
 //!    suspend, re-arm, yield, linger expiry/preemption, time-limit cancel, or
-//!    parent cancel), the wake-up cursor is sealed and the body future is
-//!    dropped and confirmed dropped BEFORE the final suspend/re-arm/release/end
-//!    commit starts.
+//!    parent cancel), the body future is dropped and confirmed dropped BEFORE
+//!    the final suspend/re-arm/release/end commit starts. A database step
+//!    that runs at the time limit is cancelled by its own watchdog
+//!    (`workflow_engine::durable::database_step`), not by the host.
 //! 4. **Reconnect reconciliation on `OutcomeUnknown`**: if the final commit
 //!    returns an ambiguous reply, the host calls `reconcile_lost_wake_up_reply`
 //!    (`horsies_commit_waits_for_replication()` + generation fence) to avoid
@@ -29,7 +30,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -39,13 +40,13 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::catalog::SeatEndCode;
 use crate::db::{CorePool, StatementFailure};
 use crate::worker::executor::protocol::{
     ChildAfterFrame, DispatchNumber, RssReading, StuckWork, WakeUpCancelCause, WakeUpEndedFrame,
     WakeUpPhase, WakeUpStuckFrame,
 };
-use crate::workflow_engine::durable::{cancel_pg_backend, LingerWait, LingerWindow};
+use crate::workflow_engine::durable::{LingerWait, LingerWindow};
 use crate::workflow_engine::wake_up::{
     is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
@@ -116,10 +117,6 @@ impl WakeUpPhaseTracker {
         decode_phase(self.current.load(Ordering::SeqCst))
     }
 
-    pub fn set(&self, phase: WakeUpPhase) {
-        self.current.store(encode_phase(phase), Ordering::SeqCst);
-    }
-
     /// Enters `phase` and restores the previous phase when the returned guard drops.
     pub fn enter(&self, phase: WakeUpPhase) -> PhaseGuard {
         let prev = self.current.swap(encode_phase(phase), Ordering::SeqCst);
@@ -168,56 +165,6 @@ pub const fn resolve_wake_up_time_limit_code(
     match seat_kind {
         WakeUpSeatKind::Alone => SeatEndCode::TimeLimitAloneInOwnCode,
         WakeUpSeatKind::Shared => SeatEndCode::TimeLimitOnSharedSeat,
-    }
-}
-
-/// Built-in failure code and seat end code applied to an in-flight inline step
-/// cancelled by its enclosing wake-up's `WAKE_UP_TIME_LIMIT`.
-pub const fn inline_step_wake_up_time_limit_codes() -> (SeatEndCode, BuiltInCode) {
-    (
-        SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
-        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Cursor seal handle (enforces no writes after seal & before body drop)
-// ---------------------------------------------------------------------------
-
-/// Error returned if workflow body code attempts to use a sealed wake-up cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("wake-up cursor is sealed; no further step writes are permitted")]
-pub struct CursorSealed;
-
-/// Shared seal handle held by the wake-up host and the running wake-up body.
-#[derive(Debug, Clone, Default)]
-pub struct WakeUpCursorHandle {
-    sealed: Arc<AtomicBool>,
-}
-
-impl WakeUpCursorHandle {
-    pub fn new() -> Self {
-        Self {
-            sealed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Seals the cursor so no subsequent step writes can proceed.
-    pub fn seal(&self) {
-        self.sealed.store(true, Ordering::SeqCst);
-    }
-
-    pub fn is_sealed(&self) -> bool {
-        self.sealed.load(Ordering::SeqCst)
-    }
-
-    /// Guards a step/cursor write operation against post-seal mutation.
-    pub fn guard_writable(&self) -> Result<(), CursorSealed> {
-        if self.is_sealed() {
-            Err(CursorSealed)
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -292,7 +239,7 @@ pub struct HostedWakeUp {
     pub policy: WakeUpPolicy,
 }
 
-/// Final commit request issued strictly AFTER cursor seal and body drop.
+/// Final commit request issued strictly AFTER the body drop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpCommitRequest {
     pub workflow_run_id: Uuid,
@@ -518,94 +465,12 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
 // WakeUpHost turn execution
 // ---------------------------------------------------------------------------
 
-/// Registered active PostgreSQL database-step backend PID + control pool so
-/// [`WakeUpHost`] can immediately issue `SELECT pg_cancel_backend($pid)` when
-/// `WAKE_UP_TIME_LIMIT` or external cancellation fires.
-#[derive(Clone)]
-pub struct ActiveDbBackendHook {
-    control_pool: Arc<CorePool>,
-    backend_pid: i32,
-    log: StatementLog,
-}
-
-impl std::fmt::Debug for ActiveDbBackendHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActiveDbBackendHook")
-            .field("backend_pid", &self.backend_pid)
-            .finish()
-    }
-}
-
-/// Shared slot holding the currently executing database-step backend hook (if any).
-#[derive(Debug, Clone, Default)]
-pub struct ActiveDbBackendSlot {
-    inner: Arc<Mutex<Option<ActiveDbBackendHook>>>,
-}
-
-impl ActiveDbBackendSlot {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers an active database-step PostgreSQL backend PID and returns an
-    /// RAII guard that clears the registration on drop.
-    pub fn register(
-        &self,
-        control_pool: Arc<CorePool>,
-        backend_pid: i32,
-        log: StatementLog,
-    ) -> ActiveDbBackendGuard {
-        if let Ok(mut slot) = self.inner.lock() {
-            *slot = Some(ActiveDbBackendHook {
-                control_pool,
-                backend_pid,
-                log,
-            });
-        }
-        ActiveDbBackendGuard {
-            inner: Arc::clone(&self.inner),
-        }
-    }
-
-    /// Fires `SELECT pg_cancel_backend($pid)` on the currently registered
-    /// database-step backend, if any.
-    pub async fn cancel_if_active(&self) -> bool {
-        let hook = self.inner.lock().ok().and_then(|guard| guard.clone());
-        if let Some(hook) = hook {
-            cancel_pg_backend(&hook.control_pool, hook.backend_pid, hook.log)
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        }
-    }
-}
-
-/// RAII guard clearing [`ActiveDbBackendSlot`] when the database-step body finishes.
-#[derive(Debug)]
-pub struct ActiveDbBackendGuard {
-    inner: Arc<Mutex<Option<ActiveDbBackendHook>>>,
-}
-
-impl Drop for ActiveDbBackendGuard {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = self.inner.lock() {
-            *slot = None;
-        }
-    }
-}
-
 /// Context passed into a wake-up body factory for each turn iteration.
 #[derive(Debug, Clone)]
 pub struct WakeUpTurnContext {
-    pub workflow_run_id: Uuid,
-    pub claim_generation: i64,
     pub phase: WakeUpPhaseTracker,
-    pub cursor: WakeUpCursorHandle,
     pub cancel: CancellationToken,
-    pub turn_index: u32,
     pub wake_up_deadline: Instant,
-    pub active_db_backend: ActiveDbBackendSlot,
     /// Whether this run of the body may keep the claim at a suspend.
     pub linger: LingerWindow,
     /// The steps that the earlier runs of the body in this wake-up recorded.
@@ -617,19 +482,6 @@ impl WakeUpTurnContext {
     pub fn remaining_wake_up_time(&self) -> Duration {
         self.wake_up_deadline
             .saturating_duration_since(Instant::now())
-    }
-
-    /// Registers an in-flight database-step PostgreSQL backend PID so
-    /// [`WakeUpHost`] issues `SELECT pg_cancel_backend($pid)` immediately if
-    /// `WAKE_UP_TIME_LIMIT` or external cancellation fires.
-    pub fn register_active_db_backend(
-        &self,
-        control_pool: Arc<CorePool>,
-        backend_pid: i32,
-        log: StatementLog,
-    ) -> ActiveDbBackendGuard {
-        self.active_db_backend
-            .register(control_pool, backend_pid, log)
     }
 }
 
@@ -693,7 +545,7 @@ impl WakeUpHost {
     /// Drives one wake-up turn (including optional linger wake-up cycles) on a
     /// child seat, enforcing:
     /// - `WAKE_UP_TIME_LIMIT` phase attribution (`9` / `17` / `18` / `14`),
-    /// - cursor seal + strict body drop BEFORE final commit,
+    /// - strict body drop BEFORE final commit,
     /// - `OutcomeUnknown` reconnect reconciliation.
     pub async fn run_turn<F, Fut>(
         hosted: &HostedWakeUp,
@@ -711,10 +563,7 @@ impl WakeUpHost {
         let cancel_grace = hosted.policy.cancel_grace;
 
         let phase = WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode);
-        let cursor = WakeUpCursorHandle::new();
-        let active_db_backend = ActiveDbBackendSlot::new();
         let wake_up_deadline = turn_started + time_limit;
-        let mut turn_index: u32 = 0;
         let mut total_steps_recorded: i32 = 0;
         let mut linger_wakes_handled: u32 = 0;
         // The parent's control channel is open until it reads `None`.
@@ -724,7 +573,6 @@ impl WakeUpHost {
             let remaining = time_limit.saturating_sub(turn_started.elapsed());
             if remaining.is_zero() {
                 let p = phase.current();
-                cursor.seal();
                 let code = resolve_wake_up_time_limit_code(hosted.seat_kind, p, true);
                 break (code, p, None, false, Arc::new(AtomicBool::new(true)));
             }
@@ -735,14 +583,9 @@ impl WakeUpHost {
                 dropped: Arc::clone(&body_dropped),
             };
             let ctx = WakeUpTurnContext {
-                workflow_run_id: hosted.workflow_run_id,
-                claim_generation: hosted.claim_generation,
                 phase: phase.clone(),
-                cursor: cursor.clone(),
                 cancel: body_cancel.clone(),
-                turn_index,
                 wake_up_deadline,
-                active_db_backend: active_db_backend.clone(),
                 linger: linger_window_of(&hosted.policy, turn_started.elapsed()),
                 steps_recorded_before: total_steps_recorded,
             };
@@ -832,13 +675,11 @@ impl WakeUpHost {
                             };
                             match after {
                                 LingerEnd::RunAgain(cause) => {
-                                    turn_index = turn_index.saturating_add(1);
                                     linger_wakes_handled =
                                         linger_wakes_handled.saturating_add(cause.wakes());
                                     continue;
                                 }
                                 LingerEnd::Suspend => {
-                                    cursor.seal();
                                     break (
                                         SeatEndCode::Suspended,
                                         phase.current(),
@@ -854,7 +695,6 @@ impl WakeUpHost {
                             next_due_at,
                         } => {
                             total_steps_recorded = total_steps_recorded.max(steps_recorded);
-                            cursor.seal();
                             break (
                                 SeatEndCode::ReArmed,
                                 phase.current(),
@@ -865,7 +705,6 @@ impl WakeUpHost {
                         }
                         WakeUpBodyDecision::Yield { steps_recorded } => {
                             total_steps_recorded = total_steps_recorded.max(steps_recorded);
-                            cursor.seal();
                             break (
                                 SeatEndCode::Yielded,
                                 phase.current(),
@@ -876,7 +715,6 @@ impl WakeUpHost {
                         }
                         WakeUpBodyDecision::WorkflowRunEnded { steps_recorded } => {
                             total_steps_recorded = total_steps_recorded.max(steps_recorded);
-                            cursor.seal();
                             break (
                                 SeatEndCode::WorkflowRunEnded,
                                 phase.current(),
@@ -887,7 +725,6 @@ impl WakeUpHost {
                         }
                         WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded } => {
                             total_steps_recorded = total_steps_recorded.max(steps_recorded);
-                            cursor.seal();
                             break (
                                 SeatEndCode::QuarantinedWorkflowRun,
                                 phase.current(),
@@ -898,7 +735,6 @@ impl WakeUpHost {
                         }
                         WakeUpBodyDecision::NewSegment { steps_recorded } => {
                             total_steps_recorded = total_steps_recorded.max(steps_recorded);
-                            cursor.seal();
                             break (
                                 SeatEndCode::NewSegment,
                                 phase.current(),
@@ -912,7 +748,6 @@ impl WakeUpHost {
                             retry_due_at,
                         } => {
                             total_steps_recorded = total_steps_recorded.max(steps_recorded);
-                            cursor.seal();
                             break (
                                 SeatEndCode::TimeLimitInDatabaseCall,
                                 WakeUpPhase::HorsiesDbCall,
@@ -926,7 +761,6 @@ impl WakeUpHost {
                 StepExit::Panicked(cause) => {
                     // No end is committed: the child ends itself, and the
                     // worker settles the wake-up by the exit of the child.
-                    cursor.seal();
                     return Ok(WakeUpTurnOutcome::EnginePanicked(WakeUpEnginePanic {
                         workflow_run_id: hosted.workflow_run_id,
                         claim_generation: hosted.claim_generation,
@@ -935,11 +769,7 @@ impl WakeUpHost {
                 }
                 StepExit::TimeLimitFired => {
                     let phase_when_fired = phase.current();
-                    cursor.seal();
                     body_cancel.cancel();
-                    if phase_when_fired == WakeUpPhase::DatabaseStepUserSql {
-                        let _ = active_db_backend.cancel_if_active().await;
-                    }
 
                     let stopped_in_grace = if let Some(handle) = body_handle.take() {
                         stop_body_within_grace(handle, &body_dropped, cancel_grace).await
@@ -968,9 +798,7 @@ impl WakeUpHost {
                 }
                 StepExit::ExternalCancel(_cause) => {
                     let phase_when_cancelled = phase.current();
-                    cursor.seal();
                     body_cancel.cancel();
-                    let _ = active_db_backend.cancel_if_active().await;
 
                     let stopped_in_grace = if let Some(handle) = body_handle.take() {
                         stop_body_within_grace(handle, &body_dropped, cancel_grace).await
@@ -1531,14 +1359,6 @@ mod tests {
                 SeatEndCode::StuckChildKilled
             );
         }
-
-        assert_eq!(
-            inline_step_wake_up_time_limit_codes(),
-            (
-                SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
-                BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
-            )
-        );
     }
 
     /// A panic of the engine outside the body (the body's own panic is
@@ -1602,11 +1422,10 @@ mod tests {
         let (_tx, mut rx) = mpsc::channel(4);
         let bd = Arc::clone(&body_dropped);
 
-        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
+        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |_ctx| {
             let recorder = DropRecorder(Arc::clone(&bd));
             async move {
                 let _recorder = recorder;
-                assert!(ctx.cursor.guard_writable().is_ok());
                 WakeUpBodyDecision::Suspend {
                     steps_recorded: 2,
                     next_due_at: None,
@@ -1665,9 +1484,8 @@ mod tests {
                 async move {
                     let _recorder = recorder;
                     let _guard = ctx.phase.enter(phase);
-                    // Wait until cancel fires cooperatively; cursor MUST be sealed once cancelled.
+                    // Wait until cancel fires cooperatively.
                     ctx.cancel.cancelled().await;
-                    assert!(ctx.cursor.guard_writable().is_err());
                     WakeUpBodyDecision::Suspend {
                         steps_recorded: 0,
                         next_due_at: None,
@@ -1767,12 +1585,16 @@ mod tests {
         let hosted = test_hosted(WakeUpSeatKind::Alone, 30_000, 20_000, 100);
         let (tx, mut rx) = mpsc::channel(4);
         let started = Instant::now();
-        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
+        // How many times the host ran the body before this run.
+        let mut runs_before: u32 = 0;
+        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |_ctx| {
             let tx = tx.clone();
             let recorder = DropRecorder(Arc::clone(&body_dropped));
+            let run = runs_before;
+            runs_before = runs_before.saturating_add(1);
             async move {
                 let _recorder = recorder;
-                match ctx.turn_index {
+                match run {
                     0 => {
                         tx.send(WakeUpControlSignal::LingerWake).await.unwrap();
                         WakeUpBodyDecision::Suspend {
@@ -2103,127 +1925,6 @@ mod tests {
         assert_eq!(wu_count, 1);
 
         pool.close();
-        db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn wake_up_host_time_limit_cancels_blocked_database_step_via_pg_cancel_backend() {
-        let db = TestDatabase::create().await;
-        db.client()
-            .batch_execute(
-                "CREATE TABLE host_lock_target (id integer PRIMARY KEY, v integer NOT NULL); \
-                 INSERT INTO host_lock_target (id, v) VALUES (1, 1);",
-            )
-            .await
-            .unwrap();
-
-        let blocker = crate::test_support::connect(db.url()).await;
-        blocker.batch_execute("BEGIN").await.unwrap();
-        let _: i32 = blocker
-            .query_one(
-                "SELECT v FROM host_lock_target WHERE id = 1 FOR UPDATE",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-
-        let control_pool = Arc::new(core_pool_for_test_url(db.url()));
-        let blocked_url = db.url().to_owned();
-
-        let body_dropped = Arc::new(AtomicBool::new(false));
-        let committer = MockCommitter {
-            body_dropped_flag: Arc::clone(&body_dropped),
-            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
-            commit_calls: Arc::new(AtomicUsize::new(0)),
-            reconcile_calls: Arc::new(AtomicUsize::new(0)),
-            fail_first_with_outcome_unknown: false,
-            reconcile_resolution: LostReplyResolution::AlreadySettled {
-                wake_up_ended_how: Some(SeatEndCode::TimeLimitAloneInOwnCode),
-                run_state: WorkflowRunState::Active,
-                run_ended_at: None,
-            },
-        };
-        let hosted = HostedWakeUp {
-            dispatch: None,
-            workflow_run_id: Uuid::new_v4(),
-            retention_class_id: 1,
-            worker_id: 1,
-            claim_generation: 1,
-            seat_kind: WakeUpSeatKind::Alone,
-            policy: WakeUpPolicy::new(
-                Duration::from_millis(180),
-                Duration::from_millis(50),
-                Duration::from_millis(20),
-                Duration::from_secs(2),
-                3,
-            )
-            .unwrap(),
-        };
-        let (_tx, mut rx) = mpsc::channel(4);
-        let cp = Arc::clone(&control_pool);
-        let bd = Arc::clone(&body_dropped);
-        // The SQLSTATE that ended the body's blocked statement, read after
-        // the turn: an assertion inside the body would panic in its task,
-        // which the host has already stopped.
-        let ended_by = Arc::new(std::sync::Mutex::new(None::<String>));
-        let body_ended_by = Arc::clone(&ended_by);
-        let started = Instant::now();
-
-        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
-            let cp = Arc::clone(&cp);
-            let url = blocked_url.clone();
-            let drop_rec = DropRecorder(Arc::clone(&bd));
-            let ended_by = Arc::clone(&body_ended_by);
-            async move {
-                let _drop_rec = drop_rec;
-                let client = crate::test_support::connect(&url).await;
-                let pid: i32 = client
-                    .query_one("SELECT pg_backend_pid()", &[])
-                    .await
-                    .unwrap()
-                    .get(0);
-                let _phase = ctx.phase.enter(WakeUpPhase::DatabaseStepUserSql);
-                let _hook = ctx.register_active_db_backend(cp, pid, StatementLog::Off);
-                // Blocked on `blocker`'s row lock until WakeUpHost fires pg_cancel_backend!
-                let code = match client
-                    .execute("UPDATE host_lock_target SET v = 99 WHERE id = 1", &[])
-                    .await
-                {
-                    Ok(rows) => format!("the blocked update ended with {rows} rows"),
-                    Err(error) => match error.code() {
-                        Some(code) => code.code().to_owned(),
-                        None => format!("an error with no SQLSTATE: {error}"),
-                    },
-                };
-                *ended_by.lock().expect("the ended-by slot") = Some(code);
-                WakeUpBodyDecision::Yield { steps_recorded: 0 }
-            }
-        })
-        .await
-        .expect("host turn should finish cleanly within cancel_grace");
-        assert_eq!(
-            ended_by.lock().expect("the ended-by slot").as_deref(),
-            Some("57014"),
-            "the server cancelled the blocked statement (query_canceled)"
-        );
-
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "pg_cancel_backend must unblock within cancel_grace, took {elapsed:?}"
-        );
-        assert!(matches!(
-            out,
-            WakeUpTurnOutcome::Ended {
-                ref frame,
-                ..
-            } if frame.ended_how == SeatEndCode::TimeLimitAloneInOwnCode.to_db_code()
-                && frame.phase_at_end == WakeUpPhase::DatabaseStepUserSql
-        ));
-
-        blocker.batch_execute("COMMIT").await.unwrap();
-        control_pool.close();
         db.drop().await;
     }
 }

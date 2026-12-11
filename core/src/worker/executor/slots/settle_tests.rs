@@ -19,8 +19,7 @@ use crate::events::AttemptStart;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, FailureDetail, IsolatedWork, ResultEnvelopeText, SharedWork,
-    StoredOptionsRefusal,
+    CancelGraceMs, IsolatedWork, ResultEnvelopeText, SharedWork, StoredOptionsRefusal,
 };
 use crate::worker::retry::read_stored_options;
 
@@ -417,14 +416,6 @@ async fn settle_a_begun_run(
     }
 }
 
-fn loop_kill(code: LoopKillCode, retry: RetryPlacement) -> AttemptEnd {
-    AttemptEnd::KilledForLoop {
-        code,
-        retry,
-        reason: FailureDetail::cut("app.py:3 in fetch"),
-    }
-}
-
 fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
         timeout: timeout_ms(1_000),
@@ -498,51 +489,6 @@ async fn a_timeout_with_no_retry_fails_the_task_run_with_task_timeout() {
         },
     )
     .await;
-}
-
-/// The runs of a child killed for a blocked loop end by their own code: the
-/// run that blocked the loop retries in an isolated child when its policy
-/// names `TASK_BLOCKED_EVENT_LOOP`; a neighbour fails with
-/// `NEIGHBOUR_BLOCKED_LOOP` when its policy retries timeouts only, and
-/// retries in its class when its policy names its code.
-#[tokio::test]
-async fn the_runs_of_a_child_killed_for_a_blocked_loop_end_by_their_own_code() {
-    let fx = TaskSendFixture::new().await;
-    seed_codes(&fx).await;
-    for (retried_code, end, left) in [
-        (
-            Some("TASK_BLOCKED_EVENT_LOOP"),
-            loop_kill(LoopKillCode::TaskBlockedLoop, RetryPlacement::Isolated),
-            Left::Retried {
-                isolated: true,
-                code: "TASK_BLOCKED_EVENT_LOOP",
-            },
-        ),
-        (
-            Some("TASK_TIMEOUT"),
-            loop_kill(
-                LoopKillCode::NeighbourBlockedLoop,
-                RetryPlacement::SameClass,
-            ),
-            Left::Ended {
-                outcome: RunEndKind::Failed,
-                code: Some("NEIGHBOUR_BLOCKED_LOOP"),
-            },
-        ),
-        (
-            Some("NEIGHBOUR_BLOCKED_LOOP"),
-            loop_kill(
-                LoopKillCode::NeighbourBlockedLoop,
-                RetryPlacement::SameClass,
-            ),
-            Left::Retried {
-                isolated: false,
-                code: "NEIGHBOUR_BLOCKED_LOOP",
-            },
-        ),
-    ] {
-        settle_a_begun_run(&fx, retried_code, end, &left).await;
-    }
 }
 
 /// A run that returned an error of its own code writes what it returned: a

@@ -1,0 +1,239 @@
+//! The fresh-process confirmations of a serving worker: the wake-up after a
+//! loss in a reused child (seat end 16), claimed by this worker (the record
+//! of the run's last begun wake-up has seat end 16) or kept by it at the
+//! loss. A confirmation runs alone in a fresh isolated child, and is begun
+//! only once that child is ready ([`BeginOnReady`]):
+//!
+//! - one that reaches no child (no isolated pool, the stop or the failure
+//!   of the pools) was never begun, and its claim is released with no
+//!   wake-up record, due at once on its `ISOLATED` route;
+//! - one that its begin began and that still never reached its child is
+//!   released with no wake-up record either
+//!   ([`WorkerCoordinator::release_unreached_confirmation`]).
+//!
+//! Either way the code-16 record stays the run's last record, so any worker
+//! that claims the run next starts it alone in a fresh isolated child. A
+//! setup with no isolated capacity leaves the run waiting on its `ISOLATED`
+//! route: isolation is never traded for progress.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use uuid::Uuid;
+
+use super::child_exits::Dispatched;
+use super::wake_ups::{
+    after_settled, count_release, log_left_to_the_reaper, settle_end, AfterWakeUp, WakeUpDispatch,
+};
+use crate::broker::claims::ClaimedWakeUp;
+use crate::worker::claim_pass::PreparedBegunWakeUp;
+use crate::worker::executor::slots::{
+    wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, NotRunCause,
+    SubmittedWakeUp, WakeUpEnd,
+};
+use crate::worker::worker::{KeptWakeUpBegin, WorkerCoordinator, WorkerCoordinatorError};
+
+/// A fresh-process confirmation that this worker holds and has not begun.
+#[derive(Debug, Clone)]
+pub(super) enum Confirmation {
+    /// Claimed by this worker: the record of the run's last begun wake-up
+    /// has seat end 16.
+    Claimed(ClaimedWakeUp),
+    /// Kept by this worker at the loss of `lost` in a reused child, under
+    /// the new claim generation `generation`.
+    Kept {
+        lost: PreparedBegunWakeUp,
+        generation: i64,
+    },
+}
+
+impl Confirmation {
+    fn workflow_run_id(&self) -> Uuid {
+        match self {
+            Self::Claimed(claimed) => claimed.workflow_run_id,
+            Self::Kept { lost, .. } => lost.workflow_run_id,
+        }
+    }
+
+    fn retention_class_id(&self) -> i16 {
+        match self {
+            Self::Claimed(claimed) => claimed.retention_class_id,
+            Self::Kept { lost, .. } => lost.retention_class_id,
+        }
+    }
+
+    fn claim_generation(&self) -> i64 {
+        match self {
+            Self::Claimed(claimed) => claimed.claim_generation,
+            Self::Kept { generation, .. } => *generation,
+        }
+    }
+
+    /// Begins the confirmation on the begin statement of its claim.
+    async fn begin(
+        &self,
+        coordinator: &WorkerCoordinator,
+    ) -> Result<KeptWakeUpBegin, WorkerCoordinatorError> {
+        match self {
+            Self::Claimed(claimed) => coordinator.begin_claimed_confirmation(claimed).await,
+            Self::Kept { lost, generation } => {
+                coordinator.begin_kept_wake_up(lost, *generation).await
+            }
+        }
+    }
+}
+
+/// The begun wake-up of a confirmation, once its begin began it: shared by
+/// the begin, which the slot runs, and the task that settles its end.
+type BegunCell = Arc<Mutex<Option<PreparedBegunWakeUp>>>;
+
+/// Holds the confirmation `confirmation` and submits it to the isolated
+/// pool, whose slot begins it once its fresh child is ready; starts the task
+/// that settles its end ([`settle_confirmation`]).
+pub(super) fn dispatch_confirmation(dispatch: &WakeUpDispatch, confirmation: Confirmation) {
+    let run = confirmation.workflow_run_id();
+    match &confirmation {
+        Confirmation::Claimed(_) => dispatch.dispatched.wake_ups.hold_unbegun(run),
+        // The lost wake-up stays kept until its confirmation begins.
+        Confirmation::Kept { .. } => {}
+    }
+    let cell: BegunCell = Arc::new(Mutex::new(None));
+    let begin = begin_on_ready(
+        Arc::clone(&dispatch.coordinator),
+        Arc::clone(&dispatch.dispatched),
+        confirmation.clone(),
+        Arc::clone(&cell),
+    );
+    let submitted = dispatch.seats.submit_confirmation(begin);
+    let _task = dispatch.tasks.spawn(settle_confirmation(
+        dispatch.clone(),
+        confirmation,
+        cell,
+        submitted,
+    ));
+}
+
+/// The begin of `confirmation` that its slot runs on the ready fresh child:
+/// a begun confirmation is held in `dispatched` in the place of what this
+/// worker held for its run, noted in `cell`, and gives its run frame.
+fn begin_on_ready(
+    coordinator: Arc<WorkerCoordinator>,
+    dispatched: Arc<Dispatched>,
+    confirmation: Confirmation,
+    cell: BegunCell,
+) -> BeginOnReady {
+    let run = confirmation.workflow_run_id();
+    let begin = move || -> ConfirmationBeginFuture {
+        Box::pin(async move {
+            match confirmation.begin(&coordinator).await {
+                Ok(KeptWakeUpBegin::Begun(begun)) => {
+                    match &confirmation {
+                        Confirmation::Claimed(_) => dispatched.wake_ups.begun(begun.clone()),
+                        Confirmation::Kept { .. } => {
+                            dispatched.wake_ups.replace_with_kept(begun.clone());
+                        }
+                    }
+                    let frame = coordinator.wake_up_frame(&begun);
+                    *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(begun);
+                    ConfirmationBegin::Begun(frame)
+                }
+                Ok(KeptWakeUpBegin::NothingToRun(outcome)) => {
+                    tracing::info!(
+                        workflow_run_id = %run,
+                        outcome = ?outcome,
+                        "the fresh-process confirmation has nothing to run"
+                    );
+                    ConfirmationBegin::NotBegun
+                }
+                Err(error) => {
+                    log_left_to_the_reaper(run, &error);
+                    ConfirmationBegin::NotBegun
+                }
+            }
+        })
+    };
+    BeginOnReady::new(run, Box::new(begin))
+}
+
+/// Waits for the end of the submitted `confirmation` and settles it: a
+/// confirmation that reached no child is released with no wake-up record
+/// (its claim, or, once begun, by the release of an unreached confirmation);
+/// a begun one is settled as every begun wake-up.
+///
+/// # Panics
+///
+/// When a child ended a confirmation that was never begun: the slot sends
+/// the run frame only after the begin.
+async fn settle_confirmation(
+    dispatch: WakeUpDispatch,
+    confirmation: Confirmation,
+    cell: BegunCell,
+    submitted: SubmittedWakeUp,
+) {
+    let end = wake_up_end(submitted).await;
+    dispatch.freed.notify_one();
+    let run = confirmation.workflow_run_id();
+    let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match (end, begun) {
+        (WakeUpEnd::NotBegun, _) => dispatch.dispatched.wake_ups.forget(run),
+        (WakeUpEnd::NotDispatched(cause), None) => {
+            release_unbegun(&dispatch, &confirmation, cause).await;
+            dispatch.dispatched.wake_ups.forget(run);
+        }
+        (WakeUpEnd::NotDispatched(cause), Some(begun)) => {
+            let released = dispatch
+                .coordinator
+                .release_unreached_confirmation(&begun)
+                .await;
+            count_release(&dispatch, run, cause, released);
+            dispatch.dispatched.wake_ups.forget(run);
+        }
+        (end, Some(begun)) => {
+            let after: AfterWakeUp = settle_end(&dispatch, &begun, end).await;
+            after_settled(&dispatch, begun, after);
+        }
+        (
+            end @ (WakeUpEnd::Ended(_)
+            | WakeUpEnd::EndNotWritten(_)
+            | WakeUpEnd::LostWithChild(_)
+            | WakeUpEnd::EndUnknown { .. }),
+            None,
+        ) => panic!(
+            "a child ended the fresh-process confirmation of workflow run {run}, which was \
+             never begun: {end:?}"
+        ),
+    }
+}
+
+/// Releases the claim of `confirmation`, never begun, that no child took
+/// for `cause`, with no wake-up record; counts the release.
+async fn release_unbegun(
+    dispatch: &WakeUpDispatch,
+    confirmation: &Confirmation,
+    cause: NotRunCause,
+) {
+    let run = confirmation.workflow_run_id();
+    tracing::info!(
+        workflow_run_id = %run,
+        cause = ?cause,
+        "the fresh-process confirmation reached no fresh isolated child ({cause:?}); its claim \
+         is released with no record, and it waits on its ISOLATED route"
+    );
+    let released = dispatch
+        .coordinator
+        .release_unbegun_claim(
+            run,
+            confirmation.retention_class_id(),
+            confirmation.claim_generation(),
+        )
+        .await;
+    count_release(dispatch, run, cause, released);
+}

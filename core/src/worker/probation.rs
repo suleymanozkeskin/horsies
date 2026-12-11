@@ -22,7 +22,7 @@
 //!   `ended_how = 16`); its next retry runs alone in a fresh isolated child
 //!   (`occupants_done == 0`) to confirm guilt or clear probation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -232,17 +232,26 @@ impl From<RowDecodeError> for ProbationError {
     }
 }
 
-/// Returns whether an attempt dispatched to an isolated seat MUST run in a fresh
-/// child process (`occupants_done == 0`):
-/// - True when the attempt is a fresh-process confirmation following code 16, OR
-/// - True when the attempt is on its last try (`attempt == max_attempts`) on an
-///   isolated route.
+/// Returns whether an attempt MUST run alone in a fresh isolated child
+/// process (`occupants_done == 0`):
+/// - True when the attempt is a fresh-process confirmation following code 16
+///   (on any route: the end that wrote it put it on the `ISOLATED` route), OR
+/// - True when the attempt is on its last try (`attempt == max_attempts`) of a
+///   task with retries and its route is the `ISOLATED` route of its queue
+///   (`route_mode`). The last try of an attempt on a shared route runs on
+///   any child of its route. Pure.
 pub const fn needs_fresh_isolated_process(
     is_fresh_confirmation: bool,
     attempt: i16,
     max_attempts: i16,
+    route_mode: ExecutionMode,
 ) -> bool {
-    is_fresh_confirmation || (max_attempts > 1 && attempt >= max_attempts)
+    let last_try_of_retries = max_attempts > 1 && attempt >= max_attempts;
+    match (is_fresh_confirmation, route_mode) {
+        (true, _) => true,
+        (false, ExecutionMode::Isolated) => last_try_of_retries,
+        (false, ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => false,
+    }
 }
 
 /// Classifies every occupant of a dead or killed child process according to
@@ -1155,91 +1164,6 @@ fn build_wake_up_incident_draft(
     })
 }
 
-/// Lifecycle state tracked by [`WakeUpProbationTracker`] for a workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeUpProbationState {
-    SoloSuspect { suspect_count: u8 },
-    AwaitingFreshConfirmation { suspect_count: u8 },
-    ConfirmedIsolatedForLife,
-}
-
-/// In-memory solo-at-once wake-up probation tracker for one worker process.
-#[derive(Debug, Default, Clone)]
-pub struct WakeUpProbationTracker {
-    entries: HashMap<Uuid, WakeUpProbationState>,
-}
-
-impl WakeUpProbationTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn state_of(&self, workflow_run_id: Uuid) -> Option<WakeUpProbationState> {
-        self.entries.get(&workflow_run_id).copied()
-    }
-
-    pub fn record_verdict(&mut self, verdict: &WakeUpProbationVerdict) {
-        match verdict.routing {
-            WakeUpProbationRouting::IsolatedOnce {
-                next_suspect_count, ..
-            } => {
-                self.entries.insert(
-                    verdict.workflow_run_id,
-                    WakeUpProbationState::SoloSuspect {
-                        suspect_count: next_suspect_count.min(MAX_SUSPECT_COUNT),
-                    },
-                );
-            }
-            WakeUpProbationRouting::KeepForFreshConfirmation {
-                next_suspect_count, ..
-            } => {
-                self.entries.insert(
-                    verdict.workflow_run_id,
-                    WakeUpProbationState::AwaitingFreshConfirmation {
-                        suspect_count: next_suspect_count.min(MAX_SUSPECT_COUNT),
-                    },
-                );
-            }
-            WakeUpProbationRouting::IsolatedForLife { .. } => {
-                self.entries.insert(
-                    verdict.workflow_run_id,
-                    WakeUpProbationState::ConfirmedIsolatedForLife,
-                );
-            }
-            WakeUpProbationRouting::DeclaredRoute { .. } => {}
-        }
-    }
-
-    /// Whether dispatching `workflow_run_id` onto an isolated seat requires a
-    /// fresh child process (`occupants_done == 0`).
-    pub fn requires_fresh_process(&self, workflow_run_id: Uuid) -> bool {
-        matches!(
-            self.entries.get(&workflow_run_id),
-            Some(WakeUpProbationState::AwaitingFreshConfirmation { .. })
-        )
-    }
-
-    /// Clears transient solo-suspect or fresh-confirmation tracking once the
-    /// wake-up completes a clean solo turn (note: the database keeps
-    /// `wake_up_suspect_count` unchanged on `horsies_workflow_runs`).
-    pub fn record_clean_solo_turn(&mut self, workflow_run_id: Uuid) -> bool {
-        match self.entries.get(&workflow_run_id) {
-            Some(
-                WakeUpProbationState::SoloSuspect { .. }
-                | WakeUpProbationState::AwaitingFreshConfirmation { .. },
-            ) => {
-                self.entries.remove(&workflow_run_id);
-                true
-            }
-            Some(WakeUpProbationState::ConfirmedIsolatedForLife) | None => false,
-        }
-    }
-
-    pub fn clear_terminal(&mut self, workflow_run_id: Uuid) {
-        self.entries.remove(&workflow_run_id);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1572,7 +1496,6 @@ mod tests {
         );
         assert_eq!(incident.payload.workflow_groups[1].count, 5);
 
-        let mut tracker = WakeUpProbationTracker::new();
         for v in &death.verdicts {
             assert_eq!(v.seat_end, SeatEndCode::LostWithSharedChildProcess);
             assert!(!v.blamed);
@@ -1583,11 +1506,10 @@ mod tests {
                     next_placement: 1
                 }
             );
-            tracker.record_verdict(v);
         }
 
         // All 5 innocents run solo on ISOLATED and succeed -> 0 second kills, suspect_count stays 1 in DB!
-        for i in 2..=6_u128 {
+        for _innocent in 2..=6_u128 {
             let clean = decide_wake_up_probation(1, 1, SeatEndCode::Suspended);
             assert_eq!(
                 clean,
@@ -1596,7 +1518,6 @@ mod tests {
                     next_placement: 1,
                 }
             );
-            assert!(tracker.record_clean_solo_turn(Uuid::from_u128(i)));
         }
 
         // Guilty runs solo in a REUSED isolated child (occupants_done = 2) and crashes -> code 16!
@@ -1613,8 +1534,6 @@ mod tests {
         assert_eq!(v16.seat_end, SeatEndCode::LostInReusedChildProcess);
         assert!(!v16.blamed);
         assert!(v16.requires_fresh_process);
-        tracker.record_verdict(v16);
-        assert!(tracker.requires_fresh_process(Uuid::from_u128(1)));
 
         // Guilty runs solo in a FRESH isolated child (occupants_done = 0) and crashes -> code 8 blamed!
         let fresh = classify_wake_up_child_exit(
@@ -1633,11 +1552,6 @@ mod tests {
             WakeUpProbationRouting::IsolatedForLife {
                 next_suspect_count: 1
             }
-        );
-        tracker.record_verdict(v8);
-        assert_eq!(
-            tracker.state_of(Uuid::from_u128(1)),
-            Some(WakeUpProbationState::ConfirmedIsolatedForLife)
         );
 
         // Second shared death (suspect_count 1 -> 2) latches wake_up_placement = 2 for life.

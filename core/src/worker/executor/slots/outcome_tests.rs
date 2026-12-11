@@ -9,8 +9,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::dispatch::{
-    AttemptEnd, CancelledEnd, ClaimedTask, ExecutionClass, LoopKillCode, NotRunCause, RetryFacts,
-    RetryPlacement, Settlement, TaskOrigin, TerminalState, WrittenEnd,
+    AttemptEnd, CancelledEnd, ClaimedTask, ExecutionClass, NotRunCause, RetryFacts, RetryPlacement,
+    Settlement, TaskOrigin, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
 use crate::broker::core_rows::StatementLog;
@@ -22,7 +22,7 @@ use crate::events::{AttemptStart, RunTrace};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::{FailureDetail, ResultEnvelopeText};
+use crate::worker::executor::protocol::ResultEnvelopeText;
 use crate::worker::retry::read_stored_options;
 
 pub(super) async fn seed_codes(fx: &TaskSendFixture) {
@@ -184,16 +184,19 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
     );
 
-    // 3. KilledForLoop with retry policy promotes retry onto ISOLATED route.
-    let retry_opts = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["TASK_BLOCKED_EVENT_LOOP"]}}"#;
+    // 3. A timeout whose run its child reported stuck retries onto the
+    //    ISOLATED route when its policy names TASK_TIMEOUT.
+    let retry_opts = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["TASK_TIMEOUT"]}}"#;
     let t_loop = make_claimed_task(&fx, 3, 3, Some(retry_opts)).await;
     let s_loop = writer
         .settle(
             &t_loop,
-            AttemptEnd::KilledForLoop {
-                code: LoopKillCode::TaskBlockedLoop,
+            AttemptEnd::TimedOut {
+                timeout: crate::worker::executor::protocol::TaskTimeoutMs::new(1_000)
+                    .expect("a timeout of one second"),
                 retry: RetryPlacement::Isolated,
-                reason: FailureDetail::cut("blocked event loop"),
+                cancel: TimeoutCancel::NoSignal,
+                seen: TimeoutSeen::AtKill,
             },
         )
         .await;

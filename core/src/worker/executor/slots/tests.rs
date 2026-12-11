@@ -676,8 +676,8 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
     );
 }
 
-/// The end of a result frame keeps the start of the frame: a result and a
-/// worker failure carry it, and a stop before running has none.
+/// The end of a result frame keeps the start of the frame; a worker
+/// failure that the child reports is a seat defect, with its detail.
 #[test]
 fn a_reported_end_keeps_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
@@ -689,15 +689,12 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
         (
             RunEnd::Result(envelope.clone()),
             start,
-            AttemptEnd::Result { envelope, start },
+            ReportedEnd::Attempt(AttemptEnd::Result { envelope, start }),
         ),
         (
             RunEnd::WorkerFailure(detail.clone()),
             crate::events::AttemptStart::NotReported,
-            AttemptEnd::WorkerFailure {
-                detail,
-                start: crate::events::AttemptStart::NotReported,
-            },
+            ReportedEnd::SeatDefect(detail),
         ),
     ];
     for (end, frame_start, expected) in cases {
@@ -705,8 +702,8 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
     }
 }
 
-/// What a body returned ends the attempt with the start of its frame, for
-/// a result and for a worker failure.
+/// What a body returned ends the attempt with the start of its frame; a
+/// worker failure in its place is a seat defect, with its detail.
 #[test]
 fn a_returned_body_ends_with_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
@@ -717,11 +714,11 @@ fn a_returned_body_ends_with_the_start_of_its_frame() {
     let cases = [
         (
             BodyEnd::Result(envelope.clone()),
-            AttemptEnd::Result { envelope, start },
+            ReportedEnd::Attempt(AttemptEnd::Result { envelope, start }),
         ),
         (
             BodyEnd::WorkerFailure(detail.clone()),
-            AttemptEnd::WorkerFailure { detail, start },
+            ReportedEnd::SeatDefect(detail),
         ),
     ];
     for (end, expected) in cases {

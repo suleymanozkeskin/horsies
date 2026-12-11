@@ -186,12 +186,18 @@ impl ClaimWakes {
     }
 
     /// Takes at most `bound` signals that are already pending, with no wait,
-    /// notes the budgets of the task route doorbells among them in `rung`,
-    /// and returns how many it took: the doorbells that rang, and the gaps
-    /// of a reconnect, that the next claim turn answers too.
-    pub(crate) fn take_pending(&self, bound: NonZeroUsize, rung: &mut RungBudgets) -> usize {
+    /// notes the budgets of the task route doorbells among them in `rung`
+    /// and a gap of a reconnect among them in `gap`, and returns how many
+    /// it took: the doorbells that rang, and the gaps of a reconnect, that
+    /// the next claim turn answers too.
+    pub(crate) fn take_pending(
+        &self,
+        bound: NonZeroUsize,
+        rung: &mut RungBudgets,
+        gap: &mut ListenerGap,
+    ) -> usize {
         match self {
-            Self::Listening(subscriptions) => take_pending_of(subscriptions, bound, rung),
+            Self::Listening(subscriptions) => take_pending_of(subscriptions, bound, rung, gap),
             Self::ListenerStopped => 0,
         }
     }
@@ -200,6 +206,27 @@ impl ClaimWakes {
     /// no more.
     pub(crate) fn note_listener_stopped(&mut self) {
         *self = Self::ListenerStopped;
+    }
+}
+
+/// Whether the listener reconnected since the last claim step: notices may
+/// have been lost, and the worker reconciles the wake-ups that it claimed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ListenerGap {
+    /// No gap of a reconnect was taken.
+    #[default]
+    NoGap,
+    /// A gap of a reconnect was taken.
+    Reconnected,
+}
+
+impl ListenerGap {
+    /// The gap that `wake` tells. Pure.
+    pub(crate) const fn of(wake: ClaimWake) -> Self {
+        match wake {
+            ClaimWake::Reconnected => Self::Reconnected,
+            ClaimWake::Rang(_) | ClaimWake::ListenerStopped => Self::NoGap,
+        }
     }
 }
 
@@ -239,6 +266,7 @@ fn take_pending_of(
     subscriptions: &[ClaimWakeSubscription],
     bound: NonZeroUsize,
     rung: &mut RungBudgets,
+    gap: &mut ListenerGap,
 ) -> usize {
     let mut taken = 0_usize;
     for wake in subscriptions {
@@ -250,7 +278,10 @@ fn take_pending_of(
                 rung.note(wake.demand);
                 taken += 1;
             }
-            PendingWake::Taken(WakeEvent::Gap) => taken += 1,
+            PendingWake::Taken(WakeEvent::Gap) => {
+                *gap = ListenerGap::Reconnected;
+                taken += 1;
+            }
             PendingWake::Taken(WakeEvent::Stopped) | PendingWake::NothingPending => {}
         }
     }

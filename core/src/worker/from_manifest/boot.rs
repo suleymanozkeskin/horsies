@@ -24,6 +24,7 @@ use super::notices::{
     served_route_demands, served_wake_up_route_ids, subscribe_worker_notices, ServingNotices,
     WorkerNotices,
 };
+use super::registry_refresh::RegistryRefresh;
 use super::services::{
     start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
@@ -618,6 +619,9 @@ pub(crate) struct ServingParts {
     pub(super) notices: ServingNotices,
     pub(super) drain_timeout: Duration,
     pub(super) recovery_every: Duration,
+    /// The takeover of the registry rows of dead registrants, at each
+    /// registry refresh.
+    pub(super) registry_refresh: RegistryRefresh,
 }
 
 /// A worker that booted: its connection, its beats and its serving parts.
@@ -898,6 +902,12 @@ fn serving_parts_of(
         notices: running.notices,
         drain_timeout: profile.drain_timeout.get(),
         recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
+        registry_refresh: RegistryRefresh {
+            main: context.pools.pools().main_shared(),
+            worker_id: ids.worker_id,
+            tasks: context.start.definitions.tasks.clone(),
+            cluster_settings: context.start.definitions.cluster_settings.clone(),
+        },
     }
 }
 
