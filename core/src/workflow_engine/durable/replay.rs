@@ -98,22 +98,13 @@ pub fn compute_sleep_input_digest(target: &GraphTimerTarget) -> Uuid {
 // Canonical value codecs for `patch`, `now`, and `new_id`
 // ---------------------------------------------------------------------------
 
-/// Canonical plain payload for a recorded `patch(patch_id)` boolean decision.
-pub fn encode_patch_decision(enabled: bool) -> Vec<u8> {
-    if enabled {
-        b"true".to_vec()
-    } else {
-        b"false".to_vec()
-    }
-}
+/// The plain payload of a recorded patch marker: the patch applies to the
+/// run that recorded it.
+pub const PATCH_MARKER_PAYLOAD: &[u8] = b"true";
 
-/// Decodes a recorded `patch(patch_id)` boolean decision.
-pub fn decode_patch_decision(plain_bytes: &[u8]) -> Option<bool> {
-    match plain_bytes {
-        b"true" => Some(true),
-        b"false" => Some(false),
-        _ => None,
-    }
+/// Whether `plain_bytes` is the payload of a patch marker.
+pub fn is_patch_marker_payload(plain_bytes: &[u8]) -> bool {
+    plain_bytes == PATCH_MARKER_PAYLOAD
 }
 
 /// Canonical plain payload for a recorded `now()` UTC timestamp (microseconds).
@@ -253,6 +244,19 @@ impl DurableReplayOp {
             Self::RecordedCall { kind, .. } => *kind,
         }
     }
+}
+
+/// What the recorded history holds at the cursor when the body asks whether
+/// a patch applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchAtCursor {
+    /// The marker of this patch: the patch applies, and the call replays it.
+    Marker,
+    /// Another record: the history was recorded before the patch, so the
+    /// patch does not apply, and the call consumes nothing.
+    OtherRecord,
+    /// The end of the history: a new execution, which records the marker.
+    EndOfHistory,
 }
 
 /// Outcome of advancing [`ReplayCursor`] by one durable call.
@@ -431,6 +435,18 @@ impl ReplayCursor {
             ));
         }
         Ok(())
+    }
+
+    /// What the recorded history holds at the cursor for the patch
+    /// `patch_id`. Pure.
+    pub fn patch_at_cursor(&self, patch_id: &str) -> PatchAtCursor {
+        match self.recorded_steps.get(&self.next_seq) {
+            None => PatchAtCursor::EndOfHistory,
+            Some(recorded) => match is_patch_marker_of(recorded, patch_id) {
+                true => PatchAtCursor::Marker,
+                false => PatchAtCursor::OtherRecord,
+            },
+        }
     }
 
     /// Advances the cursor for the next live durable operation.
@@ -660,6 +676,14 @@ impl ReplayCursor {
             )),
         }
     }
+}
+
+/// Whether `recorded` is the marker of the patch `patch_id`. Pure.
+fn is_patch_marker_of(recorded: &RecordedStepRow, patch_id: &str) -> bool {
+    recorded.kind == DurableStepKind::RecordedValue
+        && recorded.metadata.as_ref().is_some_and(|meta| {
+            meta.record_subtype == DurableRecordSubtype::Patch && meta.target_name == patch_id
+        })
 }
 
 /// Checks one live durable call against its persisted journal row at `seq`,

@@ -37,9 +37,9 @@ use super::wake_up_tests::{
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
-    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionDeclaration,
+    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, SegmentLimit,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::catalog::{SeatEndCode, WorkflowRunState};
 use crate::core::history::reads::detail::DecodedValue;
@@ -123,6 +123,10 @@ const fn options_of(mode: ExecutionMode) -> &'static [u8] {
 fn version_of(workflow: Workflow) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: workflow.name.to_owned(),
+        segment_limit: match workflow.form {
+            WorkflowForm::Graph => SegmentLimit::NoSegments,
+            WorkflowForm::DurableFunction => TEST_DURABLE_SEGMENT_LIMIT,
+        },
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,

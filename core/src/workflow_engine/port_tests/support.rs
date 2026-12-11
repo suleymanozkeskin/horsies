@@ -21,9 +21,9 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration,
     RegisteredIds, RegistrationError, RegistrationRequest, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SegmentLimit,
+    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity,
+    WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -546,6 +546,10 @@ fn registration_request(
         }
         ver_decls.push(WorkflowVersionDeclaration {
             workflow_name: wf.name,
+            segment_limit: match wf.form {
+                WorkflowForm::Graph => SegmentLimit::NoSegments,
+                WorkflowForm::DurableFunction => TEST_DURABLE_SEGMENT_LIMIT,
+            },
             version: wf.version,
             wake_up_queue: "default".to_owned(),
             wake_up_priority: 50,

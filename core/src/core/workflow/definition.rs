@@ -6,15 +6,15 @@ use std::time::Duration;
 
 use crate::broker::registries::{
     ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, SignalDeclaration, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    RunLimitBinding, SegmentLimit, SegmentStepLimit, SignalDeclaration, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::catalog::{GraphBuildStage, InvalidCallCode};
 use crate::core::defaults::{
-    DEFAULT_MAX_STEPS_PER_SEGMENT, DEFAULT_WAKE_UP_LINGER_MS, DEFAULT_WAKE_UP_TIME_LIMIT_MS,
-    DEFAULT_WAKE_UP_TIME_SLICE_MS, DEFINITION_NAME_MAX_BYTES, HOOKS_PER_SUBJECT_MAXIMUM,
-    MAX_STEPS_PER_SEGMENT_MAXIMUM, QUEUE_NAME_MAX_BYTES, SIGNAL_BUFFER_LIMIT_MAXIMUM,
-    WORKFLOW_DEFINITION_LIST_MAXIMUM,
+    DEFAULT_WAKE_UP_LINGER_MS, DEFAULT_WAKE_UP_TIME_LIMIT_MS, DEFAULT_WAKE_UP_TIME_SLICE_MS,
+    DEFINITION_NAME_MAX_BYTES, HOOKS_PER_SUBJECT_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
+    QUEUE_NAME_MAX_BYTES, SIGNAL_BUFFER_LIMIT_MAXIMUM, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 
 /// Minimum allowed workflow version number.
@@ -189,8 +189,8 @@ pub struct WorkflowDefinitionDecl {
     /// The run deadline of the definition (required; no default).
     pub run_deadline: WorkflowRunDeadline,
     pub wake_up_policy: WorkflowWakeUpPolicy,
-    /// Durable function segment step ceiling (`1..=10,000`, default `1,000`);
-    /// must be `None` for graph workflows.
+    /// Durable function segment step ceiling (`1..=10,000`; required, with no
+    /// core default); must be `None` for graph workflows.
     pub max_steps_per_segment: Option<u32>,
     /// Run-level end hooks (`0..=8`).
     pub end_hooks: Vec<HookTargetSpec>,
@@ -247,6 +247,7 @@ impl WorkflowDefinitionDecl {
         retention: RetentionClassDeclaration,
         run_deadline: WorkflowRunDeadline,
         wake_up_policy: WorkflowWakeUpPolicy,
+        max_steps_per_segment: u32,
     ) -> Self {
         Self {
             name: name.into(),
@@ -259,7 +260,7 @@ impl WorkflowDefinitionDecl {
             run_limit: None,
             run_deadline,
             wake_up_policy,
-            max_steps_per_segment: Some(DEFAULT_MAX_STEPS_PER_SEGMENT),
+            max_steps_per_segment: Some(max_steps_per_segment),
             end_hooks: Vec::new(),
             published_value_names: Vec::new(),
             signal_names: Vec::new(),
@@ -316,12 +317,7 @@ impl WorkflowDefinitionDecl {
                 }
             }
             WorkflowKind::DurableFunction => {
-                let limit = self
-                    .max_steps_per_segment
-                    .unwrap_or(DEFAULT_MAX_STEPS_PER_SEGMENT);
-                if limit == 0 || limit > MAX_STEPS_PER_SEGMENT_MAXIMUM {
-                    return Err(WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange { limit });
-                }
+                self.segment_limit()?;
             }
         }
 
@@ -384,6 +380,31 @@ impl WorkflowDefinitionDecl {
         Ok(())
     }
 
+    /// The segment limit of this declaration: the step limit of a durable
+    /// function, none for a graph.
+    ///
+    /// Errors: [`WorkflowDefinitionError::MaxStepsOnGraphWorkflow`] for a
+    /// graph that declares one; [`WorkflowDefinitionError::MaxStepsPerSegmentMissing`]
+    /// for a durable function that declares none;
+    /// [`WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange`] outside
+    /// `1..=10,000`.
+    fn segment_limit(&self) -> Result<SegmentLimit, WorkflowDefinitionError> {
+        match (self.kind, self.max_steps_per_segment) {
+            (WorkflowKind::Graph, None) => Ok(SegmentLimit::NoSegments),
+            (WorkflowKind::Graph, Some(_)) => Err(WorkflowDefinitionError::MaxStepsOnGraphWorkflow),
+            (WorkflowKind::DurableFunction, None) => {
+                Err(WorkflowDefinitionError::MaxStepsPerSegmentMissing)
+            }
+            (WorkflowKind::DurableFunction, Some(limit)) => SegmentStepLimit::new(limit)
+                .map(SegmentLimit::Steps)
+                .map_err(
+                    |refused| WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange {
+                        limit: refused.limit,
+                    },
+                ),
+        }
+    }
+
     /// Convert into `broker::registries::WorkflowDeclaration` after validation.
     pub fn to_workflow_declaration(&self) -> Result<WorkflowDeclaration, WorkflowDefinitionError> {
         self.validate()?;
@@ -408,6 +429,7 @@ impl WorkflowDefinitionDecl {
             execution_mode: self.execution_mode,
             run_limit: self.run_limit.clone(),
             run_deadline: self.run_deadline,
+            segment_limit: self.segment_limit()?,
             run_hooks: self.end_hooks.clone(),
             step_definitions: self.step_definitions.clone(),
             observed_definitions: self.observed_definitions.clone(),
@@ -457,6 +479,8 @@ pub enum WorkflowDefinitionError {
     MaxStepsOnGraphWorkflow,
     #[error("graph workflows cannot declare user signals")]
     SignalOnGraphWorkflow,
+    #[error("a durable function workflow declares no max_steps_per_segment")]
+    MaxStepsPerSegmentMissing,
     #[error("max_steps_per_segment {limit} is outside 1..={MAX_STEPS_PER_SEGMENT_MAXIMUM}")]
     MaxStepsPerSegmentOutOfRange { limit: u32 },
     #[error("end_hooks count {count} exceeds maximum of {HOOKS_PER_SUBJECT_MAXIMUM}")]
@@ -490,6 +514,7 @@ impl WorkflowDefinitionError {
             }
             Self::WrongRetentionFamily
             | Self::MaxStepsOnGraphWorkflow
+            | Self::MaxStepsPerSegmentMissing
             | Self::SignalOnGraphWorkflow => InvalidCallCode::InputRefused,
         }
     }
@@ -498,6 +523,7 @@ impl WorkflowDefinitionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
 
     /// A test value of the crash limit, which has no production default.
     const TEST_WAKE_UP_CRASH_LIMIT: i16 = 3;
@@ -565,6 +591,7 @@ mod tests {
             workflow_retention(),
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             policy,
+            DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
         assert_eq!(durable.wake_up_policy, policy);
         assert!(durable.validate().is_ok());
@@ -608,6 +635,7 @@ mod tests {
             workflow_retention(),
             crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
+            DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
         assert_eq!(durable.initial_build_stage(), None);
         durable.signal_names.push(SignalDeclaration {
@@ -636,5 +664,47 @@ mod tests {
             wrong_family.validate(),
             Err(WorkflowDefinitionError::WrongRetentionFamily)
         );
+    }
+
+    /// The core has no segment limit of its own: a durable function
+    /// declaration without one is refused, a limit outside `1..=10,000` is
+    /// refused, and the declaration keeps the limit that its caller gives.
+    #[test]
+    fn a_durable_declaration_needs_a_segment_limit_from_one_to_ten_thousand() {
+        let durable = WorkflowDefinitionDecl::durable_function(
+            "orders.durable",
+            WorkflowVersionNumber::new(1).unwrap(),
+            ExecutionMode::SharedAsync,
+            "default",
+            workflow_retention(),
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
+            7,
+        );
+        let declared = durable.to_workflow_version_declaration().unwrap();
+        assert_eq!(
+            declared.segment_limit,
+            SegmentLimit::Steps(SegmentStepLimit::new(7).unwrap())
+        );
+        for (given, expected) in [
+            (None, WorkflowDefinitionError::MaxStepsPerSegmentMissing),
+            (
+                Some(0),
+                WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange { limit: 0 },
+            ),
+            (
+                Some(MAX_STEPS_PER_SEGMENT_MAXIMUM + 1),
+                WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange {
+                    limit: MAX_STEPS_PER_SEGMENT_MAXIMUM + 1,
+                },
+            ),
+        ] {
+            let mut refused = durable.clone();
+            refused.max_steps_per_segment = given;
+            assert_eq!(refused.validate(), Err(expected));
+        }
+        let mut edge = durable.clone();
+        edge.max_steps_per_segment = Some(MAX_STEPS_PER_SEGMENT_MAXIMUM);
+        assert_eq!(edge.validate(), Ok(()));
     }
 }

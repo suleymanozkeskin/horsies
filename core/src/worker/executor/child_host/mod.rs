@@ -107,9 +107,8 @@ mod isolated_end_path_tests;
 mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
-// Deferred until `crate::stored_form_vectors` is re-enabled.
-// #[cfg(test)]
-// mod stored_form_vector_tests;
+#[cfg(test)]
+mod stored_form_vector_tests;
 #[cfg(test)]
 mod tests;
 

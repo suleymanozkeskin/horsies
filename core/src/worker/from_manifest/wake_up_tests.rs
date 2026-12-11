@@ -35,6 +35,7 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, WaitTarget,
     WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
 use crate::broker::workflow_start::{
@@ -59,6 +60,7 @@ pub(super) const STEP_SUCCEEDED: i16 = 4;
 pub(super) fn durable_version(name: &str) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: name.to_owned(),
+        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,

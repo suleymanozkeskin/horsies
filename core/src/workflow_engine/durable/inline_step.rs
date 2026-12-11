@@ -50,12 +50,11 @@ use crate::db::{
 };
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
-use crate::worker::retry::{
-    admit_retry, read_stored_options, RetryAdmission, StoredOptions, StoredRetry,
-};
+use crate::worker::retry::{admit_retry, stored_retry_of, RetryAdmission};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
+use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableStepKind, DurableStepMetadata,
     DurableStepState,
@@ -145,14 +144,14 @@ static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::n
 // ---------------------------------------------------------------------------
 
 /// Execution options for a durable inline step (`kind = 2`, `invocation = 2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InlineStepConfig {
-    /// Total attempts allowed (`1..=32,767`).
-    pub max_attempts: i16,
+    /// Whether a failed attempt starts another attempt: the retry policy of
+    /// the step's task ([`StepRetry::from_stored_options`]); it gives the
+    /// attempts allowed (`1..=32,767`) and the delay of each retry.
+    pub retry: StepRetry,
     /// Optional per-attempt timeout (independent of the enclosing wake-up limit).
     pub attempt_timeout: Option<Duration>,
-    /// Delay applied between retried attempts.
-    pub retry_delay: Duration,
     /// Cluster `stored_value_limit` in bytes.
     pub stored_value_limit: usize,
 }
@@ -160,9 +159,8 @@ pub struct InlineStepConfig {
 impl Default for InlineStepConfig {
     fn default() -> Self {
         Self {
-            max_attempts: 1,
+            retry: StepRetry::NoRetry,
             attempt_timeout: None,
-            retry_delay: Duration::ZERO,
             stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
         }
     }
@@ -279,7 +277,7 @@ where
     F: FnMut(Vec<u8>) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
 {
-    let max_attempts = req.config.max_attempts.clamp(1, 32_767);
+    let max_attempts = req.config.retry.max_attempts();
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
 
@@ -359,7 +357,7 @@ where
     .await?;
     drop(conn);
 
-    loop {
+    {
         // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
         //    + horsies_task_runs + horsies_feed_pending before running body).
         let begin_res = {
@@ -483,26 +481,23 @@ where
                             task_run_id,
                             task_name_id,
                             attempt,
-                            max_attempts,
                             began_at,
                             SeatEndCode::BodyEnded,
                             BuiltInCode::ResultTooLarge.as_str(),
                             Some(&msg),
                             None,
-                            false,
+                            AfterFailure::EndStep,
                             false,
                             deadline,
                         )
                         .await;
                     }
-                    Err(err) => {
-                        return Err(DurableBodyError::Quarantine(
-                            QuarantineDetail::record_unreadable(
-                                UnreadableRecord::ValueToStore,
-                                &format!("failed to encode inline step output: {err}"),
-                            ),
-                        ));
-                    }
+                    Err(err) => Err(DurableBodyError::Quarantine(
+                        QuarantineDetail::record_unreadable(
+                            UnreadableRecord::ValueToStore,
+                            &format!("failed to encode inline step output: {err}"),
+                        ),
+                    )),
                 }
             }
             BodyRunOutcome::Err(InlineStepBodyError::Declared {
@@ -522,25 +517,17 @@ where
                     task_run_id,
                     task_name_id,
                     attempt,
-                    max_attempts,
                     began_at,
                     SeatEndCode::BodyEnded,
                     &error_code,
                     error_message.as_deref(),
                     error_data.as_deref(),
-                    retryable && attempt < max_attempts,
+                    after_declared_failure(&req.config.retry, attempt, &error_code, retryable),
                     false,
                     deadline,
                 )
                 .await?;
-                if matches!(res, InlineStepOutcome::RetryScheduled { .. })
-                    && req.config.retry_delay.is_zero()
-                    && !cancel.is_cancelled()
-                    && wake_up_deadline.saturating_duration_since(Instant::now()) > Duration::ZERO
-                {
-                    continue;
-                }
-                return Ok(res);
+                Ok(res)
             }
             BodyRunOutcome::Err(InlineStepBodyError::Unhandled { message, retryable }) => {
                 let res = finish_inline_failure_tx(
@@ -554,25 +541,22 @@ where
                     task_run_id,
                     task_name_id,
                     attempt,
-                    max_attempts,
                     began_at,
                     SeatEndCode::BodyEnded,
                     BuiltInCode::UnhandledException.as_str(),
                     Some(&message),
                     None,
-                    retryable && attempt < max_attempts,
+                    after_declared_failure(
+                        &req.config.retry,
+                        attempt,
+                        BuiltInCode::UnhandledException.as_str(),
+                        retryable,
+                    ),
                     false,
                     deadline,
                 )
                 .await?;
-                if matches!(res, InlineStepOutcome::RetryScheduled { .. })
-                    && req.config.retry_delay.is_zero()
-                    && !cancel.is_cancelled()
-                    && wake_up_deadline.saturating_duration_since(Instant::now()) > Duration::ZERO
-                {
-                    continue;
-                }
-                return Ok(res);
+                Ok(res)
             }
             BodyRunOutcome::StepTimedOut => {
                 let msg = "inline step exceeded its configured attempt timeout";
@@ -587,25 +571,19 @@ where
                     task_run_id,
                     task_name_id,
                     attempt,
-                    max_attempts,
                     began_at,
                     SeatEndCode::TimeLimitAloneInOwnCode,
                     BuiltInCode::TaskTimeout.as_str(),
                     Some(msg),
                     None,
-                    attempt < max_attempts,
+                    req.config
+                        .retry
+                        .after_failure(attempt, BuiltInCode::TaskTimeout.as_str()),
                     false,
                     deadline,
                 )
                 .await?;
-                if matches!(res, InlineStepOutcome::RetryScheduled { .. })
-                    && req.config.retry_delay.is_zero()
-                    && !cancel.is_cancelled()
-                    && wake_up_deadline.saturating_duration_since(Instant::now()) > Duration::ZERO
-                {
-                    continue;
-                }
-                return Ok(res);
+                Ok(res)
             }
             BodyRunOutcome::WakeUpTimeLimitHit => {
                 // Code 22: INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT!
@@ -622,13 +600,12 @@ where
                     task_run_id,
                     task_name_id,
                     attempt,
-                    max_attempts,
                     began_at,
                     SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
                     BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
                     Some(msg),
                     None,
-                    attempt < max_attempts,
+                    req.config.retry.after_stop(attempt),
                     true,
                     deadline,
                 )
@@ -1126,6 +1103,22 @@ async fn finish_inline_success_tx(
     }
 }
 
+/// What follows a failed attempt of the declared or unhandled failure
+/// `error_code` of a body: a retry only when the body marked the failure
+/// retryable and the policy of the step names the code. Pure but for the
+/// jitter of the delay.
+fn after_declared_failure(
+    retry: &StepRetry,
+    attempt: i16,
+    error_code: &str,
+    retryable: bool,
+) -> AfterFailure {
+    match retryable {
+        true => retry.after_failure(attempt, error_code),
+        false => AfterFailure::EndStep,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finish_inline_failure_tx(
     pool: &CorePool,
@@ -1138,13 +1131,12 @@ async fn finish_inline_failure_tx(
     task_run_id: Uuid,
     task_name_id: i32,
     attempt: i16,
-    max_attempts: i16,
     began_at: DateTime<Utc>,
     seat_end: SeatEndCode,
     error_code: &str,
     error_message: Option<&str>,
     error_data_plain: Option<&[u8]>,
-    will_retry: bool,
+    after: AfterFailure,
     stopped_by_wake_up_limit: bool,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
@@ -1212,14 +1204,13 @@ async fn finish_inline_failure_tx(
         }
         let hooks = lock_inline_step_hooks_in(&mut tx, log, steps_leaf, req, deadline).await?;
 
-        let retry_cfg = if will_retry && attempt < max_attempts {
-            Some(EndTaskRunRetry {
-                delay: req.config.retry_delay,
+        let retry_cfg = match after {
+            AfterFailure::RetryAfter(delay) => Some(EndTaskRunRetry {
+                delay,
                 retry_route_id: None,
                 next_suspect_count: None,
-            })
-        } else {
-            None
+            }),
+            AfterFailure::EndStep => None,
         };
 
         let _ = lookup_error_code_id_in(&mut tx, log, error_code, deadline).await?;
@@ -1718,8 +1709,8 @@ impl LostAttemptFacts {
             max_attempts: self.task.max_attempts,
         };
         let retry = match lost_attempt_retries(count, &self.task.stored_options, self.end.code) {
-            LostAttemptRetry::Retries => Some(EndTaskRunRetry {
-                delay: Duration::ZERO,
+            LostAttemptRetry::Retries { delay } => Some(EndTaskRunRetry {
+                delay,
                 retry_route_id: None,
                 next_suspect_count: None,
             }),
@@ -2257,27 +2248,25 @@ struct LostAttemptCount {
 /// Whether a lost inline attempt starts another attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LostAttemptRetry {
-    /// Attempts are left and the retry policy names the error code.
-    Retries,
+    /// Attempts are left and the retry policy names the error code: the next
+    /// attempt is due `delay` after the end.
+    Retries { delay: Duration },
     /// The step ends failed with the error code of the loss.
     Ends,
 }
 
 /// Whether a lost inline attempt of `count` with the error code `code`
-/// retries: by the retry rule of a queued attempt ([`admit_retry`]), with
+/// retries and after which delay: by the retry rule of a queued attempt
+/// ([`admit_retry`], [`RetryRule::retry_delay`]), with
 /// the retry policy of the stored options `stored_options` of its task run
-/// (the task's declared `auto_retry_for`). Options that are not UTF-8 text
-/// or hold no policy start no retry. Pure.
+/// (the task's declared `Retry`). Options that are not UTF-8 text
+/// or hold no policy start no retry. Pure but for the jitter of the delay.
 fn lost_attempt_retries(
     count: LostAttemptCount,
     stored_options: &[u8],
     code: BuiltInCode,
 ) -> LostAttemptRetry {
-    let retry =
-        match std::str::from_utf8(stored_options).map(|text| read_stored_options(Some(text))) {
-            Ok(StoredOptions::Readable { retry, .. }) => retry,
-            Ok(StoredOptions::Unreadable { .. }) | Err(_) => StoredRetry::NoPolicy,
-        };
+    let retry = stored_retry_of(stored_options);
     let admission = admit_retry(
         i32::from(count.attempt) - 1,
         i32::from(count.max_attempts) - 1,
@@ -2285,7 +2274,9 @@ fn lost_attempt_retries(
         Some(code.as_str()),
     );
     match admission {
-        RetryAdmission::Admitted(_) => LostAttemptRetry::Retries,
+        RetryAdmission::Admitted(rule) => LostAttemptRetry::Retries {
+            delay: rule.retry_delay(u32::try_from(count.attempt.max(1)).unwrap_or(1)),
+        },
         RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
             LostAttemptRetry::Ends
         }
@@ -2414,7 +2405,9 @@ mod lost_attempt_tests {
                 count(1, 3),
                 RETRIES_TWO_LOSSES,
                 lost_shared,
-                LostAttemptRetry::Retries,
+                LostAttemptRetry::Retries {
+                    delay: Duration::from_secs(1),
+                },
             ),
             (
                 count(1, 3),

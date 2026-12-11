@@ -40,6 +40,7 @@ mod semantics_tests;
 mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
+mod step_retry;
 pub mod version_move;
 pub mod waits;
 
@@ -68,7 +69,6 @@ use crate::workflow_engine::quarantine::{
 pub(crate) use database_step::{execute_database_step, DatabaseStepTarget, DatabaseStepTx};
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
-    DatabaseStepRetry, StepRetryPolicy, StepRetryPolicyRefused,
 };
 pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd};
 pub use frontier::{
@@ -82,15 +82,16 @@ pub use inline_step::{
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub use replay::{
-    compute_durable_input_digest, compute_sleep_input_digest, decode_patch_decision,
-    decode_recorded_id, decode_recorded_now, encode_patch_decision, encode_recorded_id,
-    encode_recorded_now, DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision, ReplayMismatch,
+    compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
+    decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
+    DurableReplayOp, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
+    ReplayDecision, ReplayMismatch, PATCH_MARKER_PAYLOAD,
 };
 pub(crate) use segments::commit_new_segment;
 pub use segments::{
     check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
+pub use step_retry::{StepRetry, StepRetryPolicy};
 pub use version_move::MoveDifference;
 
 /// Magic prefix for engine-encoded durable step metadata stored in

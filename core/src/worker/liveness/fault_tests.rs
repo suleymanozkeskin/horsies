@@ -23,7 +23,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
@@ -380,6 +380,7 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
         }],
         workflow_versions: vec![WorkflowVersionDeclaration {
             workflow_name: "wf.fault".to_owned(),
+            segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
             version: 1,
             wake_up_queue: "fault-q".to_owned(),
             wake_up_priority: 50,

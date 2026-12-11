@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
+use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::workflow_engine::hooks::target_ids::{
     stored_run_limit_scope, HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM,
     INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
@@ -444,6 +445,64 @@ pub enum WorkflowRunDeadline {
     NoDeadline,
 }
 
+/// The most steps that one segment of a durable function version records
+/// before the run is quarantined `SEGMENT_FULL`: `1` to
+/// [`MAX_STEPS_PER_SEGMENT_MAXIMUM`]. Only [`SegmentStepLimit::new`] makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SegmentStepLimit(u32);
+
+/// A segment step limit outside `1..=MAX_STEPS_PER_SEGMENT_MAXIMUM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("max_steps_per_segment {limit} is outside 1..={MAX_STEPS_PER_SEGMENT_MAXIMUM}")]
+pub struct SegmentStepLimitOutOfRange {
+    pub limit: u32,
+}
+
+impl SegmentStepLimit {
+    /// The limit `limit`.
+    ///
+    /// Errors: [`SegmentStepLimitOutOfRange`] when it is 0 or above
+    /// [`MAX_STEPS_PER_SEGMENT_MAXIMUM`].
+    pub const fn new(limit: u32) -> Result<Self, SegmentStepLimitOutOfRange> {
+        match limit != 0 && limit <= MAX_STEPS_PER_SEGMENT_MAXIMUM {
+            true => Ok(Self(limit)),
+            false => Err(SegmentStepLimitOutOfRange { limit }),
+        }
+    }
+
+    /// The number of steps.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// The number of steps as the `integer` of the durable engine's options.
+    /// Never wraps: the limit is at most [`MAX_STEPS_PER_SEGMENT_MAXIMUM`].
+    pub const fn as_engine_limit(self) -> i32 {
+        self.0 as i32
+    }
+}
+
+/// The segment limit of a workflow version declaration. The core has no
+/// default: the client gives the limit of every durable function version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SegmentLimit {
+    /// A graph version: it has no segments.
+    NoSegments,
+    /// A durable function version, with its step limit.
+    Steps(SegmentStepLimit),
+}
+
+/// The step limit that the tests of the core give a durable function version.
+#[cfg(test)]
+pub(crate) const TEST_DURABLE_SEGMENT_STEPS: SegmentStepLimit =
+    SegmentStepLimit(crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT);
+
+/// The segment limit that the tests of the core give a durable function
+/// version.
+#[cfg(test)]
+pub(crate) const TEST_DURABLE_SEGMENT_LIMIT: SegmentLimit =
+    SegmentLimit::Steps(TEST_DURABLE_SEGMENT_STEPS);
+
 /// The longest deadline length that a definition stores (a hook deadline or a
 /// run deadline): 100,000 years of 365.25 days. Reason: a deadline is a
 /// `timestamptz` (last day 294276 AD) and the engine adds the length to a time
@@ -638,6 +697,11 @@ pub struct WorkflowVersionDeclaration {
     pub run_limit: Option<RunLimitBinding>,
     /// The run deadline of the definition; part of the version's definition.
     pub run_deadline: WorkflowRunDeadline,
+    /// The step limit of one segment: [`SegmentLimit::Steps`] for a durable
+    /// function version, [`SegmentLimit::NoSegments`] for a graph version.
+    /// Not stored: the worker's child reads it from its own declaration of
+    /// the version.
+    pub segment_limit: SegmentLimit,
     pub run_hooks: Vec<HookTargetSpec>,
     pub step_definitions: Vec<WaitTarget>,
     pub observed_definitions: Vec<WaitTarget>,
@@ -831,6 +895,14 @@ pub enum RegistrationError {
         "graph workflow `{workflow_name}` cannot register reserved signal `{RESERVED_END_REQUEST_SIGNAL}`"
     )]
     SignalOnGraphWorkflow { workflow_name: String },
+
+    /// A graph version that declares a segment step limit.
+    #[error("graph workflow `{workflow_name}` version {version} declares a segment step limit")]
+    SegmentLimitOnGraphVersion { workflow_name: String, version: i16 },
+
+    /// A durable function version that declares no segment step limit.
+    #[error("durable function `{workflow_name}` version {version} declares no segment step limit")]
+    SegmentLimitMissing { workflow_name: String, version: i16 },
 
     #[error("run limit wait cycle detected: {cycle}")]
     RunLimitWaitCycle { cycle: String },
@@ -1921,6 +1993,31 @@ fn validate_version_signals(wv: &WorkflowVersionDeclaration) -> Result<(), Regis
     Ok(())
 }
 
+/// Checks that the segment limit of `wv` fits the form of its workflow: a
+/// durable function version has a step limit and a graph version has none.
+/// Pure.
+fn check_segment_limit_form(
+    wv: &WorkflowVersionDeclaration,
+    form: WorkflowForm,
+) -> Result<(), RegistrationError> {
+    match (form, wv.segment_limit) {
+        (WorkflowForm::DurableFunction, SegmentLimit::Steps(_))
+        | (WorkflowForm::Graph, SegmentLimit::NoSegments) => Ok(()),
+        (WorkflowForm::DurableFunction, SegmentLimit::NoSegments) => {
+            Err(RegistrationError::SegmentLimitMissing {
+                workflow_name: wv.workflow_name.clone(),
+                version: wv.version,
+            })
+        }
+        (WorkflowForm::Graph, SegmentLimit::Steps(_)) => {
+            Err(RegistrationError::SegmentLimitOnGraphVersion {
+                workflow_name: wv.workflow_name.clone(),
+                version: wv.version,
+            })
+        }
+    }
+}
+
 /// The signal name ids that one workflow version accepts, ascending: the
 /// rows of its declared signal names and, for a durable function, of the
 /// built-in end request. `None`: the version accepts no signal. Reads only;
@@ -2687,6 +2784,7 @@ async fn register_worker_in_tx(
                 wv.workflow_name, wv.version
             )));
         }
+        check_segment_limit_form(wv, workflow_form)?;
         let wake_up_queue_id = lookup_queue_id(tx, &wv.wake_up_queue, &ids.queues).await?;
         let (run_limit_id, run_limit_scope) = match &wv.run_limit {
             Some(binding) => (

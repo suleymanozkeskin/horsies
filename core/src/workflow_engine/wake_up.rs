@@ -1792,8 +1792,9 @@ mod tests {
     use crate::broker::registries::{
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
-        WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
+        RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SegmentLimit,
+        WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
+        TEST_DURABLE_SEGMENT_LIMIT,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1919,6 +1920,7 @@ mod tests {
             workflow_versions: vec![
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.fast".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 1,
                     wake_up_queue: "fast".to_owned(),
                     wake_up_priority: 25,
@@ -1933,6 +1935,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.capped".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 1,
                     wake_up_queue: "capped".to_owned(),
                     wake_up_priority: 30,
@@ -1947,6 +1950,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.unlimited".to_owned(),
+                    segment_limit: SegmentLimit::NoSegments,
                     version: 1,
                     wake_up_queue: "unlimited".to_owned(),
                     wake_up_priority: 40,
@@ -1961,6 +1965,7 @@ mod tests {
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "wu.limited".to_owned(),
+                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
                     version: 1,
                     wake_up_queue: "unlimited".to_owned(),
                     wake_up_priority: 40,

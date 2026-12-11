@@ -65,7 +65,7 @@ use crate::broker::terminalization::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{LOCK_NS_WORKFLOW_RUN, MAX_ATTEMPTS_MAX};
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
@@ -79,6 +79,7 @@ use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::read_declared_step_hook_plan_in;
+use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableStepMetadata,
 };
@@ -195,96 +196,11 @@ pub struct DatabaseStepTarget {
     pub app_database: AppDatabaseName,
 }
 
-/// A retry policy of a database step that its parser checked: up to
-/// `max_attempts` attempts in all (2 to [`MAX_ATTEMPTS_MAX`], the
-/// `smallint` ceiling of the attempt number), the next attempt due `delay`
-/// after a failed one, for the error codes of `retry_on` only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepRetryPolicy {
-    max_attempts: i16,
-    delay: Duration,
-    retry_on: Vec<String>,
-}
-
-/// Why a retry policy of a database step is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum StepRetryPolicyRefused {
-    #[error("a retry policy counts 2 to {MAX_ATTEMPTS_MAX} attempts, not {max_attempts}")]
-    AttemptsOutOfRange { max_attempts: i16 },
-    #[error("a retry policy names at least one error code that retries")]
-    NoRetryCode,
-}
-
-impl StepRetryPolicy {
-    /// The policy, or the refusal of its attempt count or of its empty code
-    /// list. Pure.
-    pub fn new(
-        max_attempts: i16,
-        delay: Duration,
-        retry_on: Vec<String>,
-    ) -> Result<Self, StepRetryPolicyRefused> {
-        let in_range =
-            i64::from(max_attempts) >= 2 && i64::from(max_attempts) <= i64::from(MAX_ATTEMPTS_MAX);
-        match (in_range, retry_on.is_empty()) {
-            (false, _) => Err(StepRetryPolicyRefused::AttemptsOutOfRange { max_attempts }),
-            (true, true) => Err(StepRetryPolicyRefused::NoRetryCode),
-            (true, false) => Ok(Self {
-                max_attempts,
-                delay,
-                retry_on,
-            }),
-        }
-    }
-}
-
-/// Whether a failed attempt of a database step starts another attempt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DatabaseStepRetry {
-    /// The first failed attempt ends the step.
-    NoRetry,
-    /// A failed attempt whose code the policy names starts the next attempt
-    /// while attempts are left.
-    Retry(StepRetryPolicy),
-}
-
-/// What follows a failed attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AfterFailure {
-    /// The next attempt is due `delay` after this one ends.
-    RetryAfter(Duration),
-    /// The failure ends the step.
-    EndStep,
-}
-
-impl DatabaseStepRetry {
-    /// The attempts that the step may use in all. Pure.
-    pub const fn max_attempts(&self) -> i16 {
-        match self {
-            Self::NoRetry => 1,
-            Self::Retry(policy) => policy.max_attempts,
-        }
-    }
-
-    /// What follows attempt `attempt` that failed with `error_code`: a retry
-    /// when the policy names the code and attempts are left. Pure.
-    fn after_failure(&self, attempt: i16, error_code: &str) -> AfterFailure {
-        match self {
-            Self::Retry(policy)
-                if attempt < policy.max_attempts
-                    && policy.retry_on.iter().any(|code| code == error_code) =>
-            {
-                AfterFailure::RetryAfter(policy.delay)
-            }
-            Self::Retry(_) | Self::NoRetry => AfterFailure::EndStep,
-        }
-    }
-}
-
 /// Configuration for one durable database step execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DatabaseStepConfig {
     /// Whether a failed attempt starts another attempt.
-    pub retry: DatabaseStepRetry,
+    pub retry: StepRetry,
     /// Optional per-attempt timeout; each attempt's effective bound is
     /// `min(step_timeout, remaining wake-up time)`.
     pub step_timeout: Option<Duration>,
@@ -295,7 +211,7 @@ pub struct DatabaseStepConfig {
 impl Default for DatabaseStepConfig {
     fn default() -> Self {
         Self {
-            retry: DatabaseStepRetry::NoRetry,
+            retry: StepRetry::NoRetry,
             step_timeout: None,
             stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
         }
@@ -562,11 +478,8 @@ struct AttemptFailure {
 enum AttemptEnd {
     /// The step ended, or the wake-up cannot go on with it.
     Ended(DatabaseStepOutcome),
-    /// The attempt failed and its retry is written: due `delay` after it.
-    Retried {
-        retry_due_at: DateTime<Utc>,
-        delay: Duration,
-    },
+    /// The attempt failed and its retry is written.
+    Retried { retry_due_at: DateTime<Utc> },
     /// The next attempt is not due yet; nothing was written.
     NotDue { retry_due_at: DateTime<Utc> },
 }
@@ -654,34 +567,12 @@ where
     let Some(step) = prepare_step(call).await? else {
         return Ok(DatabaseStepOutcome::RunAbsent);
     };
-    let attempts = call.req.config.retry.max_attempts();
-    for _ in 0..attempts {
-        match run_attempt(call, &step, &mut body).await? {
-            AttemptEnd::Ended(outcome) => return Ok(outcome),
-            AttemptEnd::NotDue { retry_due_at } => {
-                return Ok(retry_scheduled(call, &step, retry_due_at));
-            }
-            AttemptEnd::Retried {
-                retry_due_at,
-                delay,
-            } => {
-                if !retry_runs_in_this_wake_up(call, delay) {
-                    return Ok(retry_scheduled(call, &step, retry_due_at));
-                }
-            }
+    match run_attempt(call, &step, &mut body).await? {
+        AttemptEnd::Ended(outcome) => Ok(outcome),
+        AttemptEnd::NotDue { retry_due_at } | AttemptEnd::Retried { retry_due_at } => {
+            Ok(retry_scheduled(call, &step, retry_due_at))
         }
     }
-    panic!(
-        "database step {} of workflow run {}: {attempts} attempts ran in one wake-up and none \
-         ended the step; the last attempt always ends it",
-        call.req.step_seq, call.req.workflow_run_id
-    )
-}
-
-/// Whether a retry due `delay` after its failed attempt runs now in this
-/// wake-up: a zero delay, while the wake-up is not cancelled and has time.
-fn retry_runs_in_this_wake_up(call: &DatabaseStepCall<'_>, delay: Duration) -> bool {
-    delay.is_zero() && !call.cancel.is_cancelled() && Instant::now() < call.wake_up_deadline
 }
 
 fn retry_scheduled(
@@ -1460,10 +1351,7 @@ async fn end_failed(
             };
             let written = write_retry_in(&mut tx, call, step, open, row_end, deadline).await;
             let retry_due_at = finish_attempt_tx(tx, written, deadline).await?;
-            Ok(AttemptEnd::Retried {
-                retry_due_at,
-                delay,
-            })
+            Ok(AttemptEnd::Retried { retry_due_at })
         }
         AfterFailure::EndStep => {
             let row_end = AttemptRowEnd::Failed {
@@ -2225,43 +2113,6 @@ mod pure_tests {
             | BodyEnd::StoppedByWakeUp { .. }
             | BodyEnd::TransactionLost(_) => None,
         }
-    }
-
-    #[test]
-    fn a_retry_policy_counts_two_to_the_smallint_ceiling_and_names_a_code() {
-        let codes = || vec!["FLAKY".to_owned()];
-        assert_eq!(
-            StepRetryPolicy::new(1, Duration::ZERO, codes()),
-            Err(StepRetryPolicyRefused::AttemptsOutOfRange { max_attempts: 1 })
-        );
-        assert_eq!(
-            StepRetryPolicy::new(2, Duration::ZERO, Vec::new()),
-            Err(StepRetryPolicyRefused::NoRetryCode)
-        );
-        let most = StepRetryPolicy::new(i16::MAX, Duration::ZERO, codes()).expect("the ceiling");
-        assert_eq!(DatabaseStepRetry::Retry(most).max_attempts(), i16::MAX);
-        assert_eq!(DatabaseStepRetry::NoRetry.max_attempts(), 1);
-    }
-
-    #[test]
-    fn a_failed_attempt_retries_only_for_a_named_code_while_attempts_are_left() {
-        let delay = Duration::from_secs(3);
-        let policy = StepRetryPolicy::new(3, delay, vec!["FLAKY".to_owned()]).expect("a policy");
-        let retry = DatabaseStepRetry::Retry(policy);
-        assert_eq!(
-            retry.after_failure(1, "FLAKY"),
-            AfterFailure::RetryAfter(delay)
-        );
-        assert_eq!(
-            retry.after_failure(2, "FLAKY"),
-            AfterFailure::RetryAfter(delay)
-        );
-        assert_eq!(retry.after_failure(3, "FLAKY"), AfterFailure::EndStep);
-        assert_eq!(retry.after_failure(1, "OTHER"), AfterFailure::EndStep);
-        assert_eq!(
-            DatabaseStepRetry::NoRetry.after_failure(1, "FLAKY"),
-            AfterFailure::EndStep
-        );
     }
 
     #[test]
