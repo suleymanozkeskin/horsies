@@ -266,6 +266,7 @@ fn minimal_request(
 fn version_one() -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: "wf.one".to_owned(),
+        segment_limit: crate::broker::registries::SegmentLimit::NoSegments,
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,

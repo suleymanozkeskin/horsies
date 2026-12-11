@@ -500,7 +500,7 @@ async fn a_start_of_an_unregistered_version_is_refused_and_writes_no_run() {
     let refused = crate::broker::workflow_start::start_workflow(
         &fx.pool,
         StatementLog::Off,
-        None,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &prepared,
         crate::broker::workflow_start::StartMode::Fresh,
     )
