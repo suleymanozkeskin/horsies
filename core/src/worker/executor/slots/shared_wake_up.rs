@@ -44,8 +44,9 @@ use crate::worker::cancel_router::{
     CancelBell, HeldChildControl, HeldWakeUp, LiveWakeUps, RegistryClosed, WakeUpFenceKey,
 };
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, DispatchNumber, ParentFrame, ProcessId, RssReading, WakeUpCancelCause,
-    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpStuckFrame,
+    ChildAfterFrame, DispatchNumber, LoopBlockedFrame, LoopCulprit, ParentFrame, ProcessId,
+    RssReading, WakeUpCancelCause, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame,
+    WakeUpStuckFrame,
 };
 use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
 
@@ -191,6 +192,28 @@ impl SeatWakeUps {
     /// The bell of the linger signals of the child's wake-ups.
     pub(super) fn bell(&self) -> CancelBell {
         self.bell.clone()
+    }
+
+    /// `frame` with a wake-up culprit that no held wake-up matches (its
+    /// dispatch number and its workflow run) given as an unknown culprit:
+    /// the wake-up ended before its report was read. Pure.
+    pub(super) fn held_culprit(&self, frame: LoopBlockedFrame) -> LoopBlockedFrame {
+        let held = match frame.culprit {
+            LoopCulprit::WakeUp {
+                dispatch,
+                workflow_run_id,
+            } => self.wake_ups.iter().any(|wake_up| {
+                wake_up.dispatch == dispatch && wake_up.key.workflow_run_id == workflow_run_id
+            }),
+            LoopCulprit::Run(_) | LoopCulprit::Unknown => return frame,
+        };
+        match held {
+            true => frame,
+            false => LoopBlockedFrame {
+                culprit: LoopCulprit::Unknown,
+                ..frame
+            },
+        }
     }
 
     /// How many wake-ups are stuck.

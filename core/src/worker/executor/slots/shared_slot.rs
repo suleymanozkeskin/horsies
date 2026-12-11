@@ -1388,6 +1388,7 @@ async fn on_frame(
         }
         ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),
         ChildFrame::LoopBlocked(blocked) => {
+            let blocked = generation.wake_ups.held_culprit(blocked);
             match generation
                 .runs
                 .note_loop_blocked(&blocked)
@@ -1803,6 +1804,10 @@ fn trigger_of_shared_exit(
                     ..
                 } => Some(run.task_id),
                 ChildKill::BlockedLoop {
+                    holder: LoopHolder::WakeUp { workflow_run_id },
+                    ..
+                } => Some(*workflow_run_id),
+                ChildKill::BlockedLoop {
                     holder: LoopHolder::Unknown,
                     ..
                 }
@@ -2094,6 +2099,34 @@ mod replace_reason_tests {
                 "{kill:?}"
             );
         }
+    }
+
+    /// The trigger of a kill at a blocked loop names the task run or the
+    /// workflow run that held the loop, and none for an unknown holder.
+    #[test]
+    fn a_blocked_loop_kill_names_the_run_or_the_wake_up_that_held_it() {
+        let killed = lost(LossCause::KilledByParent);
+        let workflow_run_id = uuid::Uuid::from_u128(500);
+        let kill = |holder| ChildKill::BlockedLoop {
+            holder,
+            blocked_ms: 5_200,
+            location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
+        };
+        let culprit_of = |holder| match trigger_of_shared_exit(
+            KillSent::Sent(KillReason::BlockedLoop),
+            &kill(holder),
+            &killed,
+        ) {
+            ChildExitTrigger::BlockedEventLoop { culprit, .. } => culprit,
+            other => panic!("expected a blocked event loop, got {other:?}"),
+        };
+
+        assert_eq!(culprit_of(LoopHolder::Run(run())), Some(run().task_id));
+        assert_eq!(
+            culprit_of(LoopHolder::WakeUp { workflow_run_id }),
+            Some(workflow_run_id)
+        );
+        assert_eq!(culprit_of(LoopHolder::Unknown), None);
     }
 
     #[test]

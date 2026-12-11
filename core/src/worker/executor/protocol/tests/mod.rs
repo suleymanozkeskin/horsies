@@ -293,6 +293,22 @@ fn loop_blocked_frames_have_the_python_bytes() {
     );
 }
 
+#[test]
+fn a_loop_blocked_frame_names_the_wake_up_that_held_the_loop() {
+    let frame = ChildFrame::LoopBlocked(LoopBlockedFrame {
+        culprit: LoopCulprit::WakeUp {
+            dispatch: DispatchNumber::new(6).unwrap(),
+            workflow_run_id: task_id(T4),
+        },
+        blocked_ms: 5012,
+        location: BlockedWhere::new("wake-up body".to_owned()).unwrap(),
+    });
+    let bytes = encode_child_frame(&frame).unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("\"kind\":\"wake_up\""), "{text}");
+    assert_eq!(decode_child_bytes(&bytes).unwrap(), frame);
+}
+
 /// Non-ASCII text stays UTF-8, and quotes and line feeds are escaped as
 /// Python's `json.dumps(ensure_ascii=False)` escapes them.
 #[test]

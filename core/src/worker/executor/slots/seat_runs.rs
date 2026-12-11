@@ -817,7 +817,9 @@ impl<P> SeatRuns<P> {
 
     /// Record a blocked loop (Python `_kill_for_blocked_loop`). The holder
     /// is named when its run is still in flight; a report that names a run
-    /// in flight with another task is out of turn.
+    /// in flight with another task is out of turn. A wake-up culprit is
+    /// named as it is: the caller checks it against the held wake-ups
+    /// (`SeatWakeUps::held_culprit`).
     pub fn note_loop_blocked(
         &mut self,
         frame: &LoopBlockedFrame,
@@ -830,6 +832,9 @@ impl<P> SeatRuns<P> {
                 }
                 Some(_) => LoopHolder::Run(run),
             },
+            LoopCulprit::WakeUp {
+                workflow_run_id, ..
+            } => LoopHolder::WakeUp { workflow_run_id },
             LoopCulprit::Unknown => LoopHolder::Unknown,
         };
         match self.kill {

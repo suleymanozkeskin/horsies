@@ -38,6 +38,7 @@ use std::task::{Context, Poll};
 use tokio::sync::oneshot;
 use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::body_hosting::{
     process_body_hosting, BodyFuture, BodyHosting, SeatJob, SeatThreads, TimedBodies,
@@ -83,23 +84,30 @@ pub(super) struct BodyTask {
 
 impl BodyTask {
     /// Starts `body` at `place` of this process's hosting. `dispatch` names
-    /// the wake-up of a shared child. Must run inside the child's runtime.
+    /// the wake-up of a shared child. `workflow_run_id` is the run of the
+    /// wake-up. Must run inside the child's runtime.
     pub(super) fn start<F>(
         place: WakeUpBodyPlace,
         dispatch: Option<DispatchNumber>,
+        workflow_run_id: Uuid,
         body: F,
     ) -> Self
     where
         F: Future<Output = WakeUpBodyDecision> + Send + 'static,
     {
-        Self::start_in(&process_body_hosting(), place, dispatch, body)
+        Self::start_in(
+            &process_body_hosting(),
+            place,
+            (dispatch, workflow_run_id),
+            body,
+        )
     }
 
     /// [`Self::start`] in `hosting`.
     pub(super) fn start_in<F>(
         hosting: &BodyHosting,
         place: WakeUpBodyPlace,
-        dispatch: Option<DispatchNumber>,
+        (dispatch, workflow_run_id): (Option<DispatchNumber>, Uuid),
         body: F,
     ) -> Self
     where
@@ -109,7 +117,7 @@ impl BodyTask {
             (WakeUpBodyPlace::RuntimeTask, BodyHosting::TimedRuntimeTasks(timing)) => {
                 BodyJoin::Runtime(tokio::spawn(timed_or_plain(
                     timing.as_ref(),
-                    dispatch,
+                    (dispatch, workflow_run_id),
                     body,
                 )))
             }
@@ -145,14 +153,14 @@ impl BodyTask {
 /// number (a shared child); else `body`. Pure apart from the registration.
 fn timed_or_plain<F>(
     timing: &dyn TimedBodies,
-    dispatch: Option<DispatchNumber>,
+    (dispatch, workflow_run_id): (Option<DispatchNumber>, Uuid),
     body: F,
 ) -> BodyFuture
 where
     F: Future<Output = WakeUpBodyDecision> + Send + 'static,
 {
     match dispatch {
-        Some(dispatch) => timing.timed(dispatch, Box::pin(body)),
+        Some(dispatch) => timing.timed(dispatch, workflow_run_id, Box::pin(body)),
         None => Box::pin(body),
     }
 }
@@ -269,7 +277,7 @@ mod tests {
         let body = BodyTask::start_in(
             &thread_hosting(),
             WakeUpBodyPlace::BlockingThread,
-            None,
+            (None, Uuid::nil()),
             blocking_body(Duration::from_secs(4)),
         );
         tokio::pin!(body);
@@ -299,13 +307,19 @@ mod tests {
             WakeUpBodyPlace::RuntimeTask,
             WakeUpBodyPlace::BlockingThread,
         ] {
-            let decided =
-                BodyTask::start_in(&hosting, place, None, blocking_body(Duration::ZERO)).await;
+            let decided = BodyTask::start_in(
+                &hosting,
+                place,
+                (None, Uuid::nil()),
+                blocking_body(Duration::ZERO),
+            )
+            .await;
             assert_eq!(
                 decided,
                 BodyEnd::Decided(WakeUpBodyDecision::Yield { steps_recorded: 0 })
             );
-            let panicked = BodyTask::start_in(&hosting, place, None, panicking_body()).await;
+            let panicked =
+                BodyTask::start_in(&hosting, place, (None, Uuid::nil()), panicking_body()).await;
             assert_eq!(panicked, BodyEnd::Panicked("engine defect".to_owned()));
         }
     }
@@ -317,7 +331,7 @@ mod tests {
         let ended = BodyTask::start_in(
             &BodyHosting::RuntimeTasks,
             WakeUpBodyPlace::BlockingThread,
-            None,
+            (None, Uuid::nil()),
             blocking_body(Duration::ZERO),
         )
         .await;
@@ -331,15 +345,20 @@ mod tests {
 
     /// A timing that records the dispatch numbers it was given.
     struct Recording {
-        dispatches: std::sync::Mutex<Vec<DispatchNumber>>,
+        dispatches: std::sync::Mutex<Vec<(DispatchNumber, Uuid)>>,
     }
 
     impl TimedBodies for Recording {
-        fn timed(&self, dispatch: DispatchNumber, body: BodyFuture) -> BodyFuture {
+        fn timed(
+            &self,
+            dispatch: DispatchNumber,
+            workflow_run_id: Uuid,
+            body: BodyFuture,
+        ) -> BodyFuture {
             self.dispatches
                 .lock()
                 .expect("the test lock")
-                .push(dispatch);
+                .push((dispatch, workflow_run_id));
             body
         }
     }
@@ -354,17 +373,18 @@ mod tests {
         });
         let hosting = BodyHosting::TimedRuntimeTasks(Arc::clone(&timing) as Arc<dyn TimedBodies>);
         let dispatch = DispatchNumber::new(7).expect("7 is a dispatch number");
+        let run = Uuid::from_u128(77);
         let timed = BodyTask::start_in(
             &hosting,
             WakeUpBodyPlace::RuntimeTask,
-            Some(dispatch),
+            (Some(dispatch), run),
             blocking_body(Duration::ZERO),
         )
         .await;
         let plain = BodyTask::start_in(
             &hosting,
             WakeUpBodyPlace::RuntimeTask,
-            None,
+            (None, run),
             blocking_body(Duration::ZERO),
         )
         .await;
@@ -372,7 +392,7 @@ mod tests {
         assert_eq!((timed, plain), (decided.clone(), decided));
         assert_eq!(
             *timing.dispatches.lock().expect("the test lock"),
-            [dispatch]
+            [(dispatch, run)]
         );
     }
 }
