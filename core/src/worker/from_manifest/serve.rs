@@ -74,7 +74,7 @@ use super::workflows::modes_of_budget;
 use super::{WorkerRunEnd, WorkerStopped};
 use crate::db::WakeSubscription;
 use crate::telemetry::labels::ClaimPassResult;
-use crate::telemetry::worker::WorkerTelemetry;
+use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::BeginRoom;
@@ -206,6 +206,8 @@ async fn run_services(
     fault: LoopFault,
 ) -> ServicesEnd {
     let drain = booted.beats.liveness.drain_token();
+    let connection = &booted.connection;
+    let pool_evictions = || connection.core().oversized_evictions();
     let parts = &mut booted.serving;
     let serve_stop = stop.child_token();
     let supervision = Supervision {
@@ -213,11 +215,12 @@ async fn run_services(
         serve_stop: &serve_stop,
         fault,
     };
-    let ServingNotices {
-        claim_wakes,
-        held_commands,
-        linger_wakes,
-    } = &mut parts.notices;
+    let (claim_wakes, notices) = notice_services_of(
+        &parts.coordinator,
+        &mut parts.notices,
+        &mut parts.router,
+        &booted.beats.wake_ups,
+    );
     let serving = Serving {
         coordinator: &parts.coordinator,
         writer: &parts.writer,
@@ -235,13 +238,6 @@ async fn run_services(
         deaths: shared.deaths,
         telemetry: &parts.telemetry.telemetry,
         endpoint: &parts.telemetry.endpoint,
-    };
-    let notices = NoticeServices {
-        coordinator: &parts.coordinator,
-        held_commands,
-        linger_wakes,
-        live_wake_ups: &booted.beats.wake_ups,
-        router: &mut parts.router,
     };
     let joined = tokio::join!(
         raise_serve_stop(stop, &drain, shared.deaths, &serve_stop),
@@ -267,12 +263,39 @@ async fn run_services(
         ),
         supervision.run(
             ServiceLoop::WorkerStateSnapshots,
-            snapshots.run(&serve_stop)
+            snapshots.run(&serve_stop, &pool_evictions)
+        ),
+        supervision.run(
+            ServiceLoop::FeedSequencer,
+            parts.feed_sequencer.run(&serve_stop)
         ),
         notices.run(&supervision),
     );
     parts.telemetry.endpoint.stopping();
-    joined.7
+    joined.8
+}
+
+/// The claim wakes of the claim loop, and the services that read the other
+/// notices, from the subscriptions `notices` of a worker.
+fn notice_services_of<'a>(
+    coordinator: &'a Arc<WorkerCoordinator>,
+    notices: &'a mut ServingNotices,
+    router: &'a mut StopNoticeRouter,
+    live_wake_ups: &'a LiveWakeUps,
+) -> (&'a mut ClaimWakes, NoticeServices<'a>) {
+    let ServingNotices {
+        claim_wakes,
+        held_commands,
+        linger_wakes,
+    } = notices;
+    let services = NoticeServices {
+        coordinator,
+        held_commands,
+        linger_wakes,
+        live_wake_ups,
+        router,
+    };
+    (claim_wakes, services)
 }
 
 /// The snapshot loop of the worker of `parts`.
@@ -285,6 +308,8 @@ fn snapshot_loop_of(parts: &ServingParts, shared: &ServeShared<'_>) -> SnapshotL
         endpoint: parts.telemetry.endpoint.clone(),
         facts: parts.snapshot_facts.clone(),
         every: parts.snapshot_every,
+        pool: Arc::clone(&parts.feed_sequencer.pool),
+        log: parts.feed_sequencer.log,
     }
 }
 
@@ -772,6 +797,12 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
     match child_run_of(attempt, input, serving.queue_names) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
+            serving.telemetry.claimed(&QueueWaitFacts {
+                queue_name: &task.queue_name,
+                execution: task.execution,
+                due_at: attempt.due_at,
+                claimed_at: attempt.claimed_at,
+            });
             serving.dispatched.attempts.keep(DispatchedAttempt {
                 attempt: dispatchable.attempt.clone(),
                 task: task.clone(),

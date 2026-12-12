@@ -7,6 +7,8 @@
 //! - [`registry`]: the series of each metric of a process, and their values.
 //! - [`exposition`]: the Prometheus text of a registry.
 //! - [`listen`]: the `HOST:PORT` address of a metrics endpoint.
+//! - [`logs`]: the `TEXT` and `JSON` log lines, their correlation fields, and
+//!   the subscriber that writes them.
 //! - `endpoint` (feature `metrics-endpoint`): the HTTP server of a metrics
 //!   endpoint.
 //! - [`trace_carrier`]: the carrier that a client hands the core at a send,
@@ -25,9 +27,14 @@ pub mod endpoint;
 pub mod exposition;
 pub mod labels;
 pub mod listen;
+pub mod logs;
+#[cfg(test)]
+mod logs_tests;
 pub mod registry;
 #[cfg(test)]
 mod registry_tests;
+#[cfg(test)]
+mod span_tests;
 pub mod trace_carrier;
 pub mod worker;
 pub mod worker_registry;

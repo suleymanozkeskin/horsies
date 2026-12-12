@@ -1,0 +1,249 @@
+//! The log lines: both formats, the correlation fields, the subscriber.
+
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+
+use chrono::{TimeZone, Utc};
+use tracing::Level;
+use uuid::Uuid;
+
+use super::logs::{
+    render_json, render_text, Correlated, Correlation, LogFormat, LogLevel, LogRecord,
+    LogSubscriber, CORRELATION_FIELDS, JSON_KEYS,
+};
+
+/// A writer that keeps its bytes where the test can read them.
+#[derive(Clone, Default)]
+pub(super) struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl SharedBuffer {
+    pub(super) fn text(&self) -> String {
+        let bytes = self.0.lock().expect("the buffer lock").clone();
+        String::from_utf8(bytes).expect("the lines are UTF-8")
+    }
+}
+
+impl Write for SharedBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .expect("the buffer lock")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A writer that refuses every write.
+struct RefusingWriter;
+
+impl Write for RefusingWriter {
+    fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("the sink is closed"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn run_id() -> Uuid {
+    Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001)
+}
+
+fn task_id() -> Uuid {
+    Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002)
+}
+
+fn full_record() -> LogRecord {
+    LogRecord {
+        at: Utc.with_ymd_and_hms(2026, 12, 12, 9, 30, 0).unwrap(),
+        level: LogLevel::Warning,
+        logger: "horsies_core::worker".to_owned(),
+        message: "the end was not written".to_owned(),
+        correlation: Correlation {
+            workflow_run_id: Correlated::Present(run_id()),
+            step_seq: Correlated::Present(4),
+            wake_up_generation: Correlated::Present(7),
+            task_run_id: Correlated::Present(task_id()),
+            attempt: Correlated::Present(2),
+            trace_id: Correlated::Absent,
+            span_id: Correlated::Absent,
+        },
+    }
+}
+
+fn json_of(line: &str) -> serde_json::Value {
+    serde_json::from_str(line).expect("the line is JSON")
+}
+
+#[test]
+fn a_json_line_has_the_same_keys_in_the_same_order_with_or_without_correlation() {
+    let bare = LogRecord {
+        correlation: Correlation::none(),
+        ..full_record()
+    };
+    for record in [full_record(), bare] {
+        let value = json_of(&render_json(&record, 4242));
+        let keys: Vec<&str> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, JSON_KEYS);
+    }
+}
+
+#[test]
+fn a_json_line_holds_each_correlation_field_with_its_value() {
+    let value = json_of(&render_json(&full_record(), 4242));
+    assert_eq!(value["workflow_run_id"], run_id().to_string());
+    assert_eq!(value["step_seq"], 4);
+    assert_eq!(value["wake_up_generation"], 7);
+    assert_eq!(value["task_run_id"], task_id().to_string());
+    assert_eq!(value["attempt"], 2);
+    assert_eq!(value["trace_id"], serde_json::Value::Null);
+    assert_eq!(value["level"], "WARNING");
+    assert_eq!(value["process"], 4242);
+    assert_eq!(value["ts"], "2026-12-12T09:30:00.000000+00:00");
+    assert_eq!(value["exc"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_text_line_shows_each_present_field_and_no_absent_one() {
+    let line = render_text(&full_record());
+    assert_eq!(
+        line,
+        format!(
+            "2026-12-12T09:30:00.000000+00:00 WARNING horsies_core::worker the end was not \
+             written workflow_run_id={} step_seq=4 wake_up_generation=7 task_run_id={} attempt=2",
+            run_id(),
+            task_id()
+        )
+    );
+    let bare = render_text(&LogRecord {
+        correlation: Correlation::none(),
+        ..full_record()
+    });
+    assert!(bare.ends_with("the end was not written"), "{bare}");
+}
+
+#[test]
+fn a_field_of_the_wrong_form_stays_visible_in_both_formats() {
+    let record = LogRecord {
+        correlation: Correlation {
+            attempt: Correlated::Unreadable("two".to_owned()),
+            ..Correlation::none()
+        },
+        ..full_record()
+    };
+    assert!(render_text(&record).ends_with(" attempt=two"));
+    assert_eq!(json_of(&render_json(&record, 1))["attempt"], "two");
+}
+
+/// Runs `emit` under a subscriber of `format` and returns the lines.
+fn lines_of(format: LogFormat, max_level: Level, emit: impl FnOnce()) -> Vec<String> {
+    let buffer = SharedBuffer::default();
+    let subscriber = LogSubscriber::new(format, max_level, buffer.clone());
+    tracing::subscriber::with_default(subscriber, emit);
+    buffer.text().lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
+    let emit = || {
+        tracing::warn!(
+            workflow_run_id = %run_id(),
+            step_seq = 4_i32,
+            wake_up_generation = 7_i64,
+            task_run_id = %task_id(),
+            attempt = 2_i16,
+            "the end of the attempt was not written ({})",
+            "database closed"
+        );
+    };
+    let json = lines_of(LogFormat::Json, Level::INFO, emit);
+    assert_eq!(json.len(), 1);
+    let value = json_of(&json[0]);
+    assert_eq!(value["workflow_run_id"], run_id().to_string());
+    assert_eq!(value["step_seq"], 4);
+    assert_eq!(value["wake_up_generation"], 7);
+    assert_eq!(value["task_run_id"], task_id().to_string());
+    assert_eq!(value["attempt"], 2);
+    assert_eq!(
+        value["message"],
+        "the end of the attempt was not written (database closed)"
+    );
+    let text = lines_of(LogFormat::Text, Level::INFO, emit);
+    assert_eq!(text.len(), 1);
+    for name in [
+        "workflow_run_id",
+        "step_seq",
+        "wake_up_generation",
+        "task_run_id",
+        "attempt",
+    ] {
+        assert!(
+            text[0].contains(&format!(" {name}=")),
+            "{name}: {}",
+            text[0]
+        );
+    }
+}
+
+#[test]
+fn a_correlation_field_with_a_value_of_the_wrong_form_is_unreadable_not_dropped() {
+    let lines = lines_of(LogFormat::Json, Level::INFO, || {
+        tracing::info!(task_run_id = "not-an-id", attempt = "two", "a line");
+    });
+    let value = json_of(&lines[0]);
+    assert_eq!(value["task_run_id"], "not-an-id");
+    assert_eq!(value["attempt"], "two");
+}
+
+#[test]
+fn a_field_that_is_no_correlation_field_is_not_a_line_field() {
+    let lines = lines_of(LogFormat::Json, Level::INFO, || {
+        tracing::info!(secret_input = "payload text", "a line");
+    });
+    assert!(!lines[0].contains("payload text"), "{}", lines[0]);
+}
+
+#[test]
+fn the_subscriber_writes_the_levels_that_it_admits_and_no_other() {
+    let lines = lines_of(LogFormat::Text, Level::WARN, || {
+        tracing::debug!("debug line");
+        tracing::info!("info line");
+        tracing::warn!("warn line");
+        tracing::error!("error line");
+    });
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("WARNING"), "{}", lines[0]);
+    assert!(lines[1].contains("ERROR"), "{}", lines[1]);
+}
+
+#[test]
+fn a_sink_that_refuses_a_line_counts_it_and_does_not_fail_the_caller() {
+    let subscriber = Arc::new(LogSubscriber::new(
+        LogFormat::Text,
+        Level::INFO,
+        RefusingWriter,
+    ));
+    let dispatch = tracing::Dispatch::new(Arc::clone(&subscriber));
+    tracing::dispatcher::with_default(&dispatch, || {
+        tracing::info!("one");
+        tracing::info!("two");
+    });
+    assert_eq!(subscriber.lines_not_written(), 2);
+}
+
+#[test]
+fn the_correlation_names_are_the_json_keys_of_the_line() {
+    for name in CORRELATION_FIELDS {
+        assert!(JSON_KEYS.contains(&name), "{name}");
+    }
+}

@@ -367,3 +367,106 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
         .unwrap();
     assert!(rec_after.fire_count >= 14);
 }
+
+/// A tick that refuses the fire of a schedule counts the refusal under the
+/// name of the schedule and the cause, once; a fire that succeeds counts none.
+#[tokio::test]
+async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause() {
+    use crate::core::task::DeclaredErrorCodes;
+    use crate::telemetry::catalog::MetricId;
+    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+    use crate::telemetry::registry::{
+        ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
+    };
+    use crate::test_support::telemetry::WatchedTelemetry;
+
+    let fx = TaskSendFixture::new().await;
+    // A task on the queue `secondary`, which no claim route serves.
+    let options_id: i32 =
+        sql::query_scalar("SELECT MIN(options_id) FROM horsies.horsies_task_options")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    let task_name_id: i32 = sql::query_scalar(
+        "SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM horsies.horsies_task_names",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    sql::query(
+        "INSERT INTO horsies.horsies_task_names ( \
+             task_name_id, options_id, registered_by, queue_id, kind, execution_mode, \
+             name, run_limit_id, run_limit_scope \
+         ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL)",
+    )
+    .bind(task_name_id)
+    .bind(options_id)
+    .bind(fx.ids.worker_id)
+    .bind(fx.ids.queues["secondary"])
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    for (name, target) in [
+        ("refused.nightly", "unserved_mode_task"),
+        ("served.hourly", "plain_task"),
+    ] {
+        let command_id = fx.mint_id_at_db_now().await;
+        create_data_schedule(
+            &fx.core,
+            StatementLog::Off,
+            &CreateDataScheduleRequest {
+                name: name.to_owned(),
+                command_id,
+                operator_reason: "refusal metric".to_owned(),
+                pattern: interval_pattern(60),
+                timezone: "UTC".to_owned(),
+                target: task_target(target),
+                plain_input: b"{}".to_vec(),
+                retention_class_id: fx.period_14d_class,
+                catch_up: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let registry = Registry::for_worker(RegistryLabels {
+        tasks: DeclaredNames::none(),
+        queues: DeclaredNames::none(),
+        handlers: DeclaredNames::none(),
+        schedules: DeclaredNames::new(["refused.nightly", "served.hourly"]).declared,
+        error_codes: ErrorCodeValues::new([&DeclaredErrorCodes::parse(["X"]).unwrap()]).declared,
+        process: ProcessFacts::Worker(WorkerFacts {
+            version: "0.9.0".to_owned(),
+            profile: "default".to_owned(),
+            worker_id: "worker-1".to_owned(),
+        }),
+    })
+    .unwrap();
+    let watched = WatchedTelemetry::with(Arc::new(registry));
+    let service = SchedulerService::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        SchedulerConfig::default(),
+        SchedulerStop::new(),
+    )
+    .unwrap()
+    .with_telemetry(watched.telemetry.clone());
+    fx.advance_clock(Duration::from_secs(65)).await;
+
+    let report = service.tick().await.expect("the tick");
+
+    assert_eq!(report.slots_refused, 1);
+    assert_eq!(report.slots_fired, 1);
+    assert_eq!(
+        watched.series(MetricId::ScheduleFiresRefused),
+        vec![(
+            vec![
+                "refused.nightly".to_owned(),
+                "QUEUE_NOT_SERVED_FOR_TASK_MODE".to_owned()
+            ],
+            SampleValue::Counter(1)
+        )]
+    );
+}

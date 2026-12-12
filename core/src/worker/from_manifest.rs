@@ -68,6 +68,9 @@ mod confirmations;
 mod drain_tests;
 #[cfg(test)]
 mod exit_tests;
+mod feed_sequencer;
+#[cfg(test)]
+mod feed_sequencer_tests;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]

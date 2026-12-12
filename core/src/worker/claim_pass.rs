@@ -103,6 +103,9 @@ pub struct PreparedBegunAttempt {
     pub priority: i16,
     pub claims: i16,
     pub suspect_count: i16,
+    /// When the attempt was due: the start of its queue wait, which ends at
+    /// `claimed_at` (both on the database clock).
+    pub due_at: DateTime<Utc>,
     pub claimed_at: DateTime<Utc>,
     pub begun_at: DateTime<Utc>,
     pub lease_until: DateTime<Utc>,
@@ -722,6 +725,7 @@ fn build_prepared(
         priority: claimed.priority,
         claims: claimed.claims,
         suspect_count: claimed.suspect_count,
+        due_at: claimed.due_at,
         claimed_at: claimed.claimed_at,
         begun_at,
         lease_until: claimed.lease_until,

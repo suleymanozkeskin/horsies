@@ -16,6 +16,7 @@
 )]
 
 use super::{TelemetryOn, WorkerTelemetry};
+use crate::core::history::purge::PurgePassReport;
 use crate::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
 use crate::worker::recovery::{ReaperPassError, ReaperPassReport};
 
@@ -63,8 +64,32 @@ pub(crate) fn recovery_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, 
     if let Some(change) = &report.change_waiter_pass {
         rows.push((ReaperAction::ChangeWaiterWoken, count(change.waiters_woken)));
     }
+    if let Some(purge) = &report.purge {
+        rows.extend(purge_rows_of(purge));
+    }
     rows.retain(|(_, changed)| *changed > 0);
     rows
+}
+
+/// The rows that the purge step of a reaper pass deleted, by kind, summed
+/// over the ranges of the pass. Pure.
+pub(crate) fn purge_rows_of(purge: &PurgePassReport) -> [(ReaperAction, u64); 4] {
+    let totals = purge.totals();
+    [
+        (
+            ReaperAction::PurgedWorkflowRuns,
+            count(totals.workflow_runs),
+        ),
+        (
+            ReaperAction::PurgedWorkflowOwnedTaskRuns,
+            count(totals.workflow_owned_task_runs),
+        ),
+        (
+            ReaperAction::PurgedPlainTaskRuns,
+            count(totals.plain_task_runs),
+        ),
+        (ReaperAction::PurgedFactRows, totals.rows),
+    ]
 }
 
 /// The rows of the deadline passes of `report`. Pure.

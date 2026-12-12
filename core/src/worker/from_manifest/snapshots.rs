@@ -22,18 +22,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use chrono::{DateTime, Utc};
 use sysinfo::{Pid, System};
 use tokio_util::sync::CancellationToken;
 
 use super::child_exits::Dispatched;
-use crate::telemetry::worker::WorkerTelemetry;
+use crate::broker::core_rows::StatementLog;
+use crate::core::history::purge::read_pinned_ranges;
+use crate::db::CorePool;
+use crate::telemetry::worker::{PinnedReading, WorkerTelemetry};
 use crate::worker::children::{BoardFacts, ChildrenView};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
-    collect_resource_metrics, is_valid_profile_name, ClassCounts, ParentRss, ResourceMetrics,
-    TelemetryState, WorkerStateSnapshot,
+    collect_resource_metrics, is_valid_profile_name, ChildrenRss, ClassCounts, ParentRss,
+    ResourceMetrics, TelemetryState, WorkerStateSnapshot,
 };
 
 /// What the snapshot loop of a worker holds.
@@ -45,6 +50,22 @@ pub(super) struct SnapshotLoop {
     pub(super) endpoint: WorkerEndpoint,
     pub(super) facts: StaticFacts,
     pub(super) every: Duration,
+    /// The pool of the pinned range read.
+    pub(super) pool: Arc<CorePool>,
+    pub(super) log: StatementLog,
+}
+
+/// The time between two reads of the pinned ranges. The read is the
+/// retention read of the operator health surface: a few rows, and a range
+/// stays pinned for days, so a minute is fine grained.
+const PINNED_READ_INTERVAL: Duration = Duration::from_secs(60);
+
+/// What the snapshot loop remembers between two snapshots.
+struct SnapshotMemory {
+    /// The pool evictions counted by the last snapshot.
+    evictions_seen: u64,
+    /// When the pinned ranges were last read.
+    pinned_read_at: Option<Instant>,
 }
 
 /// The facts of a worker that do not change while it runs.
@@ -87,6 +108,21 @@ pub(super) struct HeldWork {
     pub(super) wake_ups: usize,
 }
 
+/// The children RSS of the row: the sum that the row holds, so the gauge and
+/// the column have one source. A snapshot that read no child leaves the last
+/// gauge value. Pure.
+fn children_rss_of_row(resources: ResourceMetrics) -> ChildrenRss {
+    match resources.children_memory_bytes {
+        Some(bytes) => ChildrenRss::Summed {
+            bytes: u64::try_from(bytes).unwrap_or(0),
+            unreadable: Vec::new(),
+        },
+        None => ChildrenRss::NoReadableChild {
+            unreadable: Vec::new(),
+        },
+    }
+}
+
 /// The snapshot of the worker `worker_id` from what one round read. Pure.
 pub(super) fn snapshot_of(
     worker_id: i32,
@@ -126,7 +162,11 @@ pub(super) fn snapshot_of(
 impl SnapshotLoop {
     /// Writes a snapshot at the start and at each interval until `stop`,
     /// then one more. Returns at the stop.
-    pub(super) async fn run(&self, stop: &CancellationToken) {
+    pub(super) async fn run(
+        &self,
+        stop: &CancellationToken,
+        pool_evictions: &(dyn Fn() -> u64 + Sync),
+    ) {
         let mut system = match System::new() {
             Ok(system) => Some(system),
             Err(cause) => {
@@ -138,18 +178,29 @@ impl SnapshotLoop {
                 None
             }
         };
+        let mut memory = SnapshotMemory {
+            evictions_seen: pool_evictions(),
+            pinned_read_at: None,
+        };
         loop {
-            self.snapshot_once(system.as_mut()).await;
+            self.snapshot_once(system.as_mut(), pool_evictions, &mut memory)
+                .await;
             tokio::select! {
                 () = stop.cancelled() => break,
                 () = tokio::time::sleep(self.every) => {}
             }
         }
-        self.snapshot_once(system.as_mut()).await;
+        self.snapshot_once(system.as_mut(), pool_evictions, &mut memory)
+            .await;
     }
 
     /// One snapshot: the gauges, then the row.
-    async fn snapshot_once(&self, system: Option<&mut System>) {
+    async fn snapshot_once(
+        &self,
+        system: Option<&mut System>,
+        pool_evictions: &(dyn Fn() -> u64 + Sync),
+        memory: &mut SnapshotMemory,
+    ) {
         let board = self.children.board_facts();
         let held = HeldWork {
             attempts: self.dispatched.attempts.counts_by_class(),
@@ -166,6 +217,11 @@ impl SnapshotLoop {
             None => ResourceMetrics::default(),
         };
         self.record_gauges(&board, held, resources);
+        let evictions_now = pool_evictions();
+        self.telemetry
+            .pool_evictions_read(evictions_now.saturating_sub(memory.evictions_seen));
+        memory.evictions_seen = evictions_now;
+        self.read_pinned_ranges(memory).await;
         let snapshot = snapshot_of(
             self.coordinator.worker_id(),
             &self.facts,
@@ -184,6 +240,29 @@ impl SnapshotLoop {
         }
     }
 
+    /// Reads the pinned ranges when [`PINNED_READ_INTERVAL`] passed since the
+    /// last read, and gives them to the telemetry. A failed read is logged
+    /// and leaves the gauges; the next interval reads again.
+    async fn read_pinned_ranges(&self, memory: &mut SnapshotMemory) {
+        let due = memory
+            .pinned_read_at
+            .is_none_or(|at| at.elapsed() >= PINNED_READ_INTERVAL);
+        if !due {
+            return;
+        }
+        memory.pinned_read_at = Some(Instant::now());
+        match read_pinned_ranges(&self.pool, self.log).await {
+            Ok(ranges) => self
+                .telemetry
+                .pinned_ranges_read(PinnedReading::of(&ranges, Utc::now())),
+            Err(error) => tracing::warn!(
+                %error,
+                "the pinned ranges were not read ({error}); the retention gauges keep their last \
+                 values"
+            ),
+        }
+    }
+
     /// The snapshot gauges with the values of the row.
     fn record_gauges(&self, board: &BoardFacts, held: HeldWork, resources: ResourceMetrics) {
         self.telemetry.slots_read(board.seats, board.seats_down);
@@ -194,6 +273,8 @@ impl SnapshotLoop {
                 Some(bytes) => ParentRss::Bytes(u64::try_from(bytes).unwrap_or(0)),
                 None => ParentRss::Unreadable,
             });
+        self.telemetry
+            .children_rss_read(&children_rss_of_row(resources));
     }
 }
 

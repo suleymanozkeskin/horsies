@@ -105,6 +105,7 @@ pub(super) fn dispatch_confirmation(dispatch: &WakeUpDispatch, confirmation: Con
         // The lost wake-up stays kept until its confirmation begins.
         Confirmation::Kept { .. } => {}
     }
+    let dispatched_at = tokio::time::Instant::now();
     let cell: BegunCell = Arc::new(Mutex::new(None));
     let begin = begin_on_ready(
         Arc::clone(&dispatch.coordinator),
@@ -118,6 +119,7 @@ pub(super) fn dispatch_confirmation(dispatch: &WakeUpDispatch, confirmation: Con
         confirmation,
         cell,
         submitted,
+        dispatched_at,
     ));
 }
 
@@ -177,6 +179,7 @@ async fn settle_confirmation(
     confirmation: Confirmation,
     cell: BegunCell,
     submitted: SubmittedWakeUp,
+    dispatched_at: tokio::time::Instant,
 ) {
     let end = wake_up_end(submitted).await;
     dispatch.freed.notify_one();
@@ -197,6 +200,7 @@ async fn settle_confirmation(
             dispatch.dispatched.wake_ups.forget(run);
         }
         (end, Some(begun)) => {
+            dispatch.telemetry.wake_up_ended(&end, dispatched_at);
             let after: AfterWakeUp = settle_end(&dispatch, &begun, end).await;
             after_settled(&dispatch, begun, after);
         }

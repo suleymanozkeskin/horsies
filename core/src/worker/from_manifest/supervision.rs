@@ -3,7 +3,7 @@
 //! A worker that serves runs its service loops beside each other: the claim
 //! loop, the recovery turns, the claim renewal, the registry refresh, the
 //! relays, the scheduler, the linger wake router, the stop notice router,
-//! the notice pump and the worker state snapshots. A loop that ends while the worker serves, or that
+//! the notice pump, the worker state snapshots and the feed sequencer. A loop that ends while the worker serves, or that
 //! panics, leaves the worker without the work of that loop (no claims, no
 //! recovery, no lease renewal, no relays). Such a worker stops with the
 //! first loop that died ([`ServiceLoopDeath`]), so that the process
@@ -56,6 +56,8 @@ pub enum ServiceLoop {
     NoticePump,
     /// The worker state snapshots.
     WorkerStateSnapshots,
+    /// The sequencer of the feed.
+    FeedSequencer,
 }
 
 impl ServiceLoop {
@@ -63,7 +65,7 @@ impl ServiceLoop {
     /// each of them panic. The claim wake listener is no loop of its own: the
     /// claim loop reports its stop.
     #[cfg(test)]
-    pub(super) const SUPERVISED: [ServiceLoop; 11] = [
+    pub(super) const SUPERVISED: [ServiceLoop; 12] = [
         Self::ClaimLoop,
         Self::RecoveryTurns,
         Self::ClaimRenewal,
@@ -75,6 +77,7 @@ impl ServiceLoop {
         Self::StopNoticeRouter,
         Self::NoticePump,
         Self::WorkerStateSnapshots,
+        Self::FeedSequencer,
     ];
 
     /// The name of the loop, as the error of a dead worker reports it.
@@ -92,6 +95,7 @@ impl ServiceLoop {
             Self::StopNoticeRouter => "stop notice router",
             Self::NoticePump => "notice pump",
             Self::WorkerStateSnapshots => "worker state snapshots",
+            Self::FeedSequencer => "feed sequencer",
         }
     }
 }
