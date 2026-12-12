@@ -678,30 +678,22 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
         ),
         Transition::CancelQuarantineWhileEnding { policy, .. } => (
             format!(
-                "state = $4, ending_task_policy = $5, ending_cause = $6, {lift_quarantine}, \
-                 wake_up_crash_count = 0"
+                "state = $4, ending_task_policy = $5, {lift_quarantine}, wake_up_crash_count = 0"
             ),
-            vec![
-                to,
-                SetValue::Code(policy.to_db_code()),
-                SetValue::Code(entering_cause_code(transition, command)),
-            ],
+            vec![to, SetValue::Code(policy.to_db_code())],
         ),
     }
 }
 
-/// The cause code that a transition writes to the ending cause of the run
-/// row: the cause of the state change event of the same command. The run row
-/// always holds the cause of the newest state change event that names an
-/// ending. Pure.
+/// The cause code that the transition into ending writes to the run row: the
+/// cause of the state change event of the same command. Pure.
 ///
-/// Panics (a defect): a transition that writes an ending cause and has no
-/// state change event.
+/// Panics (a defect): a transition into ending whose event is no state change.
 fn entering_cause_code(transition: &Transition, command: &WorkflowRunCommand) -> i16 {
     match transition.event(command.issuer) {
         TransitionEvent::StateChange(cause) => cause.to_db_code(),
         TransitionEvent::NoStateChange => panic!(
-            "workflow run {}: the transition {transition:?} writes an ending cause and has no state change event",
+            "workflow run {}: the transition {transition:?} enters ending and has no state change event",
             command.target.workflow_run_id
         ),
     }

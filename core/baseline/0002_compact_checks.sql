@@ -467,9 +467,17 @@ ALTER TABLE horsies_workflow_runs
         AND (state <> ALL ('{1,2,3,6}'::smallint[]) OR ending_started_at IS NULL)
         AND (ending_task_policy IS NULL OR ending_task_policy = ANY ('{1,2}'::smallint[]))),
     -- readable: (ending_started_at IS NULL) = (ending_cause IS NULL)
-    -- readable: AND (ending_cause IS NULL OR ending_cause IN (2, 8, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 22, 23))
+    -- readable: AND (ending_cause IS NULL
+    -- readable: OR (coalesce(intended_end, state) = 7 AND ending_cause = 8)
+    -- readable: OR (coalesce(intended_end, state) = 8 AND ending_cause IN (8, 9, 15))
+    -- readable: OR (coalesce(intended_end, state) = 9 AND ending_cause IN (2, 10, 11, 16, 19, 20, 22, 23))
+    -- readable: OR (coalesce(intended_end, state) = 10 AND ending_cause IN (13, 17, 21)))
     ADD CONSTRAINT horsies_workflow_runs_ending_cause_shape CHECK ((ending_started_at IS NULL) = (ending_cause IS NULL)
-        AND (ending_cause IS NULL OR ending_cause = ANY ('{2,8,9,10,11,13,15,16,17,19,20,21,22,23}'::smallint[]))),
+        AND (ending_cause IS NULL
+             OR (coalesce(intended_end, state) = 7 AND ending_cause = 8)
+             OR (coalesce(intended_end, state) = 8 AND ending_cause = ANY ('{8,9,15}'::smallint[]))
+             OR (coalesce(intended_end, state) = 9 AND ending_cause = ANY ('{2,10,11,16,19,20,22,23}'::smallint[]))
+             OR (coalesce(intended_end, state) = 10 AND ending_cause = ANY ('{13,17,21}'::smallint[])))),
     -- readable: (parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL)
     -- readable: AND (origin IN (3, 6)) = (depth > 0)
     -- readable: AND (depth > 0 OR root_workflow_run_id = id)
@@ -543,7 +551,7 @@ COMMENT ON CONSTRAINT horsies_workflow_runs_pause_by_state ON horsies_workflow_r
 COMMENT ON CONSTRAINT horsies_workflow_runs_quarantine_by_state ON horsies_workflow_runs IS 'readable form: ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_intended_end_by_state ON horsies_workflow_runs IS 'readable form: (state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10) OR (state NOT IN (4, 5) AND intended_end IS NULL)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_ending_shape ON horsies_workflow_runs IS 'readable form: (ending_started_at IS NULL) = (ending_task_policy IS NULL) AND (state NOT IN (4, 5) OR ending_started_at IS NOT NULL) AND (state NOT IN (1, 2, 3, 6) OR ending_started_at IS NULL) AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))';
-COMMENT ON CONSTRAINT horsies_workflow_runs_ending_cause_shape ON horsies_workflow_runs IS 'readable form: (ending_started_at IS NULL) = (ending_cause IS NULL) AND (ending_cause IS NULL OR ending_cause IN (2, 8, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 22, 23))';
+COMMENT ON CONSTRAINT horsies_workflow_runs_ending_cause_shape ON horsies_workflow_runs IS 'readable form: (ending_started_at IS NULL) = (ending_cause IS NULL) AND (ending_cause IS NULL OR (coalesce(intended_end, state) = 7 AND ending_cause = 8) OR (coalesce(intended_end, state) = 8 AND ending_cause IN (8, 9, 15)) OR (coalesce(intended_end, state) = 9 AND ending_cause IN (2, 10, 11, 16, 19, 20, 22, 23)) OR (coalesce(intended_end, state) = 10 AND ending_cause IN (13, 17, 21)))';
 COMMENT ON CONSTRAINT horsies_workflow_runs_parent_shape ON horsies_workflow_runs IS 'readable form: (parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL) AND (origin IN (3, 6)) = (depth > 0) AND (depth > 0 OR root_workflow_run_id = id) AND (origin <> 6 OR root_workflow_run_id <> id)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_wake_up_shape ON horsies_workflow_runs IS 'readable form: wake_up_state IN (1, 2) AND (wake_up_state = 2) = (wake_up_began_at IS NOT NULL) AND (wake_up_state = 2) = (wake_up_worker_id IS NOT NULL) AND (wake_up_state = 1 OR wake_up_generation IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_workflow_runs_placement ON horsies_workflow_runs IS 'readable form: wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))';
@@ -722,15 +730,15 @@ COMMENT ON CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end ON horsies_
 -- horsies_workflow_run_events: 1 of 4 CHECKs in form A
 ALTER TABLE horsies_workflow_run_events
     DROP CONSTRAINT horsies_workflow_run_events_code_by_kind,
-    -- readable: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
+    -- readable: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
     -- readable: AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
     -- readable: AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
     -- readable: AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
-    ADD CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
+    ADD CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
         AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
         AND (kind <> 10 OR (code IS NOT NULL AND code = ANY ('{1,2,3}'::smallint[])))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL)));
-COMMENT ON CONSTRAINT horsies_workflow_run_events_code_by_kind ON horsies_workflow_run_events IS 'readable form: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))';
+COMMENT ON CONSTRAINT horsies_workflow_run_events_code_by_kind ON horsies_workflow_run_events IS 'readable form: (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))';
 
 -- horsies_partition_ranges: 2 of 3 CHECKs in form A
 ALTER TABLE horsies_partition_ranges

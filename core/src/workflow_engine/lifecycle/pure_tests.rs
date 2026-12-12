@@ -344,6 +344,14 @@ fn a_command_from_a_run_takes_the_sibling_cause_of_the_operator_cause() {
             WorkflowStateChangeCause::EndingByOperatorCancel,
             WorkflowStateChangeCause::EndingByRunCancel,
         ),
+        (
+            Transition::CancelQuarantineWhileEnding {
+                quarantine: q,
+                policy: STOP,
+            },
+            WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel,
+            WorkflowStateChangeCause::QuarantineLiftedByRunCancel,
+        ),
     ];
     for (transition, by_operator, by_run) in cases {
         assert_eq!(

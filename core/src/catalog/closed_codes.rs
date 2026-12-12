@@ -2492,7 +2492,7 @@ impl WorkflowEventKind {
 impl_str_code_boilerplate!(WorkflowEventKind, "WorkflowEventKind");
 
 // ---------------------------------------------------------------------------
-// 25. WorkflowStateChangeCause (23 variants, DB smallint 1..=23)
+// 25. WorkflowStateChangeCause (25 variants, DB smallint 1..=25)
 // ---------------------------------------------------------------------------
 
 /// Cause code stored in `horsies_workflow_run_events.code` when `kind = 1`.
@@ -2522,10 +2522,16 @@ pub enum WorkflowStateChangeCause {
     EndingByDeadlineWaitingForLimitPlace,
     EndingByEndWindowWaitingForLimitPlace,
     EndingByRunLimitRefusalAtArrival,
+    /// A cancel by an operator lifted the quarantine of a run that was
+    /// quarantined while ending. The run goes on ending toward its intended end.
+    QuarantineLiftedByOperatorCancel,
+    /// A cancel by a run lifted the quarantine of a run that was quarantined
+    /// while ending. The run goes on ending toward its intended end.
+    QuarantineLiftedByRunCancel,
 }
 
 impl WorkflowStateChangeCause {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::PausedByOperator,
         Self::EndingByEndWindowWhileQueuePaused,
         Self::PausedByParent,
@@ -2549,6 +2555,8 @@ impl WorkflowStateChangeCause {
         Self::EndingByDeadlineWaitingForLimitPlace,
         Self::EndingByEndWindowWaitingForLimitPlace,
         Self::EndingByRunLimitRefusalAtArrival,
+        Self::QuarantineLiftedByOperatorCancel,
+        Self::QuarantineLiftedByRunCancel,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2580,6 +2588,8 @@ impl WorkflowStateChangeCause {
                 "ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE"
             }
             Self::EndingByRunLimitRefusalAtArrival => "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL",
+            Self::QuarantineLiftedByOperatorCancel => "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL",
+            Self::QuarantineLiftedByRunCancel => "QUARANTINE_LIFTED_BY_RUN_CANCEL",
         }
     }
 
@@ -2616,6 +2626,8 @@ impl WorkflowStateChangeCause {
             "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL" => {
                 Some(Self::EndingByRunLimitRefusalAtArrival)
             }
+            "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL" => Some(Self::QuarantineLiftedByOperatorCancel),
+            "QUARANTINE_LIFTED_BY_RUN_CANCEL" => Some(Self::QuarantineLiftedByRunCancel),
             _ => None,
         }
     }
@@ -2645,6 +2657,8 @@ impl WorkflowStateChangeCause {
             Self::EndingByDeadlineWaitingForLimitPlace => 21,
             Self::EndingByEndWindowWaitingForLimitPlace => 22,
             Self::EndingByRunLimitRefusalAtArrival => 23,
+            Self::QuarantineLiftedByOperatorCancel => 24,
+            Self::QuarantineLiftedByRunCancel => 25,
         }
     }
 
@@ -2673,6 +2687,8 @@ impl WorkflowStateChangeCause {
             21 => Some(Self::EndingByDeadlineWaitingForLimitPlace),
             22 => Some(Self::EndingByEndWindowWaitingForLimitPlace),
             23 => Some(Self::EndingByRunLimitRefusalAtArrival),
+            24 => Some(Self::QuarantineLiftedByOperatorCancel),
+            25 => Some(Self::QuarantineLiftedByRunCancel),
             _ => None,
         }
     }
@@ -2732,7 +2748,7 @@ mod tests {
         assert_eq!(GraphBuildStage::ALL.len(), 2);
         assert_eq!(EndingTaskPolicy::ALL.len(), 2);
         assert_eq!(WorkflowEventKind::ALL.len(), 11);
-        assert_eq!(WorkflowStateChangeCause::ALL.len(), 23);
+        assert_eq!(WorkflowStateChangeCause::ALL.len(), 25);
 
         assert_str_round_trip(
             &BuiltInCode::ALL,
@@ -3019,13 +3035,13 @@ mod tests {
         assert_eq!(WorkflowEventKind::from_db_code(0), None);
         assert_eq!(WorkflowEventKind::from_db_code(12), None);
 
-        // WorkflowStateChangeCause: 1..=23
-        for code in 1..=23_i16 {
-            let cause = WorkflowStateChangeCause::from_db_code(code).expect("valid 1..=23");
+        // WorkflowStateChangeCause: 1..=25
+        for code in 1..=25_i16 {
+            let cause = WorkflowStateChangeCause::from_db_code(code).expect("valid 1..=25");
             assert_eq!(cause.to_db_code(), code);
         }
         assert_eq!(WorkflowStateChangeCause::from_db_code(0), None);
-        assert_eq!(WorkflowStateChangeCause::from_db_code(24), None);
+        assert_eq!(WorkflowStateChangeCause::from_db_code(26), None);
 
         // Allowed commands sanity checks
         assert!(WorkflowRunStateCode::Active

@@ -463,6 +463,35 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             }),
         ),
         (
+            "workflow_state_changed_quarantine_lifted_by_an_operator_cancel",
+            workflow_notice(WorkflowRunNotice::StateChanged {
+                run: vector_run(),
+                event_seq: 12,
+                cause: WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel,
+                state: StateField::Known {
+                    value: WorkflowRunStateCode::Ending,
+                },
+                command: CommandNotice::Command {
+                    command_id: other_run(),
+                    issued_by: CommandIssuerNotice::Operator,
+                },
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
+            "workflow_state_changed_quarantine_lifted_by_a_run_cancel",
+            workflow_notice(WorkflowRunNotice::StateChanged {
+                run: vector_run(),
+                event_seq: 13,
+                cause: WorkflowStateChangeCause::QuarantineLiftedByRunCancel,
+                state: StateField::Known {
+                    value: WorkflowRunStateCode::Ending,
+                },
+                command: command.clone(),
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
             "workflow_state_changed_state_not_packed",
             workflow_notice(WorkflowRunNotice::StateChanged {
                 run: vector_run(),

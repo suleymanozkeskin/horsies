@@ -920,6 +920,61 @@ fn state_change(cause: WorkflowStateChangeCause, body: Vec<u8>, state_after: u8)
 }
 
 #[test]
+fn the_causes_of_a_quarantine_lifted_by_a_cancel_decode_as_state_changes_into_ending_with_their_issuer(
+) {
+    let command_id = run(7);
+    let operator = state_change(
+        WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel,
+        command_id.as_bytes().to_vec(),
+        4,
+    );
+    assert_eq!(operator.detail, 24);
+    assert_eq!(
+        decoded(&operator),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
+            run: run(1),
+            event_seq: 200,
+            cause: WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel,
+            state: FeedField::Known(crate::catalog::WorkflowRunStateCode::Ending),
+            command: Some(CommandFacts {
+                command_id,
+                issued_by: CommandIssuerFacts::Operator
+            }),
+            reason: None,
+        })
+    );
+    let by_run = [
+        command_id.as_bytes().to_vec(),
+        run(8).as_bytes().to_vec(),
+        4_i32.to_be_bytes().to_vec(),
+    ]
+    .concat();
+    let from_a_run = state_change(
+        WorkflowStateChangeCause::QuarantineLiftedByRunCancel,
+        by_run,
+        4,
+    );
+    assert_eq!(from_a_run.detail, 25);
+    assert_eq!(
+        decoded(&from_a_run),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
+            run: run(1),
+            event_seq: 200,
+            cause: WorkflowStateChangeCause::QuarantineLiftedByRunCancel,
+            state: FeedField::Known(crate::catalog::WorkflowRunStateCode::Ending),
+            command: Some(CommandFacts {
+                command_id,
+                issued_by: CommandIssuerFacts::DurableRun {
+                    workflow_run: run(8),
+                    step: 4
+                }
+            }),
+            reason: None,
+        })
+    );
+}
+
+#[test]
 fn a_state_change_into_a_terminal_state_is_the_end_of_the_run_with_its_end_kind_and_cause() {
     let completed = state_change(WorkflowStateChangeCause::EndingByReturn, Vec::new(), 7);
     assert_eq!(

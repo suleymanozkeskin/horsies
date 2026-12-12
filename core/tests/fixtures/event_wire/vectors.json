@@ -508,6 +508,66 @@
       ]
     },
     {
+      "name": "workflow_state_changed_quarantine_lifted_by_an_operator_cancel",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            12,
+            "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL",
+            [
+              "Known",
+              "ENDING"
+            ],
+            [
+              "Command",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
+              [
+                "Operator"
+              ]
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_state_changed_quarantine_lifted_by_a_run_cancel",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            13,
+            "QUARANTINE_LIFTED_BY_RUN_CANCEL",
+            [
+              "Known",
+              "ENDING"
+            ],
+            [
+              "Command",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
+              [
+                "DurableRun",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+                4
+              ]
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "workflow_state_changed_state_not_packed",
       "wire": [
         "FeedNotice",

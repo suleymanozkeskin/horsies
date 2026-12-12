@@ -297,18 +297,22 @@ impl Transition {
                 Self::EnterEnding {
                     end: IntendedEnd::Cancelled,
                     ..
-                }
-                | Self::CancelQuarantineWhileEnding { .. },
+                },
                 CauseIssuer::Operator,
             ) => WorkflowStateChangeCause::EndingByOperatorCancel,
             (
                 Self::EnterEnding {
                     end: IntendedEnd::Cancelled,
                     ..
-                }
-                | Self::CancelQuarantineWhileEnding { .. },
+                },
                 CauseIssuer::Run,
             ) => WorkflowStateChangeCause::EndingByRunCancel,
+            (Self::CancelQuarantineWhileEnding { .. }, CauseIssuer::Operator) => {
+                WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel
+            }
+            (Self::CancelQuarantineWhileEnding { .. }, CauseIssuer::Run) => {
+                WorkflowStateChangeCause::QuarantineLiftedByRunCancel
+            }
         };
         TransitionEvent::StateChange(cause)
     }

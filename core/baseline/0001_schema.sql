@@ -1626,8 +1626,9 @@ CREATE TABLE horsies_workflow_runs (
                                           -- end with no caller-given policy uses 2
     ending_cause smallint NULL,           -- set with ending_started_at: the cause code of the state change event that
                                           -- entered ending (a run that ended with no ending: the cause of its end,
-                                          -- 8 by default); the end event of the run carries it. One of the ending
-                                          -- causes of horsies_workflow_runs_ending_cause_shape
+                                          -- 8 by default); the end event of the run carries it. It is never changed
+                                          -- by a command on a run in ending. One of the ending causes of
+                                          -- horsies_workflow_runs_ending_cause_shape, paired with the end
     retention_class_id smallint NOT NULL,
     input bytea NOT NULL,
     result_or_error bytea NULL,           -- durable: the return value or the error; graph: an error no step holds
@@ -1670,12 +1671,20 @@ CREATE TABLE horsies_workflow_runs (
         AND (state NOT IN (1, 2, 3, 6) OR ending_started_at IS NULL)
         AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))
     ),
-    -- the cause that entered ending is stored with the ending facts. The closed set is every state change cause that
-    -- names an ending: all of 1..23 except the pauses (1, 3, 14), the resumes (4, 5, 12), the unblocks (6, 7) and
-    -- 'ended' (18)
+    -- the cause that entered ending is stored with the ending facts, and it names the end that the run goes to. The
+    -- closed set is every state change cause that names an ending: all of 1..25 except the pauses (1, 3, 14), the
+    -- resumes (4, 5, 12), the unblocks (6, 7), 'ended' (18) and the two quarantine lifts of a cancel (24, 25). The end
+    -- is the intended end of a run in ending (states 4 and 5) and the state of an ended run (7 to 10):
+    -- completed 8 (the return); failed 8, 9, 15 (the return, an operator fail, a run's fail); cancelled 2, 10, 11, 16,
+    -- 19, 20, 22, 23 (an operator, parent or run cancel, an end window in its forms, the code after an end request,
+    -- the refusal of a run limit); expired 13, 17, 21 (the workflow run deadline in its forms)
     CONSTRAINT horsies_workflow_runs_ending_cause_shape CHECK (
         (ending_started_at IS NULL) = (ending_cause IS NULL)
-        AND (ending_cause IS NULL OR ending_cause IN (2, 8, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 22, 23))
+        AND (ending_cause IS NULL
+             OR (coalesce(intended_end, state) = 7 AND ending_cause = 8)
+             OR (coalesce(intended_end, state) = 8 AND ending_cause IN (8, 9, 15))
+             OR (coalesce(intended_end, state) = 9 AND ending_cause IN (2, 10, 11, 16, 19, 20, 22, 23))
+             OR (coalesce(intended_end, state) = 10 AND ending_cause IN (13, 17, 21)))
     ),
     -- a child and an end hook run live in another run's tree (depth > 0); an end hook run has no parent
     CONSTRAINT horsies_workflow_runs_parent_shape CHECK (
@@ -2199,11 +2208,11 @@ CREATE TABLE horsies_workflow_run_events (
     CONSTRAINT horsies_workflow_run_events_pkey PRIMARY KEY (workflow_run_id, seq, retention_class_id),
     -- the kinds 1 to 11 with no gap
     CONSTRAINT horsies_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11),
-    -- the code of a state change is a cause; of a quarantine, a reason; the causes 1 to 23 with no gap; reasons 1 to
+    -- the code of a state change is a cause; of a quarantine, a reason; the causes 1 to 25 with no gap; reasons 1 to
     -- 16; of an end hook that started nothing, its cause: 1 the depth limit, 2 a full REFUSE run limit, 3 a task
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
-        (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
+        (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
         AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))

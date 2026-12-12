@@ -117,6 +117,8 @@ pub const fn ending_event_cause(cause: WorkflowStateChangeCause) -> Option<Endin
         | S::ResumedByRun
         | S::UnblockedByOperator
         | S::UnblockedByRun
+        | S::QuarantineLiftedByOperatorCancel
+        | S::QuarantineLiftedByRunCancel
         | S::Ended => None,
         S::EndingByReturn => Some(E::RunsOwnEnd),
         S::EndingByOperatorFail => Some(E::FailCommand(FailCommandIssuer::Operator)),

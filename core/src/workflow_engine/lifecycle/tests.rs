@@ -1090,51 +1090,194 @@ async fn stored_ending_cause_of(h: &GraphTestHarness, run: Uuid) -> Option<i16> 
         .get(0)
 }
 
-#[tokio::test]
-async fn a_cancel_of_a_run_quarantined_while_ending_replaces_its_ending_cause_and_the_end_event_carries_it(
+/// The codes of the state change events of `run`, in the order of the events.
+async fn state_change_codes_of(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
+    let mut events = h.read_events(run).await;
+    events.sort_by_key(|event| event.seq);
+    events
+        .into_iter()
+        .filter(|event| event.kind == WorkflowEventKind::StateChange)
+        .filter_map(|event| event.code)
+        .collect()
+}
+
+/// A cancel command that `issuer` gives with the policy `STOP`.
+fn cancel_by(h: &GraphTestHarness, run: Uuid, issuer: CommandIssuer) -> WorkflowRunCommand {
+    command_with(
+        h,
+        run,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: STOP,
+        },
+        mint_workflow_id().unwrap(),
+        issuer,
+    )
+}
+
+/// A run that `entering` sent to ending, then quarantined while ending, and
+/// that the cancel of `canceller` lifted: the codes of its state change
+/// events, the `ending_cause` of its row after the lift, and the end of the
+/// run with its end event as the feed decoder reads it.
+async fn lift_the_quarantine_of_an_ending_run(
+    h: &GraphTestHarness,
+    entering: WorkflowRunCommandAction,
+    canceller: CommandIssuer,
+) -> (
+    Vec<i16>,
+    Option<i16>,
+    WorkflowRunState,
+    (
+        crate::catalog::RunEndKind,
+        crate::feed::event::WorkflowRunEndCause,
+    ),
 ) {
-    use crate::catalog::RunEndKind;
-    use crate::feed::event::WorkflowRunEndCause;
-    let h = harness().await;
     let run = h.start_graph("wf.main", 1, b"{}").await;
-    let operator_cancel = WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code();
-    let first = WorkflowRunCommandAction::Cancel {
-        running_steps: FINISH,
-    };
-    h.command_applies(run, first).await;
-    let entered = WorkflowStateChangeCause::EndingByOperatorCancel;
-    assert_eq!(
-        stored_ending_cause_of(&h, run).await,
-        Some(entered.to_db_code())
-    );
-    let _q = quarantine_by_wake_up(&h, run, QuarantineReason::WakeUpEndNotRecorded).await;
+    h.command_applies(run, entering).await;
+    let _q = quarantine_by_wake_up(h, run, QuarantineReason::WakeUpEndNotRecorded).await;
     assert_eq!(
         h.read_run(run, None).await.run.state,
         WorkflowRunState::QuarantinedWhileEnding
     );
-    // Put another ending cause on the row, as an ending that another cause
-    // entered holds it, so the cancel below must replace it.
-    let other = WorkflowStateChangeCause::EndingByEndWindow.to_db_code();
-    let client = crate::test_support::connect(h.db.url()).await;
-    client
-        .execute(
-            "UPDATE horsies.horsies_workflow_runs SET ending_cause = $2 WHERE id = $1",
-            &[&run, &other],
-        )
-        .await
-        .expect("set the entering cause");
-    let second = WorkflowRunCommandAction::Cancel {
-        running_steps: STOP,
-    };
-    h.command_applies(run, second).await;
-    assert_eq!(stored_ending_cause_of(&h, run).await, Some(operator_cancel));
-    let _ = h.drive_until_quiescent(None, 30).await;
+    let entered_with = stored_ending_cause_of(h, run).await;
+    let _applied_at = applied(run_command(h, &cancel_by(h, run, canceller)).await);
     assert_eq!(
         h.read_run(run, None).await.run.state,
-        WorkflowRunState::Cancelled
+        WorkflowRunState::Ending
     );
+    let after_the_lift = stored_ending_cause_of(h, run).await;
     assert_eq!(
-        end_in_the_feed(&h, run).await,
+        after_the_lift, entered_with,
+        "the lift of the quarantine leaves the cause that entered the ending"
+    );
+    let _ = h.drive_until_quiescent(None, 30).await;
+    let state = h.read_run(run, None).await.run.state;
+    let end = end_in_the_feed(h, run).await;
+    (
+        state_change_codes_of(h, run).await,
+        after_the_lift,
+        state,
+        end,
+    )
+}
+
+fn by_a_run() -> CommandIssuer {
+    CommandIssuer::DurableRun {
+        workflow_run_id: mint_workflow_id().unwrap(),
+        step_seq: 4,
+    }
+}
+
+#[tokio::test]
+async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_and_the_run_ends_failed_with_the_fail_cause(
+) {
+    use crate::catalog::RunEndKind;
+    use crate::feed::event::WorkflowRunEndCause;
+    let h = harness().await;
+    let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
+        &h,
+        WorkflowRunCommandAction::Fail {
+            running_steps: FINISH,
+        },
+        CommandIssuer::Operator,
+    )
+    .await;
+    let fail = WorkflowStateChangeCause::EndingByOperatorFail.to_db_code();
+    let lifted = WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel.to_db_code();
+    assert_eq!(lifted, 24);
+    assert_eq!(&codes[..2], [fail, lifted]);
+    assert_eq!(codes.iter().filter(|code| **code == lifted).count(), 1);
+    assert_eq!(row_cause, Some(fail));
+    assert_eq!(state, WorkflowRunState::Failed);
+    assert_eq!(
+        end,
+        (
+            RunEndKind::Failed,
+            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorFail)
+        )
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_with_the_run_cause_and_the_run_ends_failed_with_the_fail_cause(
+) {
+    use crate::catalog::RunEndKind;
+    use crate::feed::event::WorkflowRunEndCause;
+    let h = harness().await;
+    let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
+        &h,
+        WorkflowRunCommandAction::Fail {
+            running_steps: FINISH,
+        },
+        by_a_run(),
+    )
+    .await;
+    let fail = WorkflowStateChangeCause::EndingByOperatorFail.to_db_code();
+    let lifted = WorkflowStateChangeCause::QuarantineLiftedByRunCancel.to_db_code();
+    assert_eq!(lifted, 25);
+    assert_eq!(&codes[..2], [fail, lifted]);
+    assert_eq!(row_cause, Some(fail));
+    assert_eq!(state, WorkflowRunState::Failed);
+    assert_eq!(
+        end,
+        (
+            RunEndKind::Failed,
+            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorFail)
+        )
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_that_entered_its_ending(
+) {
+    use crate::catalog::RunEndKind;
+    use crate::feed::event::WorkflowRunEndCause;
+    let h = harness().await;
+    let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
+        &h,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: FINISH,
+        },
+        CommandIssuer::Operator,
+    )
+    .await;
+    let cancel = WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code();
+    let lifted = WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel.to_db_code();
+    assert_eq!(&codes[..2], [cancel, lifted]);
+    assert_eq!(row_cause, Some(cancel));
+    assert_eq!(state, WorkflowRunState::Cancelled);
+    assert_eq!(
+        end,
+        (
+            RunEndKind::Cancelled,
+            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel)
+        )
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_by_a_run_of_a_run_that_an_operator_cancel_sent_to_ending_ends_it_with_the_operator_cause(
+) {
+    use crate::catalog::RunEndKind;
+    use crate::feed::event::WorkflowRunEndCause;
+    let h = harness().await;
+    let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
+        &h,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: FINISH,
+        },
+        by_a_run(),
+    )
+    .await;
+    let cancel = WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code();
+    let lifted = WorkflowStateChangeCause::QuarantineLiftedByRunCancel.to_db_code();
+    assert_eq!(&codes[..2], [cancel, lifted]);
+    assert_eq!(row_cause, Some(cancel));
+    assert_eq!(state, WorkflowRunState::Cancelled);
+    assert_eq!(
+        end,
         (
             RunEndKind::Cancelled,
             WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel)

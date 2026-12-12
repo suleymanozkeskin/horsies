@@ -44,6 +44,8 @@ fn expected_end(cause: WorkflowStateChangeCause) -> Option<(RunEndKind, Resolved
         | S::ResumedByRun
         | S::UnblockedByOperator
         | S::UnblockedByRun
+        | S::QuarantineLiftedByOperatorCancel
+        | S::QuarantineLiftedByRunCancel
         | S::Ended => None,
         S::EndingByReturn => Some((RunEndKind::Completed, R::NoCause)),
         S::EndingByOperatorFail => {
