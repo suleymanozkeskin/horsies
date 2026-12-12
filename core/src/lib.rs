@@ -22,6 +22,7 @@ pub mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
 pub mod failure_cause;
+pub(crate) mod feed;
 // Deferred to task-path phase
 // pub mod handle;
 pub mod log_targets;

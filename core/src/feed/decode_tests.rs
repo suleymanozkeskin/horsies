@@ -1,0 +1,865 @@
+//! The typed decode: pure cases of every kind, the round trip of the ten
+//! kinds through the feed with real registry reads, the production writers
+//! (send, end, begin), a rolled back writer, and the proof that no input,
+//! result or error value reaches the feed.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, TimeZone, Utc};
+use uuid::Uuid;
+
+use super::decode::{
+    decode_event, needs_of, read_facts, DecodeFacts, EventDecodeError, IncidentRow, NameCache,
+};
+use super::event::{
+    ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent, FeedField, FireRefusalCode,
+    InboxItemKind, IncidentExecutionMode, RunOrigin, SignalDelivery, TaskRunEndCause, TaskRunEvent,
+    WorkflowRunEvent,
+};
+use super::packed::{FeedEventKind, PackedEvent};
+use super::position::FeedPosition;
+use super::reader::{
+    read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
+    FeedReadRequest, FeedReaderName, FeedStart,
+};
+use super::sequencer::{sequence_until_idle, SequenceBatch};
+use super::support::{
+    event_of, feed_fixture, pending_groups, send_plain, sequenced_groups, write_group, PLAIN_TASK,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::catalog::{
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
+    SeatEndCode, WorkflowStateChangeCause,
+};
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
+
+fn at() -> DateTime<Utc> {
+    Utc.timestamp_micros(1_796_000_000_123_456)
+        .single()
+        .expect("a time")
+}
+
+fn run(n: u128) -> Uuid {
+    Uuid::from_u128(0x0198_a1b2_c3d4_7e5f_8a6b_0000_0000_0000 + n)
+}
+
+fn event(kind: FeedEventKind, code: i16, detail: i16, number: i64) -> PackedEvent {
+    PackedEvent {
+        kind,
+        subject: Some(run(1)),
+        other: None,
+        code,
+        detail,
+        number,
+        at: at(),
+        data: Vec::new(),
+        reason: None,
+    }
+}
+
+fn facts() -> DecodeFacts {
+    DecodeFacts {
+        task_names: HashMap::from([(11, "jobs.send_mail".to_owned())]),
+        workflow_versions: HashMap::from([(21, ("billing".to_owned(), 3))]),
+        schedule_names: HashMap::from([(31, "nightly".to_owned())]),
+        error_codes: HashMap::from([
+            (41, "TASK_TIMEOUT".to_owned()),
+            (42, "OVER_QUOTA".to_owned()),
+            (43, "CANCELLED_BY_RUN".to_owned()),
+            (44, "DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned()),
+            (45, "NOT_A_CANCEL_CAUSE".to_owned()),
+        ]),
+        signal_names: HashMap::from([(51, "approval".to_owned())]),
+        incidents: HashMap::from([(
+            61,
+            IncidentRow {
+                worker_id: 9,
+                exit_value: Some(137),
+                suspect_count: 4,
+            },
+        )]),
+    }
+}
+
+fn decoded(event: &PackedEvent) -> FeedEvent {
+    decode_event(event, &facts()).unwrap_or_else(|error| panic!("{event:?}: {error}"))
+}
+
+#[test]
+fn a_task_run_sent_names_its_task_and_keeps_an_origin_field_that_the_event_does_not_hold_as_not_packed(
+) {
+    let mut sent = event(FeedEventKind::TaskRunSent, 4, 1, 11);
+    sent.other = Some(run(2));
+    assert_eq!(
+        decoded(&sent),
+        FeedEvent::TaskRun(TaskRunEvent::Sent {
+            run: run(1),
+            task_name: "jobs.send_mail".to_owned(),
+            origin: RunOrigin::SentByRun {
+                run: FeedField::Known(run(2)),
+                step: FeedField::NotPacked,
+            },
+        })
+    );
+    let caller = decoded(&event(FeedEventKind::TaskRunSent, 1, 1, 11));
+    assert!(matches!(
+        caller,
+        FeedEvent::TaskRun(TaskRunEvent::Sent {
+            origin: RunOrigin::SentByCaller,
+            ..
+        })
+    ));
+    let hook = decoded(&event(FeedEventKind::TaskRunSent, 6, 1, 11));
+    assert!(matches!(
+        hook,
+        FeedEvent::TaskRun(TaskRunEvent::Sent {
+            origin: RunOrigin::EndHookOf {
+                step: FeedField::Known(None),
+                ..
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_task_run_end_gives_its_cause_by_the_end_kind_and_a_declared_error_is_its_code_only() {
+    let cause_of = |code: i16, number: i64| match decoded(&event(
+        FeedEventKind::TaskRunEnded,
+        code,
+        1,
+        number,
+    )) {
+        FeedEvent::TaskRun(TaskRunEvent::Ended { cause, end, .. }) => (end, cause),
+        other => panic!("not an end: {other:?}"),
+    };
+    assert_eq!(
+        cause_of(1, 0),
+        (RunEndKind::Completed, TaskRunEndCause::NoCause)
+    );
+    assert_eq!(
+        cause_of(2, 41),
+        (
+            RunEndKind::Failed,
+            TaskRunEndCause::BuiltIn(BuiltInCode::TaskTimeout)
+        )
+    );
+    assert_eq!(
+        cause_of(2, 42),
+        (
+            RunEndKind::Failed,
+            TaskRunEndCause::DeclaredError {
+                code: "OVER_QUOTA".to_owned()
+            }
+        )
+    );
+    assert_eq!(
+        cause_of(3, 43),
+        (
+            RunEndKind::Cancelled,
+            TaskRunEndCause::Cancel(CancelCause::CancelledByRun)
+        )
+    );
+    assert_eq!(
+        cause_of(4, 44),
+        (
+            RunEndKind::DeadlinePassed,
+            TaskRunEndCause::Deadline(DeadlineCause::DeadlinePassedBeforeAttempt)
+        )
+    );
+}
+
+#[test]
+fn an_event_with_an_unknown_registry_id_or_a_code_outside_its_catalog_is_refused() {
+    let unknown_task = event(FeedEventKind::TaskRunSent, 1, 1, 999);
+    assert_eq!(
+        decode_event(&unknown_task, &facts()),
+        Err(EventDecodeError::NameNotRegistered {
+            registry: "task name",
+            id: 999
+        })
+    );
+    let bad_cancel = event(FeedEventKind::TaskRunEnded, 3, 1, 45);
+    assert!(matches!(
+        decode_event(&bad_cancel, &facts()),
+        Err(EventDecodeError::EndCodeNotInCatalog {
+            end: RunEndKind::Cancelled,
+            ..
+        })
+    ));
+    let bad_origin = event(FeedEventKind::TaskRunSent, 9, 1, 11);
+    assert!(matches!(
+        decode_event(&bad_origin, &facts()),
+        Err(EventDecodeError::CodeNotInCatalog {
+            field: "task run origin",
+            ..
+        })
+    ));
+    let mut no_subject = event(FeedEventKind::TaskRunSent, 1, 1, 11);
+    no_subject.subject = None;
+    assert_eq!(
+        decode_event(&no_subject, &facts()),
+        Err(EventDecodeError::MissingSubject {
+            kind: FeedEventKind::TaskRunSent
+        })
+    );
+}
+
+#[test]
+fn a_wake_up_end_reads_its_data_and_an_exit_value_exists_exactly_with_an_exit_kind_that_has_one() {
+    let mut wake = event(FeedEventKind::WakeUpEnded, 8, 1, 77);
+    let began = 1_796_000_000_000_000_i64 - 946_684_800_000_000;
+    wake.data = [
+        began.to_be_bytes().to_vec(),
+        7_i32.to_be_bytes().to_vec(),
+        3_i32.to_be_bytes().to_vec(),
+        (-9_i32).to_be_bytes().to_vec(),
+    ]
+    .concat();
+    let FeedEvent::WorkflowRun(WorkflowRunEvent::WakeUpEnded { facts: end, .. }) = decoded(&wake)
+    else {
+        panic!("not a wake-up end");
+    };
+    assert_eq!(end.generation, 77);
+    assert_eq!(end.worker_id, 7);
+    assert_eq!(end.steps_recorded, 3);
+    assert_eq!(end.ended_how, SeatEndCode::CrashedAloneInFreshChildProcess);
+    assert_eq!(end.exit_kind, Some(ChildProcessExitKind::OsSignal));
+    assert_eq!(end.exit_value, Some(-9));
+    wake.detail = 0;
+    let FeedEvent::WorkflowRun(WorkflowRunEvent::WakeUpEnded { facts: none, .. }) = decoded(&wake)
+    else {
+        panic!("not a wake-up end");
+    };
+    assert_eq!(none.exit_kind, None);
+    assert_eq!(none.exit_value, None);
+    wake.data.truncate(19);
+    assert!(matches!(
+        decode_event(&wake, &facts()),
+        Err(EventDecodeError::DataShape { bytes: 19, .. })
+    ));
+}
+
+#[test]
+fn a_signal_without_a_reason_is_accepted_and_one_with_a_reason_is_an_end_request() {
+    let plain = decoded(&event(FeedEventKind::SignalReceived, 2, 0, 5));
+    assert_eq!(
+        plain,
+        FeedEvent::WorkflowRun(WorkflowRunEvent::SignalAccepted {
+            run: run(1),
+            signal: FeedField::NotPacked,
+            delivery: SignalDelivery::Buffered,
+        })
+    );
+    let mut request = event(FeedEventKind::SignalReceived, 1, 0, 6);
+    request.reason = Some("wind down".to_owned());
+    assert_eq!(
+        decoded(&request),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested {
+            run: run(1),
+            window_ends_at: FeedField::NotPacked,
+            reason: "wind down".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn the_stored_workflow_run_events_decode_by_their_event_kind() {
+    let mut state = event(FeedEventKind::WorkflowRunEvent, 1, 1, 100);
+    let command_id = run(7);
+    state.data = command_id.as_bytes().to_vec();
+    state.reason = Some("operator pause".to_owned());
+    assert_eq!(
+        decoded(&state),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
+            run: run(1),
+            event_seq: 100,
+            cause: WorkflowStateChangeCause::PausedByOperator,
+            state: FeedField::NotPacked,
+            command: Some(CommandFacts {
+                command_id,
+                issued_by: CommandIssuerFacts::Operator
+            }),
+            reason: Some("operator pause".to_owned()),
+        })
+    );
+    let quarantined = decoded(&event(FeedEventKind::WorkflowRunEvent, 2, 2, 101));
+    assert!(matches!(
+        quarantined,
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Quarantined {
+            quarantine_seq: 101,
+            reason: QuarantineReason::JournalMismatch,
+            ..
+        })
+    ));
+    let duplicate = decoded(&event(FeedEventKind::WorkflowRunEvent, 5, 3, 102));
+    assert!(matches!(
+        duplicate,
+        FeedEvent::WorkflowRun(WorkflowRunEvent::DuplicateInboxItemDropped {
+            item_kind: InboxItemKind::ChildEnded,
+            ..
+        })
+    ));
+    let mut hook = event(FeedEventKind::WorkflowRunEvent, 10, 2, 103);
+    hook.data = 2_i16.to_be_bytes().to_vec();
+    assert!(matches!(
+        decoded(&hook),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::EndHookNotStarted {
+            hook: FeedField::Known(2),
+            cause: HookNotStartedCause::RunLimitFull,
+            ..
+        })
+    ));
+    let mut consumed = event(FeedEventKind::WorkflowRunEvent, 11, 0, 104);
+    consumed.data = [
+        51_i32.to_be_bytes().to_vec(),
+        vec![0; 16],
+        9_i64.to_be_bytes().to_vec(),
+    ]
+    .concat();
+    assert!(matches!(
+        decoded(&consumed),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::SignalConsumed {
+            signal: FeedField::Known(ref name),
+            signal_seq: FeedField::Known(9),
+            ..
+        }) if name == "approval"
+    ));
+}
+
+#[test]
+fn an_incident_reads_its_row_and_a_swept_row_is_a_named_absence() {
+    let incident = decoded(&event(FeedEventKind::ChildProcessIncident, 2, 1, 61));
+    assert_eq!(
+        incident,
+        FeedEvent::ChildProcessIncident(ChildProcessIncident {
+            incident_id: 61,
+            at: at(),
+            execution_mode: IncidentExecutionMode::SharedAsync,
+            exit_kind: ChildProcessExitKind::OsSignal,
+            worker_id: FeedField::Known(9),
+            exit_value: FeedField::Known(Some(137)),
+            suspect_count: FeedField::Known(4),
+        })
+    );
+    let swept = decoded(&event(FeedEventKind::ChildProcessIncident, 3, 4, 62));
+    assert!(matches!(
+        swept,
+        FeedEvent::ChildProcessIncident(ChildProcessIncident {
+            worker_id: FeedField::FactRowGone,
+            exit_value: FeedField::FactRowGone,
+            suspect_count: FeedField::FactRowGone,
+            execution_mode: IncidentExecutionMode::SharedThread,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_refused_fire_reads_its_schedule_cause_and_skipped_count() {
+    let mut refused = event(FeedEventKind::ScheduleFireRefused, 2, 0, 31);
+    refused.subject = None;
+    refused.data = [
+        (1_796_000_001_000_000_i64 - 946_684_800_000_000)
+            .to_be_bytes()
+            .to_vec(),
+        5_i32.to_be_bytes().to_vec(),
+    ]
+    .concat();
+    let FeedEvent::ScheduleFireRefused(fire) = decoded(&refused) else {
+        panic!("not a refused fire");
+    };
+    assert_eq!(fire.schedule, "nightly");
+    assert_eq!(fire.code, FireRefusalCode::RunLimitFull);
+    assert_eq!(fire.skipped_before, 5);
+    assert_eq!(fire.fire_time, at());
+}
+
+// ---------------------------------------------------------------------------
+// Through the feed, with real registry reads
+// ---------------------------------------------------------------------------
+
+async fn read_all(
+    fx: &crate::test_support::task_send_fixture::TaskSendFixture,
+    reader: &str,
+) -> Vec<(FeedPosition, PackedEvent)> {
+    let name = FeedReaderName::parse(reader).expect("a name");
+    let _registered = register_reader(
+        &fx.core,
+        StatementLog::Off,
+        &name,
+        FeedStart::After(FeedPosition::BEFORE_THE_FIRST),
+        FeedMaxLag::new(std::time::Duration::from_secs(3_600)).expect("a lag"),
+    )
+    .await
+    .expect("register");
+    let saves = FeedPositionSaves::of_design();
+    let context = FeedReadContext {
+        pool: &fx.core,
+        log: StatementLog::Off,
+        saves: &saves,
+        doorbell: Doorbell::PollOnly,
+    };
+    let mut after = FeedPosition::BEFORE_THE_FIRST;
+    let mut out = Vec::new();
+    loop {
+        let request = FeedReadRequest {
+            name: &name,
+            after,
+            max_wait: std::time::Duration::ZERO,
+        };
+        match read_feed(&context, &request).await.expect("read") {
+            FeedRead::Window {
+                groups,
+                last_position,
+            } => {
+                for group in groups {
+                    out.extend(
+                        group
+                            .events
+                            .into_iter()
+                            .map(|event| (group.position, event)),
+                    );
+                }
+                after = last_position;
+            }
+            FeedRead::Empty { .. } => return out,
+        }
+    }
+}
+
+async fn sequence_all(fx: &crate::test_support::task_send_fixture::TaskSendFixture) {
+    let _idle = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+        .await
+        .expect("sequence");
+}
+
+#[tokio::test]
+async fn a_send_and_an_end_reach_the_feed_as_typed_events_and_a_begin_writes_none() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let begun_run = send_plain(&fx, "begun").await;
+    sequence_all(&fx).await;
+    observer
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             WHERE task_run_id = $1 AND state = 1",
+            &[&begun_run, &fx.ids.worker_id],
+        )
+        .await
+        .expect("begin the attempt");
+    assert_eq!(
+        pending_groups(&observer).await,
+        0,
+        "a begin writes no feed group"
+    );
+    let ended_run = send_plain(&fx, "ended").await;
+    let _ended_at = fx
+        .end_task_run_completed(ended_run, fx.period_14d_class)
+        .await;
+    sequence_all(&fx).await;
+    let all = read_all(&fx, "send-and-end").await;
+    let kinds: Vec<FeedEventKind> = all.iter().map(|(_, event)| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            FeedEventKind::TaskRunSent,
+            FeedEventKind::TaskRunSent,
+            FeedEventKind::TaskRunEnded
+        ]
+    );
+    let needs = needs_of(all.iter().map(|(_, event)| event));
+    let cache = NameCache::default();
+    let read = read_facts(&fx.core, StatementLog::Off, &cache, &needs)
+        .await
+        .expect("facts");
+    let typed: Vec<FeedEvent> = all
+        .iter()
+        .map(|(_, event)| decode_event(event, &read).expect("decode"))
+        .collect();
+    assert_eq!(
+        typed[1..],
+        [
+            FeedEvent::TaskRun(TaskRunEvent::Sent {
+                run: ended_run,
+                task_name: PLAIN_TASK.to_owned(),
+                origin: RunOrigin::SentByCaller,
+            }),
+            FeedEvent::TaskRun(TaskRunEvent::Ended {
+                run: ended_run,
+                end: RunEndKind::Completed,
+                cause: TaskRunEndCause::NoCause,
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_writer_that_rolls_back_emits_no_event() {
+    let fx = feed_fixture().await;
+    let mut writer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let tx = writer.transaction().await.expect("begin");
+    write_group(
+        &tx,
+        &[event_of(
+            FeedEventKind::TaskRunSent,
+            Uuid::new_v4(),
+            Utc::now(),
+        )],
+    )
+    .await;
+    tx.rollback().await.expect("rollback");
+    assert_eq!(pending_groups(&observer).await, 0);
+    sequence_all(&fx).await;
+    assert!(sequenced_groups(&observer).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_ten_kinds_round_trip_through_pending_sequenced_read_and_typed_decode() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    seed_registries(&observer, &fx).await;
+    let events = ten_kinds(&fx).await;
+    let mut writer = crate::test_support::connect(fx.pool.url()).await;
+    let tx = writer.transaction().await.expect("begin");
+    for event in &events {
+        write_group(&tx, std::slice::from_ref(event)).await;
+    }
+    tx.commit().await.expect("commit");
+    sequence_all(&fx).await;
+    let read = read_all(&fx, "ten-kinds").await;
+    assert_eq!(read.len(), 10);
+    let positions: Vec<i64> = read.iter().map(|(position, _)| position.get()).collect();
+    assert_eq!(
+        positions,
+        (1..=10).collect::<Vec<i64>>(),
+        "one group each, dense, contiguous"
+    );
+    let packed: Vec<PackedEvent> = read.into_iter().map(|(_, event)| event).collect();
+    assert_eq!(
+        packed, events,
+        "the packed events are what the writer wrote"
+    );
+    let needs = needs_of(&packed);
+    let facts = read_facts(&fx.core, StatementLog::Off, &NameCache::default(), &needs)
+        .await
+        .expect("facts");
+    for event in &packed {
+        let typed =
+            decode_event(event, &facts).unwrap_or_else(|error| panic!("{event:?}: {error}"));
+        let family_ok = matches!(
+            (event.kind, &typed),
+            (
+                FeedEventKind::TaskRunSent
+                    | FeedEventKind::TaskRunEnded
+                    | FeedEventKind::AttemptSuperseded,
+                FeedEvent::TaskRun(_),
+            ) | (
+                FeedEventKind::WorkflowRunStarted
+                    | FeedEventKind::SignalReceived
+                    | FeedEventKind::SignalConsumed
+                    | FeedEventKind::WakeUpEnded
+                    | FeedEventKind::WorkflowRunEvent,
+                FeedEvent::WorkflowRun(_),
+            ) | (
+                FeedEventKind::ChildProcessIncident,
+                FeedEvent::ChildProcessIncident(_)
+            ) | (
+                FeedEventKind::ScheduleFireRefused,
+                FeedEvent::ScheduleFireRefused(_)
+            )
+        );
+        assert!(family_ok, "{:?} decoded to {typed:?}", event.kind);
+    }
+}
+
+#[tokio::test]
+async fn no_input_result_or_error_value_reaches_the_feed() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let marker = "SECRET-PAYLOAD-4711";
+    let task_run = send_plain(&fx, marker).await;
+    let _ended_at = fx
+        .end_task_run_completed(task_run, fx.period_14d_class)
+        .await;
+    sequence_all(&fx).await;
+    let rows = observer
+        .query(
+            "SELECT events FROM horsies.horsies_feed_events ORDER BY position",
+            &[],
+        )
+        .await
+        .expect("read the feed rows");
+    assert!(!rows.is_empty());
+    let mut longest_reason = 0;
+    for row in rows {
+        let bytes: Vec<u8> = row.get(0);
+        assert!(
+            !bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes()),
+            "the input marker is in a feed row"
+        );
+    }
+    for (_, event) in read_all(&fx, "payload-scan").await {
+        longest_reason = longest_reason.max(event.reason.as_deref().map_or(0, str::len));
+        assert!(
+            event.data.len() <= 1_024,
+            "a data element is at most 1,024 bytes"
+        );
+    }
+    assert!(longest_reason <= 1_024, "the reason is at most 1,024 bytes");
+}
+
+async fn seed_registries(
+    client: &tokio_postgres::Client,
+    fx: &crate::test_support::task_send_fixture::TaskSendFixture,
+) {
+    let queue = fx.ids.queues["default"];
+    client
+        .batch_execute(&format!(
+            "INSERT INTO horsies.horsies_workflows (workflow_id, form, name) VALUES (9001, 1, 'billing'); \
+             INSERT INTO horsies.horsies_workflow_versions (workflow_version_id, workflow_id, \
+                 wake_up_queue_id, wake_up_priority, version, execution_mode, run_deadline_kind) \
+                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2); \
+             INSERT INTO horsies.horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
+                 VALUES (9051, 9001, 8, 'approval'); \
+             INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES (9031, 'nightly'); \
+             INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (9042, 'OVER_QUOTA'); \
+             INSERT INTO horsies.horsies_child_process_incidents \
+                 (incident_id, at, worker_id, exit_value, execution_mode, exit_kind, suspect_count, suspects) \
+                 VALUES (9061, now(), {worker}, 137, 2, 1, 4, '\\x01'::bytea)",
+            worker = fx.ids.worker_id
+        ))
+        .await
+        .expect("seed the registries");
+}
+
+async fn ten_kinds(
+    fx: &crate::test_support::task_send_fixture::TaskSendFixture,
+) -> Vec<PackedEvent> {
+    let task_name_id = i64::from(fx.ids.task_names[PLAIN_TASK]);
+    let mut sent = event(FeedEventKind::TaskRunSent, 1, 1, task_name_id);
+    sent.other = None;
+    let ended = event(FeedEventKind::TaskRunEnded, 2, 1, 9042);
+    let superseded = event(FeedEventKind::AttemptSuperseded, 8, 1, 2);
+    let started = event(FeedEventKind::WorkflowRunStarted, 1, 1, 9021);
+    let received = event(FeedEventKind::SignalReceived, 1, 0, 3);
+    let mut consumed = event(FeedEventKind::SignalConsumed, 0, 0, 3);
+    consumed.data = 4_i32.to_be_bytes().to_vec();
+    let mut wake = event(FeedEventKind::WakeUpEnded, 1, 0, 1);
+    wake.data = [
+        0_i64.to_be_bytes().to_vec(),
+        1_i32.to_be_bytes().to_vec(),
+        2_i32.to_be_bytes().to_vec(),
+        0_i32.to_be_bytes().to_vec(),
+    ]
+    .concat();
+    let mut stored = event(FeedEventKind::WorkflowRunEvent, 1, 1, 7);
+    stored.reason = Some("operator pause".to_owned());
+    let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 9061);
+    incident.subject = None;
+    let mut refused = event(FeedEventKind::ScheduleFireRefused, 2, 0, 9031);
+    refused.subject = None;
+    refused.data = [0_i64.to_be_bytes().to_vec(), 1_i32.to_be_bytes().to_vec()].concat();
+    vec![
+        sent, ended, superseded, started, received, consumed, wake, stored, incident, refused,
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// The frozen data layouts
+// ---------------------------------------------------------------------------
+
+fn stored_micros(unix_micros: i64) -> [u8; 8] {
+    (unix_micros - 946_684_800_000_000).to_be_bytes()
+}
+
+fn layout_facts() -> DecodeFacts {
+    let mut facts = facts();
+    facts.signal_names.insert(
+        52,
+        crate::broker::registries::RESERVED_END_REQUEST_SIGNAL.to_owned(),
+    );
+    facts
+}
+
+#[test]
+fn the_data_of_a_sent_event_gives_the_step_the_rerun_source_and_the_fire_of_its_origin() {
+    let mut step = event(FeedEventKind::TaskRunSent, 4, 1, 11);
+    step.other = Some(run(2));
+    step.data = 6_i32.to_be_bytes().to_vec();
+    assert!(matches!(
+        decoded(&step),
+        FeedEvent::TaskRun(TaskRunEvent::Sent {
+            origin: RunOrigin::SentByRun {
+                step: FeedField::Known(Some(6)),
+                ..
+            },
+            ..
+        })
+    ));
+    let mut rerun = event(FeedEventKind::TaskRunSent, 3, 1, 11);
+    rerun.data = run(9).as_bytes().to_vec();
+    assert!(matches!(
+        decoded(&rerun),
+        FeedEvent::TaskRun(TaskRunEvent::Sent {
+            origin: RunOrigin::RerunOf { source: FeedField::Known(source) },
+            ..
+        }) if source == run(9)
+    ));
+    let mut fire = event(FeedEventKind::TaskRunSent, 2, 1, 11);
+    fire.data = [
+        31_i32.to_be_bytes().to_vec(),
+        stored_micros(1_796_000_000_000_000).to_vec(),
+    ]
+    .concat();
+    let FeedEvent::TaskRun(TaskRunEvent::Sent { origin, .. }) = decoded(&fire) else {
+        panic!("not a sent event");
+    };
+    assert_eq!(
+        origin,
+        RunOrigin::ScheduledFire {
+            schedule: FeedField::Known("nightly".to_owned()),
+            fire_time: FeedField::Known(
+                Utc.timestamp_micros(1_796_000_000_000_000)
+                    .single()
+                    .expect("a time")
+            ),
+        }
+    );
+}
+
+#[test]
+fn an_attempt_superseded_names_its_failure_code_from_its_data() {
+    let mut superseded = event(FeedEventKind::AttemptSuperseded, 8, 1, 2);
+    superseded.data = 41_i32.to_be_bytes().to_vec();
+    assert!(matches!(
+        decoded(&superseded),
+        FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
+            code: FeedField::Known(super::event::AttemptFailureCode::BuiltIn(
+                BuiltInCode::TaskTimeout
+            )),
+            ..
+        })
+    ));
+    superseded.data = 42_i32.to_be_bytes().to_vec();
+    assert!(matches!(
+        decoded(&superseded),
+        FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
+            code: FeedField::Known(super::event::AttemptFailureCode::DeclaredError { .. }),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_signal_names_itself_in_its_data_and_the_end_request_is_the_reserved_name() {
+    let mut accepted = event(FeedEventKind::SignalReceived, 1, 0, 5);
+    accepted.data = 51_i32.to_be_bytes().to_vec();
+    assert!(matches!(
+        decode_event(&accepted, &layout_facts()),
+        Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::SignalAccepted {
+            signal: FeedField::Known(ref name),
+            ..
+        })) if name == "approval"
+    ));
+    let mut request = event(FeedEventKind::SignalReceived, 1, 0, 6);
+    request.data = [
+        52_i32.to_be_bytes().to_vec(),
+        stored_micros(1_796_000_100_000_000).to_vec(),
+    ]
+    .concat();
+    request.reason = Some("wind down".to_owned());
+    assert!(matches!(
+        decode_event(&request, &layout_facts()),
+        Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested {
+            window_ends_at: FeedField::Known(_),
+            ..
+        }))
+    ));
+    let mut consumed = event(FeedEventKind::SignalConsumed, 0, 0, 5);
+    consumed.data = [51_i32.to_be_bytes().to_vec(), 4_i32.to_be_bytes().to_vec()].concat();
+    assert!(matches!(
+        decoded(&consumed),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::SignalConsumed {
+            signal: FeedField::Known(_),
+            step: FeedField::Known(4),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_incident_reads_its_worker_exit_value_and_suspect_count_from_its_data_and_not_from_a_row() {
+    let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 9_999);
+    incident.subject = None;
+    incident.data = [
+        5_i32.to_be_bytes().to_vec(),
+        9_i32.to_be_bytes().to_vec(),
+        3_i16.to_be_bytes().to_vec(),
+    ]
+    .concat();
+    assert!(matches!(
+        decoded(&incident),
+        FeedEvent::ChildProcessIncident(ChildProcessIncident {
+            worker_id: FeedField::Known(5),
+            exit_value: FeedField::Known(Some(9)),
+            suspect_count: FeedField::Known(3),
+            ..
+        })
+    ));
+    incident.data.pop();
+    assert!(matches!(
+        decode_event(&incident, &facts()),
+        Err(EventDecodeError::DataShape { bytes: 9, .. })
+    ));
+}
+
+#[test]
+fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_a_legacy_body_gives_none() {
+    let mut state = event(FeedEventKind::WorkflowRunEvent, 1, 1, 100);
+    state.data = vec![1, 0, 0, 0, 7, 2];
+    assert!(matches!(
+        decoded(&state),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
+            state: FeedField::Known(crate::catalog::WorkflowRunStateCode::Paused),
+            command: None,
+            ..
+        })
+    ));
+    let mut command = event(FeedEventKind::WorkflowRunEvent, 1, 1, 101);
+    command.data = [run(7).as_bytes().to_vec(), vec![0, 0, 0, 0, 0, 1]].concat();
+    assert!(matches!(
+        decoded(&command),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
+            state: FeedField::Known(crate::catalog::WorkflowRunStateCode::Active),
+            command: Some(_),
+            ..
+        })
+    ));
+    let mut released = event(FeedEventKind::WorkflowRunEvent, 6, 0, 102);
+    released.data = [run(8).as_bytes().to_vec(), vec![1, 0, 0, 0, 3, 0]].concat();
+    assert!(matches!(
+        decoded(&released),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepReleased {
+            step: FeedField::Known(3),
+            child: FeedField::Known(_),
+            ..
+        })
+    ));
+    let mut legacy = event(FeedEventKind::WorkflowRunEvent, 1, 1, 103);
+    legacy.data = run(7).as_bytes().to_vec();
+    assert!(matches!(
+        decoded(&legacy),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
+            state: FeedField::NotPacked,
+            command: Some(_),
+            ..
+        })
+    ));
+}

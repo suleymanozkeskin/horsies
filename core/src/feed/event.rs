@@ -1,0 +1,303 @@
+//! The typed event family of the feed: what a packed event says, in the
+//! closed types of the catalog.
+//!
+//! One packed event gives one event of this family. A field that the packed
+//! event does not hold is a [`FeedField`], never a guess: either the packed
+//! event does not carry it ([`FeedField::NotPacked`]) or the fact row that
+//! holds it was read and is gone ([`FeedField::FactRowGone`]). Every such field
+//! is behind this one type, so a later change of its source (a writer that
+//! packs it, or a read of its fact row) changes the decoder of that field and
+//! no consumer.
+//!
+//! Nothing here holds a user input, a result or an error value: every
+//! field is an id, a name, a code, a number or a time. A declared error is its
+//! code text only.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::catalog::{
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
+    SeatEndCode, WorkflowStateChangeCause,
+};
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
+
+/// A field that the packed event may not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FeedField<T> {
+    Known(T),
+    /// The packed event does not carry it, and no read of a fact row supplies
+    /// it in this build.
+    NotPacked,
+    /// The fact row that holds it was read and no longer exists (swept with
+    /// its retention range).
+    FactRowGone,
+}
+
+/// An event of the feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FeedEvent {
+    TaskRun(TaskRunEvent),
+    WorkflowRun(WorkflowRunEvent),
+    ChildProcessIncident(ChildProcessIncident),
+    ScheduleFireRefused(ScheduleFireRefused),
+}
+
+/// What made a run. The run and step fields of an origin that the packed event
+/// does not hold are [`FeedField`]s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunOrigin {
+    /// A caller outside every run sent or started it.
+    SentByCaller,
+    /// A schedule fired it.
+    ScheduledFire {
+        schedule: FeedField<String>,
+        fire_time: FeedField<DateTime<Utc>>,
+    },
+    /// A run's code sent or started it (a graph step, a child start, a durable
+    /// function's send or start).
+    SentByRun {
+        run: FeedField<Uuid>,
+        step: FeedField<Option<u32>>,
+    },
+    /// A rerun of `source`.
+    RerunOf { source: FeedField<Uuid> },
+    /// An end hook of `run`; `step`: the step whose end started it, `None`
+    /// for the end of the run.
+    EndHookOf {
+        run: FeedField<Uuid>,
+        step: FeedField<Option<u32>>,
+    },
+}
+
+/// Why a task run ended, by the end kind. The declared error is its code
+/// only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TaskRunEndCause {
+    /// The run completed: no cause.
+    NoCause,
+    BuiltIn(BuiltInCode),
+    Cancel(CancelCause),
+    Deadline(DeadlineCause),
+    DeclaredError {
+        code: String,
+    },
+}
+
+/// The failure code of a superseded attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AttemptFailureCode {
+    BuiltIn(BuiltInCode),
+    DeclaredError { code: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TaskRunEvent {
+    Sent {
+        run: Uuid,
+        task_name: String,
+        origin: RunOrigin,
+    },
+    Ended {
+        run: Uuid,
+        end: RunEndKind,
+        cause: TaskRunEndCause,
+    },
+    AttemptSuperseded {
+        run: Uuid,
+        attempt: u32,
+        /// How the attempt ended on its seat.
+        ended_how: SeatEndCode,
+        code: FeedField<AttemptFailureCode>,
+    },
+}
+
+/// How a signal was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignalDelivery {
+    /// A waiting step of the run took the signal.
+    Delivered,
+    /// The run keeps the signal in its buffer.
+    Buffered,
+}
+
+/// The kind of an inbox item that was dropped as a duplicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InboxItemKind {
+    StepEnded,
+    SignalArrived,
+    ChildEnded,
+    Command,
+    OtherRunChanged,
+    ReplyArrived,
+}
+
+/// The ids that a command event holds: the command id, the issuing run and,
+/// for a durable function, its step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandIssuerFacts {
+    Operator,
+    TaskRun { task_run: Uuid },
+    DurableRun { workflow_run: Uuid, step: i32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandFacts {
+    pub command_id: Uuid,
+    pub issued_by: CommandIssuerFacts,
+}
+
+/// The facts of a wake-up end that the data of a kind 7 event holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WakeUpEndFacts {
+    pub generation: i64,
+    pub began_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub worker_id: i32,
+    pub steps_recorded: i32,
+    pub ended_how: SeatEndCode,
+    pub exit_kind: Option<ChildProcessExitKind>,
+    /// Present exactly when `exit_kind` is an OS signal, the core stopped, or
+    /// another exit code.
+    pub exit_value: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorkflowRunEvent {
+    Started {
+        run: Uuid,
+        workflow_name: String,
+        workflow_version: u16,
+        origin: RunOrigin,
+    },
+    SignalAccepted {
+        run: Uuid,
+        signal: FeedField<String>,
+        delivery: SignalDelivery,
+    },
+    /// The end request of a durable function run: the signal of the reserved
+    /// name, with its reason.
+    EndRequested {
+        run: Uuid,
+        window_ends_at: FeedField<DateTime<Utc>>,
+        reason: String,
+    },
+    SignalConsumed {
+        run: Uuid,
+        signal: FeedField<String>,
+        signal_seq: FeedField<i64>,
+        step: FeedField<u32>,
+    },
+    WakeUpEnded {
+        run: Uuid,
+        facts: WakeUpEndFacts,
+    },
+    /// A state change with its cause. The state after the change is not packed.
+    StateChanged {
+        run: Uuid,
+        event_seq: i64,
+        cause: WorkflowStateChangeCause,
+        state: FeedField<crate::catalog::WorkflowRunStateCode>,
+        command: Option<CommandFacts>,
+        reason: Option<String>,
+    },
+    Quarantined {
+        run: Uuid,
+        /// The quarantine id: the seq of the event.
+        quarantine_seq: i64,
+        reason: QuarantineReason,
+        since: DateTime<Utc>,
+        detail: FeedField<String>,
+    },
+    CommandApplied {
+        run: Uuid,
+        event_seq: i64,
+        command: Option<CommandFacts>,
+        reason: Option<String>,
+    },
+    EndHookNotStarted {
+        run: Uuid,
+        step: FeedField<Option<u32>>,
+        hook: FeedField<u16>,
+        cause: HookNotStartedCause,
+    },
+    StepRecorded {
+        run: Uuid,
+        event_seq: i64,
+        step: FeedField<u32>,
+    },
+    ChildStepReleased {
+        run: Uuid,
+        event_seq: i64,
+        step: FeedField<u32>,
+        child: FeedField<Uuid>,
+    },
+    SignalNotConsumedAtEnd {
+        run: Uuid,
+        event_seq: i64,
+        signal: FeedField<String>,
+    },
+    DuplicateInboxItemDropped {
+        run: Uuid,
+        item_kind: InboxItemKind,
+    },
+    VersionMoved {
+        run: Uuid,
+        event_seq: i64,
+        version: FeedField<u16>,
+    },
+    VersionMoveRefused {
+        run: Uuid,
+        event_seq: i64,
+        version: FeedField<u16>,
+        detail: FeedField<String>,
+    },
+}
+
+/// The mode of the shared child process that died.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IncidentExecutionMode {
+    SharedAsync,
+    SharedThread,
+}
+
+/// A shared child process died without a known culprit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChildProcessIncident {
+    pub incident_id: i64,
+    pub at: DateTime<Utc>,
+    pub execution_mode: IncidentExecutionMode,
+    pub exit_kind: ChildProcessExitKind,
+    pub worker_id: FeedField<i32>,
+    pub exit_value: FeedField<Option<i32>>,
+    pub suspect_count: FeedField<u16>,
+}
+
+/// Why a fire time made no run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FireRefusalCode {
+    IdRangeClosed,
+    RunLimitFull,
+    QueueNotServedForTaskMode,
+    ValueOverRegisteredLimit,
+    FireTimeTakenByAnotherRun,
+}
+
+/// A schedule fire time that made no run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScheduleFireRefused {
+    pub schedule: String,
+    pub fire_time: DateTime<Utc>,
+    pub code: FireRefusalCode,
+    pub refused_at: DateTime<Utc>,
+    pub skipped_before: u32,
+}

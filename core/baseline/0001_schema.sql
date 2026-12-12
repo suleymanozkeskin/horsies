@@ -2829,8 +2829,9 @@ BEGIN
 END $$;
 
 -- one sequencer transaction. The caller runs it alone in its transaction with synchronous_commit on and commits.
--- Returns -1 when another sequencer holds the lock (nothing written), else the count of moved group rows (0: none
--- pending). It takes whole writing transactions (all pending rows of an xact_id commit together, so one snapshot
+-- Returns -1 when another sequencer holds the lock (nothing written), -2 when the counter row does not exist yet
+-- (nothing written: every group stays pending until the first registration seeds the row), else the count of moved
+-- group rows (0: none pending). It takes whole writing transactions (all pending rows of an xact_id commit together, so one snapshot
 -- holds all or none of them), at most p_batch of them (FEED_SEQUENCE_BATCH), oldest xact_id first; deletes them; adds
 -- their count to the counter; and inserts them with the positions base.. base + n - 1 in (xact_id, seq) order. If an
 -- insert finds no leaf, the statement fails, the transaction rolls back, and every row stays pending. Locks: the
@@ -2846,6 +2847,9 @@ DECLARE
 BEGIN
     IF NOT pg_try_advisory_xact_lock(1213354831, 0) THEN
         RETURN -1;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM horsies_feed_counter) THEN
+        RETURN -2;
     END IF;
     WITH x AS MATERIALIZED (
         SELECT xact_id FROM horsies_feed_pending GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
