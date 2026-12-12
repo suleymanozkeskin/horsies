@@ -24,10 +24,11 @@ mod read;
 mod statements;
 pub(in crate::broker::ops) mod summary;
 
+#[cfg(test)]
+pub use filter::RunListRequestError;
 pub use filter::{
-    NotCompletedEnd, OpenTaskState, RunFilter, RunFilterError, RunListCursor, RunListRequest,
-    RunListRequestError, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope,
-    WorkflowTarget,
+    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunSubject,
+    RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
 pub use read::{list_runs, ListRunsError, RunPage, RunPageScan};
 pub use summary::{RunState, RunSummary};

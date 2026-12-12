@@ -57,10 +57,9 @@ mod retention_ports;
 
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
-    DeadWorkerDeclared, DeadWorkerEntryReleaser, OwnerDeathTracker, ReapWorkersOptions,
-    ReapWorkersReport,
+    DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
 };
-pub use pass_memory::{PurgeCadence, ReaperPassMemory};
+pub use pass_memory::ReaperPassMemory;
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;

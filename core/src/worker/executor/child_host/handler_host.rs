@@ -28,7 +28,6 @@
 use std::io;
 use std::num::NonZeroUsize;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;

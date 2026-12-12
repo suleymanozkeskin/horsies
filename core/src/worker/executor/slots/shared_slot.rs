@@ -95,9 +95,11 @@ use crate::worker::executor::protocol::{
     CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, FailureDetail, ParentFrame,
     ProcessId, RssReading, RunRef, SharedResultFrame,
 };
+#[cfg(test)]
+use crate::worker::executor::supervisor::ChildExit;
 use crate::worker::executor::supervisor::{
-    log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, FrameWait,
-    LossCause, MailboxBound, SendFailure,
+    log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait, LossCause,
+    MailboxBound, SendFailure,
 };
 use crate::worker::probation::ChildExitTrigger;
 

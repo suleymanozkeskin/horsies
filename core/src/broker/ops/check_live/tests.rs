@@ -36,6 +36,7 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::task::Execution;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
@@ -675,6 +676,91 @@ async fn check_live_connection_budget_incl_relays() {
     connection.pool.close();
     app.drop().await;
     harness.teardown().await;
+}
+
+#[tokio::test]
+async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":1}"#.to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    let config = config_of(fx.pool.url());
+    let request = declared(&[], &[]);
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+    };
+
+    let unserved = route_findings_of(&fx, &inputs).await;
+    let queue_id = fx.ids.queues["default"];
+    insert_serving_worker(&client, fx.ids.worker_id, queue_id).await;
+    let served = route_findings_of(&fx, &inputs).await;
+
+    assert_eq!(unserved, [("default".to_owned(), Execution::Isolated)]);
+    assert!(served.is_empty(), "{served:?}");
+}
+
+/// The routes of the unserved-route findings of one live check.
+async fn route_findings_of(
+    fx: &TaskSendFixture,
+    inputs: &LiveCheckInputs<'_>,
+) -> Vec<(String, Execution)> {
+    match check_live(&fx.core, StatementLog::Off, inputs)
+        .await
+        .expect("the live check runs")
+    {
+        LiveCheckAnswer::Passed => Vec::new(),
+        LiveCheckAnswer::Problems(findings) => findings
+            .into_iter()
+            .filter_map(|finding| match finding {
+                LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } => {
+                    Some((queue, execution))
+                }
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+/// A snapshot of a live worker that serves `queue_id` with two isolated seats.
+async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, queue_id: i16) {
+    let queue_ids = vec![queue_id];
+    let empty_i32: Vec<i32> = Vec::new();
+    let empty_i16: Vec<i16> = Vec::new();
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_worker_states ( \
+                 worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
+                 pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
+                 seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
+                 child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
+                 child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 tasks_without_body, hostname, profile_name \
+             ) VALUES ( \
+                 $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
+                 9001, NULL, 0, 0, 0, \
+                 2, 0, 0, 0, \
+                 0, 0, 1, $2, \
+                 $3, $4, $4, $4, $4, \
+                 $3, 'test-worker-host', NULL \
+             )",
+            &[&worker_id, &queue_ids, &empty_i32, &empty_i16],
+        )
+        .await
+        .expect("insert the worker state snapshot");
 }
 
 #[tokio::test]

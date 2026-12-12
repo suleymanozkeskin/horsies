@@ -8,22 +8,10 @@
 
 use chrono::{DateTime, Utc};
 
-use super::schema::{
-    wire_text, CodeUnion, DecodeRefusal, EncodeRefusal, EventValue, ValueForm, WireValue,
-};
-use crate::catalog::CodeEnum;
-use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::queue::MAX_QUEUE_NAME_BYTES;
-use crate::core::config::worker_profile::{
-    MAX_ISOLATED_CHILDREN, MAX_SHARED_ASYNC_CHILDREN, MAX_SHARED_THREAD_CHILDREN,
-};
-use crate::core::task::Execution;
-use crate::core::{
-    BuiltInTaskCode, ContractCode, OperationalCode, OutcomeCode, RetrievalCode, TaskErrorCode,
-};
 use crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES;
-use crate::worker::executor::protocol::{BoundedText, ProcessId};
+use crate::worker::executor::protocol::BoundedText;
 use crate::worker_manifest::MAX_QUEUE_PRIORITY;
 
 /// The most characters of a task name: the `task_name` column is

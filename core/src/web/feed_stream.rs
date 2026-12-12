@@ -42,8 +42,8 @@ use crate::db::{
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::feed::position::{FeedPosition, FeedPositionTextError};
 use crate::feed::reader::{
-    check_window_position, current_position, decode_groups, window_events, FeedFactsError,
-    Doorbell, DoorbellWatch, FeedReadError, PositionedEvent, WindowBounds,
+    check_window_position, current_position, decode_groups, window_events, Doorbell, DoorbellWatch,
+    FeedFactsError, FeedReadError, PositionedEvent, WindowBounds,
 };
 
 use super::app::WebState;

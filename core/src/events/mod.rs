@@ -50,7 +50,9 @@ pub use feed_values::{
     MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS,
     MAX_EVENT_REASON_CHARS,
 };
-pub(crate) use from_feed::{notice_of, NoticeRefusal};
+pub(crate) use from_feed::notice_of;
+#[cfg(test)]
+pub(crate) use from_feed::NoticeRefusal;
 pub use records::FeedNotice;
 pub use schema::{
     wire_text, wire_variant, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal, EncodeCause,

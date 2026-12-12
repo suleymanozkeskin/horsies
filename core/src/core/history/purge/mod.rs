@@ -52,16 +52,13 @@ pub(crate) mod test_fixture;
 #[cfg(test)]
 mod tests;
 
-pub use options::{
-    PurgeOptions, PURGE_BATCH_STATEMENT_COUNT, PURGE_INDEX_WAIT_LIMIT, PURGE_LEAF_UPKEEP_BOUND,
-    PURGE_MAX_RANGES_EXAMINED_PER_PASS,
-};
-pub use pinned::{
-    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, PinnedRangeAdmission,
-};
-pub use report::{
-    PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome, RangePurged, SealOutcome,
-};
+pub use options::PurgeOptions;
+#[cfg(test)]
+pub use pinned::PinnedRangeAdmission;
+pub use pinned::{read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange};
+pub use report::{PurgeEnd, PurgePassReport, RangePurgeOutcome, RangePurged};
+#[cfg(test)]
+pub use report::{PurgedCounts, SealOutcome};
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::RetentionFamily;

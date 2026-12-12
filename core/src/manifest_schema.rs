@@ -36,6 +36,7 @@ use crate::core::config::schedule::{
 };
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{ParentCpu, ProfileRequest};
+#[cfg(test)]
 use crate::core::task::Execution;
 use crate::events::EventTypeName;
 use crate::manifest::{

@@ -69,9 +69,9 @@ use guard::{hold_database, read_schema_state, DatabaseGuard, GuardRefusal, Schem
 
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
-    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer,
-};
+#[cfg(test)]
+use crate::broker::enqueue_task::SendItemOutcome;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskAnswer};
 use crate::broker::migrations::{install_schema_on, InstallLockPlan};
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
@@ -82,7 +82,7 @@ use crate::broker::workflow_start::{
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::core::PostgresConfig;
-use crate::db::{ConnectPlan, CorePool, LoopWork, HORSIES_SCHEMA};
+use crate::db::{ConnectPlan, LoopWork, HORSIES_SCHEMA};
 use crate::worker::from_manifest::AppDefinitions;
 
 /// The wake-up crash limit of a test runtime that does not set one: a test

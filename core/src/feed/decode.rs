@@ -24,7 +24,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
@@ -39,12 +38,12 @@ use crate::db::{
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     FeedEvent, FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects,
-    RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup, SuspectRun, TaskRunEndCause,
-    TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
+    WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
 use crate::feed::layouts::{
-    i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
+    i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
 };
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::workflow_engine::durable::version_move::MoveDifference;

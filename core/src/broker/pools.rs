@@ -37,10 +37,10 @@ use std::time::Duration;
 
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
-use crate::broker::process_listener::ProcessListener;
 use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart,
 };
+use crate::broker::process_listener::ProcessListener;
 use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;

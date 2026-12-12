@@ -17,7 +17,9 @@
 //!   database;
 //! - a worker whose connections, with the relays of the separate app
 //!   databases, exceed a server's usable connections;
-//! - a shared lock table too small for the live workers and the batches.
+//! - a shared lock table too small for the live workers and the batches;
+//! - a route (a queue and an execution class) that holds waiting work and that
+//!   no live worker serves.
 //!
 //! A problem is a finding; a failed read is an error. Neither changes the
 //! database.
@@ -32,6 +34,7 @@
 )]
 
 mod registry;
+mod routes;
 mod servers;
 
 use crate::broker::core_rows::StatementLog;
@@ -42,11 +45,12 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::AppConfig;
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::CorePool;
+#[cfg(test)]
+pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
+
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
-
-pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 
 /// The most findings one check reports; the rest of that check are not
 /// listed.
@@ -188,6 +192,13 @@ pub enum LiveFinding {
         table_entries: u64,
         other_apps_margin: u32,
     },
+    /// A route holds waiting tasks or workflow wake-ups, and no live worker
+    /// serves its queue with its execution class. The work waits until a
+    /// worker that serves the route starts.
+    WaitingWorkOnUnservedRoute {
+        queue: String,
+        execution: crate::core::task::Execution,
+    },
 }
 
 /// Why a task is referenced by a version.
@@ -229,6 +240,7 @@ pub async fn check_live(
     let mut findings = registry::registry_findings(pool, log, inputs.declared).await?;
     findings.extend(registry::codec_findings(pool, log, inputs.codec, inputs.sample).await?);
     findings.extend(servers::database_findings(pool, log, inputs).await?);
+    findings.extend(routes::unserved_route_findings(pool, log).await?);
     Ok(match findings.is_empty() {
         true => LiveCheckAnswer::Passed,
         false => LiveCheckAnswer::Problems(findings),

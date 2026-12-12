@@ -31,23 +31,21 @@ use std::time::Duration;
 mod app_database_relays;
 mod servers;
 
-pub use app_database_relays::{
-    app_database_relay_connections, AppDatabaseRelayConnections, RELAY_LISTEN_CONNECTIONS,
-};
+pub use app_database_relays::AppDatabaseRelayConnections;
 pub use servers::{
-    compare_server_connections, connections_by_server, log_server_connection_fit,
-    server_connection_fit_on, ServerAddress, ServerConnectionCount, ServerConnectionFit,
-    WorkerOnServer,
+    connections_by_server, log_server_connection_fit, server_connection_fit_on, ServerAddress,
+    ServerConnectionFit,
 };
 
 use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::BrokerError;
-use crate::core::config::worker_profile::input::ProfileValueRefused;
 use crate::core::config::worker_profile::{
-    checked_worker_profiles, profile_path, quoted_profile_name, IsolatedSetting,
-    SharedAsyncSetting, SharedThreadSetting, WorkerProfile,
+    profile_path, quoted_profile_name, IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
+    WorkerProfile,
 };
-use crate::core::config::{AppConfig, PostgresConfig};
+#[cfg(test)]
+use crate::core::config::AppConfig;
+use crate::core::config::PostgresConfig;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 use crate::db::{CheckoutClass, CorePool, TypedStatement};
 

@@ -683,26 +683,23 @@ async fn a_waiting_stream_window_wakes_at_the_feed_doorbell_before_its_poll_inte
     let started = std::time::Instant::now();
 
     let path = format!("/api/events?after={position}");
-    let ((status, _, body), ()) = tokio::join!(
-        get_text(&handler, &path),
-        async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let client = crate::test_support::connect(fx.pool.url()).await;
-            write_group(
-                &client,
-                &[event_of(
-                    FeedEventKind::TaskRunSent,
-                    Uuid::new_v4(),
-                    Utc::now(),
-                )],
-            )
-            .await;
-            let _moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
-                .await
-                .expect("the sequencer");
-            crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
-        }
-    );
+    let ((status, _, body), ()) = tokio::join!(get_text(&handler, &path), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        write_group(
+            &client,
+            &[event_of(
+                FeedEventKind::TaskRunSent,
+                Uuid::new_v4(),
+                Utc::now(),
+            )],
+        )
+        .await;
+        let _moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+            .await
+            .expect("the sequencer");
+        crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+    });
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(text_event_names(&body), ["group"], "{body}");

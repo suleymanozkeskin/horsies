@@ -35,13 +35,13 @@ use tokio::time::Instant;
 use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, StatementLog,
 };
-use crate::broker::repeat::FeedPositionWithin;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
+use crate::broker::repeat::FeedPositionWithin;
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
-    FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS, FEED_READER_MIN_LAG_SECS,
-    FEED_DOORBELL_CHANNEL, FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
+    FEED_DOORBELL_CHANNEL, FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS,
+    FEED_READER_MIN_LAG_SECS, FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
 };
 use crate::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, NotSentCause, ParameterType,

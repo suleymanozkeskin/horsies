@@ -130,15 +130,14 @@ pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
 pub use board::{ChildLayout, ChildRss, DownState, PoolBoard, SlotPhase};
 #[cfg(test)]
 pub use board::{DrainingChild, PoolFailure, SharedSlotChildren};
-pub(crate) use budgets::PoolTaken;
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
 #[cfg(test)]
 pub use budgets::{ClaimClasses, DrainingSeats};
 pub use budgets::{FreeCapacity, PoolService, SharedSlotService};
 pub use child_exit::{
-    ChildExitReport, ChildExitShare, ExitDecision, SettledChildExit, SlotOccupant, WakeUpExitShare,
-    WakeUpSettlement, WakeUpSlotOccupant,
+    ChildExitReport, ChildExitShare, ExitDecision, SettledChildExit, WakeUpExitShare,
+    WakeUpSettlement,
 };
 pub use dispatch::TimeoutSeen;
 pub use dispatch::{
@@ -156,18 +155,15 @@ pub use pool::{
     ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
     MemoryLimit, Placed, PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
 };
-pub use route::{
-    describe_claim_plan, dispatch_route, unserved_classes_line, ClaimRoute, DispatchRoute,
-};
+#[cfg(test)]
+pub use route::{describe_claim_plan, unserved_classes_line, ClaimRoute};
+pub use route::{dispatch_route, DispatchRoute};
 #[cfg(test)]
 pub use route::{ClaimPlan, IsolatedCancelStop, IsolatedDeadline, UnservedClass};
 pub use shared::{SharedPool, SharedPoolConfig};
 #[cfg(test)]
-pub use start::check_memory_baselines;
-pub use start::{
-    guard_new_kind_baselines, start_children, BaselineLimits, BaselineOverLimit, ChildrenStart,
-    ChildrenStartFailed,
-};
+pub use start::{check_memory_baselines, guard_new_kind_baselines};
+pub use start::{start_children, BaselineLimits, ChildrenStart, ChildrenStartFailed};
 pub use wake_up_end::{
     wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, SubmittedWakeUp,
     WakeUpEnd,

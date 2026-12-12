@@ -92,7 +92,6 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
-use crate::worker::metrics_endpoint::WorkerEndpoint;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
 use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};

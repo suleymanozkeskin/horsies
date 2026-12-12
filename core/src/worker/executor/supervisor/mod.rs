@@ -54,8 +54,9 @@ pub use reception::{Reception, ReceptionState};
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;
 pub use source::{ChildSource, SpawnFuture};
+#[cfg(test)]
+pub use spawner::KillOutcome;
 pub use spawner::{
-    wait_for_exit, ChildCommand, ChildId, KillOutcome, PreloadMode, PreloadPlan, PreloadStart,
-    PreloadUnsupported, SpawnError, SpawnedChild, Spawner, SpawnerHandle, SpawnerStartError,
-    SpawnerStopReport,
+    wait_for_exit, ChildCommand, ChildId, PreloadMode, PreloadPlan, SpawnError, SpawnedChild,
+    Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
 };

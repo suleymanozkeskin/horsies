@@ -54,7 +54,7 @@ mod snapshot_points;
 mod tests;
 mod workflow_points;
 
-pub(crate) use feed_points::{FeedHeadRow, FeedHeaderCounts, FeedKindCounts, PinnedReading};
+pub(crate) use feed_points::{FeedHeadRow, FeedHeaderCounts, PinnedReading};
 pub(crate) use points::QueueWaitFacts;
 pub(crate) use snapshot_points::SeatsInUse;
 pub(crate) use workflow_points::RefusedSchedule;

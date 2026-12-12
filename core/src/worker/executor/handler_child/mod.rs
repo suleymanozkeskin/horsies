@@ -56,14 +56,15 @@ mod forward_tests;
 #[cfg(test)]
 mod tests;
 
-pub use forward::{
-    start_notice_forwarder, NoticeDecoder, NoticeForwarder, NoticeStatsSnapshot, ParentTap,
-    ParentTapRefused, NOTICE_BATCH_QUEUE, PARENT_TAP_PUMP_INTERVAL,
-};
-pub use span_sender::{
-    worker_ended_span_frame, SpanFrameRefusal, SpanSent, WorkerDecidedEnd, WorkerEndedSpans,
-};
-pub use spans::{no_spans, span_link, SpanLink, SpanOffer, SpanQueue, SPAN_QUEUE_CAPACITY};
+#[cfg(test)]
+pub use forward::NoticeStatsSnapshot;
+pub use forward::{start_notice_forwarder, NoticeDecoder, NoticeForwarder, ParentTap};
+#[cfg(test)]
+pub use span_sender::{worker_ended_span_frame, SpanSent};
+pub use span_sender::{WorkerDecidedEnd, WorkerEndedSpans};
+#[cfg(test)]
+pub use spans::{no_spans, SpanLink, SpanOffer};
+pub use spans::{span_link, SpanQueue};
 pub use state::{handler_child_json, HandlerChildState, HandlerChildView};
 #[cfg(test)]
 pub use state::{AfterDown, HandlerChildDown, HandlerDownCause};

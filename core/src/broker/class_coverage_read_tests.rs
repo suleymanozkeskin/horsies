@@ -1,18 +1,9 @@
-//! PostgreSQL 18.2 integration tests for 0.9.0 fleet execution-class coverage,
-//! execution-class reports, and retention-class partition-range coverage.
+//! PostgreSQL 18.2 integration tests for 0.9.0 fleet execution-class coverage.
 
-use std::time::Duration;
-
-use crate::broker::claims::{
-    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
-};
-use crate::broker::class_coverage::{PartitionRangeState, StreamCoverageState, StreamWait};
-use crate::broker::class_coverage_reads::{
-    read_class_coverage, read_class_report, read_partition_range_coverage,
-};
+use crate::broker::class_coverage::StreamCoverageState;
+use crate::broker::class_coverage_reads::read_class_coverage;
 use crate::broker::core_rows::{ReadUnit, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-use crate::broker::registries::ExecutionMode;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::Execution;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -61,7 +52,7 @@ async fn insert_worker_state(
 }
 
 #[tokio::test]
-async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams() {
+async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
 
@@ -119,62 +110,6 @@ async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams(
         StreamCoverageState::Unserved
     );
 
-    // Claim the isolated task on `default` and read the detailed report -> in_flight = 1, free = 1.
-    let default_iso_route: i32 = client
-        .query_one(
-            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
-            &[&default_qid],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    let claimed = claim_attempts(
-        &fx.core,
-        StatementLog::Off,
-        &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
-            routes: vec![ClaimRouteInput {
-                route_id: default_iso_route,
-                queue_id: default_qid,
-                queue_priority: 50,
-                execution_mode: ExecutionMode::Isolated,
-            }],
-            limit: 1,
-            lease: Duration::from_secs(60),
-            skipped_task_name_ids: SkippedTaskNameIds::none(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(claimed.claimed.len(), 1);
-
-    // Send another isolated task on `default` so the stream still appears in report.
-    let item2 = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":4}"#.to_vec());
-    let prep2 = prepare_task_send(&item2, &PrepareSendConfig::default()).unwrap();
-    let _ = send_task(
-        &fx.core,
-        StatementLog::Off,
-        NoticeDrain::LeaveInOutbox,
-        &prep2,
-        SendMode::Fresh,
-    )
-    .await
-    .unwrap();
-
-    let report = read_class_report(&fx.core, StatementLog::Off, ReadUnit::Reaper)
-        .await
-        .expect("read class report");
-    assert_eq!(report.workers.len(), 1);
-    assert_eq!(report.workers[0].budgets.len(), 1);
-    assert_eq!(report.workers[0].budgets[0].in_flight, 1);
-    assert_eq!(report.workers[0].budgets[0].free(), 1);
-    let def_stream = report
-        .streams
-        .iter()
-        .find(|s| s.queue == "default" && s.execution == Execution::Isolated)
-        .expect("default isolated stream");
-    assert!(matches!(def_stream.wait, StreamWait::Due { .. }));
-
     // Marking worker 1 dead excludes it from live workers even though its snapshot is fresh.
     client
         .execute(
@@ -191,65 +126,4 @@ async fn class_coverage_and_report_read_typed_worker_states_and_waiting_streams(
         .streams
         .iter()
         .all(|s| s.coverage == StreamCoverageState::Unserved));
-}
-
-#[tokio::test]
-async fn partition_range_coverage_reads_horsies_partition_ranges_for_all_classes() {
-    let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
-
-    let cov = read_partition_range_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
-        .await
-        .expect("read partition range coverage");
-
-    // Fixture registers 14d period, 30d period, and forever task classes.
-    assert_eq!(cov.classes.len(), 3);
-
-    let c14 = cov
-        .classes
-        .iter()
-        .find(|c| c.retention_class_id == fx.period_14d_class)
-        .expect("14d class present");
-    assert_eq!(c14.kind, 1);
-    assert!(c14.open_ranges >= 1, "period class must have open ranges");
-    assert_eq!(c14.pinned_ranges, 0);
-
-    let c_forever = cov
-        .classes
-        .iter()
-        .find(|c| c.retention_class_id == fx.forever_class)
-        .expect("forever class present");
-    assert_eq!(c_forever.kind, 2);
-    assert!(c_forever.ranges.is_empty());
-
-    // Seal one open range of c14 into pinned state (state = 5, purged_at set) and re-read.
-    let target_range_id = c14.ranges[0].range_id;
-    client
-        .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 5, purged_at = horsies.horsies_now() \
-             WHERE range_id = $1",
-            &[&target_range_id],
-        )
-        .await
-        .unwrap();
-
-    let cov2 = read_partition_range_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
-        .await
-        .expect("re-read partition range coverage");
-    let c14_after = cov2
-        .classes
-        .iter()
-        .find(|c| c.retention_class_id == fx.period_14d_class)
-        .unwrap();
-    assert_eq!(c14_after.pinned_ranges, 1);
-    assert_eq!(
-        c14_after
-            .ranges
-            .iter()
-            .find(|r| r.range_id == target_range_id)
-            .unwrap()
-            .state,
-        PartitionRangeState::Pinned
-    );
 }

@@ -19,11 +19,9 @@ pub mod gauge_facts;
 #[cfg(test)]
 mod tests;
 
-pub use gauge_facts::{
-    child_counts_by_state, children_rss_of, occupants_by_mode, seats_of_row, seats_of_snapshot,
-    stuck_by_mode, ChildRssReading, ChildStateCounts, ChildrenRss, ClassCounts, ParentRss,
-    UnreadableChild,
-};
+#[cfg(test)]
+pub use gauge_facts::{child_counts_by_state, seats_of_row};
+pub use gauge_facts::{ChildrenRss, ClassCounts, ParentRss};
 
 /// Maximum seat occupants allowed in one child process (matches DDL CHECK).
 pub const MAX_CHILD_OCCUPANTS: i16 = 1_000;
