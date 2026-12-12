@@ -145,6 +145,7 @@ pub(super) fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclarat
         initial_max_open: 1,
         place_reuse_after: None,
         when_full,
+        key_field: None,
     }
 }
 

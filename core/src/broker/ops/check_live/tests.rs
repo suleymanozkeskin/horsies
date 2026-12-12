@@ -376,6 +376,7 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
         initial_max_open: 3,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     }];
     harness
         .db

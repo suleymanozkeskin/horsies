@@ -1,0 +1,196 @@
+//! The reads of the health report that belong to other tables: the event
+//! feed (the sequencer and the readers) and the retention ranges (the pinned
+//! ranges and the leaf horizon). Each fact comes from the module that owns
+//! the table; this module turns it into the fact types of the checks.
+//!
+//! The feed's pending table has no time column, so the age of a pending group
+//! is kept in process: [`FeedSequencerWatch`] remembers the oldest pending
+//! group and the instant a read first saw it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::health::{
+    ClassHorizonFacts, FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthInputs,
+    HealthReadSettings, OldestOpenRun, PinnedRangeFacts, RetentionHealthFacts,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
+use crate::core::history::errors::HistoryError;
+use crate::core::history::periods::uuid_utc_datetime;
+use crate::core::history::purge::{
+    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange,
+};
+use crate::db::CorePool;
+use crate::feed::health::{
+    read_lag_facts, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
+};
+use crate::workflow_engine::quarantine::list::read_database_time;
+
+/// The oldest pending group of the feed and when a read first saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SeenGroup {
+    /// The writing transaction of the oldest pending group.
+    oldest_xact_id: i64,
+    first_seen: Instant,
+}
+
+/// The process memory of the sequencer check. One per reader of health.
+#[derive(Debug, Default)]
+pub struct FeedSequencerWatch {
+    seen: Mutex<Option<SeenGroup>>,
+}
+
+impl FeedSequencerWatch {
+    /// A watch that has seen no group.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records `snapshot` read at `at` and answers the sequencer facts.
+    /// The oldest pending group is the same group as the one remembered when
+    /// both name the same writing transaction; any other oldest group, or no
+    /// group, replaces the memory.
+    pub(crate) fn observe(&self, snapshot: &PendingSnapshot, at: Instant) -> FeedSequencerFacts {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(oldest_xact_id) = snapshot.oldest_pending_xact_id else {
+            *seen = None;
+            return FeedSequencerFacts::NothingPending;
+        };
+        let first_seen = match *seen {
+            Some(group) if group.oldest_xact_id == oldest_xact_id => group.first_seen,
+            Some(_) | None => at,
+        };
+        *seen = Some(SeenGroup {
+            oldest_xact_id,
+            first_seen,
+        });
+        FeedSequencerFacts::Pending {
+            groups: pending_count(snapshot.groups),
+            oldest_waited: at.saturating_duration_since(first_seen),
+        }
+    }
+}
+
+fn pending_count(groups: PendingGroups) -> u64 {
+    match groups {
+        PendingGroups::Exactly(count) | PendingGroups::AtLeast(count) => {
+            u64::try_from(count).unwrap_or(0)
+        }
+    }
+}
+
+/// Why the feed or retention facts cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub enum HealthInputsError {
+    /// The feed lag read failed. The cause is the feed module's error text.
+    #[error("the feed facts of the health read failed: {cause}")]
+    Feed { cause: String },
+    #[error("the retention facts of the health read failed: {0}")]
+    Retention(#[from] HistoryError),
+    #[error("the database time of the health read failed: {0}")]
+    DatabaseTime(#[from] BrokerError),
+}
+
+/// Reads the feed facts and the retention facts.
+///
+/// Errors: [`HealthInputsError`]. Writes nothing.
+pub(crate) async fn read_health_inputs(
+    pool: &CorePool,
+    log: StatementLog,
+    settings: &HealthReadSettings<'_>,
+) -> Result<HealthInputs, HealthInputsError> {
+    let lag = read_lag_facts(pool, log)
+        .await
+        .map_err(|cause| HealthInputsError::Feed {
+            cause: cause.to_string(),
+        })?;
+    let feed = feed_facts(&lag, settings.sequencer_watch, Instant::now());
+    let pinned = read_pinned_ranges(pool, log).await?;
+    let horizon = read_leaf_horizon(pool, log).await?;
+    let now = read_database_time(pool, log).await?;
+    let oldest_open_run = oldest_open_run(&pinned, now);
+    Ok(HealthInputs {
+        feed,
+        retention: RetentionHealthFacts {
+            pinned: pinned_facts(&pinned, oldest_open_run),
+            horizon: horizon_facts(&horizon, settings.ranges_required),
+        },
+    })
+}
+
+/// The feed facts of one lag read.
+pub(crate) fn feed_facts(
+    lag: &FeedLagFacts,
+    watch: &FeedSequencerWatch,
+    at: Instant,
+) -> FeedHealthFacts {
+    FeedHealthFacts {
+        sequencer: watch.observe(&lag.pending, at),
+        readers: lag
+            .readers
+            .iter()
+            .map(|reader| reader_facts(reader, lag))
+            .collect(),
+    }
+}
+
+/// A reader's saved position is the next position it reads, so it has read
+/// every group below it; the groups it still has to read are those from its
+/// saved position up to the last group the feed gave.
+fn reader_facts(reader: &ReaderLagFact, lag: &FeedLagFacts) -> FeedReaderFacts {
+    let behind = lag
+        .current_position
+        .get()
+        .saturating_add(1)
+        .saturating_sub(reader.next_position);
+    FeedReaderFacts {
+        name: reader.name.clone(),
+        positions_behind: u64::try_from(behind).unwrap_or(0),
+        position_age: reader.position_age,
+        max_lag: reader.max_lag,
+    }
+}
+
+/// The age of the oldest open run that pins a range, at `now`.
+fn oldest_open_run(pinned: &[PinnedRange], now: chrono::DateTime<chrono::Utc>) -> OldestOpenRun {
+    let oldest = pinned
+        .iter()
+        .filter_map(|range| range.oldest_open_run)
+        .filter_map(uuid_utc_datetime)
+        .min();
+    match oldest {
+        None => OldestOpenRun::NoneOpen,
+        Some(born) => OldestOpenRun::Age((now - born).to_std().unwrap_or(Duration::ZERO)),
+    }
+}
+
+fn pinned_facts(pinned: &[PinnedRange], oldest_open_run: OldestOpenRun) -> PinnedRangeFacts {
+    match pinned.is_empty() {
+        true => PinnedRangeFacts::NonePinned,
+        false => PinnedRangeFacts::Pinned {
+            ranges: u32::try_from(pinned.len()).unwrap_or(u32::MAX),
+            oldest_open_run,
+        },
+    }
+}
+
+fn horizon_facts(horizon: &[LeafHorizon], ranges_required: u32) -> Vec<ClassHorizonFacts> {
+    horizon
+        .iter()
+        .map(|class| ClassHorizonFacts {
+            retention_class_id: class.retention_class_id,
+            ranges_ahead: u32::try_from(class.ranges_ahead).unwrap_or(0),
+            ranges_required,
+        })
+        .collect()
+}

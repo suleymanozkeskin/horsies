@@ -59,9 +59,9 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
-const EXPECTED_TOTAL_CHECKS: usize = 250;
+const EXPECTED_TOTAL_CHECKS: usize = 251;
 const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 100;
-const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 150;
+const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 151;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).

@@ -58,7 +58,7 @@ COMMENT ON CONSTRAINT horsies_workflow_versions_mode_known ON horsies_workflow_v
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_limit_shape ON horsies_workflow_versions IS 'readable form: (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))';
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_deadline_shape ON horsies_workflow_versions IS 'readable form: run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval ''0'')';
 
--- horsies_run_limits: 1 of 4 CHECKs in form A
+-- horsies_run_limits: 1 of 5 CHECKs in form A
 ALTER TABLE horsies_run_limits
     DROP CONSTRAINT horsies_run_limits_when_full_known,
     -- readable: when_full IN (1, 2)

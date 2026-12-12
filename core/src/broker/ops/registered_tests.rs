@@ -38,6 +38,12 @@ async fn a_registered_workflow_lists_its_versions_with_queue_and_mode() {
     assert_eq!(version.version, 1);
     assert_eq!(version.queue, "default");
     assert_eq!(version.execution, ExecutionMode::SharedAsync);
+    let age = chrono::Utc::now() - version.registered_at;
+    assert!(
+        age >= chrono::TimeDelta::seconds(-5) && age <= chrono::TimeDelta::minutes(10),
+        "registered_at is the time of the registration, got {}",
+        version.registered_at
+    );
     harness.teardown().await;
 }
 

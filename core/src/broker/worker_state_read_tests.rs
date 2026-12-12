@@ -20,15 +20,15 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::worker_state::{ChildMode, ChildState, TelemetryState};
 
 /// The columns of one snapshot that a test sets.
-struct Snapshot<'a> {
-    worker_id: i32,
-    age_secs: i64,
-    attempts_running: i32,
-    profile: Option<&'a str>,
+pub(crate) struct Snapshot<'a> {
+    pub(crate) worker_id: i32,
+    pub(crate) age_secs: i64,
+    pub(crate) attempts_running: i32,
+    pub(crate) profile: Option<&'a str>,
 }
 
 impl<'a> Snapshot<'a> {
-    fn of(worker_id: i32) -> Self {
+    pub(crate) fn of(worker_id: i32) -> Self {
         Self {
             worker_id,
             age_secs: 0,
@@ -41,7 +41,11 @@ impl<'a> Snapshot<'a> {
 /// Inserts a snapshot of `queue_ids` with two child processes (a serving
 /// shared async child and a draining shared thread child) and the first task
 /// of the registry as the task without a body.
-async fn insert_snapshot(client: &tokio_postgres::Client, snapshot: &Snapshot<'_>, queues: &[i16]) {
+pub(crate) async fn insert_snapshot(
+    client: &tokio_postgres::Client,
+    snapshot: &Snapshot<'_>,
+    queues: &[i16],
+) {
     client
         .execute(
             "INSERT INTO horsies.horsies_worker_states ( \
@@ -74,7 +78,7 @@ async fn insert_snapshot(client: &tokio_postgres::Client, snapshot: &Snapshot<'_
         .expect("insert a worker snapshot");
 }
 
-async fn insert_worker(client: &tokio_postgres::Client, dead: bool, drain: bool) -> i32 {
+pub(crate) async fn insert_worker(client: &tokio_postgres::Client, dead: bool, drain: bool) -> i32 {
     let row = client
         .query_one(
             "INSERT INTO horsies.horsies_workers ( \

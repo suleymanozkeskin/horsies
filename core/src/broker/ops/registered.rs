@@ -14,6 +14,8 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
+
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
@@ -23,7 +25,7 @@ use crate::db::{CorePool, ParameterType, TypedStatement};
 
 static READ_REGISTERED_WORKFLOW: TypedStatement = TypedStatement::new(
     "ops_read_registered_workflow",
-    "SELECT wf.form, v.version, q.name AS queue_name, v.execution_mode \
+    "SELECT wf.form, v.version, q.name AS queue_name, v.execution_mode, v.registered_at \
      FROM horsies.horsies_workflows wf \
      JOIN horsies.horsies_workflow_versions v ON v.workflow_id = wf.workflow_id \
      JOIN horsies.horsies_queues q ON q.queue_id = v.wake_up_queue_id \
@@ -45,6 +47,8 @@ pub struct RegisteredVersion {
     /// The queue of the wake-ups of the version.
     pub queue: String,
     pub execution: ExecutionMode,
+    /// The database time of the registration that wrote the version.
+    pub registered_at: DateTime<Utc>,
 }
 
 /// The versions of one registered workflow.
@@ -154,6 +158,8 @@ pub async fn read_registered_workflow(
             queue: column(row, &READ_REGISTERED_WORKFLOW, "queue_name")
                 .map_err(BrokerError::from)?,
             execution,
+            registered_at: column(row, &READ_REGISTERED_WORKFLOW, "registered_at")
+                .map_err(BrokerError::from)?,
         });
     }
     Ok(RegisteredWorkflowRead::Found(RegisteredWorkflow {

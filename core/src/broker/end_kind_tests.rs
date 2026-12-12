@@ -54,6 +54,7 @@ fn refuse_limited_config() -> HarnessConfig {
             initial_max_open: 1,
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
         })
         .with_task(
             "t.limited",

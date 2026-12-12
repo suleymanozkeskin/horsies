@@ -13,7 +13,8 @@
 use uuid::Uuid;
 
 use super::limits::{
-    list_limit_runs, LimitKeyFilter, LimitRole, LimitRunsRead, LimitRunsRequest, LimitStanding,
+    list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsRead, LimitRunsRequest,
+    LimitStanding,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -66,6 +67,7 @@ async fn page(
     {
         LimitRunsRead::Page(page) => page,
         LimitRunsRead::NoSuchLimit { name } => panic!("limit {name} not found"),
+        LimitRunsRead::LimitHasNoKeyField { name } => panic!("limit {name} has no key field"),
     }
 }
 
@@ -138,4 +140,102 @@ async fn another_key_lists_nothing_and_an_unknown_limit_is_named() {
         .await
         .expect("read");
     assert!(matches!(read, LimitRunsRead::NoSuchLimit { name } if name == "no_such_limit"));
+}
+
+/// Sends one task of `wait_per_field_task` keyed by the canonical bytes
+/// `field_bytes` of its `tenant` field.
+async fn send_keyed(fixture: &TaskSendFixture, field_bytes: &[u8], tag: &str) -> Uuid {
+    let mut item = TaskSendItem::new(
+        "wait_per_field_task",
+        fixture.period_14d_class,
+        format!(r#"{{"tag":"{tag}"}}"#).into_bytes(),
+    );
+    item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+        "wait_per_field",
+        "tenant",
+        field_bytes,
+    ));
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let answer = send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    match answer.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+fn keyed_request(limit: &str, value: LimitKeyValue) -> LimitRunsRequest {
+    LimitRunsRequest::new(limit, LimitKeyFilter::InputValue(value), None, 10, None)
+        .expect("a valid request")
+}
+
+/// The caller gives the key value only: the core reads the declared key
+/// field of the limit and makes the digest, for a text and an integer key.
+#[tokio::test]
+async fn a_key_value_names_the_key_by_the_declared_field_of_the_limit() {
+    let fixture = TaskSendFixture::new().await;
+    let acme_one = send_keyed(&fixture, br#""acme""#, "a1").await;
+    let acme_two = send_keyed(&fixture, br#""acme""#, "a2").await;
+    send_keyed(&fixture, br#""globex""#, "g1").await;
+    send_keyed(&fixture, b"42", "n1").await;
+
+    let acme = page(
+        &fixture,
+        &keyed_request("wait_per_field", LimitKeyValue::Text("acme".to_owned())),
+    )
+    .await;
+    let acme_ids: Vec<Uuid> = acme
+        .runs
+        .iter()
+        .map(|run| match run.summary.subject {
+            super::list_runs::RunSubject::TaskRun(id)
+            | super::list_runs::RunSubject::WorkflowRun(id) => id,
+        })
+        .collect();
+    assert_eq!(
+        acme_ids,
+        [acme_one, acme_two],
+        "the holder, then the waiter"
+    );
+
+    let number = page(
+        &fixture,
+        &keyed_request("wait_per_field", LimitKeyValue::Int(42)),
+    )
+    .await;
+    assert_eq!(number.runs.len(), 1, "the integer key 42");
+    let absent = page(
+        &fixture,
+        &keyed_request("wait_per_field", LimitKeyValue::Text("initech".to_owned())),
+    )
+    .await;
+    assert!(absent.runs.is_empty());
+}
+
+#[tokio::test]
+async fn a_key_value_of_a_limit_without_a_key_field_or_of_no_limit_is_named() {
+    let fixture = TaskSendFixture::new().await;
+    let no_field = list_limit_runs(
+        &fixture.core,
+        StatementLog::Off,
+        &keyed_request("wait_whole", LimitKeyValue::Int(1)),
+    )
+    .await
+    .expect("read");
+    assert!(matches!(no_field, LimitRunsRead::LimitHasNoKeyField { name } if name == "wait_whole"));
+    let unknown = list_limit_runs(
+        &fixture.core,
+        StatementLog::Off,
+        &keyed_request("no_such_limit", LimitKeyValue::Int(1)),
+    )
+    .await
+    .expect("read");
+    assert!(matches!(unknown, LimitRunsRead::NoSuchLimit { name } if name == "no_such_limit"));
 }

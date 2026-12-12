@@ -220,6 +220,8 @@ CREATE TABLE horsies_workflow_versions (
                                           -- no signal. Written once with the version; a registration that names
                                           -- other signals for it is refused. A version move of a run that buffers
                                           -- a signal that the new version does not accept is refused
+    registered_at timestamptz NOT NULL,   -- horsies_now() of the registration that wrote the version; never changed
+                                          -- (the column default below is horsies_now() for a row inserted by hand)
     CONSTRAINT horsies_workflow_versions_pkey PRIMARY KEY (workflow_version_id),
     CONSTRAINT horsies_workflow_versions_identity UNIQUE (workflow_id, version),
     CONSTRAINT horsies_workflow_versions_version_positive CHECK (version >= 1),
@@ -279,10 +281,16 @@ CREATE TABLE horsies_run_limits (
                                           -- holder's end and its take plus this length (a rate)
     when_full smallint NOT NULL,          -- 1 WAIT, 2 REFUSE
     name text NOT NULL,
+    key_field text NULL,                  -- the top-level input field that keys the limit (a binding of scope 2 reads its
+                                          -- value); NULL: no field keys the limit. Part of the limit's definition: a
+                                          -- registration that finds another value is refused
+                                          -- (RUN_LIMIT_DEFINITION_CONFLICT). A caller of list_runs gives the key
+                                          -- value only; the core makes the key digest from this field
     CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
     CONSTRAINT horsies_run_limits_when_full_known CHECK (when_full IN (1, 2)),
     CONSTRAINT horsies_run_limits_name_key UNIQUE (name),
     CONSTRAINT horsies_run_limits_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
+    CONSTRAINT horsies_run_limits_key_field_length CHECK (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255),
     CONSTRAINT horsies_run_limits_max_open_range CHECK (max_open BETWEEN 1 AND 10000),
     CONSTRAINT horsies_run_limits_reuse_range CHECK (
         place_reuse_after IS NULL OR place_reuse_after > interval '0'
@@ -2705,6 +2713,7 @@ ALTER TABLE horsies_partition_ranges
 -- refuses a database whose schema horsies has relations and no horsies_test_clock table (a production schema), and
 -- drops a schema that has the table when no runtime holds the database.
 CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT now()';
+ALTER TABLE horsies_workflow_versions ALTER COLUMN registered_at SET DEFAULT horsies_now();
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';
 
