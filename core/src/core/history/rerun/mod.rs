@@ -8,9 +8,11 @@ pub mod steps;
 pub mod workflow;
 
 pub use caller::{
-    named_bind, named_bind_sql, positional_sql, CallerColumn, CallerCommit, CallerRow,
-    CallerRowRefused, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,
-    OwnTransactionError, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
+    named_bind, named_bind_sql, positional_sql, BoundedRows, CallerColumn, CallerCommit,
+    CallerResult, CallerRow, CallerRowRefused, CallerStatement, CallerStatementRefused,
+    CallerTransaction, CallerType, OwnTransactionError, RowBound, RowBoundRefused, RowShape,
+    SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue, CALLER_ARRAY_ELEMENTS_MAXIMUM,
+    CALLER_ROWS_MAXIMUM,
 };
 pub use codes::RerunErrorCode;
 pub(crate) use operations::{read_rerun_source_on_pool, rerun_task};
