@@ -3,9 +3,12 @@
 //! Every statement of the engine reads time through `horsies_now()` and
 //! `horsies_clock_timestamp()`. A test database replaces both with the
 //! server clock plus a forward offset ([`INSTALL_TEST_CLOCK_SQL`]); the
-//! offset moves only through [`TestClock::advance`]. The table
-//! `horsies_test_clock` is also the marker of a test schema: a `horsies`
-//! schema without it is a production schema ([`TEST_CLOCK_TABLE`]).
+//! offset moves only through [`TestClock::advance`]. The comment of the
+//! schema `horsies` ([`TEST_SCHEMA_MARKER`]) marks a test schema: a `horsies`
+//! schema with relations and without that comment is a production schema.
+//! The runtime sets the comment in one statement batch with the creation of
+//! the schema, before the install, so no crash leaves an installed schema
+//! without its marker.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,13 +29,13 @@ use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::core::history::commands::CoverageOptions;
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 
-/// The name of the marker table of a test schema.
-pub(crate) const TEST_CLOCK_TABLE: &str = "horsies_test_clock";
+/// The comment that marks the schema `horsies` as the schema of a test
+/// runtime.
+pub(crate) const TEST_SCHEMA_MARKER: &str = "horsies test runtime schema";
 
 /// Replaces `horsies_now()` and `horsies_clock_timestamp()` with the server
 /// clock plus a forward offset, which `horsies_test_clock_advance(interval)`
-/// moves, and makes the marker table. Install it before the first statement
-/// that reads the clock.
+/// moves. Install it before the first statement that reads the clock.
 pub(crate) const INSTALL_TEST_CLOCK_SQL: &str = "\
 CREATE TABLE horsies.horsies_test_clock ( \
     only_row boolean NOT NULL, \

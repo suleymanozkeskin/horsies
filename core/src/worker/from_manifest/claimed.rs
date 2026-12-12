@@ -102,7 +102,7 @@ pub(crate) fn child_run_of(
 }
 
 /// The claimed task of `attempt`. Pure.
-pub(super) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
+pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
     ClaimedTask {
         task_id: attempt.task_run_id,
         task_name: attempt.task_name.clone(),

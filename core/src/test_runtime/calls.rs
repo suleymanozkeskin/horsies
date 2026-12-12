@@ -80,11 +80,15 @@ pub enum CallName {
 impl CallName {
     /// Whether this runtime serves a lost reply of the call: the runtime
     /// wraps the call, commits it, and then answers `OutcomeUnknown`.
-    /// The calls of the other families are wrapped when their parts merge
-    /// (the feed reader calls with the feed).
+    /// The calls of the other families are wrapped when their parts merge.
     pub const fn lost_reply_served(self) -> bool {
         match self {
-            CallName::Send | CallName::Start => true,
+            CallName::Send
+            | CallName::Start
+            | CallName::RegisterFeedReader
+            | CallName::UnregisterFeedReader
+            | CallName::ReadFeed
+            | CallName::FeedPosition => true,
             CallName::SendBatch
             | CallName::StartBatch
             | CallName::Signal
@@ -131,10 +135,6 @@ impl CallName {
             | CallName::SetMaxOpen
             | CallName::LimitState
             | CallName::LimitRuns
-            | CallName::RegisterFeedReader
-            | CallName::UnregisterFeedReader
-            | CallName::ReadFeed
-            | CallName::FeedPosition
             | CallName::ListRuns
             | CallName::Health
             | CallName::DrainWorker
@@ -155,6 +155,16 @@ pub enum LoseReplyRefused {
     CallNotServed { call: CallName },
 }
 
+/// What the answer of a call whose reply was lost says about a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LostReplyForm {
+    /// The call set a state: a repeat finds it applied ([`CallError::OutcomeUnknown`]).
+    RepeatFindsApplied,
+    /// The same call, repeated, gives the same state
+    /// ([`CallError::OutcomeUnknownCallAgain`]).
+    CallAgain,
+}
+
 /// Why a call of the runtime gave no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
@@ -165,6 +175,11 @@ pub enum CallError {
     /// `lose_next_reply`): a repeat of the call finds it applied.
     #[error("the reply of the call {call:?} was lost after it committed")]
     OutcomeUnknown { call: CallName },
+    /// The call may have committed and its reply was lost (armed by
+    /// `lose_next_reply`): the same call, repeated, is safe and gives the
+    /// same state.
+    #[error("the reply of the call {call:?} was lost: call it again")]
+    OutcomeUnknownCallAgain { call: CallName },
     /// The process crashed at `point`; the runtime recovered as a new
     /// worker would. The call had committed when the point is after a
     /// commit.

@@ -13,8 +13,15 @@
 use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN};
+use crate::core::history::purge::{PurgePassReport, RangePurgeOutcome};
 use crate::worker::recovery::ReaperPassReport;
 use crate::worker::worker::WorkerCoordinatorError;
+
+/// Whether a purge pass changed a row of a range (a seal, an index, a
+/// deleted row). Pure.
+pub(crate) fn purge_did_work(purge: &PurgePassReport) -> bool {
+    purge.ranges.iter().any(RangePurgeOutcome::did_work)
+}
 
 /// Whether `report` says that a pass changed a row. Pure.
 pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
@@ -26,6 +33,7 @@ pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
         .grow_pass
         .as_ref()
         .is_some_and(|grow| grow.keys_grown + grow.waiters_promoted + grow.growths_completed > 0);
+    let purge_work = report.purge.as_ref().is_some_and(purge_did_work);
     !report.declared_dead.is_empty()
         || !report.reaped.workers.is_empty()
         || report.lease_expired_returned > 0
@@ -52,6 +60,7 @@ pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
             .is_some_and(|pass| pass.waiters_woken > 0)
         || relay_work
         || grow_work
+        || purge_work
 }
 
 /// Declares every worker that the old worker row stands for dead, and
@@ -76,4 +85,48 @@ pub(crate) async fn recover_dead_peers(worker: &Worker) -> Result<(), WorkerCoor
         .run_recovery_turn(first + OWNER_DEATH_SPAN)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
+
+    fn purged_range(seal: SealOutcome, rows: u64) -> RangePurgeOutcome {
+        RangePurgeOutcome::Purged(RangePurged {
+            range_id: 1,
+            retention_class_id: 1,
+            seal,
+            indexes_built: 0,
+            batches_committed: 0,
+            counts: PurgedCounts {
+                rows,
+                ..PurgedCounts::default()
+            },
+            leaves_vacuumed: 0,
+            end: PurgeEnd::CandidatesExhausted,
+        })
+    }
+
+    #[test]
+    fn a_purge_pass_counts_as_work_only_when_a_range_changed() {
+        let none = PurgePassReport::default();
+        let held = PurgePassReport {
+            ranges: vec![RangePurgeOutcome::SealLockHeldByAnotherSession { range_id: 1 }],
+        };
+        let sealed = PurgePassReport {
+            ranges: vec![purged_range(SealOutcome::SealedPinned, 0)],
+        };
+        let idle = PurgePassReport {
+            ranges: vec![purged_range(SealOutcome::AlreadyPurging, 0)],
+        };
+        let deleted = PurgePassReport {
+            ranges: vec![purged_range(SealOutcome::AlreadyPurging, 3)],
+        };
+        assert!(!purge_did_work(&none));
+        assert!(!purge_did_work(&held));
+        assert!(!purge_did_work(&idle));
+        assert!(purge_did_work(&sealed));
+        assert!(purge_did_work(&deleted));
+    }
 }

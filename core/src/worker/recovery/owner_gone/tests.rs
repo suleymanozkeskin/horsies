@@ -21,8 +21,8 @@ use crate::db::{
 use crate::test_support::TestDatabase;
 use crate::worker::liveness::{write_worker_beat, BeatOutcome};
 use crate::worker::recovery::{
-    run_reaper_pass, sweep_operational_tables, ReaperPassOptions, ReaperRelayInputs,
-    DEFAULT_OPERATIONAL_SWEEP_BATCH,
+    run_reaper_pass, sweep_operational_tables, ReaperPassContext, ReaperPassMemory,
+    ReaperPassOptions, ReaperRelayInputs, DEFAULT_OPERATIONAL_SWEEP_BATCH,
 };
 use crate::worker::worker_state::{
     write_worker_state_snapshot, TelemetryState, WorkerStateSnapshot,
@@ -981,21 +981,23 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
         .await
         .expect("seed claimed attempt");
 
-    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+    let mut memory = ReaperPassMemory::new(Duration::from_millis(100));
     let t0 = Instant::now();
     let options = ReaperPassOptions::default();
 
     // First pass observes peer and initializes partition maintenance.
     let pass1 = run_reaper_pass(
-        &pool,
-        &pool,
-        StatementLog::Off,
-        &mut tracker,
+        ReaperPassContext {
+            main_pool: &pool,
+            session_pool: &pool,
+            log: StatementLog::Off,
+            self_worker_id: Some(self_worker.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+        },
+        &mut memory,
         t0,
-        Some(self_worker.worker_id),
         &options,
-        &releaser,
-        ReaperRelayInputs { codec: None },
     )
     .await
     .expect("reaper pass 1");
@@ -1005,15 +1007,17 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
 
     // Second pass past death_span declares peer dead and reaps it in the same pass!
     let pass2 = run_reaper_pass(
-        &pool,
-        &pool,
-        StatementLog::Off,
-        &mut tracker,
+        ReaperPassContext {
+            main_pool: &pool,
+            session_pool: &pool,
+            log: StatementLog::Off,
+            self_worker_id: Some(self_worker.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+        },
+        &mut memory,
         t0 + Duration::from_millis(150),
-        Some(self_worker.worker_id),
         &options,
-        &releaser,
-        ReaperRelayInputs { codec: None },
     )
     .await
     .expect("reaper pass 2");
@@ -1028,21 +1032,23 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
 async fn purge_report_of_a_pass(
     pool: &CorePool,
     releaser: &crate::worker::recovery::TaskEndDeadWorkerReleaser,
-    tracker: &mut OwnerDeathTracker,
+    memory: &mut ReaperPassMemory,
     worker_id: i32,
     now: Instant,
     options: &ReaperPassOptions,
 ) -> Option<crate::core::history::purge::PurgePassReport> {
     run_reaper_pass(
-        pool,
-        pool,
-        StatementLog::Off,
-        tracker,
+        ReaperPassContext {
+            main_pool: pool,
+            session_pool: pool,
+            log: StatementLog::Off,
+            self_worker_id: Some(worker_id),
+            release_hook: releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+        },
+        memory,
         now,
-        Some(worker_id),
         options,
-        releaser,
-        ReaperRelayInputs { codec: None },
     )
     .await
     .expect("a reaper pass")
@@ -1064,7 +1070,7 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         .await
         .expect("register the worker");
 
-    let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
     let options = ReaperPassOptions::default();
     let t0 = Instant::now();
     let every = options.purge_every;
@@ -1073,12 +1079,12 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         ..options
     };
 
-    let first = purge_report_of_a_pass(&pool, &releaser, &mut tracker, me.worker_id, t0, &options);
+    let first = purge_report_of_a_pass(&pool, &releaser, &mut memory, me.worker_id, t0, &options);
     assert!(first.await.is_some(), "the first pass");
     let inside = purge_report_of_a_pass(
         &pool,
         &releaser,
-        &mut tracker,
+        &mut memory,
         me.worker_id,
         t0 + every / 2,
         &options,
@@ -1087,7 +1093,7 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
     let at = purge_report_of_a_pass(
         &pool,
         &releaser,
-        &mut tracker,
+        &mut memory,
         me.worker_id,
         t0 + every,
         &options,
@@ -1096,7 +1102,7 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
     let stepless = purge_report_of_a_pass(
         &pool,
         &releaser,
-        &mut tracker,
+        &mut memory,
         me.worker_id,
         t0 + every * 3,
         &off,

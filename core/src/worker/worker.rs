@@ -54,8 +54,8 @@ use crate::worker::probation::{
     RecordedIncident, WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
-    run_reaper_pass, OwnerDeathTracker, ReaperPassError, ReaperPassOptions, ReaperPassReport,
-    ReaperRelayInputs, TaskEndDeadWorkerReleaser,
+    run_reaper_pass, ReaperPassContext, ReaperPassError, ReaperPassMemory, ReaperPassOptions,
+    ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
@@ -352,7 +352,7 @@ pub struct WorkerCoordinator {
     releaser: TaskEndDeadWorkerReleaser,
     learned_skips: Mutex<LearnedSkips>,
     live_wake_ups: LiveWakeUps,
-    death_tracker: Mutex<OwnerDeathTracker>,
+    pass_memory: Mutex<ReaperPassMemory>,
     reaper_options: ReaperPassOptions,
 }
 
@@ -412,7 +412,7 @@ impl WorkerCoordinator {
             releaser,
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
-            death_tracker: Mutex::new(OwnerDeathTracker::new(config.owner_death_span)),
+            pass_memory: Mutex::new(ReaperPassMemory::new(config.owner_death_span)),
             reaper_options: config.reaper_options,
         }
     }
@@ -889,31 +889,33 @@ impl WorkerCoordinator {
     }
 
     /// Executes one full recovery & maintenance turn using this worker's
-    /// [`OwnerDeathTracker`] and [`TaskEndDeadWorkerReleaser`].
+    /// [`ReaperPassMemory`] and [`TaskEndDeadWorkerReleaser`].
     pub async fn run_recovery_turn(
         &self,
         now: StdInstant,
     ) -> Result<ReaperPassReport, WorkerCoordinatorError> {
-        let mut tracker_snapshot = {
+        let mut memory_snapshot = {
             let guard = self
-                .death_tracker
+                .pass_memory
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             guard.clone()
         };
 
         let report = run_reaper_pass(
-            &self.main_pool,
-            &self.session_pool,
-            self.log,
-            &mut tracker_snapshot,
-            now,
-            Some(self.worker_id),
-            &self.reaper_options,
-            &self.releaser,
-            ReaperRelayInputs {
-                codec: self.codec.as_deref(),
+            ReaperPassContext {
+                main_pool: &self.main_pool,
+                session_pool: &self.session_pool,
+                log: self.log,
+                self_worker_id: Some(self.worker_id),
+                release_hook: &self.releaser,
+                relay_inputs: ReaperRelayInputs {
+                    codec: self.codec.as_deref(),
+                },
             },
+            &mut memory_snapshot,
+            now,
+            &self.reaper_options,
         )
         .await;
         let report = match report {
@@ -927,10 +929,10 @@ impl WorkerCoordinator {
 
         {
             let mut guard = self
-                .death_tracker
+                .pass_memory
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            *guard = tracker_snapshot;
+            *guard = memory_snapshot;
         }
 
         Ok(report)

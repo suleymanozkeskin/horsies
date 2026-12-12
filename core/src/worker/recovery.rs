@@ -51,6 +51,7 @@ use crate::worker::retry::{
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
 pub mod owner_gone;
+pub mod pass_memory;
 #[cfg(test)]
 mod retention_ports;
 
@@ -59,6 +60,7 @@ pub use owner_gone::{
     DeadWorkerDeclared, DeadWorkerEntryReleaser, OwnerDeathTracker, ReapWorkersOptions,
     ReapWorkersReport,
 };
+pub use pass_memory::{PurgeCadence, ReaperPassMemory};
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
@@ -681,6 +683,19 @@ pub enum ReaperPassError {
     Relay(#[from] RelayError),
 }
 
+/// What one [`run_reaper_pass`] reads and calls besides its options and its
+/// memory.
+#[derive(Clone, Copy)]
+pub struct ReaperPassContext<'a> {
+    pub main_pool: &'a CorePool,
+    pub session_pool: &'a CorePool,
+    pub log: StatementLog,
+    /// The worker that runs the pass; the death tracker never judges it.
+    pub self_worker_id: Option<i32>,
+    pub release_hook: &'a dyn DeadWorkerEntryReleaser,
+    pub relay_inputs: ReaperRelayInputs<'a>,
+}
+
 /// What the relay step of a reaper pass uses besides the pool.
 #[derive(Clone, Copy)]
 pub struct ReaperRelayInputs<'a> {
@@ -753,21 +768,21 @@ async fn run_recovery_steps(
 }
 
 /// Runs the purge step when `options` turn it on and it is due on the
-/// monotonic clock `now`, and records the pass in `tracker`. The pass is
+/// monotonic clock `now`, and records the pass in `memory`. The pass is
 /// recorded only when it ended without an error, so a failed pass is tried
 /// again at the next turn.
 async fn run_purge_step(
     session_pool: &CorePool,
     log: StatementLog,
-    tracker: &mut OwnerDeathTracker,
+    memory: &mut ReaperPassMemory,
     now: Instant,
     options: &ReaperPassOptions,
 ) -> Result<Option<PurgePassReport>, ReaperPassError> {
-    if !options.run_purge || !tracker.purge_is_due(now, options.purge_every) {
+    if !options.run_purge || !memory.purge_cadence.is_due(now, options.purge_every) {
         return Ok(None);
     }
     let report = run_purge_pass(session_pool, log, &options.purge).await?;
-    tracker.record_purge_pass(now);
+    memory.record_purge_pass(now);
     Ok(Some(report))
 }
 
@@ -790,20 +805,28 @@ async fn run_purge_step(
 /// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
 /// 11. The pinned-leaf purge ([`run_purge_pass`]) when enabled and due, on
 ///     the session pool; the last step, after the close of step 7
-#[allow(clippy::too_many_arguments)]
 pub async fn run_reaper_pass(
-    main_pool: &CorePool,
-    session_pool: &CorePool,
-    log: StatementLog,
-    tracker: &mut OwnerDeathTracker,
+    context: ReaperPassContext<'_>,
+    memory: &mut ReaperPassMemory,
     now: Instant,
-    self_worker_id: Option<i32>,
     options: &ReaperPassOptions,
-    release_hook: &dyn DeadWorkerEntryReleaser,
-    relay_inputs: ReaperRelayInputs<'_>,
 ) -> Result<ReaperPassReport, ReaperPassError> {
-    let declared_dead =
-        declare_stalled_workers_dead(main_pool, log, tracker, now, self_worker_id).await?;
+    let ReaperPassContext {
+        main_pool,
+        session_pool,
+        log,
+        self_worker_id,
+        release_hook,
+        relay_inputs,
+    } = context;
+    let declared_dead = declare_stalled_workers_dead(
+        main_pool,
+        log,
+        &mut memory.death_tracker,
+        now,
+        self_worker_id,
+    )
+    .await?;
     let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(release_hook)).await?;
     let steps = run_recovery_steps(main_pool, log, options).await?;
 
@@ -843,7 +866,7 @@ pub async fn run_reaper_pass(
     } else {
         None
     };
-    let purge = run_purge_step(session_pool, log, tracker, now, options).await?;
+    let purge = run_purge_step(session_pool, log, memory, now, options).await?;
 
     Ok(ReaperPassReport {
         declared_dead,
@@ -1020,7 +1043,7 @@ mod dead_worker_releaser_tests {
         .await
         .unwrap();
 
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(50));
+        let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
         let t0 = Instant::now();
         let opts = ReaperPassOptions {
             run_partition_maintenance: false,
@@ -1030,15 +1053,17 @@ mod dead_worker_releaser_tests {
 
         // Pass 1 observes dead_worker_id.
         let p1 = run_reaper_pass(
-            &fx.core,
-            &fx.core,
-            StatementLog::Off,
-            &mut tracker,
+            ReaperPassContext {
+                main_pool: &fx.core,
+                session_pool: &fx.core,
+                log: StatementLog::Off,
+                self_worker_id: Some(fx.ids.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+            },
+            &mut memory,
             t0,
-            Some(fx.ids.worker_id),
             &opts,
-            &releaser,
-            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1046,15 +1071,17 @@ mod dead_worker_releaser_tests {
 
         // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
         let p2 = run_reaper_pass(
-            &fx.core,
-            &fx.core,
-            StatementLog::Off,
-            &mut tracker,
+            ReaperPassContext {
+                main_pool: &fx.core,
+                session_pool: &fx.core,
+                log: StatementLog::Off,
+                self_worker_id: Some(fx.ids.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+            },
+            &mut memory,
             t0 + Duration::from_millis(100),
-            Some(fx.ids.worker_id),
             &opts,
-            &releaser,
-            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1309,7 +1336,7 @@ mod dead_worker_releaser_tests {
 
         // Observe dead worker, then advance past death_span with max_entries_per_step = 1
         // so first reap pass releases ONLY 1 of 2 wake-ups and MUST keep reaped_at NULL!
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(50));
+        let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
             run_partition_maintenance: false,
@@ -1319,29 +1346,33 @@ mod dead_worker_releaser_tests {
         opts.reap.max_entries_per_step = 1;
 
         let _ = run_reaper_pass(
-            &pool,
-            &pool,
-            StatementLog::Off,
-            &mut tracker,
+            ReaperPassContext {
+                main_pool: &pool,
+                session_pool: &pool,
+                log: StatementLog::Off,
+                self_worker_id: Some(peer.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+            },
+            &mut memory,
             t0,
-            Some(peer.worker_id),
             &opts,
-            &releaser,
-            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
 
         let p2 = run_reaper_pass(
-            &pool,
-            &pool,
-            StatementLog::Off,
-            &mut tracker,
+            ReaperPassContext {
+                main_pool: &pool,
+                session_pool: &pool,
+                log: StatementLog::Off,
+                self_worker_id: Some(peer.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+            },
+            &mut memory,
             t0 + Duration::from_millis(100),
-            Some(peer.worker_id),
             &opts,
-            &releaser,
-            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1354,15 +1385,17 @@ mod dead_worker_releaser_tests {
 
         // Second reap pass releases the remaining wake-up and stamps reaped_at!
         let p3 = run_reaper_pass(
-            &pool,
-            &pool,
-            StatementLog::Off,
-            &mut tracker,
+            ReaperPassContext {
+                main_pool: &pool,
+                session_pool: &pool,
+                log: StatementLog::Off,
+                self_worker_id: Some(peer.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+            },
+            &mut memory,
             t0 + Duration::from_millis(200),
-            Some(peer.worker_id),
             &opts,
-            &releaser,
-            ReaperRelayInputs { codec: None },
         )
         .await
         .unwrap();
@@ -1463,21 +1496,23 @@ mod dead_worker_releaser_tests {
             ..ReaperPassOptions::default()
         };
         let turn = |at: Instant| {
-            let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
+            let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
             let fx = &fx;
             let options = &options;
             let releaser = &releaser;
             async move {
                 run_reaper_pass(
-                    &fx.core,
-                    &fx.core,
-                    StatementLog::Off,
-                    &mut tracker,
+                    ReaperPassContext {
+                        main_pool: &fx.core,
+                        session_pool: &fx.core,
+                        log: StatementLog::Off,
+                        self_worker_id: Some(fx.ids.worker_id),
+                        release_hook: releaser,
+                        relay_inputs: ReaperRelayInputs { codec: None },
+                    },
+                    &mut memory,
                     at,
-                    Some(fx.ids.worker_id),
                     options,
-                    releaser,
-                    ReaperRelayInputs { codec: None },
                 )
                 .await
                 .unwrap()

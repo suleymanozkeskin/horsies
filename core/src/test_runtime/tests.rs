@@ -47,6 +47,7 @@ pub(super) const HOOKED_FLOW: &str = "wf.hooked";
 pub(super) const HOOK_FLOW: &str = "wf.hook_body";
 pub(super) const REPLAY_FLOW: &str = "wf.replay";
 pub(super) const REPLAY_FLOW_TWO: &str = "wf.replay_two";
+pub(super) const SEGMENT_FLOW: &str = "wf.segments";
 pub(super) const FLOW_OUTPUT: &[u8] = br#"{"done":true}"#;
 pub(super) const SLEEP_LENGTH: Duration = Duration::from_secs(3_600);
 const STEPS: u32 = 200;
@@ -82,7 +83,8 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 7] = [
+const DURABLE_FLOWS: [&str; 8] = [
+    SEGMENT_FLOW,
     TASK_FLOW,
     SLEEP_FLOW,
     WRITE_FLOW,
@@ -209,6 +211,31 @@ fn task_flow() -> DurableBody {
     })
 }
 
+/// Two segments: the first runs an echo step on its input and carries the
+/// text `2` into the second, which runs the same step and completes.
+fn segment_flow() -> DurableBody {
+    durable(|ctx, _environment| {
+        Box::pin(async move {
+            let input = ctx.input().to_vec();
+            let step = ctx
+                .run_task(DurableTaskRequest::new(ECHO, input.clone()))
+                .await?;
+            match (step, input.as_slice()) {
+                (DurableStepOutcome::Succeeded(_), b"1") => ctx.new_segment(b"2".to_vec(), None),
+                (DurableStepOutcome::Succeeded(_), _) => {
+                    Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+                }
+                (
+                    other @ (DurableStepOutcome::Failed { .. }
+                    | DurableStepOutcome::Cancelled
+                    | DurableStepOutcome::Released),
+                    _,
+                ) => panic!("the echo step did not succeed: {other:?}"),
+            }
+        })
+    })
+}
+
 fn sleep_flow() -> DurableBody {
     durable(|ctx, _environment| {
         Box::pin(async move {
@@ -309,6 +336,7 @@ pub(super) fn code_with_hooks(
         .durable(HOOKED_FLOW, 1, hooked_flow())
         .durable(HOOK_FLOW, 1, hook_flow(texts))
         .durable(TASK_FLOW, 1, task_flow())
+        .durable(SEGMENT_FLOW, 1, segment_flow())
         .durable(SLEEP_FLOW, 1, sleep_flow())
         .durable(WRITE_FLOW, 1, write_flow())
         .durable(PANIC_FLOW, 1, panic_flow())
@@ -485,7 +513,7 @@ async fn a_runtime_installs_a_marked_schema_and_close_drops_it() {
     let marker: bool = database
         .client()
         .query_one(
-            "SELECT to_regclass('horsies.horsies_test_clock') IS NOT NULL",
+            "SELECT obj_description('horsies'::regnamespace, 'pg_namespace') = 'horsies test runtime schema'",
             &[],
         )
         .await
@@ -493,7 +521,7 @@ async fn a_runtime_installs_a_marked_schema_and_close_drops_it() {
         .get(0);
     assert!(
         marker,
-        "the schema carries the marker table of a test schema"
+        "the schema carries the marker comment of a test schema"
     );
     runtime.close().await.expect("close drops the schema");
     assert!(
@@ -548,6 +576,35 @@ async fn a_production_schema_is_refused_and_left_unchanged() {
     assert!(before > 0);
 }
 
+/// A process that died after the install and before the clock leaves a
+/// schema with relations and the marker comment (and no clock table): the
+/// next runtime finds a leftover test schema, never a production schema.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_schema_without_a_clock_is_a_leftover_and_not_a_production_schema() {
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute(
+            "CREATE SCHEMA horsies; \
+             COMMENT ON SCHEMA horsies IS 'horsies test runtime schema'; \
+             CREATE TABLE horsies.horsies_half_installed (only_column integer)",
+        )
+        .await
+        .expect("make the half installed schema");
+    let runtime = runtime_on(&database).await;
+    let leftover: bool = database
+        .client()
+        .query_one(
+            "SELECT to_regclass('horsies.horsies_half_installed') IS NOT NULL",
+            &[],
+        )
+        .await
+        .expect("read the catalog")
+        .get(0);
+    assert!(!leftover, "the half installed schema was dropped");
+    runtime.close().await.expect("close");
+}
+
 /// A marked schema that no runtime holds is a leftover: dropped, installed again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_leftover_test_schema_that_no_runtime_holds_is_replaced() {
@@ -573,8 +630,8 @@ async fn a_sent_task_runs_through_the_engine_and_the_runtime_goes_idle() {
     let runtime = runtime_on(&database).await;
     let id = send_echo(&runtime, b"{\"n\":1}").await;
     assert!(
-        runtime.step().await.expect("a step"),
-        "the due attempt is a step"
+        idle(&runtime).await >= 1,
+        "the due attempt is at least one step"
     );
     assert_eq!(end_outcome(&database, id).await, Some(1), "completed");
     assert!(!runtime.step().await.expect("a step"), "nothing is due now");
@@ -601,7 +658,7 @@ async fn run_until_idle_refuses_a_bound_out_of_range_and_reports_the_step_limit(
         runtime.run_until_idle(1).await,
         Err(RunUntilIdleError::StepLimitReached { max_steps: 1 })
     ));
-    assert_eq!(idle(&runtime).await, 1, "one step was left");
+    assert!(idle(&runtime).await >= 1, "a step was left");
     assert_eq!(end_outcome(&database, first).await, Some(1));
     assert_eq!(end_outcome(&database, second).await, Some(1));
     runtime.close().await.expect("close");
@@ -730,9 +787,9 @@ async fn a_lost_reply_leaves_the_send_committed_and_a_repeat_finds_it_applied() 
         "one run, ended once"
     );
     assert_eq!(
-        runtime.lose_next_reply(CallName::ReadFeed),
+        runtime.lose_next_reply(CallName::SendBatch),
         Err(LoseReplyRefused::CallNotServed {
-            call: CallName::ReadFeed
+            call: CallName::SendBatch
         })
     );
     runtime.close().await.expect("close");
