@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::feed_sequencer::{count_kinds, FeedSequencerLoop, StallClock};
+use super::feed_sequencer::{count_heads, FeedSequencerLoop, StallClock};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
@@ -140,11 +140,11 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         }
     );
     assert_eq!(counter_next_position(&observer).await, Some(4));
-    let kinds = count_kinds(&fx.core, StatementLog::Off, 3, 3)
+    let heads = count_heads(&fx.core, StatementLog::Off, 3, 3)
         .await
-        .expect("the kinds");
+        .expect("the heads");
     assert_eq!(
-        kinds.entries(),
+        heads.kinds.entries(),
         &[
             (FeedEventKind::TaskRunSent, 1),
             (FeedEventKind::WakeUpEnded, 1),
@@ -153,10 +153,13 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         ]
     );
     // Only the last group.
-    let last = count_kinds(&fx.core, StatementLog::Off, 1, 3)
+    let last = count_heads(&fx.core, StatementLog::Off, 1, 3)
         .await
-        .expect("the kinds");
-    assert_eq!(last.entries(), &[(FeedEventKind::ScheduleFireRefused, 1)]);
+        .expect("the heads");
+    assert_eq!(
+        last.kinds.entries(),
+        &[(FeedEventKind::ScheduleFireRefused, 1)]
+    );
     let second_pass = sequence_once(
         &fx.core,
         StatementLog::Off,

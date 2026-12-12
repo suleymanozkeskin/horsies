@@ -13,7 +13,9 @@
 //!   moved are the `groups` positions that end at it, and no other
 //!   sequencer can move a group before the commit. The count of the kinds
 //!   reads those positions after the commit; a failed read loses that count
-//!   and never the groups.
+//!   and never the groups. The read gives the kinds and, from the same fixed
+//!   heads, the ends of runs, the quarantines by reason and the end hooks
+//!   that started no run.
 //! - A pass that fails leaves every group pending (after
 //!   `SequencerError::OutcomeUnknown`, maybe moved): the next turn runs
 //!   again.
@@ -44,7 +46,7 @@ use crate::db::{
 use crate::feed::health::{decide_sequencer_stall, read_pending, PendingSnapshot, SequencerStall};
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
-use crate::telemetry::worker::{FeedKindCounts, WorkerTelemetry};
+use crate::telemetry::worker::{FeedHeadRow, FeedHeaderCounts, WorkerTelemetry};
 
 /// The most sequencer transactions of one turn. A turn that reaches it
 /// starts the next turn at once, so the loop sees its stop between turns.
@@ -54,41 +56,54 @@ const PASSES_PER_TURN: u32 = 32;
 /// `PENDING_COUNT_CAP` rows of `crate::feed::health`.
 const PENDING_READ_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The kinds of the events of the last `$2` groups that end at position
-/// `$1`. The walk reads the head of each packed event: kind (2 bytes), the
-/// data length at byte 54, the reason length after the data, and steps over
-/// the event (58 bytes and the two lengths). It reads no payload.
-static COUNT_KINDS: TypedStatement = TypedStatement::new(
-    "feed_loop_count_kinds",
+/// The heads of the events of the last `$2` groups that end at position
+/// `$1`, grouped by kind, code, detail and trailer state. The walk reads the
+/// fixed head of each packed event: kind (bytes 0 to 1), code (34 to 35),
+/// detail (36 to 37), the data length at byte 54, the reason length after the
+/// data, and steps over the event (58 bytes and the two lengths). It reads no
+/// payload. The code and the detail are kept for the kinds that name a fact
+/// in them (2 task run ended, 8 workflow run event); the trailer state is the
+/// last byte of the data of a workflow run event (its trailer is the last 6
+/// bytes).
+static COUNT_HEADS: TypedStatement = TypedStatement::new(
+    "feed_loop_count_heads",
     "WITH RECURSIVE g AS MATERIALIZED ( \
          SELECT e.events AS bytes, e.event_count AS remaining \
          FROM horsies.horsies_feed_events e \
          WHERE e.position > $1 - $2 AND e.position <= $1), \
-     w(bytes, remaining, kind, next_at) AS ( \
-         SELECT g.bytes, g.remaining::int4, \
-                get_byte(g.bytes, 0) * 256 + get_byte(g.bytes, 1), \
-                58 + d.data_length + get_byte(g.bytes, 56 + d.data_length) * 256 \
-                   + get_byte(g.bytes, 57 + d.data_length) \
-         FROM g, LATERAL (SELECT get_byte(g.bytes, 54) * 256 + get_byte(g.bytes, 55) \
-                          AS data_length) d \
+     w(bytes, remaining, at, data_length) AS ( \
+         SELECT g.bytes, g.remaining::int4, 0, \
+                get_byte(g.bytes, 54) * 256 + get_byte(g.bytes, 55) \
+         FROM g \
          UNION ALL \
-         SELECT w.bytes, w.remaining - 1, \
-                get_byte(w.bytes, w.next_at) * 256 + get_byte(w.bytes, w.next_at + 1), \
-                w.next_at + 58 + d.data_length \
-                   + get_byte(w.bytes, w.next_at + 56 + d.data_length) * 256 \
-                   + get_byte(w.bytes, w.next_at + 57 + d.data_length) \
-         FROM w, LATERAL (SELECT get_byte(w.bytes, w.next_at + 54) * 256 \
-                                 + get_byte(w.bytes, w.next_at + 55) AS data_length) d \
-         WHERE w.remaining > 1) \
-     SELECT kind::int2 AS kind, count(*)::int8 AS events FROM w GROUP BY kind ORDER BY kind",
+         SELECT w.bytes, w.remaining - 1, n.at, \
+                get_byte(w.bytes, n.at + 54) * 256 + get_byte(w.bytes, n.at + 55) \
+         FROM w, LATERAL (SELECT w.at + 58 + w.data_length \
+                                 + get_byte(w.bytes, w.at + 56 + w.data_length) * 256 \
+                                 + get_byte(w.bytes, w.at + 57 + w.data_length) AS at) n \
+         WHERE w.remaining > 1), \
+     h AS ( \
+         SELECT get_byte(bytes, at) * 256 + get_byte(bytes, at + 1) AS kind, \
+                get_byte(bytes, at + 34) * 256 + get_byte(bytes, at + 35) AS code, \
+                get_byte(bytes, at + 36) * 256 + get_byte(bytes, at + 37) AS detail, \
+                CASE WHEN get_byte(bytes, at) * 256 + get_byte(bytes, at + 1) = 8 \
+                          AND data_length >= 6 \
+                     THEN get_byte(bytes, at + 55 + data_length) ELSE 0 END AS state_after \
+         FROM w) \
+     SELECT kind::int2 AS kind, \
+            (CASE WHEN kind IN (2, 8) THEN code ELSE 0 END)::int2 AS code, \
+            (CASE WHEN kind = 8 THEN detail ELSE 0 END)::int2 AS detail, \
+            state_after::int2 AS state_after, \
+            count(*)::int8 AS events \
+     FROM h GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
     &[ParameterType::Int8, ParameterType::Int8],
 );
 
-/// Why the kinds of the moved events could not be counted. The groups are
+/// Why the heads of the moved events could not be counted. The groups are
 /// moved; only the count is lost.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum KindCountError {
-    #[error("the kinds of the moved feed events were not read: {0}")]
+pub(super) enum HeadCountError {
+    #[error("the heads of the moved feed events were not read: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
     Unreadable(#[from] RowDecodeError),
@@ -96,23 +111,23 @@ pub(super) enum KindCountError {
     UnknownKind { code: i16 },
 }
 
-/// The count of the events by kind of the `groups` groups that end at
+/// The counts of the events by head of the `groups` groups that end at
 /// `last_position`.
 ///
-/// Errors: [`KindCountError`]. A read has no effect.
-pub(super) async fn count_kinds(
+/// Errors: [`HeadCountError`]. A read has no effect.
+pub(super) async fn count_heads(
     pool: &CorePool,
     log: StatementLog,
     groups: u32,
     last_position: i64,
-) -> Result<FeedKindCounts, KindCountError> {
+) -> Result<FeedHeaderCounts, HeadCountError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = pool
         .checkout_before(CheckoutClass::Batch, deadline)
         .await
         .map_err(|cause| {
-            KindCountError::Statement(StatementFailure::NotSent {
-                statement: COUNT_KINDS.name(),
+            HeadCountError::Statement(StatementFailure::NotSent {
+                statement: COUNT_HEADS.name(),
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
@@ -120,7 +135,7 @@ pub(super) async fn count_kinds(
     let rows = query_on(
         &mut connection,
         log,
-        &COUNT_KINDS
+        &COUNT_HEADS
             .bind()
             .value(&last_position)
             .value(&groups)
@@ -128,15 +143,21 @@ pub(super) async fn count_kinds(
         deadline,
     )
     .await
-    .map_err(KindCountError::Statement)?;
-    let mut counted = Vec::with_capacity(rows.len());
+    .map_err(HeadCountError::Statement)?;
+    let mut heads = Vec::with_capacity(rows.len());
     for row in &rows {
-        let code: i16 = column(row, &COUNT_KINDS, "kind")?;
-        let events: i64 = column(row, &COUNT_KINDS, "events")?;
-        let kind = FeedEventKind::from_db_code(code).ok_or(KindCountError::UnknownKind { code })?;
-        counted.push((kind, u64::try_from(events).unwrap_or(0)));
+        let code: i16 = column(row, &COUNT_HEADS, "kind")?;
+        let events: i64 = column(row, &COUNT_HEADS, "events")?;
+        let kind = FeedEventKind::from_db_code(code).ok_or(HeadCountError::UnknownKind { code })?;
+        heads.push(FeedHeadRow {
+            kind,
+            code: column(row, &COUNT_HEADS, "code")?,
+            detail: column(row, &COUNT_HEADS, "detail")?,
+            state_after: column(row, &COUNT_HEADS, "state_after")?,
+            events: u64::try_from(events).unwrap_or(0),
+        });
     }
-    Ok(FeedKindCounts::of(counted))
+    Ok(FeedHeaderCounts::of(&heads))
 }
 
 /// The time that the oldest pending group has waited without moving, from
@@ -256,20 +277,20 @@ impl FeedSequencerLoop {
 
     /// Counts the groups of one moved pass, and their kinds.
     async fn count_moved(&self, groups: u32, last_position: i64) {
-        let kinds = match count_kinds(&self.pool, self.log, groups, last_position).await {
-            Ok(kinds) => kinds,
+        let counts = match count_heads(&self.pool, self.log, groups, last_position).await {
+            Ok(counts) => counts,
             Err(error) => {
                 tracing::warn!(
                     %error,
                     groups,
                     last_position,
-                    "the kinds of {groups} moved feed groups were not counted ({error}); the \
+                    "the heads of {groups} moved feed groups were not counted ({error}); the \
                      groups are in the feed"
                 );
-                FeedKindCounts::default()
+                FeedHeaderCounts::default()
             }
         };
-        self.telemetry.feed_moved(u64::from(groups), &kinds);
+        self.telemetry.feed_moved(u64::from(groups), &counts);
     }
 
     /// Reads the pending groups and gives them, with the stall time, to the

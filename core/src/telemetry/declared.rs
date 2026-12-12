@@ -18,7 +18,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::telemetry::labels::{
-    group_texts, DeclaredSource, LabelValue, LabelValues, ERROR_CODE_FIXED, ERROR_CODE_VALUES,
+    group_texts, DeclaredSource, LabelValue, LabelValues, CAUSE_CODE_VALUES, ERROR_CODE_FIXED,
+    ERROR_CODE_VALUES,
 };
 use crate::DeclaredErrorCodes;
 
@@ -51,12 +52,12 @@ impl DeclaredLabel for QueueName {
     const SOURCE: DeclaredSource = DeclaredSource::QueueNames;
 }
 
-/// The `handler` label: the names of the registered event handlers.
+/// The `workflow` label: the workflow names of the worker manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandlerName {}
+pub enum WorkflowName {}
 
-impl DeclaredLabel for HandlerName {
-    const SOURCE: DeclaredSource = DeclaredSource::HandlerNames;
+impl DeclaredLabel for WorkflowName {
+    const SOURCE: DeclaredSource = DeclaredSource::WorkflowNames;
 }
 
 /// The `schedule` label: the schedule names of the config.
@@ -287,7 +288,8 @@ impl<L: DeclaredLabel> DeclaredNames<L> {
     fn check(&self, name: &str) -> NameCheck {
         match (
             name.is_empty(),
-            name == L::SOURCE.fallback(),
+            name == L::SOURCE.fallback()
+                || L::SOURCE.closed_values_after_fallback().contains(&name),
             self.positions.contains_key(name),
             self.names.len() < MAX_DECLARED_NAMES,
         ) {
@@ -331,11 +333,29 @@ impl<L: DeclaredLabel> DeclaredNames<L> {
         &self.names
     }
 
-    /// The label texts by position: the declared names, then the fallback.
+    /// The label texts by position: the declared names, then the fallback,
+    /// then the closed values of the source.
     pub fn texts(&self) -> Vec<String> {
         let mut texts = self.names.clone();
         texts.push(L::SOURCE.fallback().to_owned());
+        texts.extend(
+            L::SOURCE
+                .closed_values_after_fallback()
+                .iter()
+                .map(|text| (*text).to_owned()),
+        );
         texts
+    }
+}
+
+impl DeclaredNames<ScheduleName> {
+    /// The value of every schedule that data owns: the position after the
+    /// fallback ([`DATA_SCHEDULE_LABEL`]).
+    pub fn data_schedule(&self) -> DeclaredValue<ScheduleName> {
+        DeclaredValue {
+            position: position_of(self.names.len().saturating_add(1)),
+            label: PhantomData,
+        }
     }
 }
 
@@ -373,6 +393,37 @@ impl LabelValue for ErrorCodeValue {
         self.0
     }
 }
+
+impl ErrorCodeValue {
+    /// The value of the same code as a cause of a retry. A retry has a
+    /// cause: the value of no code has none.
+    ///
+    /// Errors: [`NoCauseCode`] for [`ErrorCodeValue::NO_ERROR_CODE`]. Pure.
+    pub fn as_cause(self) -> Result<CauseCodeValue, NoCauseCode> {
+        match self.0.checked_sub(1) {
+            Some(position) => Ok(CauseCodeValue(position)),
+            None => Err(NoCauseCode),
+        }
+    }
+}
+
+/// A value of the `error_code` label of `horsies.task.retries`: a built-in
+/// code, a declared custom code, or `undeclared`. Never the empty text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CauseCodeValue(u32);
+
+impl LabelValue for CauseCodeValue {
+    const VALUES: LabelValues = CAUSE_CODE_VALUES;
+
+    fn position(self) -> u32 {
+        self.0
+    }
+}
+
+/// The value of no code has no value as a cause of a retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a retry has a cause code; the value of no code is no cause")]
+pub struct NoCauseCode;
 
 impl ErrorCodeValues {
     /// The values with the declared codes of every task in `sets`, each
@@ -437,6 +488,11 @@ impl ErrorCodeValues {
             Some(position) => ErrorCodeValue(*position),
             None => ErrorCodeValue(self.fallback),
         }
+    }
+
+    /// The value of `undeclared`: the code of no catalog and no declaration.
+    pub fn undeclared(&self) -> ErrorCodeValue {
+        ErrorCodeValue(self.fallback)
     }
 
     /// The declared custom codes, sorted by text.

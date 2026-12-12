@@ -6,6 +6,8 @@
 //! - [`declared`]: the label values that are names declared at start.
 //! - [`registry`]: the series of each metric of a process, and their values.
 //! - [`exposition`]: the Prometheus text of a registry.
+//! - [`fleet`]: the gauges of the whole cluster, read from the database, for
+//!   the web `/metrics`.
 //! - [`listen`]: the `HOST:PORT` address of a metrics endpoint.
 //! - [`logs`]: the `TEXT` and `JSON` log lines, their correlation fields, and
 //!   the subscriber that writes them.
@@ -25,6 +27,7 @@ mod deploy_names_tests;
 #[cfg(feature = "metrics-endpoint")]
 pub mod endpoint;
 pub mod exposition;
+pub mod fleet;
 pub mod labels;
 pub mod listen;
 pub mod logs;

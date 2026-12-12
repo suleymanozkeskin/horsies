@@ -85,6 +85,11 @@ impl WorkerCoordinator {
         for verdict in verdicts {
             let exited = exited_wake_up(exit.wake_ups, verdict.workflow_run_id);
             let settlement = self.apply_wake_up_verdict(&exited.wake_up, verdict).await;
+            self.held_ends.telemetry().wake_up_exit_settled(
+                &exited.wake_up,
+                verdict.seat_end,
+                &settlement,
+            );
             wake_up_outcomes.push((verdict.workflow_run_id, settlement));
         }
         wake_up_outcomes

@@ -209,6 +209,7 @@ impl WebHandler {
             stream_windows: Arc::new(tokio::sync::Semaphore::new(stream_limits.windows_maximum)),
             stream_limits,
             sequencer_watch: Arc::default(),
+            fleet: Arc::default(),
         };
         Self::from_state(state)
     }
@@ -329,6 +330,7 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
     };
     let need = match (verb, segments.as_slice()) {
         ("GET", ["api", "meta"]) => AccessNeed::ViewReportAct,
+        ("GET", ["metrics"]) => AccessNeed::View,
         (
             "GET",
             ["api", "tasks" | "workflows" | "quarantines" | "run-limits" | "schedules" | "queues"

@@ -53,7 +53,6 @@ use crate::manifest::{
     WholeSeconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
-use crate::telemetry::labels::DeclaredSource;
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
 use crate::worker::executor::protocol::{MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS};
 use crate::worker::scheduler::service::{MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS};
@@ -342,6 +341,11 @@ pub enum SchedulerChoice {
     NoScheduler,
 }
 
+/// The handler name that the manifest refuses. It was the `handler` label
+/// value of a name outside the declared handlers; the rule stays until the
+/// handler manifest changes.
+const REFUSED_HANDLER_NAME: &str = "(unknown)";
+
 /// The name of one event handler: 1 to [`MAX_HANDLER_NAME_CHARS`]
 /// characters, and not `(unknown)`, the `handler` label value of a name
 /// outside the declared handlers. It is the value of the `handler` label of
@@ -360,7 +364,7 @@ impl TryFrom<String> for HandlerNameText {
     type Error = String;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let fallback = DeclaredSource::HandlerNames.fallback();
+        let fallback = REFUSED_HANDLER_NAME;
         match (value.chars().count(), value == fallback) {
             (0, _) => Err("a handler name is empty".to_owned()),
             (_, true) => Err(format!(

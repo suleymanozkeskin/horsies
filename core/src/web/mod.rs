@@ -9,6 +9,7 @@ mod codec;
 mod commands;
 mod common;
 mod feed_stream;
+mod fleet_route;
 mod handler;
 mod ops_routes;
 mod routes;

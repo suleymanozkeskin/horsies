@@ -5,10 +5,13 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 
-use super::feed_points::{pending_gauge_of, FeedKindCounts, PinnedReading};
+use super::feed_points::{
+    pending_gauge_of, FeedHeadRow, FeedHeaderCounts, FeedKindCounts, PinnedReading,
+};
 use super::recovery_points::purge_rows_of;
 use super::WorkerTelemetry;
 use crate::broker::registries::RetentionFamily;
+use crate::catalog::{QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::core::history::purge::{
     PinnedRange, PinnedRangeAdmission, PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome,
@@ -17,9 +20,10 @@ use crate::core::history::purge::{
 use crate::feed::health::PendingGroups;
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
-use crate::telemetry::labels::ReaperAction;
+use crate::telemetry::labels::{ReaperAction, RunFamily};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 fn counters(watched: &WatchedTelemetry, metric: MetricId) -> Vec<(Vec<String>, u64)> {
     watched
@@ -59,13 +63,18 @@ fn kind_counts_keep_the_order_of_the_kinds_sum_a_repeated_kind_and_drop_a_zero()
 #[test]
 fn a_moved_pass_counts_its_groups_and_the_events_of_each_kind() {
     let watched = WatchedTelemetry::new();
-    let kinds = FeedKindCounts::of([
-        (FeedEventKind::TaskRunSent, 7),
-        (FeedEventKind::TaskRunEnded, 4),
-    ]);
+    let kinds = FeedHeaderCounts {
+        kinds: FeedKindCounts::of([
+            (FeedEventKind::TaskRunSent, 7),
+            (FeedEventKind::TaskRunEnded, 4),
+        ]),
+        ..FeedHeaderCounts::default()
+    };
 
     watched.telemetry.feed_moved(9, &kinds);
-    watched.telemetry.feed_moved(1, &FeedKindCounts::default());
+    watched
+        .telemetry
+        .feed_moved(1, &FeedHeaderCounts::default());
     WorkerTelemetry::Off.feed_moved(100, &kinds);
 
     assert_eq!(
@@ -279,5 +288,162 @@ fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_count
             (vec!["horsies_database".to_owned(), "applied".to_owned()], 3),
             (vec!["horsies_database".to_owned(), "refused".to_owned()], 1),
         ]
+    );
+}
+
+fn head(kind: FeedEventKind, code: i16, detail: i16, state_after: i16, events: u64) -> FeedHeadRow {
+    FeedHeadRow {
+        kind,
+        code,
+        detail,
+        state_after,
+        events,
+    }
+}
+
+fn workflow_event(
+    kind: WorkflowEventKind,
+    detail: i16,
+    state_after: i16,
+    events: u64,
+) -> FeedHeadRow {
+    head(
+        FeedEventKind::WorkflowRunEvent,
+        kind.to_db_code(),
+        detail,
+        state_after,
+        events,
+    )
+}
+
+/// The ends of task runs and of workflow runs, the quarantines by reason and
+/// the end hooks that started no run come from the fixed head of each
+/// event; a state change that does not end the run counts no end.
+#[test]
+fn the_head_of_each_event_gives_the_ends_the_quarantines_and_the_hooks_that_started_no_run() {
+    let rows = [
+        head(
+            FeedEventKind::TaskRunEnded,
+            RunEndKind::Completed.to_db_code(),
+            0,
+            0,
+            5,
+        ),
+        head(
+            FeedEventKind::TaskRunEnded,
+            RunEndKind::Cancelled.to_db_code(),
+            0,
+            0,
+            2,
+        ),
+        workflow_event(
+            WorkflowEventKind::StateChange,
+            0,
+            WorkflowRunState::Completed.to_db_code(),
+            3,
+        ),
+        workflow_event(
+            WorkflowEventKind::StateChange,
+            0,
+            WorkflowRunState::Expired.to_db_code(),
+            1,
+        ),
+        workflow_event(
+            WorkflowEventKind::StateChange,
+            0,
+            WorkflowRunState::Paused.to_db_code(),
+            9,
+        ),
+        workflow_event(
+            WorkflowEventKind::Quarantined,
+            QuarantineReason::JournalMismatch.to_db_code(),
+            0,
+            4,
+        ),
+        workflow_event(
+            WorkflowEventKind::EndHookNotStarted,
+            HookNotStartedCause::RunLimitFull.to_db_code(),
+            0,
+            6,
+        ),
+        workflow_event(WorkflowEventKind::VersionMoved, 0, 0, 8),
+        head(FeedEventKind::TaskRunSent, 0, 0, 0, 11),
+    ];
+
+    let counts = FeedHeaderCounts::of(&rows);
+
+    assert_eq!(
+        counts.run_ends,
+        vec![
+            (RunFamily::Task, RunEndKind::Completed, 5),
+            (RunFamily::Task, RunEndKind::Cancelled, 2),
+            (RunFamily::Workflow, RunEndKind::Completed, 3),
+            (RunFamily::Workflow, RunEndKind::DeadlinePassed, 1),
+        ]
+    );
+    assert_eq!(
+        counts.quarantines,
+        vec![(QuarantineReason::JournalMismatch, 4)]
+    );
+    assert_eq!(
+        counts.hooks_not_started,
+        vec![(HookNotStartedCause::RunLimitFull, 6)]
+    );
+    assert!(counts.unrecognised.is_empty());
+}
+
+#[test]
+fn a_head_with_a_code_outside_its_closed_set_is_unrecognised_and_counts_no_typed_fact() {
+    let rows = [
+        head(FeedEventKind::TaskRunEnded, 99, 0, 0, 2),
+        workflow_event(WorkflowEventKind::Quarantined, 999, 0, 1),
+        head(FeedEventKind::WorkflowRunEvent, 999, 0, 0, 1),
+    ];
+
+    let counts = FeedHeaderCounts::of(&rows);
+
+    assert!(counts.run_ends.is_empty());
+    assert!(counts.quarantines.is_empty());
+    assert_eq!(counts.unrecognised.len(), 3);
+}
+
+#[test]
+fn a_moved_pass_counts_the_typed_facts_of_its_heads() {
+    let watched = WatchedTelemetry::new();
+    let counts = FeedHeaderCounts::of(&[
+        head(
+            FeedEventKind::TaskRunEnded,
+            RunEndKind::Failed.to_db_code(),
+            0,
+            0,
+            3,
+        ),
+        workflow_event(
+            WorkflowEventKind::Quarantined,
+            QuarantineReason::SegmentFull.to_db_code(),
+            0,
+            2,
+        ),
+        workflow_event(
+            WorkflowEventKind::EndHookNotStarted,
+            HookNotStartedCause::DepthLimitReached.to_db_code(),
+            0,
+            1,
+        ),
+    ]);
+
+    watched.telemetry.feed_moved(4, &counts);
+
+    assert_eq!(
+        counters(&watched, MetricId::RunsEnded),
+        vec![(vec!["task".to_owned(), "FAILED".to_owned()], 3)]
+    );
+    assert_eq!(
+        counters(&watched, MetricId::WorkflowQuarantines),
+        vec![(vec!["SEGMENT_FULL".to_owned()], 2)]
+    );
+    assert_eq!(
+        counters(&watched, MetricId::WorkflowHooksNotStarted),
+        vec![(vec!["DEPTH_LIMIT_REACHED".to_owned()], 1)]
     );
 }

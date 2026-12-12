@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use crate::catalog::BuiltInCode;
-use crate::telemetry::catalog::{MetricId, Recorder};
+use crate::telemetry::catalog::{MetricId, Recorder, COMPACT_BUCKET_BOUNDS};
 use crate::telemetry::declared::{
-    warn_folded_names, DeclaredLookup, DeclaredNames, DeclaredValue, ErrorCodeValue,
-    ErrorCodeValues, FoldReason, Folded, FoldedName, FoldedNames, QueueName, TaskName,
-    MAX_DECLARED_NAMES, MAX_FOLDED_NAMES_SHOWN,
+    warn_folded_names, CauseCodeValue, DeclaredLookup, DeclaredNames, DeclaredValue,
+    ErrorCodeValue, ErrorCodeValues, FoldReason, Folded, FoldedName, FoldedNames, QueueName,
+    TaskName, MAX_DECLARED_NAMES, MAX_FOLDED_NAMES_SHOWN,
 };
 use crate::telemetry::exposition::{escape_help, escape_label_value, gauge_text, render};
 use crate::telemetry::labels::{
@@ -25,7 +25,7 @@ use crate::{DeclaredErrorCodes, Execution, UNDECLARED_LABEL};
 type RetryLabels = (
     DeclaredValue<TaskName>,
     DeclaredValue<QueueName>,
-    ErrorCodeValue,
+    CauseCodeValue,
 );
 
 /// The labels of `horsies.task.attempts.end_not_known`.
@@ -37,7 +37,7 @@ fn labels_of<S: AsRef<str>>(tasks: &[S], codes: &DeclaredErrorCodes) -> Registry
     RegistryLabels {
         tasks: DeclaredNames::new(tasks.iter().map(|task| task.as_ref().to_owned())).declared,
         queues: DeclaredNames::new(["default"]).declared,
-        handlers: DeclaredNames::none(),
+        workflows: DeclaredNames::none(),
         schedules: DeclaredNames::none(),
         error_codes: ErrorCodeValues::new([codes]).declared,
         process: ProcessFacts::Worker(WorkerFacts {
@@ -412,7 +412,7 @@ fn a_duration_counts_in_the_first_bucket_whose_bound_holds_it() {
             Recorded::Added
         );
     }
-    let mut buckets = vec![0_u64; 22];
+    let mut buckets = vec![0_u64; COMPACT_BUCKET_BOUNDS.len() + 1];
     buckets[0] = 1;
     buckets[1] = 1;
     buckets[20] = 1;
@@ -494,9 +494,8 @@ fn the_worker_registry_holds_the_worker_metrics_and_its_info_series_is_one() {
         .filter(|metric| metric.spec().recorder == Recorder::Worker)
         .collect();
     assert_eq!(held, worker);
-    assert!(render(&registry).contains(
-        "horsies_worker_info{version=\"0.8.0\",profile=\"default\",worker_id=\"worker-1\"} 1\n"
-    ));
+    assert!(render(&registry)
+        .contains("horsies_worker_info{version=\"0.8.0\",profile=\"default\"} 1\n"));
 }
 
 #[test]
@@ -509,12 +508,13 @@ fn a_registry_of_another_process_refuses_a_worker_fact_label() {
             metric: MetricId::WorkerInfo
         })
     );
-    let registry = Registry::new(&[MetricId::SchemaVersion], labels).expect("the registry builds");
-    let version = registry
-        .gauge::<()>(MetricId::SchemaVersion)
+    let registry =
+        Registry::new(&[MetricId::FleetWorkersTelemetryDown], labels).expect("the registry builds");
+    let down = registry
+        .gauge::<()>(MetricId::FleetWorkersTelemetryDown)
         .expect("the handle of the metric");
-    assert_eq!(version.set((), 61.0), Recorded::Added);
-    assert!(render(&registry).contains("\nhorsies_schema_version 61\n"));
+    assert_eq!(down.set((), 2.0), Recorded::Added);
+    assert!(render(&registry).contains("\nhorsies_fleet_workers_telemetry_down 2\n"));
 }
 
 #[test]
@@ -577,7 +577,7 @@ fn concurrent_samples_are_counted_exactly() {
             one.label_texts
         );
     }
-    let mut buckets = vec![0_u64; 22];
+    let mut buckets = vec![0_u64; COMPACT_BUCKET_BOUNDS.len() + 1];
     buckets[0] = all_samples;
     assert_eq!(
         family(&registry, MetricId::TaskSlotWaitDuration).series[0].value,
@@ -593,13 +593,14 @@ fn concurrent_samples_are_counted_exactly() {
 // ---------------------------------------------------------------------------
 
 /// The exposition of [`golden_registry`].
-const GOLDEN: &str = r#"# HELP horsies_task_retries_total Attempts whose outcome write scheduled a retry, by error code.
+const GOLDEN: &str = r#"# HELP horsies_task_retries_total Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.
 # TYPE horsies_task_retries_total counter
 horsies_task_retries_total{task="(unregistered)",queue="default",error_code="undeclared"} 1
 horsies_task_retries_total{task="resize_image",queue="default",error_code="TASK_TIMEOUT"} 1
 horsies_task_retries_total{task="send_email",queue="default",error_code="CARD_DECLINED"} 2
 # HELP horsies_task_slot_wait_duration_seconds Time from the claim result in the worker to the placement of the attempt on a child.
 # TYPE horsies_task_slot_wait_duration_seconds histogram
+horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.001"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.005"} 1
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.01"} 2
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.025"} 2
@@ -608,22 +609,12 @@ horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.1"} 2
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.25"} 2
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.5"} 2
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="1"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="2.5"} 3
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="5"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="10"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="30"} 3
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="60"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="120"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="300"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="600"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="1800"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="3600"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="7200"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="21600"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="86400"} 3
 horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="+Inf"} 3
 horsies_task_slot_wait_duration_seconds_sum{execution="ISOLATED"} 2.01
 horsies_task_slot_wait_duration_seconds_count{execution="ISOLATED"} 3
+horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.001"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.005"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.01"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.025"} 0
@@ -632,19 +623,8 @@ horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.1"
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.25"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.5"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="1"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="2.5"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="5"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="10"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="30"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="60"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="120"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="300"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="600"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="1800"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="3600"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="7200"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="21600"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="86400"} 0
 horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="+Inf"} 1
 horsies_task_slot_wait_duration_seconds_sum{execution="SHARED_ASYNC"} 172800
 horsies_task_slot_wait_duration_seconds_count{execution="SHARED_ASYNC"} 1
@@ -654,14 +634,20 @@ horsies_telemetry_series_dropped_total{metric="horsies.task.retries"} 0
 horsies_telemetry_series_dropped_total{metric="horsies.task.slot_wait.duration"} 0
 horsies_telemetry_series_dropped_total{metric="horsies.worker.info"} 0
 horsies_telemetry_series_dropped_total{metric="horsies.worker.seats"} 0
-# HELP horsies_worker_info Always 1. The labels hold the version, the profile and the id of the worker.
+# HELP horsies_worker_info Always 1. The labels hold the version and the profile of the worker.
 # TYPE horsies_worker_info gauge
-horsies_worker_info{version="0.8.0",profile="default",worker_id="worker-1"} 1
+horsies_worker_info{version="0.8.0",profile="default"} 1
 # HELP horsies_worker_seats Seats that the worker runs, by execution class.
 # TYPE horsies_worker_seats gauge
 horsies_worker_seats{execution="ISOLATED"} 4
 horsies_worker_seats{execution="SHARED_ASYNC"} 16
 "#;
+
+/// The cause label of the code `code`, which is no empty code.
+fn cause(code: ErrorCodeValue) -> CauseCodeValue {
+    code.as_cause()
+        .expect("a code of a retry is not the empty code")
+}
 
 /// A worker registry of four metrics with samples in each.
 fn golden_registry() -> Registry {
@@ -693,9 +679,22 @@ fn golden_registry() -> Registry {
         .value_of_code(BuiltInCode::TaskTimeout.as_str());
     let undeclared = labels.error_codes.value_of_code("NOT_DECLARED");
     let samples = [
-        retries.add((labels.tasks.value_of("send_email"), default, card), 2),
-        retries.add((labels.tasks.value_of("resize_image"), default, timeout), 1),
-        retries.add((labels.tasks.value_of("ghost"), default, undeclared), 1),
+        retries.add(
+            (labels.tasks.value_of("send_email"), default, cause(card)),
+            2,
+        ),
+        retries.add(
+            (
+                labels.tasks.value_of("resize_image"),
+                default,
+                cause(timeout),
+            ),
+            1,
+        ),
+        retries.add(
+            (labels.tasks.value_of("ghost"), default, cause(undeclared)),
+            1,
+        ),
         slot_wait.observe((Execution::Isolated,), Duration::from_millis(3)),
         slot_wait.observe((Execution::Isolated,), Duration::from_millis(7)),
         slot_wait.observe((Execution::Isolated,), Duration::from_secs(2)),

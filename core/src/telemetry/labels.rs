@@ -17,10 +17,13 @@
 //! the set of its label does not type-check.
 
 use crate::broker::schedules::ScheduleRefusalCause;
-use crate::catalog::{BuiltInCode, CodeCatalog, CodeEnum, SeatEndCode};
+use crate::catalog::{
+    BuiltInCode, CodeCatalog, CodeEnum, QuarantineReason, RunEndKind, SeatEndCode,
+};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
-use crate::{Execution, TaskAttemptOutcome, TaskSendErrorCode, UNDECLARED_LABEL};
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
+use crate::{Execution, TaskAttemptOutcome, UNDECLARED_LABEL};
 
 /// The name of a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,13 +41,10 @@ pub enum LabelName {
     Process,
     Cause,
     Metric,
-    Handler,
     Version,
     Profile,
-    WorkerId,
     Status,
     State,
-    Part,
     Schedule,
     Query,
     SeatEnd,
@@ -54,6 +54,11 @@ pub enum LabelName {
     ResendCause,
     Bound,
     Kind,
+    Workflow,
+    Family,
+    End,
+    HookCause,
+    Event,
 }
 
 impl LabelName {
@@ -73,13 +78,10 @@ impl LabelName {
             Self::Process => "process",
             Self::Cause => "cause",
             Self::Metric => "metric",
-            Self::Handler => "handler",
             Self::Version => "version",
             Self::Profile => "profile",
-            Self::WorkerId => "worker_id",
             Self::Status => "status",
             Self::State => "state",
-            Self::Part => "part",
             Self::Schedule => "schedule",
             Self::Query => "query",
             Self::SeatEnd => "seat_end",
@@ -89,12 +91,17 @@ impl LabelName {
             Self::ResendCause => "cause",
             Self::Bound => "bound",
             Self::Kind => "kind",
+            Self::Workflow => "workflow",
+            Self::Family => "family",
+            Self::End => "end",
+            Self::HookCause => "cause",
+            Self::Event => "event",
         }
     }
 
     /// The OpenTelemetry attribute key. The keys that a span also carries
     /// are the span's keys (`horsies.task.name`, `horsies.queue`,
-    /// `horsies.task.execution`, `horsies.worker.id`, `error.type`).
+    /// `horsies.task.execution`, `error.type`).
     pub fn attribute_key(self) -> &'static str {
         match self {
             Self::Task => "horsies.task.name",
@@ -110,22 +117,24 @@ impl LabelName {
             Self::Process => "horsies.process",
             Self::Cause => "horsies.drop.cause",
             Self::Metric => "horsies.metric",
-            Self::Handler => "horsies.handler",
             Self::Version => "horsies.version",
             Self::Profile => "horsies.worker.profile",
-            Self::WorkerId => "horsies.worker.id",
             Self::Status => "horsies.status",
             Self::State => "horsies.worker.state",
-            Self::Part => "horsies.telemetry.part",
             Self::Schedule => "horsies.schedule",
             Self::Query => "horsies.collector.query",
             Self::SeatEnd => "horsies.workflow.seat_end",
             Self::WakeUpCause => "horsies.workflow.wake_up.cause",
             Self::RefusalCause => "horsies.schedule.refusal.cause",
             Self::Source => "horsies.relay.source",
-            Self::ResendCause => "horsies.finalize.resend_cause",
-            Self::Bound => "horsies.finalize.bound",
+            Self::ResendCause => "horsies.end_path.resend_cause",
+            Self::Bound => "horsies.end_path.bound",
             Self::Kind => "horsies.feed.kind",
+            Self::Workflow => "horsies.workflow.name",
+            Self::Family => "horsies.run.family",
+            Self::End => "horsies.run.end",
+            Self::HookCause => "horsies.workflow.hook.cause",
+            Self::Event => "horsies.listener.event",
         }
     }
 }
@@ -149,6 +158,14 @@ pub enum ValueGroup {
     /// The wire text of each cause of a refused schedule fire
     /// ([`ScheduleRefusalCause`]), in catalog order.
     ScheduleRefusals,
+    /// The wire text of each quarantine reason ([`QuarantineReason`]), in
+    /// catalog order.
+    QuarantineReasons,
+    /// The wire text of each run end kind ([`RunEndKind`]), in catalog order.
+    RunEnds,
+    /// The wire text of each cause that starts no end hook
+    /// ([`HookNotStartedCause`]), in code order.
+    HookNotStartedCauses,
 }
 
 impl ValueGroup {
@@ -163,6 +180,15 @@ impl ValueGroup {
             Self::ScheduleRefusals => ScheduleRefusalCause::ALL
                 .iter()
                 .map(|cause| cause.as_str())
+                .collect(),
+            Self::QuarantineReasons => QuarantineReason::ALL
+                .iter()
+                .map(|reason| reason.as_str())
+                .collect(),
+            Self::RunEnds => RunEndKind::ALL.iter().map(|end| end.as_str()).collect(),
+            Self::HookNotStartedCauses => HOOK_NOT_STARTED_CAUSES
+                .iter()
+                .map(|cause| hook_cause_text(*cause))
                 .collect(),
         }
     }
@@ -180,8 +206,8 @@ pub enum DeclaredSource {
     TaskNames,
     /// The names of the queues of the config.
     QueueNames,
-    /// The names of the registered event handlers.
-    HandlerNames,
+    /// The names of the workflows of the worker manifest.
+    WorkflowNames,
     /// The custom error codes that the tasks declare
     /// (`DeclaredErrorCodes` of each task); the fallback is
     /// [`UNDECLARED_LABEL`].
@@ -190,13 +216,29 @@ pub enum DeclaredSource {
     ScheduleNames,
 }
 
+/// The value of the `schedule` label for every schedule that data owns
+/// (created at run time). The names of data schedules are user data, so they
+/// never become label values.
+pub const DATA_SCHEDULE_LABEL: &str = "(data_schedule)";
+
 impl DeclaredSource {
     /// The value that stands for every name outside the declared names.
     pub fn fallback(self) -> &'static str {
         match self {
-            Self::TaskNames => "(unregistered)",
-            Self::QueueNames | Self::HandlerNames | Self::ScheduleNames => "(unknown)",
+            Self::TaskNames | Self::WorkflowNames => "(unregistered)",
+            Self::QueueNames | Self::ScheduleNames => "(unknown)",
             Self::CustomErrorCodes => UNDECLARED_LABEL,
+        }
+    }
+
+    /// The closed values that follow the fallback, in order. A source with
+    /// none gives an empty list.
+    pub fn closed_values_after_fallback(self) -> &'static [&'static str] {
+        match self {
+            Self::ScheduleNames => &[DATA_SCHEDULE_LABEL],
+            Self::TaskNames | Self::QueueNames | Self::WorkflowNames | Self::CustomErrorCodes => {
+                &[]
+            }
         }
     }
 
@@ -205,7 +247,7 @@ impl DeclaredSource {
         match self {
             Self::TaskNames => "task names",
             Self::QueueNames => "queue names",
-            Self::HandlerNames => "handler names",
+            Self::WorkflowNames => "workflow names",
             Self::CustomErrorCodes => "custom error codes",
             Self::ScheduleNames => "schedule names",
         }
@@ -219,8 +261,6 @@ pub enum ProcessFact {
     Version,
     /// The worker profile that the process runs.
     Profile,
-    /// The worker id of the process.
-    WorkerId,
 }
 
 impl ProcessFact {
@@ -229,7 +269,6 @@ impl ProcessFact {
         match self {
             Self::Version => "version",
             Self::Profile => "profile",
-            Self::WorkerId => "worker id",
         }
     }
 }
@@ -273,14 +312,63 @@ pub const ERROR_CODE_FIXED: &[ValueGroup] = &[
 pub const ERROR_CODE_VALUES: LabelValues =
     LabelValues::FixedThenDeclared(ERROR_CODE_FIXED, DeclaredSource::CustomErrorCodes);
 
-/// The value of the `result` label of a send that succeeded.
-pub const SEND_OK_RESULT: &str = "ok";
+/// The fixed values of the `error_code` label of a retry: every built-in
+/// code of the closed catalog, never the empty text.
+pub const CAUSE_CODE_FIXED: &[ValueGroup] = &[ValueGroup::BuiltInCodes];
 
-/// The values of the `result` label of a send: `ok`, or the send error code.
-pub const SEND_RESULT_VALUES: LabelValues = LabelValues::Fixed(&[
-    ValueGroup::Listed(&[SEND_OK_RESULT]),
-    ValueGroup::Codes(<TaskSendErrorCode as CodeEnum>::CATALOG),
-]);
+/// The values of the `error_code` label of a retry: every built-in task
+/// code, the custom codes that the tasks declare, and `undeclared`.
+pub const CAUSE_CODE_VALUES: LabelValues =
+    LabelValues::FixedThenDeclared(CAUSE_CODE_FIXED, DeclaredSource::CustomErrorCodes);
+
+/// What a send or a start returned (the `result` label of
+/// `horsies.task.sent` and `horsies.workflow.started`): `ok`, or the name of
+/// the refusal of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallResult {
+    /// The run was sent or started.
+    Ok,
+    /// The key belongs to another call.
+    KeyConflict,
+    /// The run limit holds its most open runs.
+    RunLimitFull,
+    /// The call may or may not have committed.
+    OutcomeUnknown,
+    /// The call is invalid.
+    InvalidCall,
+    /// The database does not fit the app.
+    DeployError,
+    /// A condition that may clear stopped the call.
+    TransientError,
+}
+
+impl CallResult {
+    pub const ALL: [Self; 7] = [
+        Self::Ok,
+        Self::KeyConflict,
+        Self::RunLimitFull,
+        Self::OutcomeUnknown,
+        Self::InvalidCall,
+        Self::DeployError,
+        Self::TransientError,
+    ];
+}
+
+impl LabelValue for CallResult {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
+        "ok",
+        "KEY_CONFLICT",
+        "RUN_LIMIT_FULL",
+        "OUTCOME_UNKNOWN",
+        "INVALID_CALL",
+        "DEPLOY_ERROR",
+        "TRANSIENT_ERROR",
+    ])]);
+
+    fn position(self) -> u32 {
+        index_in(&Self::ALL, self)
+    }
+}
 
 /// The value of one label set.
 pub trait LabelValue: Copy {
@@ -309,13 +397,13 @@ macro_rules! closed_label {
     (
         $(#[$meta:meta])*
         $name:ident, $count:literal {
-            $($variant:ident => $text:literal),+ $(,)?
+            $($(#[$variant_meta:meta])* $variant:ident => $text:literal),+ $(,)?
         }
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name {
-            $($variant),+
+            $($(#[$variant_meta])* $variant),+
         }
 
         impl $name {
@@ -398,6 +486,18 @@ impl LabelValue for MetricId {
 
     fn position(self) -> u32 {
         self as u32
+    }
+}
+
+closed_label! {
+    /// Why the worker released a claimed task before it ran (the `reason`
+    /// label of `horsies.task.claims.released`).
+    ClaimReleaseReason, 5 {
+        PoolStopping => "pool_stopping",
+        PoolFailed => "pool_failed",
+        QueueFull => "queue_full",
+        NoChildOfItsKind => "no_child_of_its_kind",
+        RunnerBeatsFailedClosed => "runner_beats_failed_closed",
     }
 }
 
@@ -684,13 +784,13 @@ closed_label! {
 }
 
 closed_label! {
-    /// Why this worker did not write the end of a wake-up (the `cause` label
-    /// of `horsies.workflow.wake_ups.unwritten`). Recovery decides each run.
+    /// Why this worker holds no written end of a wake-up (the `cause` label of
+    /// `horsies.workflow.wake_ups.unwritten`). Recovery decides each run.
     WakeUpUnwrittenCause, 4 {
-        LostWithChild => "lost_with_child",
         EndUnknown => "end_unknown",
         NotDispatched => "not_dispatched",
         NotBegun => "not_begun",
+        WriteFailed => "write_failed",
     }
 }
 
@@ -840,188 +940,126 @@ impl LabelValue for EventDropCause {
     }
 }
 
-/// Why the handler child has no workflow node for the span of an attempt
-/// of a workflow task that the worker ended (the `reason` label of
-/// `horsies.spans.worker_ended.read_failures`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SpanReadFailure {
-    /// The node read ran and failed.
-    ReadFailed,
-    /// The node read did not run: the queue of the reader was full, or the
-    /// handler child stopped first.
-    NotRead,
-}
-
-impl SpanReadFailure {
-    pub const ALL: [Self; 2] = [Self::ReadFailed, Self::NotRead];
-}
-
-impl LabelValue for SpanReadFailure {
-    const VALUES: LabelValues =
-        LabelValues::Fixed(&[ValueGroup::Listed(&["read_failed", "not_read"])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::ReadFailed => 0,
-            Self::NotRead => 1,
-        }
+closed_label! {
+    /// The status of a live task row (the `status` label of
+    /// `horsies.queue.tasks`).
+    LiveTaskStatus, 5 {
+        Waiting => "WAITING",
+        WaitsForWorkflowRun => "WAITS_FOR_WORKFLOW_RUN",
+        Claimed => "CLAIMED",
+        Running => "RUNNING",
+        Cancelling => "CANCELLING",
     }
 }
 
-/// The status of a live task row (the `status` label of
-/// `horsies.queue.tasks`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LiveTaskStatus {
-    Pending,
-    Claimed,
-    Running,
-}
-
-impl LiveTaskStatus {
-    pub const ALL: [Self; 3] = [Self::Pending, Self::Claimed, Self::Running];
-}
-
-impl LabelValue for LiveTaskStatus {
-    const VALUES: LabelValues =
-        LabelValues::Fixed(&[ValueGroup::Listed(&["PENDING", "CLAIMED", "RUNNING"])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::Pending => 0,
-            Self::Claimed => 1,
-            Self::Running => 2,
-        }
+closed_label! {
+    /// The state of a workflow run that has not ended (the `status` label
+    /// of `horsies.workflows`).
+    LiveWorkflowStatus, 6 {
+        Active => "ACTIVE",
+        Paused => "PAUSED",
+        Quarantined => "QUARANTINED",
+        QuarantinedWhilePaused => "QUARANTINED_WHILE_PAUSED",
+        Ending => "ENDING",
+        QuarantinedWhileEnding => "QUARANTINED_WHILE_ENDING",
     }
 }
 
-/// The status of a workflow that is not terminal (the `status` label of
-/// `horsies.workflows`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LiveWorkflowStatus {
-    Running,
-    Paused,
-}
-
-impl LiveWorkflowStatus {
-    pub const ALL: [Self; 2] = [Self::Running, Self::Paused];
-}
-
-impl LabelValue for LiveWorkflowStatus {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&["RUNNING", "PAUSED"])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::Running => 0,
-            Self::Paused => 1,
-        }
+closed_label! {
+    /// The state of a live worker (the `state` label of
+    /// `horsies.fleet.workers`).
+    FleetWorkerState, 3 {
+        /// Every slot of the worker serves.
+        Serving => "serving",
+        /// One or more slots of the worker are down.
+        Degraded => "degraded",
+        /// The worker has a drain request and stops claiming.
+        Draining => "draining",
     }
 }
 
-/// The state of a live worker (the `state` label of
-/// `horsies.fleet.workers`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FleetWorkerState {
-    /// Every slot of the worker serves.
-    Serving,
-    /// One or more slots of the worker are down.
-    Degraded,
-}
-
-impl FleetWorkerState {
-    pub const ALL: [Self; 2] = [Self::Serving, Self::Degraded];
-}
-
-impl LabelValue for FleetWorkerState {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&["serving", "degraded"])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::Serving => 0,
-            Self::Degraded => 1,
-        }
+closed_label! {
+    /// One query of the fleet collector (the `query` label of
+    /// `horsies.fleet.query.duration`, `horsies.fleet.query.errors` and
+    /// `horsies.fleet.query.failed`).
+    FleetQuery, 7 {
+        /// The live task rows by queue, class and status.
+        QueueTasks => "queue_tasks",
+        /// The oldest due waiting row by queue and class.
+        OldestWaiting => "oldest_waiting",
+        /// The waiting wake-ups and the oldest due one, by queue and class.
+        WakeUpBacklog => "wake_up_backlog",
+        /// The latest snapshot of each live worker.
+        Workers => "workers",
+        /// The class coverage of the queues.
+        ClassCoverage => "class_coverage",
+        /// The workflow runs that have not ended.
+        Workflows => "workflows",
+        /// The schedule states.
+        Schedules => "schedules",
     }
 }
 
-/// A telemetry part of a worker (the `part` label of
-/// `horsies.fleet.workers.telemetry_down`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TelemetryPart {
-    /// The metrics endpoint.
-    Endpoint,
-    /// The handler child.
-    HandlerChild,
-}
-
-impl TelemetryPart {
-    pub const ALL: [Self; 2] = [Self::Endpoint, Self::HandlerChild];
-}
-
-impl LabelValue for TelemetryPart {
-    const VALUES: LabelValues =
-        LabelValues::Fixed(&[ValueGroup::Listed(&["endpoint", "handler_child"])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::Endpoint => 0,
-            Self::HandlerChild => 1,
-        }
+closed_label! {
+    /// The family of a run (the `family` label of `horsies.runs.ended`).
+    RunFamily, 2 {
+        Task => "task",
+        Workflow => "workflow",
     }
 }
 
-/// One query of the fleet collector (the `query` label of
-/// `horsies.exporter.collect.duration`, `horsies.exporter.collect.errors` and
-/// `horsies.exporter.collect.failed`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FleetQuery {
-    /// The live task rows by queue, class and status.
-    QueueTasks,
-    /// The oldest due PENDING row by queue and class.
-    OldestPending,
-    /// The latest snapshot of each live worker.
-    Workers,
-    /// The class coverage of the queues.
-    ClassCoverage,
-    /// The workflows that are not terminal.
-    Workflows,
-    /// The schedule states.
-    Schedules,
-    /// The schema version.
-    SchemaVersion,
+closed_label! {
+    /// What the worker saw at its claim wakes (the `event` label of
+    /// `horsies.worker.listener.events`). A reconnect of the listener is the
+    /// one cause of a gap in the notices.
+    ListenerEvent, 2 {
+        /// The listener reconnected: notices may have been lost.
+        Reconnected => "reconnected",
+        /// The listener stopped.
+        Stopped => "stopped",
+    }
 }
 
-impl FleetQuery {
-    pub const ALL: [Self; 7] = [
-        Self::QueueTasks,
-        Self::OldestPending,
-        Self::Workers,
-        Self::ClassCoverage,
-        Self::Workflows,
-        Self::Schedules,
-        Self::SchemaVersion,
-    ];
-}
-
-impl LabelValue for FleetQuery {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
-        "queue_tasks",
-        "oldest_pending",
-        "workers",
-        "class_coverage",
-        "workflows",
-        "schedules",
-        "schema_version",
-    ])]);
+/// The `end` label of `horsies.runs.ended`.
+impl LabelValue for RunEndKind {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::RunEnds]);
 
     fn position(self) -> u32 {
-        match self {
-            Self::QueueTasks => 0,
-            Self::OldestPending => 1,
-            Self::Workers => 2,
-            Self::ClassCoverage => 3,
-            Self::Workflows => 4,
-            Self::Schedules => 5,
-            Self::SchemaVersion => 6,
-        }
+        index_in(&RunEndKind::ALL, self)
+    }
+}
+
+/// The `reason` label of `horsies.workflow.quarantines`.
+impl LabelValue for QuarantineReason {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::QuarantineReasons]);
+
+    fn position(self) -> u32 {
+        index_in(&QuarantineReason::ALL, self)
+    }
+}
+
+/// Every cause that starts no end hook, in code order.
+const HOOK_NOT_STARTED_CAUSES: [HookNotStartedCause; 3] = [
+    HookNotStartedCause::DepthLimitReached,
+    HookNotStartedCause::RunLimitFull,
+    HookNotStartedCause::TargetIsNotAQueuedTask,
+];
+
+/// The label text of a cause that starts no end hook.
+const fn hook_cause_text(cause: HookNotStartedCause) -> &'static str {
+    match cause {
+        HookNotStartedCause::DepthLimitReached => "DEPTH_LIMIT_REACHED",
+        HookNotStartedCause::RunLimitFull => "RUN_LIMIT_FULL",
+        HookNotStartedCause::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
+    }
+}
+
+/// The `cause` label of `horsies.workflow.hooks.not_started`.
+impl LabelValue for HookNotStartedCause {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::HookNotStartedCauses]);
+
+    fn position(self) -> u32 {
+        index_in(&HOOK_NOT_STARTED_CAUSES, self)
     }
 }
 
@@ -1051,7 +1089,7 @@ mod tests {
             TaskAttemptOutcome::Cancelled,
         ]);
         assert_positions(&MetricId::ALL);
-        assert_positions(&ReleaseReason::ALL);
+        assert_positions(&ClaimReleaseReason::ALL);
         assert_positions(&ReplaceReason::ALL);
         assert_positions(&RecoveryAction::ALL);
         assert_positions(&PassFailure::ALL);
@@ -1067,11 +1105,15 @@ mod tests {
         assert_positions(&ClaimPassResult::ALL);
         assert_positions(&MemoryProcess::ALL);
         assert_positions(&EventDropCause::ALL);
-        assert_positions(&SpanReadFailure::ALL);
+        assert_positions(&CallResult::ALL);
+        assert_positions(&RunFamily::ALL);
+        assert_positions(&ListenerEvent::ALL);
+        assert_positions(&QuarantineReason::ALL);
+        assert_positions(&RunEndKind::ALL);
+        assert_positions(&HOOK_NOT_STARTED_CAUSES);
         assert_positions(&LiveTaskStatus::ALL);
         assert_positions(&LiveWorkflowStatus::ALL);
         assert_positions(&FleetWorkerState::ALL);
-        assert_positions(&TelemetryPart::ALL);
         assert_positions(&FleetQuery::ALL);
     }
 
@@ -1116,21 +1158,45 @@ mod tests {
 
     #[test]
     fn a_fallback_is_no_fixed_value_of_its_label() {
-        let send_results = match SEND_RESULT_VALUES {
-            LabelValues::Fixed(groups) => group_texts(groups),
-            other => panic!("the send result label has fixed values, not {other:?}"),
-        };
-        assert_eq!(send_results.first(), Some(&SEND_OK_RESULT));
-        assert_eq!(send_results.len(), 1 + TaskSendErrorCode::VARIANTS.len());
         for source in [
             DeclaredSource::TaskNames,
             DeclaredSource::QueueNames,
-            DeclaredSource::HandlerNames,
+            DeclaredSource::WorkflowNames,
             DeclaredSource::CustomErrorCodes,
             DeclaredSource::ScheduleNames,
         ] {
             assert!(!source.fallback().is_empty(), "{source:?}");
             assert!(!group_texts(ERROR_CODE_FIXED).contains(&source.fallback()));
         }
+    }
+
+    #[test]
+    fn the_send_and_start_results_are_ok_then_the_six_refusals_of_the_call() {
+        let texts = group_texts(match CallResult::VALUES {
+            LabelValues::Fixed(groups) => groups,
+            other => panic!("the call result label has fixed values, not {other:?}"),
+        });
+        assert_eq!(texts.first(), Some(&"ok"));
+        assert_eq!(texts.len(), 7);
+    }
+
+    #[test]
+    fn the_cause_codes_of_a_retry_are_the_error_codes_without_the_empty_text() {
+        let error_codes = group_texts(ERROR_CODE_FIXED);
+        let cause_codes = group_texts(CAUSE_CODE_FIXED);
+        assert_eq!(error_codes.first(), Some(&NO_ERROR_CODE));
+        assert_eq!(cause_codes, error_codes[1..].to_vec());
+    }
+
+    #[test]
+    fn a_data_schedule_is_a_closed_value_that_follows_the_fallback() {
+        assert_eq!(
+            DeclaredSource::ScheduleNames.closed_values_after_fallback(),
+            &[DATA_SCHEDULE_LABEL]
+        );
+        assert_eq!(DeclaredSource::ScheduleNames.fallback(), "(unknown)");
+        assert!(DeclaredSource::QueueNames
+            .closed_values_after_fallback()
+            .is_empty());
     }
 }

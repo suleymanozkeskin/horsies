@@ -39,33 +39,27 @@
 //!
 //! # Series count
 //!
-//! A series exists from its first sample. A histogram series is 24 lines of
-//! the exposition: one per bucket bound (21), `+Inf`, `_sum` and `_count`.
-//! For a worker that runs `P` pairs of task and queue, each in one execution
-//! class, the series of the task metrics are at most:
+//! A series exists from its first sample. A histogram series is one line per
+//! bucket bound, `+Inf`, `_sum` and `_count`: 14 lines for the short
+//! durations (11 bounds), 24 for the run durations (21 bounds). For a
+//! worker that runs `T` tasks, each in one execution class, on `Q` queues,
+//! the series of the task metrics are at most:
 //!
 //! | Metric | Series |
 //! |---|---|
-//! | `horsies.task.attempts` | `P × (2 + F + W)`: one `COMPLETED` series with no code, one `CANCELLED` series with the code `TASK_CANCELLED`, and one per error code that ended an attempt `FAILED` (`F`) or `WORKER_FAILURE` (`W`) |
-//! | `horsies.task.attempts.end_not_known` | `P` |
-//! | `horsies.task.run.duration` | `P × 4` (one per outcome) |
-//! | `horsies.task.retries` | `P × R`, `R` the error codes that scheduled a retry |
-//! | `horsies.task.queue.duration` | queues × 3 |
+//! | `horsies.task.attempts` | `T × (2 + F + W)`: one `COMPLETED` series with no code, one `CANCELLED` series with no code, and one per error code that ended an attempt `FAILED` (`F`) or `WORKER_FAILURE` (`W`) |
+//! | `horsies.task.attempts.end_not_known` | `T × Q` |
+//! | `horsies.task.run.duration` | `T × 4` (one per outcome) |
+//! | `horsies.task.retries` | `T × Q × R`, `R` the error codes that scheduled a retry |
+//! | `horsies.task.queue.duration` | `Q × 3` |
 //!
 //! Every other worker metric has a fixed bound: the product of the sizes of
 //! its label sets (for example `horsies.worker.children.replaced`: 3 kinds ×
-//! 13 reasons), or the number of event handlers.
+//! 18 reasons), or the number of workflows.
 //!
-//! Example: 200 tasks on one queue, each in one class, each with one error
-//! code that fails it and `WORKER_CRASHED`, retried on its code:
-//! `horsies.task.attempts` 200 × 3 = 600, `end_not_known` 200,
-//! `run.duration` 600 series (14,400 lines), `retries` 200: 1,600 series of
-//! task metrics in 15,400 lines. The other worker metrics hold at most 131
-//! series, plus 2 per event handler.
-//!
-//! When each task runs on one queue, the `queue` label adds no series: the
-//! task gives the queue. It adds bytes to each line; a scrape config can
-//! drop it (`labeldrop`). A task sent to `N` queues has `N` times the series.
+//! No label holds an id or a name that grows with the data of the app: the
+//! `queue`, `task`, `workflow` and `schedule` labels hold names that code
+//! declares, and the schedules that data owns share one value.
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -75,7 +69,7 @@ use std::time::Duration;
 
 use crate::telemetry::catalog::{MetricId, MetricKind, Recorder};
 use crate::telemetry::declared::{
-    DeclaredNames, ErrorCodeValues, HandlerName, QueueName, ScheduleName, TaskName,
+    DeclaredNames, ErrorCodeValues, QueueName, ScheduleName, TaskName, WorkflowName,
 };
 use crate::telemetry::labels::{
     group_texts, DeclaredSource, LabelName, LabelValue, LabelValues, ProcessFact,
@@ -217,14 +211,15 @@ pub struct Replaced {
     pub outside_label_set: usize,
 }
 
-/// The facts of a worker process, the labels of `horsies.worker.info`.
+/// The facts of a worker process: the labels of `horsies.worker.info` (the
+/// version and the profile) and the worker id, which a label never holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerFacts {
     /// The horsies version of the process.
     pub version: String,
     /// The worker profile that the process runs.
     pub profile: String,
-    /// The worker id.
+    /// The worker id. It is the id of events; it is never a label value.
     pub worker_id: String,
 }
 
@@ -243,7 +238,7 @@ pub enum ProcessFacts {
 pub struct RegistryLabels {
     pub tasks: DeclaredNames<TaskName>,
     pub queues: DeclaredNames<QueueName>,
-    pub handlers: DeclaredNames<HandlerName>,
+    pub workflows: DeclaredNames<WorkflowName>,
     pub schedules: DeclaredNames<ScheduleName>,
     pub error_codes: ErrorCodeValues,
     pub process: ProcessFacts,
@@ -255,7 +250,7 @@ impl RegistryLabels {
         match source {
             DeclaredSource::TaskNames => self.tasks.texts(),
             DeclaredSource::QueueNames => self.queues.texts(),
-            DeclaredSource::HandlerNames => self.handlers.texts(),
+            DeclaredSource::WorkflowNames => self.workflows.texts(),
             DeclaredSource::ScheduleNames => self.schedules.texts(),
             DeclaredSource::CustomErrorCodes => {
                 let mut texts = self.error_codes.declared().to_vec();
@@ -282,7 +277,6 @@ impl RegistryLabels {
                 let text = match fact {
                     ProcessFact::Version => facts.version.clone(),
                     ProcessFact::Profile => facts.profile.clone(),
-                    ProcessFact::WorkerId => facts.worker_id.clone(),
                 };
                 Ok(vec![text])
             }
@@ -777,10 +771,10 @@ impl Registry {
     /// Set the one series of `horsies.worker.info` to 1, when the registry
     /// holds it.
     fn set_worker_info(&self) {
-        let info = self.gauge::<(VersionValue, ProfileValue, WorkerIdValue)>(MetricId::WorkerInfo);
+        let info = self.gauge::<(VersionValue, ProfileValue)>(MetricId::WorkerInfo);
         match info {
             Ok(info) => {
-                let _recorded = info.set((VersionValue, ProfileValue, WorkerIdValue), 1.0);
+                let _recorded = info.set((VersionValue, ProfileValue), 1.0);
             }
             Err(HandleRefused::NotInRegistry { .. }) => {}
             // A handle lookup never reads the worker facts: only the
@@ -933,18 +927,6 @@ struct ProfileValue;
 
 impl LabelValue for ProfileValue {
     const VALUES: LabelValues = LabelValues::OneProcessValue(ProcessFact::Profile);
-
-    fn position(self) -> u32 {
-        0
-    }
-}
-
-/// The one value of the `worker_id` label of `horsies.worker.info`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WorkerIdValue;
-
-impl LabelValue for WorkerIdValue {
-    const VALUES: LabelValues = LabelValues::OneProcessValue(ProcessFact::WorkerId);
 
     fn position(self) -> u32 {
         0

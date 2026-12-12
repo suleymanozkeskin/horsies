@@ -265,7 +265,7 @@ fn reached_self_stop(held: &HeldEnd, so_far: SendsSoFar) -> HeldEndWrite {
 /// cause. Later ones are logged at debug: one held end makes one warning per
 /// outage.
 fn note_resend(held: &HeldEnd, so_far: SendsSoFar, cause: &ResendCause) {
-    held.telemetry().finalize_retried(cause.label());
+    held.telemetry().end_retried(cause.label());
     note_failed_send(held, so_far.may_clear, so_far.sends, cause);
 }
 
