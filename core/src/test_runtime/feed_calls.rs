@@ -1,5 +1,6 @@
 //! The feed calls of a test runtime: register a reader, unregister it, read
-//! a window and read the position of the feed.
+//! a window and read the position of the feed. A position is a
+//! [`FeedPositionText`]: the group and the place inside it.
 //!
 //! Each call runs the production feed function on the control pools of the
 //! runtime, through the same path as `send_task`: a crash plan is in force
@@ -28,6 +29,7 @@ use chrono::{DateTime, Utc};
 use super::calls::{CallError, CallName, LostReplyForm};
 use super::{crash, TestRuntime};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::repeat::FeedPositionText;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{
     current_position, read_feed, register_reader, unregister_reader, Doorbell, FeedMaxLag,
@@ -41,15 +43,15 @@ pub enum FeedStartAt {
     Now,
     /// At the oldest group that is still readable.
     Oldest,
-    /// After the group at `position`.
-    After { position: i64 },
+    /// After `position`: the end of a group, or an event inside one.
+    After { position: FeedPositionText },
 }
 
 /// The answer of a registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeedReaderRegistered {
     /// The position that the reader stands at.
-    pub position: i64,
+    pub position: FeedPositionText,
     /// The name existed before; `position` is its stored position.
     pub already_registered: bool,
 }
@@ -61,25 +63,26 @@ pub struct FeedReaderRemoved {
     pub already_absent: bool,
 }
 
-/// One group of a window.
+/// One event of a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FeedGroupRead {
-    pub position: i64,
+pub struct FeedEventRead {
+    /// The position of this event: a read after it starts at the next event.
+    pub position: FeedPositionText,
+    /// When the sequencer gave the group of the event its position.
     pub sequenced_at: DateTime<Utc>,
-    /// The events of the write statement that made the group.
-    pub event_count: usize,
 }
 
 /// The answer of a read that did not refuse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedWindowRead {
-    /// Whole groups after the position that the read named, at least one.
+    /// The events after the position that the read named, at least one, at
+    /// most 1,000. The window may start and end inside a group.
     Window {
-        groups: Vec<FeedGroupRead>,
-        last_position: i64,
+        events: Vec<FeedEventRead>,
+        last_position: FeedPositionText,
     },
-    /// No group after the position within the wait.
-    Empty { position: i64 },
+    /// No event after the position within the wait.
+    Empty { position: FeedPositionText },
 }
 
 fn refused(call: CallName, cause: impl std::fmt::Display) -> CallError {
@@ -93,28 +96,27 @@ fn name_of(call: CallName, text: &str) -> Result<FeedReaderName, CallError> {
     FeedReaderName::parse(text).map_err(|error| refused(call, error))
 }
 
-fn position_of(call: CallName, value: i64) -> Result<FeedPosition, CallError> {
-    FeedPosition::from_stored(value).map_err(|error| refused(call, error))
+fn position_of(call: CallName, form: FeedPositionText) -> Result<FeedPosition, CallError> {
+    FeedPosition::from_form(form).map_err(|error| refused(call, error))
 }
 
 fn window_of(read: FeedRead) -> FeedWindowRead {
     match read {
         FeedRead::Window {
-            groups,
+            events,
             last_position,
         } => FeedWindowRead::Window {
-            groups: groups
+            events: events
                 .into_iter()
-                .map(|group| FeedGroupRead {
-                    position: group.position.get(),
-                    sequenced_at: group.sequenced_at,
-                    event_count: group.events.len(),
+                .map(|item| FeedEventRead {
+                    position: item.position.to_form(),
+                    sequenced_at: item.sequenced_at,
                 })
                 .collect(),
-            last_position: last_position.get(),
+            last_position: last_position.to_form(),
         },
         FeedRead::Empty { position } => FeedWindowRead::Empty {
-            position: position.get(),
+            position: position.to_form(),
         },
     }
 }
@@ -143,7 +145,7 @@ impl TestRuntime {
             register_reader(pools.pools().main(), StatementLog::Off, &reader, start, lag)
                 .await
                 .map(|registered| FeedReaderRegistered {
-                    position: registered.position.get(),
+                    position: registered.position.to_form(),
                     already_registered: registered.already_registered,
                 })
                 .map_err(|error| error.to_string())
@@ -173,7 +175,7 @@ impl TestRuntime {
             .await
     }
 
-    /// Reads the groups after `after` for the reader `name`, waiting up to
+    /// Reads the events after `after` for the reader `name`, waiting up to
     /// `max_wait` for the first one (`read-event-feed`).
     ///
     /// Errors: [`CallError`]; `Refused` names the refusal of the feed (an
@@ -181,7 +183,7 @@ impl TestRuntime {
     pub async fn read_feed(
         &self,
         name: &str,
-        after: i64,
+        after: FeedPositionText,
         max_wait: Duration,
     ) -> Result<FeedWindowRead, CallError> {
         let call = CallName::ReadFeed;
@@ -211,16 +213,17 @@ impl TestRuntime {
             .await
     }
 
-    /// The position of the last group that exists (`0` before the first).
+    /// The position after the last group that exists (group 0 before the
+    /// first).
     ///
     /// Errors: [`CallError`].
-    pub async fn feed_position(&self) -> Result<i64, CallError> {
+    pub async fn feed_position(&self) -> Result<FeedPositionText, CallError> {
         let call = CallName::FeedPosition;
         let pools = self.control_pools(call)?;
         let outcome = crash::run_with_plan(self.crash.clone(), async {
             current_position(pools.pools().main(), StatementLog::Off)
                 .await
-                .map(FeedPosition::get)
+                .map(FeedPosition::to_form)
                 .map_err(|error| error.to_string())
         })
         .await;

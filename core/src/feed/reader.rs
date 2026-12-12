@@ -2,14 +2,19 @@
 //! position (API v9 FED-1 to FED-4).
 //!
 //! A read is one prepared statement in one snapshot, read only: no xid, no WAL,
-//! no fsync. It reads whole groups, at most [`FEED_PAGE_EVENTS_MAXIMUM`]
-//! events and at most [`FEED_PAGE_ROWS`] groups per window; the first group
-//! always fits, because a group holds at most that many events.
+//! no fsync. It reads at most [`FEED_PAGE_EVENTS_MAXIMUM`] events from at most
+//! [`FEED_PAGE_ROWS`] groups per window. Every event has its own position
+//! (its group and its place in the group), so a window may start and end in
+//! the middle of a group. A reader that saves the position of an event and
+//! crashes passes it as `after` and resumes at the next event.
 //!
-//! A reader stores its acknowledged position at most every
-//! [`FEED_POSITION_SAVE_INTERVAL_SECS`] seconds, with an asynchronous commit.
-//! A lost save leaves an older stored position: a leaf drop waits longer and
-//! the reader reads some groups again. Nothing is lost.
+//! A reader stores a group watermark at most every
+//! [`FEED_POSITION_SAVE_INTERVAL_SECS`] seconds, with an asynchronous commit:
+//! the first group that still holds an event after its acknowledged position
+//! (`FeedPosition::first_group_still_needed`). Retention keeps every group
+//! from the watermark. A lost save leaves an older watermark: a leaf drop
+//! waits longer and a reader that starts from the stored watermark reads some
+//! events again. Nothing is lost.
 
 #![deny(
     clippy::too_many_lines,
@@ -30,6 +35,7 @@ use tokio::time::Instant;
 use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, StatementLog,
 };
+use crate::broker::repeat::FeedPositionWithin;
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
@@ -158,15 +164,16 @@ pub(crate) struct ReaderRemoved {
 /// changed. After that one the reader may exist: the same call repairs it.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FeedRegisterError {
-    /// The start position is above the last group that exists, or below the
-    /// oldest readable position minus one.
+    /// The start position names no place of the feed: its group is above the
+    /// last group that exists, or below the oldest readable group, or it
+    /// names an event that its group does not hold.
     #[error(
         "the start position {start} is outside {lowest} to {highest} (the positions that can be read from)"
     )]
     StartPositionOutOfRange {
-        start: i64,
-        lowest: i64,
-        highest: i64,
+        start: FeedPosition,
+        lowest: FeedPosition,
+        highest: FeedPosition,
     },
     #[error("the feed registration did not commit: {0}")]
     NotCommitted(#[source] StatementFailure),
@@ -180,12 +187,11 @@ pub(crate) enum FeedRegisterError {
 
 impl FeedRegisterError {
     /// The closed invalid-call code when the caller's input caused the refusal.
-    /// The start position has no code of its own yet (a request to the
-    /// catalog); the nearest is `InputRefused`. Pure.
+    /// Pure.
     pub(crate) const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
         match self {
             FeedRegisterError::StartPositionOutOfRange { .. } => {
-                Some(InvalidCallCode::InputRefused)
+                Some(InvalidCallCode::FeedStartPositionOutOfRange)
             }
             FeedRegisterError::NotCommitted(_)
             | FeedRegisterError::OutcomeUnknown(_)
@@ -244,21 +250,108 @@ const COUNTER_NOT_STARTED: CounterFacts = CounterFacts {
     dropped_below: 1,
 };
 
-/// The next position that a reader row stores for a start. Pure.
-fn stored_next_position(start: FeedStart, counter: CounterFacts) -> Result<i64, FeedRegisterError> {
-    let lowest_after = counter.dropped_below - 1;
-    let highest_after = counter.next_position - 1;
+static READ_GROUP_EVENT_COUNT: TypedStatement = TypedStatement::new(
+    "feed_register_read_group_event_count",
+    "SELECT event_count FROM horsies.horsies_feed_events WHERE position = $1",
+    &[ParameterType::Int8],
+);
+
+impl CounterFacts {
+    /// The position after the last group that exists now.
+    fn newest(self) -> Result<FeedPosition, NegativePosition> {
+        FeedPosition::end_of_group(self.next_position - 1)
+    }
+
+    /// The position before the oldest group that is still readable.
+    fn before_oldest(self) -> Result<FeedPosition, NegativePosition> {
+        FeedPosition::end_of_group(self.dropped_below - 1)
+    }
+}
+
+/// The position that a start stands at, before the range check. Pure.
+fn start_position(
+    start: FeedStart,
+    counter: CounterFacts,
+) -> Result<FeedPosition, NegativePosition> {
     match start {
-        FeedStart::Now => Ok(counter.next_position),
-        FeedStart::Oldest => Ok(counter.dropped_below),
-        FeedStart::After(position) if (lowest_after..=highest_after).contains(&position.get()) => {
-            Ok(position.next_group())
+        FeedStart::Now => counter.newest(),
+        FeedStart::Oldest => counter.before_oldest(),
+        FeedStart::After(position) => Ok(position),
+    }
+}
+
+/// What the range check of a start position needs to read next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartCheck {
+    /// The position is in range.
+    InRange,
+    /// The position is outside the groups that exist.
+    OutOfRange,
+    /// The position is an event inside `group`: it is in range when the group
+    /// holds an event after it.
+    NeedsEventCount { group: i64, index: u16 },
+}
+
+/// Checks the group of a start position against the counter. Pure.
+fn check_start(position: FeedPosition, counter: CounterFacts) -> StartCheck {
+    let highest = counter.next_position - 1;
+    match position.within() {
+        FeedPositionWithin::EndOfGroup => {
+            match (counter.dropped_below - 1..=highest).contains(&position.group()) {
+                true => StartCheck::InRange,
+                false => StartCheck::OutOfRange,
+            }
         }
-        FeedStart::After(position) => Err(FeedRegisterError::StartPositionOutOfRange {
-            start: position.get(),
-            lowest: lowest_after,
-            highest: highest_after,
-        }),
+        FeedPositionWithin::Event { index } => {
+            match (counter.dropped_below..=highest).contains(&position.group()) {
+                true => StartCheck::NeedsEventCount {
+                    group: position.group(),
+                    index,
+                },
+                false => StartCheck::OutOfRange,
+            }
+        }
+    }
+}
+
+fn out_of_range(
+    start: FeedPosition,
+    counter: CounterFacts,
+) -> Result<FeedRegisterError, NegativePosition> {
+    Ok(FeedRegisterError::StartPositionOutOfRange {
+        start,
+        lowest: counter.before_oldest()?,
+        highest: counter.newest()?,
+    })
+}
+
+/// The start position of a registration, checked against the groups that
+/// exist. An event position is in range when its group holds a later event.
+async fn checked_start_position(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    start: FeedStart,
+    counter: CounterFacts,
+    deadline: crate::db::WorkDeadline,
+) -> Result<FeedPosition, FeedRegisterError> {
+    let position = start_position(start, counter)?;
+    match check_start(position, counter) {
+        StartCheck::InRange => Ok(position),
+        StartCheck::OutOfRange => Err(out_of_range(position, counter)?),
+        StartCheck::NeedsEventCount { group, index } => {
+            let statement = READ_GROUP_EVENT_COUNT.bind().value(&group).finish();
+            let rows = query_in(tx, log, &statement, deadline)
+                .await
+                .map_err(FeedRegisterError::NotCommitted)?;
+            let event_count: Option<i16> = match first_row(rows) {
+                Some(row) => Some(column(&row, &READ_GROUP_EVENT_COUNT, "event_count")?),
+                None => None,
+            };
+            match event_count.is_some_and(|count| i32::from(index) + 1 < i32::from(count)) {
+                true => Ok(position),
+                false => Err(out_of_range(position, counter)?),
+            }
+        }
     }
 }
 
@@ -310,7 +403,8 @@ pub(crate) async fn register_reader(
         },
         None => COUNTER_NOT_STARTED,
     };
-    let next = stored_next_position(start, counter)?;
+    let position = checked_start_position(&mut tx, log, start, counter, deadline).await?;
+    let next = position.first_group_still_needed();
     let name_text = name.as_str();
     let lag_seconds = max_lag.seconds();
     let insert = INSERT_READER
@@ -322,23 +416,21 @@ pub(crate) async fn register_reader(
     let inserted = query_in(&mut tx, log, &insert, deadline)
         .await
         .map_err(FeedRegisterError::NotCommitted)?;
-    let (stored_next, already_registered) = match first_row(inserted) {
-        Some(row) => (column::<i64>(&row, &INSERT_READER, "position")?, false),
+    let (standing, already_registered) = match first_row(inserted) {
+        Some(_) => (position, false),
         None => {
             let existing = READ_STORED_POSITION.bind().value(&name_text).finish();
             let rows = query_in(&mut tx, log, &existing, deadline)
                 .await
                 .map_err(FeedRegisterError::NotCommitted)?;
             let row = one_row(rows, &READ_STORED_POSITION)?;
-            (
-                column::<i64>(&row, &READ_STORED_POSITION, "position")?,
-                true,
-            )
+            let stored_next: i64 = column(&row, &READ_STORED_POSITION, "position")?;
+            (FeedPosition::end_of_group(stored_next - 1)?, true)
         }
     };
     commit_registration(tx, deadline).await?;
     Ok(ReaderRegistered {
-        position: FeedPosition::from_stored(stored_next - 1)?,
+        position: standing,
         already_registered,
     })
 }
@@ -442,32 +534,35 @@ pub(crate) async fn current_position(
     .map_err(FeedFactsError::Statement)?;
     let row = one_row(rows, &READ_CURRENT_POSITION)?;
     let position: i64 = column(&row, &READ_CURRENT_POSITION, "position")?;
-    Ok(FeedPosition::from_stored(position)?)
+    Ok(FeedPosition::end_of_group(position)?)
 }
 
 // ---------------------------------------------------------------------------
 // The read
 // ---------------------------------------------------------------------------
 
-/// One group of a window: the events of one write statement, in statement
-/// order, with the position of the group.
+/// One event of a window with its own position and the time its group was
+/// sequenced.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FeedGroup {
+pub(crate) struct PositionedEvent {
+    /// The position of this event: a reader that saves it and passes it as
+    /// `after` resumes at the next event.
     pub position: FeedPosition,
     pub sequenced_at: DateTime<Utc>,
-    pub events: Vec<PackedEvent>,
+    pub event: PackedEvent,
 }
 
 /// The answer of a read that did not refuse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FeedRead {
-    /// Whole groups after `after`, at least one, at most
-    /// [`FEED_PAGE_EVENTS_MAXIMUM`] events.
+    /// The events after `after` in feed order, at least one, at most
+    /// [`FEED_PAGE_EVENTS_MAXIMUM`]. The window may start and end inside a
+    /// group. `last_position` is the position of its last event.
     Window {
-        groups: Vec<FeedGroup>,
+        events: Vec<PositionedEvent>,
         last_position: FeedPosition,
     },
-    /// No group after `after` within the wait. `position` is `after`.
+    /// No event after `after` within the wait. `position` is `after`.
     Empty { position: FeedPosition },
 }
 
@@ -479,13 +574,20 @@ pub(crate) enum FeedReadError {
     ReaderNotRegistered { name: String },
     /// `after` is above the last group that exists: it names a position that
     /// no group has.
-    #[error("the position {after} is above the last position of the feed, {current}")]
-    PositionAheadOfFeed { after: i64, current: i64 },
+    #[error("the position {after} is above the last group of the feed, {current}")]
+    PositionAheadOfFeed { after: FeedPosition, current: i64 },
+    /// `after` names an event inside a group, and the group holds no event
+    /// after it (no read gives such a position).
+    #[error("the position {after} names a place after the last event of its group, which holds {event_count} events")]
+    PositionPastGroupEnd {
+        after: FeedPosition,
+        event_count: i16,
+    },
     /// Groups after `after` were dropped. `resume_after`: the position to pass
     /// as `after` to read from the oldest group that remains.
     #[error("the groups after position {after} were dropped; the oldest readable group follows {resume_after}")]
     Gap {
-        after: i64,
+        after: FeedPosition,
         resume_after: FeedPosition,
     },
     /// A stored group does not decode. The group is refused as a whole.
@@ -573,7 +675,8 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
      rd AS MATERIALIZED ( \
          SELECT reader_id FROM horsies.horsies_feed_readers WHERE name = $1), \
      w AS MATERIALIZED ( \
-         SELECT e.position, sum(e.event_count) OVER (ORDER BY e.position) AS running \
+         SELECT e.position, e.event_count, \
+                sum(e.event_count) OVER (ORDER BY e.position) AS running \
          FROM c CROSS JOIN LATERAL ( \
              SELECT position, event_count FROM horsies.horsies_feed_events \
              WHERE position >= $2 AND NOT (c.dropped_below > $2) \
@@ -585,7 +688,7 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
      LEFT JOIN LATERAL ( \
          SELECT e.position, e.sequenced_at, e.event_count, e.events \
          FROM w JOIN horsies.horsies_feed_events e ON e.position = w.position \
-         WHERE w.running <= $4) g ON true \
+         WHERE w.running - w.event_count < $4) g ON true \
      ORDER BY g.position",
     &[
         ParameterType::Text,
@@ -611,13 +714,75 @@ static SET_ASYNCHRONOUS_COMMIT: TypedStatement = TypedStatement::new(
 
 /// What one poll of the feed found.
 enum Poll {
-    Groups {
+    Events {
         reader_id: i32,
-        groups: Vec<FeedGroup>,
+        events: Vec<PositionedEvent>,
     },
-    NoGroups {
+    NoEvents {
         reader_id: i32,
     },
+}
+
+/// The groups of one window read, with the facts of the counter.
+struct WindowRows {
+    reader_id: Option<i32>,
+    dropped_below: Option<i64>,
+    current: i64,
+    groups: Vec<StoredGroup>,
+}
+
+/// One stored group, decoded.
+pub(crate) struct StoredGroup {
+    group: i64,
+    sequenced_at: DateTime<Utc>,
+    event_count: i16,
+    events: Vec<PackedEvent>,
+}
+
+/// The bounds of the statement of one window read after `after`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowBounds {
+    /// The first group that can hold an event after the position.
+    pub first_group: i64,
+    /// The most groups of one window.
+    pub page_rows: i64,
+    /// The events that the groups must reach: the page of events and the
+    /// events of the first group that the position has read already.
+    pub events_wanted: i64,
+}
+
+impl WindowBounds {
+    /// The bounds of a window after `after`. Pure.
+    pub(crate) fn after(position: FeedPosition) -> WindowBounds {
+        let events_wanted = FEED_PAGE_EVENTS_MAXIMUM + position.events_read_in_first_group();
+        WindowBounds {
+            first_group: position.first_group_still_needed(),
+            page_rows: i64::try_from(FEED_PAGE_ROWS).unwrap_or(i64::MAX),
+            events_wanted: i64::try_from(events_wanted).unwrap_or(i64::MAX),
+        }
+    }
+}
+
+/// Checks `after` against the counter that a window read saw: `dropped_below`
+/// (the oldest readable group; `None` before the counter row) and `current`
+/// (the last group that exists). Pure.
+///
+/// Errors: [`FeedReadError::PositionAheadOfFeed`], [`FeedReadError::Gap`].
+pub(crate) fn check_window_position(
+    after: FeedPosition,
+    dropped_below: Option<i64>,
+    current: i64,
+) -> Result<(), FeedReadError> {
+    if after.group() > current {
+        return Err(FeedReadError::PositionAheadOfFeed { after, current });
+    }
+    match dropped_below.filter(|dropped| *dropped > after.first_group_still_needed()) {
+        Some(dropped_below) => Err(FeedReadError::Gap {
+            after,
+            resume_after: FeedPosition::end_of_group(dropped_below - 1)?,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Reads one window now, in one snapshot.
@@ -625,6 +790,24 @@ async fn poll_once(
     context: &FeedReadContext<'_>,
     request: &FeedReadRequest<'_>,
 ) -> Result<Poll, FeedReadError> {
+    let rows = read_window_rows(context, request).await?;
+    let Some(reader_id) = rows.reader_id else {
+        return Err(FeedReadError::ReaderNotRegistered {
+            name: request.name.as_str().to_owned(),
+        });
+    };
+    check_window_position(request.after, rows.dropped_below, rows.current)?;
+    let events = window_events(request.after, rows.groups)?;
+    Ok(match events.is_empty() {
+        true => Poll::NoEvents { reader_id },
+        false => Poll::Events { reader_id, events },
+    })
+}
+
+async fn read_window_rows(
+    context: &FeedReadContext<'_>,
+    request: &FeedReadRequest<'_>,
+) -> Result<WindowRows, FeedReadError> {
     let deadline = context.pool.caller_work_deadline();
     let mut connection = context
         .pool
@@ -636,16 +819,14 @@ async fn poll_once(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let next = request.after.next_group();
-    let page_rows = i64::try_from(FEED_PAGE_ROWS).unwrap_or(i64::MAX);
-    let page_events = i64::try_from(FEED_PAGE_EVENTS_MAXIMUM).unwrap_or(i64::MAX);
+    let window = WindowBounds::after(request.after);
     let name_text = request.name.as_str();
     let bound = READ_WINDOW
         .bind()
         .value(&name_text)
-        .value(&next)
-        .value(&page_rows)
-        .value(&page_events)
+        .value(&window.first_group)
+        .value(&window.page_rows)
+        .value(&window.events_wanted)
         .finish();
     let rows = query_on(&mut connection, context.log, &bound, deadline)
         .await
@@ -655,53 +836,83 @@ async fn poll_once(
         .ok_or(crate::broker::core_rows::RowDecodeError::NoRow {
             statement: READ_WINDOW.name(),
         })?;
-    let reader_id: Option<i32> = column(first, &READ_WINDOW, "reader_id")?;
-    let dropped_below: Option<i64> = column(first, &READ_WINDOW, "dropped_below")?;
     let next_position: Option<i64> = column(first, &READ_WINDOW, "next_position")?;
-    let Some(reader_id) = reader_id else {
-        return Err(FeedReadError::ReaderNotRegistered {
-            name: request.name.as_str().to_owned(),
-        });
-    };
-    let current = next_position.map_or(0, |next_position| next_position - 1);
-    if request.after.get() > current {
-        return Err(FeedReadError::PositionAheadOfFeed {
-            after: request.after.get(),
-            current,
-        });
-    }
-    if let Some(dropped_below) = dropped_below.filter(|dropped| *dropped > next) {
-        return Err(FeedReadError::Gap {
-            after: request.after.get(),
-            resume_after: FeedPosition::from_stored(dropped_below - 1)?,
-        });
-    }
-    let groups = decode_groups(&rows)?;
-    Ok(match groups.is_empty() {
-        true => Poll::NoGroups { reader_id },
-        false => Poll::Groups { reader_id, groups },
+    Ok(WindowRows {
+        reader_id: column(first, &READ_WINDOW, "reader_id")?,
+        dropped_below: column(first, &READ_WINDOW, "dropped_below")?,
+        current: next_position.map_or(0, |next_position| next_position - 1),
+        groups: decode_groups(&rows, &READ_WINDOW)?,
     })
 }
 
-fn decode_groups(rows: &[tokio_postgres::Row]) -> Result<Vec<FeedGroup>, FeedReadError> {
+/// The groups of the rows of a window statement (the columns `position`,
+/// `sequenced_at`, `event_count` and `events`), decoded. A row with no
+/// position is the row of an empty window.
+pub(crate) fn decode_groups(
+    rows: &[tokio_postgres::Row],
+    statement: &TypedStatement,
+) -> Result<Vec<StoredGroup>, FeedReadError> {
     let mut groups = Vec::with_capacity(rows.len());
     for row in rows {
-        let position: Option<i64> = column(row, &READ_WINDOW, "position")?;
+        let position: Option<i64> = column(row, statement, "position")?;
         let Some(position) = position else {
             continue;
         };
-        let sequenced_at: DateTime<Utc> = column(row, &READ_WINDOW, "sequenced_at")?;
-        let event_count: i16 = column(row, &READ_WINDOW, "event_count")?;
-        let bytes: Vec<u8> = column(row, &READ_WINDOW, "events")?;
+        let event_count: i16 = column(row, statement, "event_count")?;
+        let bytes: Vec<u8> = column(row, statement, "events")?;
         let events = decode_group(&bytes, event_count)
             .map_err(|source| FeedReadError::GroupUndecodable { position, source })?;
-        groups.push(FeedGroup {
-            position: FeedPosition::from_stored(position)?,
-            sequenced_at,
+        groups.push(StoredGroup {
+            group: position,
+            sequenced_at: column(row, statement, "sequenced_at")?,
+            event_count,
             events,
         });
     }
     Ok(groups)
+}
+
+/// The events of `groups` after `after`, each with its own position, cut at
+/// [`FEED_PAGE_EVENTS_MAXIMUM`]. The last event of a group has the position
+/// at the end of its group. Pure.
+///
+/// Errors: [`FeedReadError::PositionPastGroupEnd`] when `after` names an event
+/// of its group that is the last one or later.
+pub(crate) fn window_events(
+    after: FeedPosition,
+    groups: Vec<StoredGroup>,
+) -> Result<Vec<PositionedEvent>, FeedReadError> {
+    let mut events = Vec::new();
+    for group in groups {
+        let already_read = match group.group == after.first_group_still_needed() {
+            true => after.events_read_in_first_group(),
+            false => 0,
+        };
+        if already_read >= group.events.len() && already_read > 0 {
+            return Err(FeedReadError::PositionPastGroupEnd {
+                after,
+                event_count: group.event_count,
+            });
+        }
+        let last_index = group.events.len().saturating_sub(1);
+        for (index, event) in group.events.into_iter().enumerate().skip(already_read) {
+            if events.len() == FEED_PAGE_EVENTS_MAXIMUM {
+                return Ok(events);
+            }
+            let position = match index == last_index {
+                true => FeedPosition::end_of_group(group.group)?,
+                false => {
+                    FeedPosition::of_event(group.group, u16::try_from(index).unwrap_or(u16::MAX))?
+                }
+            };
+            events.push(PositionedEvent {
+                position,
+                sequenced_at: group.sequenced_at,
+                event,
+            });
+        }
+    }
+    Ok(events)
 }
 
 /// Saves the acknowledged position when a save is due. A failed save changes
@@ -714,7 +925,7 @@ async fn save_position_if_due(
     if !context.saves.due(request.name.as_str()) {
         return SaveOutcome::NotDue;
     }
-    match save_position(context, reader_id, request.after.next_group()).await {
+    match save_position(context, reader_id, request.after.first_group_still_needed()).await {
         Ok(()) => SaveOutcome::Saved,
         Err(failure) => SaveOutcome::Failed(failure),
     }
@@ -758,7 +969,7 @@ async fn save_position(
     tx.commit(deadline).await
 }
 
-/// Reads the groups after `after` (FED-3), waiting up to `max_wait` for the
+/// Reads the events after `after` (FED-3), waiting up to `max_wait` for the
 /// first one.
 ///
 /// Effects: acknowledges `after` (a save at most every save interval). It
@@ -786,15 +997,15 @@ pub(crate) async fn read_feed_polling(
     let mut doorbell_alive = matches!(context.doorbell, Doorbell::Subscribed(_));
     loop {
         match poll_once(context, request).await? {
-            Poll::Groups { reader_id, groups } => {
-                let last = groups.last().map(|group| group.position);
+            Poll::Events { reader_id, events } => {
+                let last = events.last().map(|event| event.position);
                 let _save = save_position_if_due(context, request, reader_id).await;
                 return Ok(FeedRead::Window {
-                    groups,
+                    events,
                     last_position: last.unwrap_or(request.after),
                 });
             }
-            Poll::NoGroups { reader_id } => {
+            Poll::NoEvents { reader_id } => {
                 let left = wait_until.map(|until| until.saturating_duration_since(Instant::now()));
                 if left.is_some_and(|left| left.is_zero()) {
                     let _save = save_position_if_due(context, request, reader_id).await;

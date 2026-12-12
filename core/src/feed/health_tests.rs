@@ -95,7 +95,7 @@ async fn the_lag_facts_count_the_pending_groups_the_current_position_and_each_re
         .expect("facts");
     assert_eq!(facts.pending.groups, PendingGroups::Exactly(0));
     assert_eq!(facts.pending.oldest_pending_xact_id, None);
-    assert_eq!(facts.current_position.get(), 3);
+    assert_eq!(facts.current_position.group(), 3);
     assert!(facts.newest_sequenced_at.is_some());
     let [reader] = facts.readers.as_slice() else {
         panic!("one reader, got {:?}", facts.readers);

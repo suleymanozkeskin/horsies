@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::workflow_engine::step_events::{
-    record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
+    record_duplicate_inbox_item_in, record_durable_step_change_in, DroppedInboxKind, StepEventScope,
 };
 use crate::workflow_engine::steps::owe_start_notices_on_routes_in;
 
@@ -462,12 +462,7 @@ async fn apply_step_or_child_end(
         return record_duplicate_inbox_item_in(
             tx,
             cx.log,
-            StepEventScope {
-                events_leaf: &cx.leaves.events_leaf,
-                workflow_run_id: cx.begun.workflow_run_id,
-                retention_class_id: cx.begun.retention_class_id,
-                wake_up_generation: cx.begun.claim_generation,
-            },
+            cx.leaves.step_event_scope(cx.begun),
             sseq,
             dropped,
             cx.db_now,
@@ -687,6 +682,16 @@ async fn end_step_from_inbox(
             &cx.db_now,
             &rank,
         ],
+        cx.deadline,
+    )
+    .await?;
+    record_durable_step_change_in(
+        tx,
+        cx.log,
+        cx.leaves.step_event_scope(cx.begun),
+        state.steps[idx].kind,
+        sseq,
+        new_state,
         cx.deadline,
     )
     .await?;
@@ -1004,6 +1009,7 @@ async fn settle_waits(
         &Phase1Wait {
             run: own_location,
             leaves: cx.leaves,
+            wake_up_generation: cx.begun.claim_generation,
             db_now: cx.db_now,
             items: wait_items,
         },
@@ -1152,6 +1158,16 @@ async fn complete_due_sleep(
         cx.deadline,
     )
     .await?;
+    record_durable_step_change_in(
+        tx,
+        cx.log,
+        cx.leaves.step_event_scope(cx.begun),
+        DurableStepKind::Sleep,
+        wseq,
+        DurableStepState::Succeeded,
+        cx.deadline,
+    )
+    .await?;
     state.steps[idx].state = DurableStepState::Succeeded;
     state.steps[idx].ended_at = Some(cx.db_now);
     state.steps[idx].ended_rank = Some(rank);
@@ -1237,6 +1253,16 @@ async fn complete_stop_steps(
             &cx.db_now,
             &rank,
         ],
+        cx.deadline,
+    )
+    .await?;
+    record_durable_step_change_in(
+        tx,
+        cx.log,
+        cx.leaves.step_event_scope(cx.begun),
+        DurableStepKind::StopSteps,
+        wseq,
+        DurableStepState::Succeeded,
         cx.deadline,
     )
     .await?;

@@ -230,7 +230,7 @@ pub(crate) async fn read_lag_facts(
     readers.truncate(usize::try_from(READER_LIST_CAP).unwrap_or(usize::MAX));
     Ok(FeedLagFacts {
         pending,
-        current_position: FeedPosition::from_stored(position)?,
+        current_position: FeedPosition::end_of_group(position)?,
         newest_sequenced_at,
         readers,
         readers_truncated,

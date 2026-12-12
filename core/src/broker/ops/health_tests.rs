@@ -301,7 +301,7 @@ fn the_watch_measures_how_long_the_same_oldest_group_has_waited() {
 fn a_reader_is_behind_by_the_groups_from_its_saved_position_to_the_last_group() {
     let lag = |last: i64, saved: i64| FeedLagFacts {
         pending: pending_group(None, 0),
-        current_position: FeedPosition::from_stored(last).expect("a position"),
+        current_position: FeedPosition::end_of_group(last).expect("a position"),
         newest_sequenced_at: None,
         readers: vec![ReaderLagFact {
             name: "audit".to_owned(),

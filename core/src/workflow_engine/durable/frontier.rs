@@ -124,6 +124,7 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
@@ -988,6 +989,37 @@ pub(super) struct LeafNames {
     pub(super) wake_ups_leaf: String,
     pub(super) signals_leaf: String,
     pub(super) replies_leaf: String,
+}
+
+impl LeafNames {
+    /// The scope of the step change events that the wake-up `begun` writes.
+    pub(super) fn step_event_scope<'leaf>(
+        &'leaf self,
+        begun: &BegunWakeUp,
+    ) -> StepEventScope<'leaf> {
+        self.step_event_scope_of(
+            WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            },
+            begun.claim_generation,
+        )
+    }
+
+    /// The scope of the step change events that the wake-up of the claim
+    /// generation `wake_up_generation` writes for the run `run`.
+    pub(super) fn step_event_scope_of<'leaf>(
+        &'leaf self,
+        run: WorkflowRunLocation,
+        wake_up_generation: i64,
+    ) -> StepEventScope<'leaf> {
+        StepEventScope {
+            events_leaf: &self.events_leaf,
+            workflow_run_id: run.workflow_run_id,
+            retention_class_id: run.retention_class_id,
+            wake_up_generation,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2133,6 +2165,14 @@ impl DurableContext {
                 deadline,
             )
             .await?;
+            self.record_step_change_in(
+                &mut tx,
+                DurableStepKind::ChildWorkflow,
+                step_seq,
+                DurableStepState::Started,
+                deadline,
+            )
+            .await?;
 
             let mut notice = false;
             if queue_state == 1 {
@@ -2314,6 +2354,14 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
+                self.record_step_change_in(
+                    &mut tx,
+                    DurableStepKind::Sleep,
+                    step_seq,
+                    DurableStepState::Succeeded,
+                    deadline,
+                )
+                .await?;
                 return Ok((
                     RecordedStepRow {
                         step_seq,
@@ -2401,6 +2449,14 @@ impl DurableContext {
                 &bump_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
                 &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                deadline,
+            )
+            .await?;
+            self.record_step_change_in(
+                &mut tx,
+                DurableStepKind::Sleep,
+                step_seq,
+                DurableStepState::Started,
                 deadline,
             )
             .await?;
@@ -2609,6 +2665,14 @@ impl DurableContext {
                             &db_now,
                             &rank,
                         ],
+                        deadline,
+                    )
+                    .await?;
+                    self.record_step_change_in(
+                        &mut tx,
+                        DurableStepKind::Sleep,
+                        sseq,
+                        DurableStepState::Cancelled,
                         deadline,
                     )
                     .await?;
@@ -2840,6 +2904,14 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
+                self.record_step_change_in(
+                    &mut tx,
+                    DurableStepKind::StopSteps,
+                    step_seq,
+                    DurableStepState::Succeeded,
+                    deadline,
+                )
+                .await?;
 
                 let upd_run_sql = format!(
                     "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
@@ -2927,6 +2999,14 @@ impl DurableContext {
                         &self.begun.retention_class_id,
                         &member_seqs,
                     ],
+                    deadline,
+                )
+                .await?;
+                self.record_step_change_in(
+                    &mut tx,
+                    DurableStepKind::StopSteps,
+                    step_seq,
+                    DurableStepState::Started,
                     deadline,
                 )
                 .await?;
@@ -3308,6 +3388,8 @@ impl DurableContext {
                 steps_leaf: &self.leaves.steps_leaf,
                 outcomes_leaf: &self.leaves.outcomes_leaf,
                 published_leaf: &self.leaves.published_leaf,
+                events_leaf: &self.leaves.events_leaf,
+                wake_up_generation: self.begun.claim_generation,
                 now: db_now,
                 codec: self.codec.as_ref(),
             };
@@ -3880,6 +3962,29 @@ impl DurableContext {
 
     // --- internal context helpers ---
 
+    /// Writes the step change event of the step `step_seq` of kind `kind` that
+    /// this call's transaction `tx` wrote in the state `state_after`. A step
+    /// whose task run carries its state writes none.
+    pub(super) async fn record_step_change_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        kind: DurableStepKind,
+        step_seq: i32,
+        state_after: DurableStepState,
+        deadline: WorkDeadline,
+    ) -> Result<(), BrokerError> {
+        record_durable_step_change_in(
+            tx,
+            self.log,
+            self.leaves.step_event_scope(&self.begun),
+            kind,
+            step_seq,
+            state_after,
+            deadline,
+        )
+        .await
+    }
+
     pub(super) async fn advance_cursor(
         &mut self,
         op: &DurableReplayOp,
@@ -4073,6 +4178,8 @@ impl DurableContext {
             deadline,
         )
         .await?;
+        self.record_step_change_in(tx, kind, step_seq, DurableStepState::Failed, deadline)
+            .await?;
         Ok(())
     }
 
@@ -4188,6 +4295,14 @@ impl DurableContext {
                         &upd_run_sql,
                         &[ParameterType::Uuid, ParameterType::Int2],
                         &[&self.begun.workflow_run_id, &self.begun.retention_class_id],
+                        deadline,
+                    )
+                    .await?;
+                    self.record_step_change_in(
+                        &mut tx,
+                        DurableStepKind::RecordedValue,
+                        step_seq,
+                        DurableStepState::Succeeded,
                         deadline,
                     )
                     .await?;
@@ -5432,6 +5547,16 @@ async fn drive_ending_drain(
                             deadline,
                         )
                         .await?;
+                        record_durable_step_change_in(
+                            &mut tx,
+                            log,
+                            leaves.step_event_scope(begun),
+                            step.kind,
+                            step.step_seq,
+                            DurableStepState::Cancelled,
+                            deadline,
+                        )
+                        .await?;
                     }
                     DurableStepKind::QueuedTask => {
                         if let Some(tid) = step.task_run_id {
@@ -5487,6 +5612,16 @@ async fn drive_ending_drain(
                                     .await?;
                                     if !released_rows.is_empty() {
                                         drain_ended.push(step.step_seq);
+                                        record_durable_step_change_in(
+                                            &mut tx,
+                                            log,
+                                            leaves.step_event_scope(begun),
+                                            DurableStepKind::ChildWorkflow,
+                                            step.step_seq,
+                                            DurableStepState::Released,
+                                            deadline,
+                                        )
+                                        .await?;
                                     }
                                     let _ = insert_durable_workflow_event_in(
                                         &mut tx,

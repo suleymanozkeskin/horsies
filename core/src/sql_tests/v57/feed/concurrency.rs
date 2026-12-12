@@ -69,7 +69,7 @@ async fn dense_positions_hold_under_parallel_writers_rollbacks_and_two_sequencer
         .last()
         .and_then(|window| window.positions.last().copied())
         .map_or(FeedPosition::BEFORE_THE_FIRST, |last| {
-            FeedPosition::from_stored(last).expect("a position")
+            FeedPosition::end_of_group(last).expect("a position")
         });
     let rest = reader_loop(
         &pool,

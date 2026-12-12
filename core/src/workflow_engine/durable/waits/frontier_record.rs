@@ -37,7 +37,7 @@ use crate::workflow_engine::durable::waits::answers::{
     insert_member_answer_in_tx, MemberAnswerRow, MemberPosition,
 };
 use crate::workflow_engine::durable::waits::store::{
-    insert_open_wait_step_in_tx, open_signal_wait, read_change_member_in_tx,
+    durable_step_kind, insert_open_wait_step_in_tx, open_signal_wait, read_change_member_in_tx,
     resolve_stored_members, run_leaves, write_wait_answer_in_tx, ChangeMemberRead, OpenWaitStep,
     WaitAnswerWrite,
 };
@@ -477,6 +477,8 @@ impl DurableContext {
         );
         let write = WaitAnswerWrite {
             run: facts.open.run,
+            wake_up_generation: self.begun.claim_generation,
+            kind: facts.open.stored.kind,
             step_seq: facts.open.step_seq,
             ended_at: facts.db_now,
             ended_rank: facts.rank,
@@ -548,6 +550,14 @@ impl DurableContext {
         }
         self.update_run_counters(tx, facts.open_steps, facts.rank, deadline)
             .await?;
+        self.record_step_change_in(
+            tx,
+            durable_step_kind(stored.kind),
+            facts.open.step_seq,
+            DurableStepState::Started,
+            deadline,
+        )
+        .await?;
         Ok(RecordedWait {
             row: wait_step_row(facts),
             outcome: None,

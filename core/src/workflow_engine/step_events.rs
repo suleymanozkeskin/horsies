@@ -9,7 +9,12 @@
 //! - A dropped duplicate event (`DuplicateInboxDropped`) has the step and the
 //!   inbox kind as its code.
 //!
-//! Neither writer commits. A failed statement aborts the transaction.
+//! A graph run records its step changes once for each wake-up, at its flush
+//! ([`record_step_changes_in`]: one event for the final state of a step). A
+//! durable run records a step change in the transaction that writes it
+//! ([`record_durable_step_change_in`]), through the same writer.
+//!
+//! No writer commits. A failed statement aborts the transaction.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,7 +33,9 @@ use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowEventKind;
 use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
-use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::durable::{
+    insert_durable_workflow_event_in, DurableStepKind, DurableStepState, DurableWorkflowEvent,
+};
 
 /// The events leaf of the run leaf `run_leaf`.
 pub(crate) fn events_leaf_of(run_leaf: &str) -> String {
@@ -129,6 +136,37 @@ pub(crate) async fn record_step_changes_in(
         .await?;
     }
     Ok(())
+}
+
+/// Writes the step change event of one step of a durable run, in the
+/// transaction that changed the step. A step whose task run carries its state
+/// ([`DurableStepKind::carries_task_run`]) writes none: its task run has its
+/// own events. This is the recorder of a graph run too
+/// ([`record_step_changes_in`]).
+///
+/// Effects: inserts one event row and one feed group, or nothing for a step
+/// with a task run. Does not commit.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+pub(crate) async fn record_durable_step_change_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    scope: StepEventScope<'_>,
+    kind: DurableStepKind,
+    step_seq: i32,
+    state_after: DurableStepState,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    match kind.carries_task_run() {
+        true => Ok(()),
+        false => {
+            let change = StepStateChange {
+                step_seq,
+                state_after: state_after.to_db_code(),
+            };
+            record_step_changes_in(tx, log, scope, &[change], deadline).await
+        }
+    }
 }
 
 /// The kind of an inbox item that the step engine drops as a duplicate.

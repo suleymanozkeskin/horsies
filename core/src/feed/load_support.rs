@@ -223,12 +223,15 @@ pub(crate) async fn reader_loop(
             .expect("the load reader reads")
         {
             FeedRead::Window {
-                groups,
+                events,
                 last_position,
             } => {
+                let mut positions: Vec<i64> =
+                    events.iter().map(|item| item.position.group()).collect();
+                positions.dedup();
                 trace.push(WindowTrace {
-                    after: after.get(),
-                    positions: groups.iter().map(|group| group.position.get()).collect(),
+                    after: after.group(),
+                    positions,
                 });
                 after = last_position;
             }

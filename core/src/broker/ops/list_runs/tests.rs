@@ -127,7 +127,7 @@ async fn list_runs_all_filter_variants() {
     let every = page_of(&h.pool, every_run.clone(), 10).await;
     assert_eq!(ids(&every), [paused, third, second, first], "newest first");
     assert_eq!(
-        every.position.0, head,
+        every.position.group, head,
         "the page and the position share a snapshot"
     );
     assert_eq!(every.scan, RunPageScan::Complete);
@@ -152,7 +152,7 @@ async fn list_runs_all_filter_variants() {
     .await;
     assert!(none.items.is_empty());
     assert_eq!(
-        none.position.0, head,
+        none.position.group, head,
         "an empty page still has its position"
     );
 
@@ -275,7 +275,7 @@ async fn a_cancelled_workflow_run_lists_as_not_completed_and_a_quarantined_one_i
         .await
         .expect("quarantined");
     assert!(none.items.is_empty());
-    assert_eq!(none.position.0, feed_head(h.db.url()).await);
+    assert_eq!(none.position.group, feed_head(h.db.url()).await);
     h.teardown().await;
 }
 

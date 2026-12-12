@@ -249,7 +249,7 @@ async fn sequencer_fault_under_load_a_killed_sequencer_a_second_sequencer_and_an
         .last()
         .and_then(|window| window.positions.last().copied())
         .map_or(FeedPosition::BEFORE_THE_FIRST, |last| {
-            FeedPosition::from_stored(last).expect("a position")
+            FeedPosition::end_of_group(last).expect("a position")
         });
     let rest = reader_loop(
         &pool,

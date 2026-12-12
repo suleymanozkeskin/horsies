@@ -57,12 +57,14 @@ async fn read_after(core: &crate::db::CorePool, reader: &FeedReaderName, after: 
     };
     let request = FeedReadRequest {
         name: reader,
-        after: FeedPosition::from_stored(after).expect("a position"),
+        after: FeedPosition::end_of_group(after).expect("a position"),
         max_wait: Duration::ZERO,
     };
     match read_feed(&context, &request).await.expect("read") {
-        FeedRead::Window { groups, .. } => {
-            groups.iter().map(|group| group.position.get()).collect()
+        FeedRead::Window { events, .. } => {
+            let mut groups: Vec<i64> = events.iter().map(|item| item.position.group()).collect();
+            groups.dedup();
+            groups
         }
         FeedRead::Empty { .. } => Vec::new(),
     }

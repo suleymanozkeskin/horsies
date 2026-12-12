@@ -59,7 +59,7 @@ pub use clock::{ClockError, TestClock};
 pub(crate) use crash::{crash_site, is_crash_payload};
 pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
 pub use feed_calls::{
-    FeedGroupRead, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, FeedWindowRead,
+    FeedEventRead, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, FeedWindowRead,
 };
 pub use stepping::StepError;
 

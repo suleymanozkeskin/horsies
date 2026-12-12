@@ -531,6 +531,23 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
     )
     .await;
     assert_eq!(events, 1);
+    let ended_in_call = count(
+        &h,
+        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = 4",
+        run,
+    )
+    .await;
+    let started = count(
+        &h,
+        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = 3",
+        run,
+    )
+    .await;
+    assert_eq!(
+        (ended_in_call, started),
+        (1, 0),
+        "a wait that the call answers writes one step change: its final state"
+    );
     let not_consumed = count(
         &h,
         "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
@@ -555,6 +572,20 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
         )),
         "the durable consume packs its signal and its step: {events:?}"
     );
+}
+
+/// The wait that started in one wake-up and was answered in the next wrote
+/// one step change event for each of its two states.
+async fn assert_one_step_change_for_each_state(h: &GraphTestHarness, run: Uuid) {
+    for state in [3_i16, 4] {
+        let changes = count(
+            h,
+            &format!("SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = {state}"),
+            run,
+        )
+        .await;
+        assert_eq!(changes, 1, "one step change event for the state {state}");
+    }
 }
 
 #[tokio::test]
@@ -624,6 +655,7 @@ async fn wait_first_suspends_and_a_later_signal_with_its_match_key_answers_it_in
     assert!(
         matches!(answer, Some(WaitFirstAnswer::SignalReceived { ref signal, .. }) if signal.payload == b"2" && signal.match_key.as_deref() == Some("eu"))
     );
+    assert_one_step_change_for_each_state(&h, run).await;
 }
 
 #[tokio::test]

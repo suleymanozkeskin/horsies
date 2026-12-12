@@ -205,7 +205,7 @@ fn finish_page(
     RunPage {
         items: page.into_iter().map(|keyed| keyed.summary).collect(),
         next_after,
-        position: FeedPositionText(position),
+        position: FeedPositionText::end_of_group(position),
         scan,
     }
 }
@@ -660,7 +660,7 @@ async fn quarantined(
     Ok(RunPage {
         items,
         next_after: page.next.map(RunListCursor::Quarantined),
-        position: FeedPositionText(page.position),
+        position: FeedPositionText::end_of_group(page.position),
         scan: RunPageScan::Complete,
     })
 }

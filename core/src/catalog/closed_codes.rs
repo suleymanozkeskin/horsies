@@ -839,7 +839,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (33 variants)
+// 8. InvalidCallCode (35 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -880,10 +880,11 @@ pub enum InvalidCallCode {
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
     CallOfAnotherDatabase,
+    FeedStartPositionOutOfRange,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -918,6 +919,7 @@ impl InvalidCallCode {
         Self::KeyRepeatedInBatch,
         Self::BatchItemOfAnotherDefinition,
         Self::CallOfAnotherDatabase,
+        Self::FeedStartPositionOutOfRange,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -956,6 +958,7 @@ impl InvalidCallCode {
             Self::KeyRepeatedInBatch => "KEY_REPEATED_IN_BATCH",
             Self::BatchItemOfAnotherDefinition => "BATCH_ITEM_OF_ANOTHER_DEFINITION",
             Self::CallOfAnotherDatabase => "CALL_OF_ANOTHER_DATABASE",
+            Self::FeedStartPositionOutOfRange => "FEED_START_POSITION_OUT_OF_RANGE",
         }
     }
 
@@ -995,6 +998,7 @@ impl InvalidCallCode {
             "KEY_REPEATED_IN_BATCH" => Some(Self::KeyRepeatedInBatch),
             "BATCH_ITEM_OF_ANOTHER_DEFINITION" => Some(Self::BatchItemOfAnotherDefinition),
             "CALL_OF_ANOTHER_DATABASE" => Some(Self::CallOfAnotherDatabase),
+            "FEED_START_POSITION_OUT_OF_RANGE" => Some(Self::FeedStartPositionOutOfRange),
             _ => None,
         }
     }
@@ -2703,7 +2707,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 33);
-        assert_eq!(InvalidCallCode::ALL.len(), 34);
+        assert_eq!(InvalidCallCode::ALL.len(), 35);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

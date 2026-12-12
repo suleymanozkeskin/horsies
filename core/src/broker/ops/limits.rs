@@ -446,7 +446,7 @@ async fn read_page(
     Ok(LimitRunsRead::Page(LimitRunsPage {
         runs,
         next,
-        position: FeedPositionText(position),
+        position: FeedPositionText::end_of_group(position),
     }))
 }
 

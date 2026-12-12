@@ -92,6 +92,8 @@ impl WaitInboxItem {
 pub(in crate::workflow_engine::durable) struct Phase1Wait<'a> {
     pub run: WorkflowRunLocation,
     pub leaves: &'a LeafNames,
+    /// The claim generation of the wake-up that settles the wait.
+    pub wake_up_generation: i64,
     pub db_now: DateTime<Utc>,
     pub items: &'a [WaitInboxItem],
 }
@@ -234,6 +236,8 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
     );
     let write = WaitAnswerWrite {
         run: wait.run,
+        wake_up_generation: wait.wake_up_generation,
+        kind: open.stored.kind,
         step_seq: open.step_seq,
         ended_at: wait.db_now,
         ended_rank: counters.next_ended_rank,

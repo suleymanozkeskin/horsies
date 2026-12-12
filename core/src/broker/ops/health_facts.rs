@@ -150,7 +150,7 @@ pub(crate) fn feed_facts(
 fn reader_facts(reader: &ReaderLagFact, lag: &FeedLagFacts) -> FeedReaderFacts {
     let behind = lag
         .current_position
-        .get()
+        .group()
         .saturating_add(1)
         .saturating_sub(reader.next_position);
     FeedReaderFacts {

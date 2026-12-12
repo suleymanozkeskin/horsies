@@ -37,6 +37,8 @@ mod run_end_tests;
 pub mod segments;
 #[cfg(test)]
 mod semantics_tests;
+#[cfg(test)]
+mod step_change_tests;
 mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
@@ -67,6 +69,7 @@ use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::quarantine::{
     render_quarantine_detail, QuarantineDetail, UnreadableRecord,
 };
+use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
 pub(crate) use database_step::{execute_database_step, DatabaseStepTarget, DatabaseStepTx};
 pub use database_step::{
@@ -164,6 +167,32 @@ impl DurableStepKind {
             18 => Some(Self::Send),
             19 => Some(Self::Start),
             _ => None,
+        }
+    }
+
+    /// Whether a task run carries the state of a step of this kind: the step
+    /// ends when its task run ends, and the task run has its own feed events.
+    /// Every other kind is a step with no task run: it writes its own step
+    /// change event.
+    pub const fn carries_task_run(self) -> bool {
+        match self {
+            Self::QueuedTask | Self::InlineTask | Self::DatabaseTask => true,
+            Self::ChildWorkflow
+            | Self::Sleep
+            | Self::SignalWait
+            | Self::RecordedCommand
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::WaitFirst
+            | Self::WaitAll
+            | Self::StopSteps
+            | Self::Signal
+            | Self::JoinNode
+            | Self::Send
+            | Self::Start => false,
         }
     }
 
@@ -726,8 +755,22 @@ pub(crate) struct DurablePublishWrite<'a> {
     pub steps_leaf: &'a str,
     pub outcomes_leaf: &'a str,
     pub published_leaf: &'a str,
+    pub events_leaf: &'a str,
+    /// The claim generation of the wake-up that writes the step.
+    pub wake_up_generation: i64,
     pub now: DateTime<Utc>,
     pub codec: &'a dyn ValueCodec,
+}
+
+impl DurablePublishWrite<'_> {
+    fn step_event_scope(&self) -> StepEventScope<'_> {
+        StepEventScope {
+            events_leaf: self.events_leaf,
+            workflow_run_id: self.workflow_run_id,
+            retention_class_id: self.retention_class_id,
+            wake_up_generation: self.wake_up_generation,
+        }
+    }
 }
 
 /// The third value of a recorded publish when the commit owes the notice `run_change`: a caller
@@ -813,6 +856,16 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     &write.ended_rank,
                     &meta_bytes,
                 ],
+                deadline,
+            )
+            .await?;
+            record_durable_step_change_in(
+                tx,
+                log,
+                write.step_event_scope(),
+                DurableStepKind::PublishedValue,
+                write.step_seq,
+                DurableStepState::Succeeded,
                 deadline,
             )
             .await?;
@@ -961,6 +1014,16 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     &write.ended_rank,
                     &meta_bytes,
                 ],
+                deadline,
+            )
+            .await?;
+            record_durable_step_change_in(
+                tx,
+                log,
+                write.step_event_scope(),
+                DurableStepKind::PublishedValue,
+                write.step_seq,
+                DurableStepState::Failed,
                 deadline,
             )
             .await?;
