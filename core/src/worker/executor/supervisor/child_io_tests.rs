@@ -189,3 +189,97 @@ async fn half_a_frame_before_the_death_is_reported_partial() {
     let _ = channel.dispose().await;
     assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
 }
+
+/// A sink that keeps each batch that it was offered.
+#[derive(Default)]
+struct KeepingSink {
+    batches: std::sync::Mutex<Vec<crate::worker::executor::protocol::NoticeBatch>>,
+}
+
+impl notice_route::NoticeSink for KeepingSink {
+    fn offer(&self, batch: crate::worker::executor::protocol::NoticeBatch) {
+        self.batches.lock().unwrap().push(batch);
+    }
+}
+
+fn printf_of(frames: &[ChildFrame]) -> String {
+    frames
+        .iter()
+        .flat_map(|frame| encode_child_frame(frame).unwrap().to_bytes())
+        .map(|byte| format!("\\{byte:03o}"))
+        .collect()
+}
+
+fn notice_frame() -> ChildFrame {
+    ChildFrame::NoticeEvents(
+        crate::worker::executor::protocol::NoticeBatch::new(1, vec![7, 8, 9]).unwrap(),
+    )
+}
+
+fn ready_frame() -> ChildFrame {
+    ChildFrame::Ready(ReadyFrame {
+        pid: ProcessId::new(1).unwrap(),
+        rss: RssReading::Unreadable,
+    })
+}
+
+/// A `notice_events` frame goes to the route of its channel and takes no
+/// place in the inbox: the frames about runs come in their order, and the
+/// notices come to the sink in theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_events_frame_goes_to_the_route_and_never_to_the_inbox() {
+    let script = format!(
+        r#"printf '{}' >&"$0"; exit 0"#,
+        printf_of(&[notice_frame(), ready_frame(), notice_frame()])
+    );
+    let sink = std::sync::Arc::new(KeepingSink::default());
+    let spawner = Spawner::start().unwrap();
+    let spawned = spawner.handle().spawn(shell(&script)).await.unwrap();
+    let mut channel = ChildChannel::attach_routing(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+        notice_route::NoticeRoute::To(
+            std::sync::Arc::clone(&sink) as std::sync::Arc<dyn notice_route::NoticeSink>
+        ),
+    )
+    .unwrap();
+
+    let first = channel.await_frame(Some(TEST_WAIT)).await;
+
+    assert_eq!(first, FrameWait::Frame(ready_frame()));
+    let _exit = channel.wait_exit(TEST_WAIT).await;
+    let second = channel.await_frame(Some(TEST_WAIT)).await;
+    assert!(matches!(second, FrameWait::Lost(_)), "{second:?}");
+    let kept = sink.batches.lock().unwrap().clone();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].packed(), &[7, 8, 9]);
+    let _ = channel.dispose().await;
+    assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
+}
+
+/// With no route, a notice frame is dropped: the child is not killed, and
+/// the frames about runs come as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_events_frame_with_no_route_is_dropped_and_the_child_lives() {
+    let script = format!(
+        r#"printf '{}' >&"$0"; exit 0"#,
+        printf_of(&[notice_frame(), ready_frame()])
+    );
+    let spawner = Spawner::start().unwrap();
+    let spawned = spawner.handle().spawn(shell(&script)).await.unwrap();
+    let mut channel = ChildChannel::attach(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+    )
+    .unwrap();
+
+    let first = channel.await_frame(Some(TEST_WAIT)).await;
+
+    assert_eq!(first, FrameWait::Frame(ready_frame()));
+    let _ = channel.dispose().await;
+    assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
+}

@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::serve::{serve, Served};
+use super::spans::SpanQueue;
 use super::state::{AfterDown, HandlerChildDown, HandlerChildState, HandlerDownCause};
 use super::{
     HandlerChildConfig, HandlerChildMetrics, StopSignal, EVENT_BATCH_MAX, HANDLER_CHILD_STABLE,
@@ -30,6 +31,7 @@ use super::{
 use crate::telemetry::labels::EventDropCause;
 use crate::telemetry::worker::{EventBatch, EventQueue};
 use crate::worker::executor::slots::booting::{boot_attempt, BootAttempt, BootTarget};
+use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{
     slot_down_delay, BootEnd, BootFailure, CauseKind, ChildLost, ChildSource, MailboxBound,
     SpawnerHandle,
@@ -43,6 +45,8 @@ pub(super) struct Supervision {
     pub metrics: HandlerChildMetrics,
     pub state: watch::Sender<HandlerChildState>,
     pub stop: StopSignal,
+    /// The span frames of the attempts that the worker ended.
+    pub spans: SpanQueue,
 }
 
 impl Supervision {
@@ -58,6 +62,7 @@ impl Supervision {
             kill_wait: self.config.kill_wait,
             ready_bound: self.config.bounds.ready,
             stop: &self.stop.token,
+            notices: NoticeRoute::Dropped,
         }
     }
 

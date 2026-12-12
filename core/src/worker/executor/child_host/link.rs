@@ -106,6 +106,7 @@ pub(super) fn frame_lease(frame: &ParentFrame) -> FrameLease {
         | ParentFrame::CancelWakeUp { .. }
         | ParentFrame::CancelRun { .. }
         | ParentFrame::Events(_)
+        | ParentFrame::WorkerEndedSpan(_)
         | ParentFrame::Stop => FrameLease::NoLease,
     }
 }

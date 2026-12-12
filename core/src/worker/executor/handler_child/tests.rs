@@ -21,10 +21,11 @@ use crate::telemetry::registry::{
 };
 use crate::telemetry::worker::{Emitted, Offer, SentEventTypes, TelemetryOn};
 use crate::test_support::telemetry::series_of;
+use crate::worker::executor::protocol::BoundedText;
 use crate::worker::executor::protocol::{
     encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerChild,
     HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame, ParentFrame, ProcessId,
-    ReadyFrame, RssMb, SpanReadCounts, TaskSendPool, HEADER_BYTES,
+    ReadyFrame, RssMb, TaskSendPool, HEADER_BYTES,
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
@@ -63,6 +64,7 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
             1_048_576,
         )
         .unwrap(),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
 
@@ -88,6 +90,8 @@ fn handler_registry() -> Arc<Registry> {
 /// its registry, its supervision and the spawner.
 struct Harness {
     points: TelemetryOn,
+    /// The parent's end of the span frame queue.
+    spans: SpanLink,
     registry: Arc<Registry>,
     run: HandlerChildRun,
     spawner: Spawner,
@@ -118,9 +122,11 @@ impl Harness {
             bounds,
         };
         let metrics = HandlerChildMetrics::of(&registry).unwrap();
-        let run = HandlerChildRun::start(config, queue, metrics, spawner.handle());
+        let (spans, span_queue) = span_link();
+        let run = HandlerChildRun::start(config, queue, span_queue, metrics, spawner.handle());
         Self {
             points,
+            spans,
             registry,
             run,
             spawner,
@@ -191,6 +197,10 @@ fn recorded(dir: &TestDir) -> Vec<AnyEvent> {
         .iter()
         .flat_map(|(_number, path)| {
             let body = std::fs::read_to_string(path).unwrap();
+            // A frame with no body (a span frame) holds no event.
+            if body.is_empty() {
+                return Vec::new();
+            }
             let items: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
             items
                 .iter()
@@ -248,6 +258,66 @@ async fn a_handler_child_boots_and_takes_the_events_in_order() {
     let (stopped, took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// The number of frames that the child kept in `dir`, whatever their body.
+fn frames_kept(dir: &TestDir) -> usize {
+    std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("frame-"))
+        })
+        .count()
+}
+
+fn span_frame() -> crate::worker::executor::protocol::WorkerEndedSpanFrame {
+    crate::worker::executor::protocol::WorkerEndedSpanFrame {
+        task_id: uuid::Uuid::from_u128(7),
+        task_name: BoundedText::new("send_email".to_owned()).unwrap(),
+        queue_name: BoundedText::new("default".to_owned()).unwrap(),
+        attempt: crate::events::AttemptNumber::try_from(1).unwrap(),
+        worker_id: BoundedText::new("worker-1".to_owned()).unwrap(),
+        child_execution: Execution::Isolated,
+        seat_end: crate::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: crate::catalog::BuiltInCode::TaskTimeout,
+        started_at: Utc::now(),
+        ended_at: Utc::now(),
+        trace: crate::events::RunTrace::NoCarrier,
+        origin: crate::worker::executor::protocol::TaskOrigin::Plain,
+    }
+}
+
+/// A span frame that the parent offers reaches the child as a frame of its
+/// own, beside the events; the stop writes the frames that wait before the
+/// stop frame, and a full queue drops and counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_span_frame_that_the_worker_offers_reaches_the_child_beside_the_events() {
+    let dir = TestDir::new();
+    let child = Harness::start(recording_child(&dir), bounds(), SentEventTypes::all(), 64);
+    let first = child.run.first_boot().await;
+    assert!(matches!(first, HandlerChildState::Up { .. }), "{first:?}");
+
+    assert_eq!(child.spans.offer(span_frame()), SpanOffer::Queued);
+    let event = child.offer(4);
+    until(
+        "the child kept the span frame and the event",
+        STATE_WAIT,
+        &[],
+        || frames_kept(&dir) >= 2,
+    )
+    .await;
+
+    assert_eq!(event, Emitted::Offered(Offer::Queued));
+    assert_eq!(recovered_slots(&recorded(&dir)), vec![4]);
+    assert_eq!(frames_kept(&dir), 2);
+    assert_eq!(child.spans.dropped(), 0);
+    let (stopped, _took) = child.stop().await;
+    assert_eq!(stopped, HandlerChildStopped::Ended);
 }
 
 /// A child with no ready frame in time stays down: the wait of the worker
@@ -485,14 +555,6 @@ async fn a_child_that_does_not_exit_is_killed_after_the_stop_exit_bound() {
 // ---------------------------------------------------------------------------
 
 fn stats(handlers: &[(&str, u64, u64)], rss_mib: f64) -> ChildFrame {
-    stats_with_reads(handlers, SpanReadCounts::default(), rss_mib)
-}
-
-fn stats_with_reads(
-    handlers: &[(&str, u64, u64)],
-    span_reads: SpanReadCounts,
-    rss_mib: f64,
-) -> ChildFrame {
     ChildFrame::HandlerStats(HandlerStatsFrame {
         handlers: HandlerCountsList::new(
             handlers
@@ -505,7 +567,6 @@ fn stats_with_reads(
                 .collect(),
         )
         .unwrap(),
-        span_reads,
         rss: crate::worker::executor::protocol::RssReading::Mb(RssMb::new(rss_mib).unwrap()),
     })
 }
@@ -555,54 +616,6 @@ async fn handler_stats_frames_give_the_handler_counters_and_the_rss() {
             SampleValue::Gauge(12.0 * 1_048_576.0)
         )]
     );
-    let (stopped, _took) = child.stop().await;
-    assert_eq!(stopped, HandlerChildStopped::Ended);
-}
-
-/// The span read counts of the `handler_stats` frames are totals: each
-/// reason of `horsies.spans.worker_ended.read_failures` gets the growth of
-/// its total.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn handler_stats_frames_give_the_span_read_failures() {
-    let dir = TestDir::new();
-    let script = format!(
-        "{}{}{}{}",
-        boot_any_kind(),
-        send(&[stats_with_reads(
-            &[],
-            SpanReadCounts {
-                read_failed: 2,
-                not_read: 0,
-            },
-            10.0
-        )]),
-        send(&[stats_with_reads(
-            &[],
-            SpanReadCounts {
-                read_failed: 3,
-                not_read: 4,
-            },
-            10.0
-        )]),
-        record_frames(&dir),
-    );
-    let child = Harness::start(shell(&script), bounds(), SentEventTypes::all(), 64);
-
-    let registry = Arc::clone(&child.registry);
-    until(
-        "the second stats frame is recorded",
-        STATE_WAIT,
-        &[],
-        || {
-            series_of(&registry, MetricId::SpanReadFailures)
-                == vec![
-                    (vec!["not_read".to_owned()], SampleValue::Counter(4)),
-                    (vec!["read_failed".to_owned()], SampleValue::Counter(3)),
-                ]
-        },
-    )
-    .await;
-
     let (stopped, _took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
 }

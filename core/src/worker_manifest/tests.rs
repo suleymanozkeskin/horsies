@@ -401,8 +401,8 @@ fn the_handlers_and_the_span_switch_parse() {
     document["handlers"] = json!({
         "kind": "HANDLERS",
         "handlers": [
-            {"name": "app.hooks.on_end", "event_type": "AttemptEnded"},
-            {"name": "app.hooks.on_claim", "event_type": "TaskClaimed"}
+            {"name": "app.hooks.on_end", "event_type": "FeedNotice"},
+            {"name": "app.hooks.on_claim", "event_type": "FeedNotice"}
         ]
     });
     document["worker_ended_spans"] = json!("MAKE_SPANS");
@@ -420,8 +420,8 @@ fn the_handlers_and_the_span_switch_parse() {
     assert_eq!(
         parsed_handlers,
         [
-            ("app.hooks.on_end", EventTypeName::AttemptEnded),
-            ("app.hooks.on_claim", EventTypeName::TaskClaimed),
+            ("app.hooks.on_end", EventTypeName::FeedNotice),
+            ("app.hooks.on_claim", EventTypeName::FeedNotice),
         ]
     );
     assert_eq!(manifest.worker_ended_spans, WorkerEndedSpans::MakeSpans);
@@ -441,7 +441,7 @@ fn manifest_with_no_handler() -> Value {
 fn a_bad_handler_list_is_refused_at_the_handlers_field() {
     let handler = |name: &str, event_type: &str| json!({"name": name, "event_type": event_type});
     let too_many: Vec<Value> = (0..=MAX_EVENT_HANDLERS)
-        .map(|index| handler(&format!("app.hooks.h{index}"), "TaskClaimed"))
+        .map(|index| handler(&format!("app.hooks.h{index}"), "FeedNotice"))
         .collect();
     let longest = "h".repeat(MAX_HANDLER_NAME_CHARS);
     let too_long = "h".repeat(MAX_HANDLER_NAME_CHARS + 1);
@@ -449,16 +449,16 @@ fn a_bad_handler_list_is_refused_at_the_handlers_field() {
         json!([]),
         Value::Array(too_many),
         json!([
-            handler("app.hooks.a", "TaskClaimed"),
-            handler("app.hooks.a", "AttemptEnded")
+            handler("app.hooks.a", "FeedNotice"),
+            handler("app.hooks.a", "FeedNotice")
         ]),
-        json!([handler("", "TaskClaimed")]),
-        json!([handler("(unknown)", "TaskClaimed")]),
-        json!([handler(&too_long, "TaskClaimed")]),
+        json!([handler("", "FeedNotice")]),
+        json!([handler("(unknown)", "FeedNotice")]),
+        json!([handler(&too_long, "FeedNotice")]),
         json!([handler("app.hooks.a", "TaskStarted")]),
         json!([handler("app.hooks.a", "task_claimed")]),
         json!([{"name": "app.hooks.a"}]),
-        json!([{"name": "app.hooks.a", "event_type": "TaskClaimed", "queue": "default"}]),
+        json!([{"name": "app.hooks.a", "event_type": "FeedNotice", "queue": "default"}]),
     ] {
         let mut document = manifest_with_no_handler();
         document["handlers"] = json!({"kind": "HANDLERS", "handlers": handlers.clone()});

@@ -14,7 +14,26 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 10 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 12 ([`PROTOCOL_VERSION`]) keeps the framing of version 11 and
+//! changes what the handler child gets. The `events` frame carries feed
+//! events (the contract of `crate::events`) and no lifecycle event of the
+//! worker. New frames:
+//!
+//! - The init frame carries `notice_forwarding`: `forwarded` for a child that
+//!   commits feed events (a wake-up child) when the app has an event handler,
+//!   else `not_forwarded`.
+//! - The child frame `notice_events` (`count`, and the packed events of the
+//!   feed in the body): the feed events that the child committed. A child
+//!   with `not_forwarded` sends none.
+//! - The parent frame `worker_ended_span` (the facts of the span of an
+//!   attempt that the worker ended), sent to the handler child only when the
+//!   app exports traces.
+//!
+//! A child of version 11 is refused at boot.
+//!
+//! Version 11 kept the framing and the content of version 10.
+//!
+//! Version 10 keeps the framing and the content of
 //! version 9, and adds the child frame `isolated_end_path` (`task_id` and
 //! `work`, no body): the body of an isolated run returned before its
 //! deadline, and its end path works. The child sends the first frame at the
@@ -131,6 +150,7 @@ mod event_batch;
 mod exit_codes;
 mod header;
 mod metadata;
+mod notice_frames;
 mod parent_frames;
 mod preload_frames;
 mod reader;
@@ -159,8 +179,8 @@ pub use child_frames::{
     IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
     ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, SpanReadCounts, StopReason, WakeUpEndNotWrittenFrame, WakeUpEndedFrame,
-    WakeUpPhase, WakeUpStuckFrame,
+    ShortageErrno, StopReason, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
+    WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -174,6 +194,9 @@ pub use header::{
     FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
+pub use notice_frames::{
+    NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, WorkerEndedSpanFrame,
+};
 pub(crate) use parent_frames::is_carrier_object;
 pub use parent_frames::{
     decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
@@ -205,4 +228,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;

@@ -1,0 +1,87 @@
+//! The span of an attempt that the worker killed at its deadline: the worker
+//! offers the facts of the span when it has a handler child, from the claim,
+//! the placement and the end that it read, and offers nothing otherwise.
+
+use std::time::Duration;
+
+use chrono::Utc;
+use tokio::time::Instant;
+
+use super::serve::offer_killed_span;
+use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::task::Execution;
+use crate::worker::executor::handler_child::{span_link, WorkerEndedSpans};
+use crate::worker::executor::protocol::{BoundedText, ProcessId};
+use crate::worker::executor::slots::outcome::ReadEnd;
+use crate::worker::executor::slots::scripted::claimed_task_for_tests;
+use crate::worker::executor::slots::{ChildPlacement, Placed, RetryPlacement};
+
+fn placed() -> ChildPlacement {
+    ChildPlacement::Placed(Placed {
+        child_pid: ProcessId::new(4242).unwrap(),
+        child_execution: Execution::Isolated,
+        at: Instant::now(),
+        wall: Utc::now(),
+    })
+}
+
+fn timed_out() -> ReadEnd {
+    ReadEnd::Failed {
+        seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
+        exit_facts: None,
+        error_code: BuiltInCode::TaskTimeout.as_str().to_owned(),
+        error_message: "Task timed out after 100 ms".to_owned(),
+        error_data: None,
+        retry_delay: Some(Duration::from_secs(1)),
+        retry_placement: RetryPlacement::SameClass,
+    }
+}
+
+fn to_handler_child() -> (
+    WorkerEndedSpans,
+    crate::worker::executor::handler_child::SpanQueue,
+) {
+    let (link, queue) = span_link();
+    let spans = WorkerEndedSpans::ToHandlerChild {
+        link,
+        worker_id: BoundedText::new("worker-3".to_owned()).unwrap(),
+    };
+    (spans, queue)
+}
+
+#[test]
+fn a_task_killed_at_its_deadline_gets_a_span_frame_with_the_code_of_its_attempt_row() {
+    let (spans, queue) = to_handler_child();
+    let task = claimed_task_for_tests(11, Execution::Isolated);
+
+    offer_killed_span(&spans, &task, &placed(), &timed_out());
+
+    let frames = queue.take_waiting();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].task_id, task.task_id);
+    assert_eq!(frames[0].error_code, BuiltInCode::TaskTimeout);
+    assert_eq!(frames[0].seat_end, SeatEndCode::TimeLimitAloneInOwnCode);
+    assert_eq!(frames[0].child_execution, Execution::Isolated);
+    assert_eq!(frames[0].worker_id.as_str(), "worker-3");
+}
+
+#[test]
+fn a_worker_with_no_handler_child_offers_no_span_frame() {
+    let task = claimed_task_for_tests(11, Execution::Isolated);
+    let (_spans, queue) = to_handler_child();
+
+    offer_killed_span(&WorkerEndedSpans::NoSpans, &task, &placed(), &timed_out());
+
+    assert!(queue.take_waiting().is_empty());
+}
+
+#[test]
+fn an_attempt_that_no_child_took_or_that_did_not_fail_offers_no_span_frame() {
+    let (spans, queue) = to_handler_child();
+    let task = claimed_task_for_tests(11, Execution::Isolated);
+
+    offer_killed_span(&spans, &task, &ChildPlacement::NotPlaced, &timed_out());
+    offer_killed_span(&spans, &task, &placed(), &ReadEnd::EndUnknown);
+
+    assert!(queue.take_waiting().is_empty());
+}

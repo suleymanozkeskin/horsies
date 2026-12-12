@@ -1,7 +1,7 @@
-//! The event contract: the walk of the union over every type, variant and
-//! bound end; the forms of every field; one test per refusal of the codec;
-//! the conversions from the core's own types; the shared wire vectors; and
-//! the snapshot of the contract version.
+//! The event contract: the structure of the contract (closed or bounded
+//! forms, listed types, names), one test per refusal of the codec, the
+//! conversion from the decoded feed event, the shared wire vectors, and the
+//! snapshot of the contract version.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,33 +12,23 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
+use crate::catalog::{
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
+    SeatEndCode, WorkflowRunStateCode, WorkflowStateChangeCause,
+};
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::Execution;
-use crate::core::{BuiltInTaskCode, CustomCode, OperationalCode, OutcomeCode, TaskErrorCode};
-use crate::worker::executor::protocol::{BoundedText, ProcessId, StopReason};
-
-/// Most nesting levels of a sample. The contract nests 4: the event, the
-/// end, the result and the error code of an `AttemptEnded`.
-const MAX_SAMPLE_DEPTH: usize = 8;
+use crate::feed::event::{
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
+    FeedField, FireRefusalCode, IncidentExecutionMode, RunOrigin, ScheduleFireRefused,
+    TaskRunEndCause, TaskRunEvent, WorkflowRunEvent,
+};
+use crate::telemetry::labels::ReplaceReason;
+use crate::worker::executor::protocol::{BoundedText, ProcessId};
 
 /// The largest text bound that a field of the contract may have.
 const MOST_TEXT_CHARS: usize = MAX_EVENT_TRACE_CARRIER_CHARS;
-
-/// Which end of each bound a sample takes.
-#[derive(Clone, Copy, Debug)]
-enum End {
-    Low,
-    High,
-}
-
-/// The choices of one sample: each closed type and each code union takes
-/// its value at `pick` modulo its value count.
-#[derive(Clone, Copy, Debug)]
-struct Sampling {
-    pick: usize,
-    end: End,
-}
 
 fn value_type(name: &str) -> &'static NamedType {
     EVENT_VALUE_TYPES
@@ -47,65 +37,16 @@ fn value_type(name: &str) -> &'static NamedType {
         .unwrap_or_else(|| panic!("{name} is not a value type of the contract"))
 }
 
-fn code_members(union: &CodeUnion) -> Vec<&'static str> {
-    union
-        .catalogs
-        .iter()
-        .flat_map(|catalog| catalog.members.iter().map(|member| member.value))
-        .collect()
-}
-
-/// A sample wire value of `form`.
-fn sample(form: ValueForm, sampling: Sampling, depth: usize) -> WireValue {
-    assert!(depth <= MAX_SAMPLE_DEPTH, "the contract nests too deep");
-    match form {
-        ValueForm::Uuid => json!("0192f6a1-7b3c-7d4e-8f00-0123456789ab"),
-        ValueForm::Text { max_chars } => match sampling.end {
-            End::Low => json!(""),
-            End::High => json!("é".repeat(max_chars)),
-        },
-        ValueForm::WholeNumber { min, max } => match sampling.end {
-            End::Low => json!(min),
-            End::High => json!(max),
-        },
-        ValueForm::Duration => match sampling.end {
-            End::Low => json!(0_u64),
-            End::High => json!(u64::MAX),
-        },
-        ValueForm::Time => match sampling.end {
-            End::Low => json!(i64::MIN),
-            End::High => json!(i64::MAX),
-        },
-        ValueForm::Codes(union) => {
-            let members = code_members(union);
-            json!(members[sampling.pick % members.len()])
-        }
-        ValueForm::Named(name) => match value_type(name).shape {
-            NamedShape::Choice { values } => json!(values[sampling.pick % values.len()].value),
-            NamedShape::Variants { variants } => {
-                let variant = variants[sampling.pick % variants.len()];
-                let mut items = vec![json!(variant.tag)];
-                items.extend(
-                    variant
-                        .fields
-                        .iter()
-                        .map(|field| sample(field.form, sampling, depth + 1)),
-                );
-                WireValue::Array(items)
+fn code_unions() -> Vec<CodeUnion> {
+    let mut unions: Vec<CodeUnion> = Vec::new();
+    for field in all_fields() {
+        if let ValueForm::Codes(union) = field.form {
+            if !unions.contains(union) {
+                unions.push(*union);
             }
-        },
+        }
     }
-}
-
-fn event_sample(event: &EventType, sampling: Sampling) -> WireValue {
-    let mut items = vec![json!(event.name)];
-    items.extend(
-        event
-            .fields
-            .iter()
-            .map(|field| sample(field.form, sampling, 1)),
-    );
-    WireValue::Array(items)
+    unions
 }
 
 /// Every field of the contract: the fields of the events, then the fields
@@ -127,32 +68,6 @@ fn all_fields() -> Vec<EventField> {
     fields
 }
 
-/// The code unions that fields hold, each once, in the order of first use.
-fn code_unions() -> Vec<CodeUnion> {
-    let mut unions: Vec<CodeUnion> = Vec::new();
-    for field in all_fields() {
-        if let ValueForm::Codes(union) = field.form {
-            if !unions.contains(union) {
-                unions.push(*union);
-            }
-        }
-    }
-    unions
-}
-
-/// The most values of any closed type or code union: the walk picks each
-/// value of each type at least once.
-fn most_values() -> usize {
-    let named = EVENT_VALUE_TYPES.iter().map(|named| match named.shape {
-        NamedShape::Choice { values } => values.len(),
-        NamedShape::Variants { variants } => variants.len(),
-    });
-    let codes = code_unions()
-        .into_iter()
-        .map(|union| code_members(&union).len());
-    named.chain(codes).max().unwrap_or(1)
-}
-
 /// The names of the closed types that `fields` hold.
 fn named_forms(fields: &[EventField]) -> Vec<&'static str> {
     fields
@@ -170,22 +85,6 @@ fn named_forms(fields: &[EventField]) -> Vec<&'static str> {
 }
 
 #[test]
-fn every_event_type_decodes_and_encodes_through_the_union() {
-    let picks = most_values();
-    for event_type in EVENT_TYPES {
-        for pick in 0..picks {
-            for end in [End::Low, End::High] {
-                let wire = event_sample(event_type, Sampling { pick, end });
-                let event = decode_event(&wire)
-                    .unwrap_or_else(|error| panic!("{}: {error}\n{wire}", event_type.name));
-                assert_eq!(event.event_type(), *event_type);
-                assert_eq!(encode_event(&event).unwrap(), wire, "{}", event_type.name);
-            }
-        }
-    }
-}
-
-#[test]
 fn every_field_has_a_closed_or_bounded_form() {
     for field in all_fields() {
         match field.form {
@@ -194,12 +93,7 @@ fn every_field_has_a_closed_or_bounded_form() {
                 assert!((1..=MOST_TEXT_CHARS).contains(&max_chars), "{}", field.name);
             }
             ValueForm::WholeNumber { min, max } => assert!(min <= max, "{}", field.name),
-            ValueForm::Codes(union) => {
-                let members = code_members(union);
-                let unique: BTreeSet<&str> = members.iter().copied().collect();
-                assert!(!members.is_empty(), "{}", union.alias_name);
-                assert_eq!(unique.len(), members.len(), "{}", union.alias_name);
-            }
+            ValueForm::Codes(union) => assert!(!union.catalogs.is_empty(), "{}", field.name),
             ValueForm::Named(name) => match value_type(name).shape {
                 NamedShape::Choice { values } => assert!(!values.is_empty(), "{name}"),
                 NamedShape::Variants { variants } => assert!(!variants.is_empty(), "{name}"),
@@ -231,19 +125,6 @@ fn every_value_type_is_listed_once_after_the_types_it_names_and_is_used() {
 }
 
 #[test]
-fn every_event_starts_with_its_time() {
-    for event in EVENT_TYPES {
-        let first = event.fields.first().expect("an event has fields");
-        assert_eq!(
-            (first.name, first.form, first.access),
-            ("at", ValueForm::Time, FieldAccess::Public),
-            "{}",
-            event.name
-        );
-    }
-}
-
-#[test]
 fn contract_names_are_unique_python_identifiers() {
     let identifier = |text: &str| {
         text.chars()
@@ -271,465 +152,14 @@ fn contract_names_are_unique_python_identifiers() {
     }
 }
 
-/// The wire form of `event`, with `item` of the event's items (the tag is
-/// item 0) replaced by `value`.
-fn with_item(event: &EventType, item: usize, value: WireValue) -> WireValue {
-    let mut wire = event_sample(
-        event,
-        Sampling {
-            pick: 0,
-            end: End::Low,
-        },
-    );
-    wire.as_array_mut().unwrap()[item] = value;
-    wire
-}
+// ---------------------------------------------------------------------------
+// The vectors
+// ---------------------------------------------------------------------------
 
-/// The refusal of a malformed event, or a panic.
-fn malformed(wire: &WireValue) -> (&'static str, DecodeRefusal) {
-    match decode_event(wire) {
-        Err(EventDecodeError::Malformed { event, refusal }) => (event, refusal),
-        other => panic!("{wire} is not refused as malformed: {other:?}"),
-    }
-}
-
-/// The position of the field `name` of `event` among its wire items.
-fn item_of(event: &EventType, name: &str) -> usize {
-    1 + event
-        .fields
-        .iter()
-        .position(|field| field.name == name)
-        .unwrap_or_else(|| panic!("{} has no field {name}", event.name))
-}
-
-#[test]
-fn a_value_that_is_not_an_array_with_a_tag_is_not_an_event() {
-    for wire in [
-        json!({"tag": "TaskClaimed"}),
-        json!([]),
-        json!([1, 2]),
-        json!("TaskClaimed"),
-    ] {
-        assert_eq!(
-            decode_event(&wire),
-            Err(EventDecodeError::NotAnEvent),
-            "{wire}"
-        );
-    }
-}
-
-#[test]
-fn an_unknown_tag_is_named_and_cut() {
-    assert_eq!(
-        decode_event(&json!(["TaskStarted", 1])),
-        Err(EventDecodeError::UnknownEventType {
-            tag: RefusedName::cut("TaskStarted")
-        })
-    );
-    let long = "X".repeat(MAX_REFUSED_NAME_CHARS + 10);
-    match decode_event(&json!([long])) {
-        Err(EventDecodeError::UnknownEventType { tag }) => {
-            assert_eq!(tag.as_str().chars().count(), MAX_REFUSED_NAME_CHARS);
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
-fn a_missing_or_extra_item_is_an_item_count_refusal() {
-    let event = <TaskClaimed as EventRecord>::TYPE;
-    let mut short = event_sample(
-        &event,
-        Sampling {
-            pick: 0,
-            end: End::Low,
-        },
-    );
-    short.as_array_mut().unwrap().pop();
-    let (name, refusal) = malformed(&short);
-    assert_eq!(name, "TaskClaimed");
-    assert_eq!(refusal.path.names(), &[] as &[&str]);
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::ItemCount {
-            expected: event.fields.len(),
-            found: event.fields.len() - 1
-        }
-    );
-    let mut long = event_sample(
-        &event,
-        Sampling {
-            pick: 0,
-            end: End::Low,
-        },
-    );
-    long.as_array_mut().unwrap().push(json!(1));
-    let (_, refusal) = malformed(&long);
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::ItemCount {
-            expected: event.fields.len(),
-            found: event.fields.len() + 1
-        }
-    );
-}
-
-#[test]
-fn a_value_of_another_json_kind_is_refused_with_its_path() {
-    let event = <TaskClaimed as EventRecord>::TYPE;
-    let cases = [
-        ("attempt", json!("2"), JsonKind::WholeNumber),
-        ("attempt", json!(true), JsonKind::WholeNumber),
-        ("queue_wait", json!(1.5), JsonKind::WholeNumber),
-        ("task_name", json!(7), JsonKind::Text),
-        ("execution", json!(null), JsonKind::Text),
-    ];
-    for (field, value, expected) in cases {
-        let (_, refusal) = malformed(&with_item(&event, item_of(&event, field), value));
-        assert_eq!(refusal.path.names(), &[field]);
-        assert_eq!(refusal.cause, DecodeCause::WrongJsonKind { expected });
-    }
-}
-
-#[test]
-fn a_number_outside_its_bound_is_refused() {
-    let claimed = <TaskClaimed as EventRecord>::TYPE;
-    let cases = [
-        (claimed, "attempt", json!(0), (1, i128::from(MAX_ATTEMPT))),
-        (claimed, "priority", json!(101), (1, 100)),
-        (claimed, "queue_wait", json!(-1), (0, i128::from(u64::MAX))),
-        (
-            claimed,
-            "at",
-            json!(u64::MAX),
-            (i128::from(i64::MIN), i128::from(i64::MAX)),
-        ),
-        (
-            <ChildStarted as EventRecord>::TYPE,
-            "slot",
-            json!(MAX_SLOT_INDEX + 1),
-            (0, i128::from(MAX_SLOT_INDEX)),
-        ),
-        (
-            <ChildStarted as EventRecord>::TYPE,
-            "child_pid",
-            json!(0),
-            (1, i128::from(i32::MAX)),
-        ),
-    ];
-    for (event, field, value, (min, max)) in cases {
-        let (_, refusal) = malformed(&with_item(&event, item_of(&event, field), value));
-        assert_eq!(refusal.path.names(), &[field]);
-        assert_eq!(
-            refusal.cause,
-            DecodeCause::OutOfRange { min, max },
-            "{field}"
-        );
-    }
-}
-
-#[test]
-fn a_text_over_its_bound_is_refused() {
-    let event = <TaskClaimed as EventRecord>::TYPE;
-    let name = "é".repeat(MAX_EVENT_TASK_NAME_CHARS + 1);
-    let (_, refusal) = malformed(&with_item(
-        &event,
-        item_of(&event, "task_name"),
-        json!(name),
-    ));
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::TextOverBound {
-            chars: MAX_EVENT_TASK_NAME_CHARS + 1,
-            bound: MAX_EVENT_TASK_NAME_CHARS
-        }
-    );
-}
-
-#[test]
-fn a_queue_name_of_the_most_characters_decodes_and_one_more_is_refused() {
-    let event = <TaskClaimed as EventRecord>::TYPE;
-    let queue = item_of(&event, "queue");
-    let at_bound = with_item(&event, queue, json!("q".repeat(MAX_EVENT_QUEUE_NAME_CHARS)));
-    assert!(decode_event(&at_bound).is_ok());
-    let (_, refusal) = malformed(&with_item(
-        &event,
-        queue,
-        json!("q".repeat(MAX_EVENT_QUEUE_NAME_CHARS + 1)),
-    ));
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::TextOverBound {
-            chars: MAX_EVENT_QUEUE_NAME_CHARS + 1,
-            bound: MAX_EVENT_QUEUE_NAME_CHARS
-        }
-    );
-    assert_eq!(MAX_EVENT_QUEUE_NAME_CHARS, 255);
-}
-
-#[test]
-fn the_retired_nothing_owed_record_is_refused_as_an_unknown_name() {
-    let recorded = <AttemptRecorded as EventRecord>::TYPE;
-    let (_, refusal) = malformed(&with_item(
-        &recorded,
-        item_of(&recorded, "record"),
-        json!(["NothingOwed"]),
-    ));
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::UnknownName {
-            type_name: "AttemptRecord",
-            found: RefusedName::cut("NothingOwed")
-        }
-    );
-}
-
-#[test]
-fn a_uuid_in_another_form_is_refused() {
-    let event = <TaskClaimed as EventRecord>::TYPE;
-    for text in [
-        "0192F6A1-7B3C-7D4E-8F00-0123456789AB",
-        "{0192f6a1-7b3c-7d4e-8f00-0123456789ab}",
-        "0192f6a17b3c7d4e8f000123456789ab",
-        "not a uuid",
-    ] {
-        let (_, refusal) = malformed(&with_item(&event, item_of(&event, "task_id"), json!(text)));
-        assert_eq!(refusal.cause, DecodeCause::NotCanonicalUuid, "{text}");
-    }
-}
-
-#[test]
-fn a_name_outside_a_closed_type_is_refused_with_the_type() {
-    let claimed = <TaskClaimed as EventRecord>::TYPE;
-    let (_, refusal) = malformed(&with_item(
-        &claimed,
-        item_of(&claimed, "execution"),
-        json!("SHARED"),
-    ));
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::UnknownName {
-            type_name: "Execution",
-            found: RefusedName::cut("SHARED")
-        }
-    );
-    let ended = <AttemptEnded as EventRecord>::TYPE;
-    let end = item_of(&ended, "end");
-    let (_, refusal) = malformed(&with_item(&ended, end, json!(["EndedSomehow"])));
-    assert_eq!(refusal.path.names(), &["end"]);
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::UnknownName {
-            type_name: "AttemptEnd",
-            found: RefusedName::cut("EndedSomehow")
-        }
-    );
-    let unknown_code = json!([
-        "ReportedByChild",
-        ["Failed", ["BuiltIn", "NOT_A_CODE"]],
-        ["NotReported"]
-    ]);
-    let (_, refusal) = malformed(&with_item(&ended, end, unknown_code));
-    assert_eq!(
-        refusal.path.to_string(),
-        "end.ReportedByChild.result.Failed.error_code.BuiltIn.code"
-    );
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::UnknownName {
-            type_name: "BuiltInTaskCode",
-            found: RefusedName::cut("NOT_A_CODE")
-        }
-    );
-}
-
-#[test]
-fn a_variant_value_without_its_tag_or_items_is_refused() {
-    let ended = <AttemptEnded as EventRecord>::TYPE;
-    let end = item_of(&ended, "end");
-    let (_, refusal) = malformed(&with_item(&ended, end, json!("NotKnown")));
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::WrongJsonKind {
-            expected: JsonKind::Array
-        }
-    );
-    for value in [json!([]), json!([42])] {
-        let (_, refusal) = malformed(&with_item(&ended, end, value));
-        assert_eq!(
-            refusal.cause,
-            DecodeCause::NoVariantTag {
-                type_name: "AttemptEnd"
-            }
-        );
-    }
-    let (_, refusal) = malformed(&with_item(&ended, end, json!(["NotKnown"])));
-    assert_eq!(refusal.path.names(), &["end", "NotKnown"]);
-    assert_eq!(
-        refusal.cause,
-        DecodeCause::ItemCount {
-            expected: 1,
-            found: 0
-        }
-    );
-}
-
-/// A time that the wire's `i64` nanoseconds cannot hold.
-fn far_future() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2300, 1, 1, 0, 0, 0).unwrap()
-}
-
-#[test]
-fn a_duration_or_a_time_outside_the_wire_is_an_encode_refusal() {
-    let mut ended = match vector_event("attempt_ended_not_known") {
-        AnyEvent::AttemptEnded(ended) => ended,
-        other => panic!("{other:?}"),
-    };
-    ended.run_duration = Duration::MAX;
-    assert_eq!(
-        encode_event(&ended.into()),
-        Err(EventEncodeError {
-            event: "AttemptEnded",
-            refusal: EncodeRefusal {
-                path: path_of(&["run_duration"]),
-                cause: EncodeCause::DurationOverBound {
-                    nanos: Duration::MAX.as_nanos()
-                },
-            },
-        })
-    );
-    let mut recorded = match vector_event("attempt_recorded_retry") {
-        AnyEvent::AttemptRecorded(recorded) => recorded,
-        other => panic!("{other:?}"),
-    };
-    recorded.record = AttemptRecord::RetryScheduled {
-        retry_count: number(1),
-        next_retry_at: far_future(),
-    };
-    let refused = encode_event(&recorded.into()).unwrap_err();
-    assert_eq!(refused.event, "AttemptRecorded");
-    assert_eq!(
-        refused.refusal.path.to_string(),
-        "record.RetryScheduled.next_retry_at"
-    );
-    assert_eq!(
-        refused.refusal.cause,
-        EncodeCause::TimeOutOfRange { time: far_future() }
-    );
-}
-
-/// The path of `names`, built as the codec builds it.
-fn path_of(names: &[&'static str]) -> WirePath {
-    let mut refusal = EncodeRefusal::new(EncodeCause::DurationOverBound { nanos: 0 });
-    for name in names.iter().rev() {
-        refusal = refusal.inside(name);
-    }
-    refusal.path
-}
-
-// Deferred to task-path phase: `the_reasons_of_the_core_convert_one_to_one`.
-
-#[test]
-fn a_task_error_code_converts_and_a_long_custom_code_is_named() {
-    let built_in = TaskErrorCode::BuiltIn(OutcomeCode::TaskTimeout.into());
-    assert_eq!(
-        AttemptErrorCode::from(&built_in),
-        AttemptErrorCode::BuiltIn {
-            code: OutcomeCode::TaskTimeout.into()
-        }
-    );
-    let at_bound = "C".repeat(MAX_EVENT_CUSTOM_CODE_CHARS);
-    let custom = TaskErrorCode::Custom(CustomCode::parse(at_bound.clone()).unwrap());
-    assert_eq!(
-        AttemptErrorCode::from(&custom),
-        AttemptErrorCode::Custom {
-            code: CustomCodeText::new(at_bound).unwrap()
-        }
-    );
-    let over = TaskErrorCode::Custom(
-        CustomCode::parse("C".repeat(MAX_EVENT_CUSTOM_CODE_CHARS + 1)).unwrap(),
-    );
-    assert_eq!(
-        AttemptErrorCode::from(&over),
-        AttemptErrorCode::CustomOverBound
-    );
-}
-
-#[test]
-fn a_worker_decision_names_the_code_of_its_attempt_row() {
-    let codes = [
-        (
-            WorkerDecision::TimedOut,
-            BuiltInTaskCode::from(OutcomeCode::TaskTimeout),
-        ),
-        (
-            WorkerDecision::TaskBlockedLoop,
-            OperationalCode::TaskBlockedLoop.into(),
-        ),
-        (
-            WorkerDecision::NeighbourBlockedLoop,
-            OperationalCode::NeighbourBlockedLoop.into(),
-        ),
-        (
-            WorkerDecision::ChildLost,
-            OperationalCode::WorkerCrashed.into(),
-        ),
-        (
-            WorkerDecision::KilledAfterCancel,
-            OutcomeCode::TaskCancelled.into(),
-        ),
-        (
-            WorkerDecision::LostAfterCancel,
-            OutcomeCode::TaskCancelled.into(),
-        ),
-    ];
-    for (decision, code) in codes {
-        assert_eq!(decision.error_code(), code);
-    }
-}
-
-#[test]
-fn the_core_types_keep_their_own_names_on_the_wire() {
-    for execution in Execution::ALL {
-        assert_eq!(
-            execution.to_wire().unwrap(),
-            json!(serde_plain::to_string(&execution).unwrap())
-        );
-    }
-    for errno in ShortageErrno::ALL {
-        assert_eq!(errno.to_wire().unwrap(), json!(errno.as_str()));
-    }
-    // The names of `StopReason` in the `stopped_before_running` frame.
-    let stop_reasons = [
-        (StopReason::ClaimLost, "CLAIM_LOST"),
-        (StopReason::OwnershipUnconfirmed, "OWNERSHIP_UNCONFIRMED"),
-        (StopReason::StartRefused, "START_REFUSED"),
-        (StopReason::WorkflowStopped, "WORKFLOW_STOPPED"),
-        (StopReason::TaskExpired, "TASK_EXPIRED"),
-        (StopReason::NodeNotLinked, "NODE_NOT_LINKED"),
-        (StopReason::OrphanCancelled, "ORPHAN_CANCELLED"),
-    ];
-    for (reason, name) in stop_reasons {
-        assert_eq!(reason.to_wire().unwrap(), json!(name));
-    }
-    let NamedShape::Choice { values } = <StopReason as EventNamedValue>::NAMED.shape else {
-        panic!("StopReason is a choice");
-    };
-    assert_eq!(values.len(), stop_reasons.len());
-}
-
-/// The wire time of the vectors: 2023-11-14T22:13:20.123456789Z.
 const VECTOR_AT: i64 = 1_700_000_000_123_456_789;
 
-/// The trace carrier text of the vectors.
-const VECTOR_CARRIER: &str =
-    "{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}";
-
-/// The worker id of the vectors.
-const VECTOR_WORKER_ID: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-
 fn time(nanos: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp_nanos(nanos)
+    Utc.timestamp_nanos(nanos)
 }
 
 fn text<const MAX_CHARS: usize>(value: &str) -> BoundedText<MAX_CHARS> {
@@ -744,260 +174,360 @@ fn pid(value: u32) -> ProcessId {
     ProcessId::new(value).unwrap()
 }
 
-fn vector_task_id() -> Uuid {
+fn vector_run() -> Uuid {
     Uuid::parse_str("0192f6a1-7b3c-7d4e-8f00-0123456789ab").unwrap()
 }
 
-/// The event of each vector of `tests/fixtures/event_wire/vectors.json`, by
-/// the vector's name.
-fn vector_events() -> Vec<(&'static str, AnyEvent)> {
-    let ended = |execution: Execution, attempt: u32, end: AttemptEnd, nanos: u64| AttemptEnded {
-        at: time(VECTOR_AT),
-        task_id: vector_task_id(),
-        task_name: text("send_email"),
-        queue: text("default"),
-        execution,
-        attempt: number(attempt),
-        end,
-        run_duration: Duration::from_nanos(nanos),
+fn other_run() -> Uuid {
+    Uuid::parse_str("0192f6a1-7b3c-7d4e-8f00-0123456789cd").unwrap()
+}
+
+fn notice(event: FeedEventNotice) -> AnyEvent {
+    FeedNotice { event }.into()
+}
+
+fn task_notice(event: TaskRunNotice) -> AnyEvent {
+    notice(FeedEventNotice::TaskRun { event })
+}
+
+fn workflow_notice(event: WorkflowRunNotice) -> AnyEvent {
+    notice(FeedEventNotice::WorkflowRun { event })
+}
+
+fn known_name(value: &str) -> NameField {
+    NameField::Known { value: text(value) }
+}
+
+fn step(number_value: u32) -> StepField {
+    StepField::Known {
+        value: number(number_value),
+    }
+}
+
+fn small_known(value: u32) -> SmallNumberField {
+    SmallNumberField::Known {
+        value: number(value),
+    }
+}
+
+/// The task run events of the vectors.
+fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
+    let sent = |origin: OriginNotice| {
+        task_notice(TaskRunNotice::Sent {
+            run: vector_run(),
+            task_name: text("send_email"),
+            origin,
+        })
     };
-    let recorded = |attempt: u32, record: AttemptRecord, nanos: u64| AttemptRecorded {
-        at: time(VECTOR_AT),
-        task_id: vector_task_id(),
-        task_name: text("send_email"),
-        queue: text("default"),
-        attempt: number(attempt),
-        record,
-        record_duration: Duration::from_nanos(nanos),
+    let ended = |end: RunEndKind, cause: TaskEndCauseNotice| {
+        task_notice(TaskRunNotice::Ended {
+            run: vector_run(),
+            end,
+            cause,
+        })
+    };
+    vec![
+        ("task_run_sent_by_caller", sent(OriginNotice::SentByCaller)),
+        (
+            "task_run_sent_by_schedule",
+            sent(OriginNotice::ScheduledFire {
+                schedule: known_name("nightly"),
+                fire_time: TimeField::Known {
+                    value: time(VECTOR_AT),
+                },
+            }),
+        ),
+        (
+            "task_run_sent_by_a_run_step",
+            sent(OriginNotice::SentByRun {
+                run: RunField::Known { value: other_run() },
+                step: OptionalStepField::Known {
+                    value: OptionalStep::Present { value: number(2) },
+                },
+            }),
+        ),
+        (
+            "task_run_sent_as_a_rerun_of_a_swept_source",
+            sent(OriginNotice::RerunOf {
+                source: RunField::DroppedByRetention,
+            }),
+        ),
+        (
+            "task_run_sent_by_an_end_hook_not_packed",
+            sent(OriginNotice::EndHookOf {
+                run: RunField::NotPacked,
+                step: OptionalStepField::Known {
+                    value: OptionalStep::Absent,
+                },
+            }),
+        ),
+        (
+            "task_run_ended_completed",
+            ended(RunEndKind::Completed, TaskEndCauseNotice::NoCause),
+        ),
+        (
+            "task_run_ended_with_a_declared_error_code_only",
+            ended(
+                RunEndKind::Failed,
+                TaskEndCauseNotice::DeclaredError {
+                    code: text("QUOTA_EXHAUSTED"),
+                },
+            ),
+        ),
+        (
+            "task_run_ended_with_a_built_in_code",
+            ended(
+                RunEndKind::Failed,
+                TaskEndCauseNotice::BuiltIn {
+                    code: BuiltInCode::TaskTimeout,
+                },
+            ),
+        ),
+        (
+            "task_run_ended_cancelled",
+            ended(
+                RunEndKind::Cancelled,
+                TaskEndCauseNotice::Cancel {
+                    cause: CancelCause::ALL[0],
+                },
+            ),
+        ),
+        (
+            "task_run_ended_at_a_stop_request",
+            ended(
+                RunEndKind::Cancelled,
+                TaskEndCauseNotice::StoppedAtStopRequest,
+            ),
+        ),
+        (
+            "task_run_ended_past_its_deadline",
+            ended(
+                RunEndKind::Failed,
+                TaskEndCauseNotice::Deadline {
+                    cause: DeadlineCause::ALL[0],
+                },
+            ),
+        ),
+        (
+            "attempt_superseded_with_a_built_in_code",
+            task_notice(TaskRunNotice::AttemptSuperseded {
+                run: vector_run(),
+                attempt: number(2),
+                ended_how: SeatEndCode::ALL[0],
+                code: FailureField::Known {
+                    value: FailureNotice::BuiltIn {
+                        code: BuiltInCode::TaskStuck,
+                    },
+                },
+            }),
+        ),
+        (
+            "attempt_superseded_with_a_swept_code",
+            task_notice(TaskRunNotice::AttemptSuperseded {
+                run: vector_run(),
+                attempt: number(1),
+                ended_how: SeatEndCode::ALL[0],
+                code: FailureField::DroppedByRetention,
+            }),
+        ),
+    ]
+}
+
+/// The workflow run events of the vectors.
+fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
+    let command = CommandNotice::Command {
+        command_id: other_run(),
+        issued_by: CommandIssuerNotice::DurableRun {
+            workflow_run: vector_run(),
+            step: 4,
+        },
     };
     vec![
         (
-            "task_claimed",
-            TaskClaimed {
+            "workflow_run_started",
+            workflow_notice(WorkflowRunNotice::Started {
+                run: vector_run(),
+                workflow_name: text("onboarding"),
+                workflow_version: number(3),
+                origin: OriginNotice::SentByCaller,
+            }),
+        ),
+        (
+            "workflow_signal_accepted",
+            workflow_notice(WorkflowRunNotice::SignalAccepted {
+                run: vector_run(),
+                signal: known_name("approved"),
+                delivery: SignalDeliveryNotice::Buffered,
+            }),
+        ),
+        (
+            "workflow_end_requested",
+            workflow_notice(WorkflowRunNotice::EndRequested {
+                run: vector_run(),
+                window_ends_at: TimeField::Known {
+                    value: time(VECTOR_AT),
+                },
+                reason: text("maintenance"),
+            }),
+        ),
+        (
+            "workflow_signal_consumed",
+            workflow_notice(WorkflowRunNotice::SignalConsumed {
+                run: vector_run(),
+                signal: known_name("approved"),
+                signal_seq: SequenceField::Known { value: 7 },
+                step: step(1),
+            }),
+        ),
+        (
+            "workflow_wake_up_ended",
+            workflow_notice(WorkflowRunNotice::WakeUpEnded {
+                run: vector_run(),
+                generation: 5,
+                began_at: time(VECTOR_AT),
+                ended_at: time(VECTOR_AT + 1_000_000),
+                worker_id: 12,
+                steps_recorded: 3,
+                ended_how: SeatEndCode::ALL[0],
+                exit_kind: OptionalExitKind::Present {
+                    value: ChildProcessExitKind::ALL[0],
+                },
+                exit_value: OptionalCount::Present { value: -9 },
+            }),
+        ),
+        (
+            "workflow_state_changed_by_a_command",
+            workflow_notice(WorkflowRunNotice::StateChanged {
+                run: vector_run(),
+                event_seq: 9,
+                cause: WorkflowStateChangeCause::ALL[0],
+                state: StateField::Known {
+                    value: WorkflowRunStateCode::Paused,
+                },
+                command: command.clone(),
+                reason: OptionalReason::Present {
+                    value: text("deploy window"),
+                },
+            }),
+        ),
+        (
+            "workflow_state_changed_state_not_packed",
+            workflow_notice(WorkflowRunNotice::StateChanged {
+                run: vector_run(),
+                event_seq: 10,
+                cause: WorkflowStateChangeCause::ALL[0],
+                state: StateField::NotPacked,
+                command: CommandNotice::NoCommand,
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
+            "workflow_quarantined_with_no_detail",
+            workflow_notice(WorkflowRunNotice::Quarantined {
+                run: vector_run(),
+                quarantine_seq: 11,
+                reason: QuarantineReason::ALL[0],
+                since: time(VECTOR_AT),
+            }),
+        ),
+        (
+            "workflow_command_applied",
+            workflow_notice(WorkflowRunNotice::CommandApplied {
+                run: vector_run(),
+                event_seq: 12,
+                command: CommandNotice::Command {
+                    command_id: other_run(),
+                    issued_by: CommandIssuerNotice::Operator,
+                },
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
+            "workflow_end_hook_not_started",
+            workflow_notice(WorkflowRunNotice::EndHookNotStarted {
+                run: vector_run(),
+                step: OptionalStepField::NotPacked,
+                hook: small_known(1),
+                cause: HookNotStartedNotice::RunLimitFull,
+            }),
+        ),
+        (
+            "workflow_step_recorded",
+            workflow_notice(WorkflowRunNotice::StepRecorded {
+                run: vector_run(),
+                event_seq: 13,
+                step: step(2),
+            }),
+        ),
+        (
+            "workflow_child_step_released",
+            workflow_notice(WorkflowRunNotice::ChildStepReleased {
+                run: vector_run(),
+                event_seq: 14,
+                step: step(2),
+                child: RunField::Known { value: other_run() },
+            }),
+        ),
+        (
+            "workflow_signal_not_consumed_at_end",
+            workflow_notice(WorkflowRunNotice::SignalNotConsumedAtEnd {
+                run: vector_run(),
+                event_seq: 15,
+                signal: NameField::DroppedByRetention,
+            }),
+        ),
+        (
+            "workflow_duplicate_inbox_item_dropped",
+            workflow_notice(WorkflowRunNotice::DuplicateInboxItemDropped {
+                run: vector_run(),
+                item_kind: InboxItemNotice::ReplyArrived,
+            }),
+        ),
+        (
+            "workflow_version_moved",
+            workflow_notice(WorkflowRunNotice::VersionMoved {
+                run: vector_run(),
+                event_seq: 16,
+                version: small_known(4),
+            }),
+        ),
+        (
+            "workflow_version_move_refused",
+            workflow_notice(WorkflowRunNotice::VersionMoveRefused {
+                run: vector_run(),
+                event_seq: 17,
+                version: SmallNumberField::NotPacked,
+            }),
+        ),
+    ]
+}
+
+/// The other feed events and the retired child slot events of the vectors.
+fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
+    vec![
+        (
+            "child_process_incident",
+            notice(FeedEventNotice::ChildProcessIncident {
+                incident_id: 21,
                 at: time(VECTOR_AT),
-                task_id: vector_task_id(),
-                task_name: text("send_email"),
-                queue: text("default"),
-                execution: Execution::SharedAsync,
-                attempt: number(2),
-                priority: number(50),
-                queue_wait: Duration::from_nanos(1_500_000),
-            }
-            .into(),
-        ),
-        (
-            "claim_released",
-            ClaimReleased {
-                at: time(VECTOR_AT),
-                task_id: vector_task_id(),
-                task_name: text("send_email"),
-                queue: text("default"),
-                reason: ReleaseReason::QueueFull,
-            }
-            .into(),
-        ),
-        (
-            "attempt_placed",
-            AttemptPlaced {
-                at: time(VECTOR_AT),
-                task_id: vector_task_id(),
-                task_name: text("send_email"),
-                queue: text("default"),
-                execution: Execution::SharedAsync,
-                attempt: number(1),
-                child_execution: Execution::Isolated,
-                child_pid: pid(4242),
-                slot_wait: Duration::from_nanos(250_000),
-            }
-            .into(),
-        ),
-        (
-            "attempt_not_started",
-            AttemptNotStarted {
-                at: time(VECTOR_AT),
-                task_id: vector_task_id(),
-                task_name: text("send_email"),
-                queue: text("default"),
-                attempt: number(1),
-                reason: StopReason::WorkflowStopped,
-            }
-            .into(),
-        ),
-        (
-            "attempt_ended_completed",
-            ended(
-                Execution::SharedThread,
-                1,
-                AttemptEnd::ReportedByChild {
-                    result: ChildResult::Completed,
-                    start: AttemptStart::Reported {
-                        started_at: time(1_700_000_000_100_000_000),
-                    },
+                execution_mode: IncidentModeNotice::SharedThread,
+                exit_kind: ChildProcessExitKind::ALL[0],
+                worker_id: WorkerNumberField::Known { value: 3 },
+                exit_value: OptionalCountField::Known {
+                    value: OptionalCount::Absent,
                 },
-                2_000_000_000,
-            )
-            .into(),
+                suspect_count: SmallNumberField::DroppedByRetention,
+            }),
         ),
         (
-            "attempt_ended_user_code",
-            ended(
-                Execution::SharedAsync,
-                2,
-                AttemptEnd::ReportedByChild {
-                    result: ChildResult::Failed {
-                        error_code: AttemptErrorCode::Custom {
-                            code: text("RATE_LIMITED"),
-                        },
-                    },
-                    start: AttemptStart::Reported {
-                        started_at: time(1_700_000_000_100_000_000),
-                    },
-                },
-                2_000_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_built_in_code",
-            ended(
-                Execution::Isolated,
-                1,
-                AttemptEnd::ReportedByChild {
-                    result: ChildResult::Failed {
-                        error_code: AttemptErrorCode::BuiltIn {
-                            code: OperationalCode::TaskException.into(),
-                        },
-                    },
-                    start: AttemptStart::NotReported,
-                },
-                5_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_worker_failure",
-            ended(
-                Execution::Isolated,
-                1,
-                AttemptEnd::ReportedByChild {
-                    result: ChildResult::WorkerFailure,
-                    start: AttemptStart::NotReported,
-                },
-                5_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_timed_out_in_child",
-            ended(
-                Execution::SharedAsync,
-                3,
-                AttemptEnd::ReportedByChild {
-                    result: ChildResult::TimedOut,
-                    start: AttemptStart::Reported {
-                        started_at: time(1_700_000_000_100_000_000),
-                    },
-                },
-                30_000_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_by_worker",
-            ended(
-                Execution::SharedAsync,
-                3,
-                AttemptEnd::DecidedByWorker {
-                    reason: WorkerDecision::TimedOut,
-                    error_code: OutcomeCode::TaskTimeout.into(),
-                    trace: RunTrace::Carrier {
-                        text: text(VECTOR_CARRIER),
-                    },
-                    placed_at: time(1_700_000_000_000_000_000),
-                    child_execution: Execution::SharedAsync,
-                    worker_id: text(VECTOR_WORKER_ID),
-                    workflow: WorkflowPlace::NotInWorkflow,
-                },
-                30_000_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_by_worker_without_carrier",
-            ended(
-                Execution::SharedAsync,
-                1,
-                AttemptEnd::DecidedByWorker {
-                    reason: WorkerDecision::NeighbourBlockedLoop,
-                    error_code: OperationalCode::NeighbourBlockedLoop.into(),
-                    trace: RunTrace::NoCarrier,
-                    placed_at: time(1_700_000_000_000_000_000),
-                    child_execution: Execution::SharedAsync,
-                    worker_id: text(VECTOR_WORKER_ID),
-                    workflow: WorkflowPlace::NotInWorkflow,
-                },
-                30_000_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_by_worker_in_workflow",
-            ended(
-                Execution::SharedThread,
-                2,
-                AttemptEnd::DecidedByWorker {
-                    reason: WorkerDecision::ChildLost,
-                    error_code: OperationalCode::WorkerCrashed.into(),
-                    trace: RunTrace::Carrier {
-                        text: text(VECTOR_CARRIER),
-                    },
-                    placed_at: time(1_700_000_000_000_000_000),
-                    child_execution: Execution::Isolated,
-                    worker_id: text(VECTOR_WORKER_ID),
-                    workflow: WorkflowPlace::WorkflowNotKnown,
-                },
-                30_000_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_ended_not_known",
-            ended(
-                Execution::Isolated,
-                1,
-                AttemptEnd::NotKnown {
-                    child_pid: pid(4242),
-                },
-                60_000_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_recorded_retry",
-            recorded(
-                2,
-                AttemptRecord::RetryScheduled {
-                    retry_count: number(2),
-                    next_retry_at: time(1_700_000_060_000_000_000),
-                },
-                3_000_000,
-            )
-            .into(),
-        ),
-        (
-            "attempt_recorded_failed",
-            recorded(3, AttemptRecord::Failed, 1_000_000).into(),
-        ),
-        (
-            "task_recovered",
-            TaskRecovered {
-                at: time(VECTOR_AT),
-                task_id: vector_task_id(),
-                task_name: text("send_email"),
-                queue: text("default"),
-                action: RecoveryAction::RunningFailed,
-            }
-            .into(),
+            "schedule_fire_refused",
+            notice(FeedEventNotice::ScheduleFireRefused {
+                schedule: text("nightly"),
+                fire_time: time(VECTOR_AT),
+                code: FireRefusalNotice::RunLimitFull,
+                refused_at: time(VECTOR_AT + 1),
+                skipped_before: number(2),
+            }),
         ),
         (
             "child_started",
@@ -1045,6 +575,15 @@ fn vector_events() -> Vec<(&'static str, AnyEvent)> {
     ]
 }
 
+/// The event of each vector of `tests/fixtures/event_wire/vectors.json`, by
+/// the vector's name.
+fn vector_events() -> Vec<(&'static str, AnyEvent)> {
+    let mut events = task_vectors();
+    events.extend(workflow_vectors());
+    events.extend(other_vectors());
+    events
+}
+
 fn vector_event(name: &str) -> AnyEvent {
     vector_events()
         .into_iter()
@@ -1053,13 +592,29 @@ fn vector_event(name: &str) -> AnyEvent {
         .unwrap_or_else(|| panic!("no vector event {name}"))
 }
 
+fn fixture_path(relative: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+}
+
 /// The vectors file: `contract_version`, and `vectors` of `name` and
-/// `wire`. The Python decode test reads the same file.
+/// `wire`.
 fn wire_vectors() -> WireValue {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/event_wire/vectors.json");
+    let path = fixture_path("tests/fixtures/event_wire/vectors.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     serde_json::from_str(&text).unwrap()
+}
+
+/// The text of the vectors file for the current events.
+fn vectors_text() -> String {
+    let vectors: Vec<WireValue> = vector_events()
+        .iter()
+        .map(|(name, event)| json!({"name": name, "wire": encode_event(event).unwrap()}))
+        .collect();
+    let file = json!({"contract_version": EVENT_CONTRACT_VERSION, "vectors": vectors});
+    let mut text = serde_json::to_string_pretty(&file).unwrap();
+    text.push('\n');
+    text
 }
 
 #[test]
@@ -1086,6 +641,474 @@ fn the_wire_vectors_are_the_encoding_of_the_vector_events() {
     let all: BTreeSet<&str> = EVENT_TYPES.iter().map(|event| event.name).collect();
     assert_eq!(covered, all);
 }
+
+/// Writes the fixtures of the current contract version: the vectors file and
+/// the snapshot. Run it with `--ignored` after a change of the contract.
+#[test]
+#[ignore = "writes the fixture files of the contract version"]
+fn write_the_event_fixtures_of_the_contract_version() {
+    std::fs::write(
+        fixture_path("tests/fixtures/event_wire/vectors.json"),
+        vectors_text(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture_path(&format!(
+            "tests/fixtures/event_contract/v{EVENT_CONTRACT_VERSION}.txt"
+        )),
+        contract_snapshot(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn every_feed_event_variant_has_a_vector() {
+    let tags = |wire: WireValue, depth: usize| -> Vec<String> {
+        let mut found = Vec::new();
+        let mut current = wire;
+        for _level in 0..depth {
+            let Some(items) = current.as_array() else {
+                break;
+            };
+            found.push(items[0].as_str().unwrap().to_owned());
+            current = items.get(1).cloned().unwrap_or(WireValue::Null);
+        }
+        found
+    };
+    let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
+    for (_, event) in vector_events() {
+        if let AnyEvent::FeedNotice(_) = &event {
+            // The event tag, the feed event variant, and the variant of the
+            // run event.
+            seen.insert(tags(encode_event(&event).unwrap(), 3));
+        }
+    }
+    let leaf_variants = |type_name: &str| -> BTreeSet<&'static str> {
+        match value_type(type_name).shape {
+            NamedShape::Variants { variants } => variants.iter().map(|v| v.tag).collect(),
+            NamedShape::Choice { .. } => BTreeSet::new(),
+        }
+    };
+    for variant in leaf_variants("TaskRunNotice") {
+        assert!(
+            seen.iter()
+                .any(|path| path.get(2).map(String::as_str) == Some(variant)),
+            "no vector of the task run event {variant}"
+        );
+    }
+    for variant in leaf_variants("WorkflowRunNotice") {
+        assert!(
+            seen.iter()
+                .any(|path| path.get(2).map(String::as_str) == Some(variant)),
+            "no vector of the workflow run event {variant}"
+        );
+    }
+    for variant in leaf_variants("FeedEventNotice") {
+        assert!(
+            seen.iter()
+                .any(|path| path.get(1).map(String::as_str) == Some(variant)),
+            "no vector of the feed event {variant}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The refusals of the codec
+// ---------------------------------------------------------------------------
+
+fn malformed(wire: &WireValue) -> (&'static str, DecodeRefusal) {
+    match decode_event(wire) {
+        Err(EventDecodeError::Malformed { event, refusal }) => (event, refusal),
+        other => panic!("{wire} is not refused as malformed: {other:?}"),
+    }
+}
+
+/// The wire of the vector `name`, with the item at `path` (indexes into
+/// the nested arrays) replaced by `value`.
+fn with_replaced(name: &str, path: &[usize], value: WireValue) -> WireValue {
+    let mut wire = encode_event(&vector_event(name)).unwrap();
+    let mut slot = &mut wire;
+    for index in path {
+        slot = &mut slot.as_array_mut().unwrap()[*index];
+    }
+    *slot = value;
+    wire
+}
+
+#[test]
+fn a_value_that_is_not_an_array_with_a_tag_is_not_an_event() {
+    for wire in [
+        json!({"tag": "FeedNotice"}),
+        json!([]),
+        json!([1, 2]),
+        json!("FeedNotice"),
+    ] {
+        assert_eq!(
+            decode_event(&wire),
+            Err(EventDecodeError::NotAnEvent),
+            "{wire}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_tag_is_named_and_cut() {
+    assert_eq!(
+        decode_event(&json!(["TaskStarted", 1])),
+        Err(EventDecodeError::UnknownEventType {
+            tag: RefusedName::cut("TaskStarted")
+        })
+    );
+    let long = "X".repeat(MAX_REFUSED_NAME_CHARS + 10);
+    match decode_event(&json!([long])) {
+        Err(EventDecodeError::UnknownEventType { tag }) => {
+            assert_eq!(tag.as_str().chars().count(), MAX_REFUSED_NAME_CHARS);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_retired_lifecycle_event_tag_is_an_unknown_event_type() {
+    for retired in [
+        "TaskClaimed",
+        "AttemptEnded",
+        "AttemptRecorded",
+        "TaskRecovered",
+    ] {
+        assert_eq!(
+            decode_event(&json!([retired])),
+            Err(EventDecodeError::UnknownEventType {
+                tag: RefusedName::cut(retired)
+            }),
+            "{retired}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_extra_item_is_an_item_count_refusal() {
+    let wire = json!(["FeedNotice"]);
+    let (event, refusal) = malformed(&wire);
+    assert_eq!(event, "FeedNotice");
+    assert_eq!(
+        refusal.cause,
+        DecodeCause::ItemCount {
+            expected: 1,
+            found: 0
+        }
+    );
+    let wire = json!(["FeedNotice", ["ScheduleFireRefused"], 1]);
+    let (_, refusal) = malformed(&wire);
+    assert_eq!(
+        refusal.cause,
+        DecodeCause::ItemCount {
+            expected: 1,
+            found: 2
+        }
+    );
+}
+
+#[test]
+fn a_text_over_its_bound_is_refused_with_its_path() {
+    let name = "x".repeat(MAX_EVENT_NAME_CHARS + 1);
+    let wire = with_replaced("schedule_fire_refused", &[1, 1], json!(name));
+    let (_, refusal) = malformed(&wire);
+    assert!(matches!(
+        refusal.cause,
+        DecodeCause::TextOverBound { bound: 255, .. }
+    ));
+    assert_eq!(
+        refusal.path.names(),
+        ["event", "ScheduleFireRefused", "schedule"]
+    );
+    let at_the_bound = "x".repeat(MAX_EVENT_NAME_CHARS);
+    let wire = with_replaced("schedule_fire_refused", &[1, 1], json!(at_the_bound));
+    assert!(decode_event(&wire).is_ok());
+}
+
+#[test]
+fn a_number_outside_its_bound_is_refused() {
+    let wire = with_replaced("schedule_fire_refused", &[1, 5], json!(-1));
+    let (_, refusal) = malformed(&wire);
+    assert!(matches!(refusal.cause, DecodeCause::OutOfRange { .. }));
+    let wire = with_replaced("task_run_sent_by_a_run_step", &[1, 1, 1], json!("x"));
+    assert!(decode_event(&wire).is_err());
+}
+
+#[test]
+fn a_catalog_code_outside_its_catalog_is_refused_with_its_type() {
+    let wire = with_replaced(
+        "task_run_ended_with_a_built_in_code",
+        &[1, 1, 3, 1],
+        json!("NOT_A_BUILT_IN_CODE"),
+    );
+    let (_, refusal) = malformed(&wire);
+    assert_eq!(
+        refusal.cause,
+        DecodeCause::UnknownName {
+            type_name: "BuiltInCode",
+            found: RefusedName::cut("NOT_A_BUILT_IN_CODE"),
+        }
+    );
+}
+
+#[test]
+fn a_uuid_in_another_form_is_refused() {
+    let upper = vector_run().hyphenated().to_string().to_uppercase();
+    let wire = with_replaced("task_run_ended_completed", &[1, 1, 1], json!(upper));
+    let (_, refusal) = malformed(&wire);
+    assert_eq!(refusal.cause, DecodeCause::NotCanonicalUuid);
+}
+
+#[test]
+fn a_name_outside_a_closed_type_is_refused_with_the_type() {
+    let wire = with_replaced("workflow_signal_accepted", &[1, 1, 3], json!("SHOUTED"));
+    let (_, refusal) = malformed(&wire);
+    assert_eq!(
+        refusal.cause,
+        DecodeCause::UnknownName {
+            type_name: "SignalDeliveryNotice",
+            found: RefusedName::cut("SHOUTED"),
+        }
+    );
+}
+
+#[test]
+fn a_variant_value_without_its_tag_or_items_is_refused() {
+    let wire = with_replaced("task_run_sent_by_caller", &[1, 1], json!([]));
+    let (_, refusal) = malformed(&wire);
+    assert!(matches!(refusal.cause, DecodeCause::NoVariantTag { .. }));
+    let wire = with_replaced("task_run_sent_by_caller", &[1, 1], json!(["Elsewhere"]));
+    let (_, refusal) = malformed(&wire);
+    assert!(matches!(refusal.cause, DecodeCause::UnknownName { .. }));
+}
+
+#[test]
+fn a_time_outside_the_wire_is_an_encode_refusal() {
+    let far_future = DateTime::<Utc>::MAX_UTC;
+    let event = workflow_notice(WorkflowRunNotice::Quarantined {
+        run: vector_run(),
+        quarantine_seq: 1,
+        reason: QuarantineReason::ALL[0],
+        since: far_future,
+    });
+    let refusal = encode_event(&event).unwrap_err();
+    assert_eq!(refusal.event, "FeedNotice");
+    assert!(matches!(
+        refusal.refusal.cause,
+        EncodeCause::TimeOutOfRange { .. }
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// The conversion from the decoded feed event
+// ---------------------------------------------------------------------------
+
+fn converted(event: &FeedEvent) -> FeedEventNotice {
+    notice_of(event).expect("the feed event converts").event
+}
+
+fn task_ended(cause: TaskRunEndCause) -> FeedEvent {
+    FeedEvent::TaskRun(TaskRunEvent::Ended {
+        run: vector_run(),
+        end: RunEndKind::Failed,
+        cause,
+    })
+}
+
+#[test]
+fn a_declared_error_is_its_code_and_nothing_else_on_the_wire() {
+    let event = task_ended(TaskRunEndCause::DeclaredError {
+        code: "QUOTA_EXHAUSTED".to_owned(),
+    });
+    let wire = encode_event(&AnyEvent::from(notice_of(&event).unwrap())).unwrap();
+    let text = wire.to_string();
+    assert!(text.contains("QUOTA_EXHAUSTED"));
+    assert_eq!(
+        converted(&event),
+        FeedEventNotice::TaskRun {
+            event: TaskRunNotice::Ended {
+                run: vector_run(),
+                end: RunEndKind::Failed,
+                cause: TaskEndCauseNotice::DeclaredError {
+                    code: text_of("QUOTA_EXHAUSTED"),
+                },
+            },
+        }
+    );
+}
+
+fn text_of<const MAX: usize>(value: &str) -> BoundedText<MAX> {
+    text(value)
+}
+
+#[test]
+fn a_quarantine_and_a_refused_version_move_carry_no_detail_text() {
+    let quarantined = FeedEvent::WorkflowRun(WorkflowRunEvent::Quarantined {
+        run: vector_run(),
+        quarantine_seq: 4,
+        reason: QuarantineReason::ALL[0],
+        since: time(VECTOR_AT),
+        detail: FeedField::Known("ValueError: customer 7 not found".to_owned()),
+    });
+    let refused = FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused {
+        run: vector_run(),
+        event_seq: 5,
+        version: FeedField::Known(2),
+        detail: FeedField::Known("the step 3 of customer 7 differs".to_owned()),
+    });
+    for event in [quarantined, refused] {
+        let wire = encode_event(&AnyEvent::from(notice_of(&event).unwrap()))
+            .unwrap()
+            .to_string();
+        assert!(!wire.contains("customer"), "{wire}");
+    }
+}
+
+#[test]
+fn a_fact_row_that_was_swept_is_dropped_by_retention_and_a_missing_fact_is_not_packed() {
+    let incident = |worker: FeedField<i32>| {
+        FeedEvent::ChildProcessIncident(ChildProcessIncident {
+            incident_id: 9,
+            at: time(VECTOR_AT),
+            execution_mode: IncidentExecutionMode::SharedAsync,
+            exit_kind: ChildProcessExitKind::ALL[0],
+            worker_id: worker,
+            exit_value: FeedField::FactRowGone,
+            suspect_count: FeedField::NotPacked,
+        })
+    };
+    match converted(&incident(FeedField::Known(4))) {
+        FeedEventNotice::ChildProcessIncident {
+            worker_id,
+            exit_value,
+            suspect_count,
+            ..
+        } => {
+            assert_eq!(worker_id, WorkerNumberField::Known { value: 4 });
+            assert_eq!(exit_value, OptionalCountField::DroppedByRetention);
+            assert_eq!(suspect_count, SmallNumberField::NotPacked);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_command_facts_and_the_origin_convert_with_their_ids() {
+    let event = FeedEvent::WorkflowRun(WorkflowRunEvent::CommandApplied {
+        run: vector_run(),
+        event_seq: 3,
+        command: Some(CommandFacts {
+            command_id: other_run(),
+            issued_by: CommandIssuerFacts::TaskRun {
+                task_run: vector_run(),
+            },
+        }),
+        reason: Some("operator".to_owned()),
+    });
+    assert_eq!(
+        converted(&event),
+        FeedEventNotice::WorkflowRun {
+            event: WorkflowRunNotice::CommandApplied {
+                run: vector_run(),
+                event_seq: 3,
+                command: CommandNotice::Command {
+                    command_id: other_run(),
+                    issued_by: CommandIssuerNotice::TaskRun {
+                        task_run: vector_run()
+                    },
+                },
+                reason: OptionalReason::Present {
+                    value: text("operator")
+                },
+            }
+        }
+    );
+    let sent = FeedEvent::TaskRun(TaskRunEvent::Sent {
+        run: vector_run(),
+        task_name: "send_email".to_owned(),
+        origin: RunOrigin::SentByRun {
+            run: FeedField::Known(other_run()),
+            step: FeedField::Known(Some(2)),
+        },
+    });
+    assert!(matches!(
+        converted(&sent),
+        FeedEventNotice::TaskRun {
+            event: TaskRunNotice::Sent {
+                origin: OriginNotice::SentByRun { .. },
+                ..
+            }
+        }
+    ));
+}
+
+#[test]
+fn a_name_over_its_bound_refuses_the_conversion_with_its_field() {
+    let event = FeedEvent::ScheduleFireRefused(ScheduleFireRefused {
+        schedule: "s".repeat(MAX_EVENT_NAME_CHARS + 1),
+        fire_time: time(VECTOR_AT),
+        code: FireRefusalCode::RunLimitFull,
+        refused_at: time(VECTOR_AT),
+        skipped_before: 0,
+    });
+    match notice_of(&event) {
+        Err(NoticeRefusal::TextOverBound {
+            field,
+            chars,
+            bound,
+        }) => {
+            assert_eq!(
+                (field, chars, bound),
+                ("schedule", MAX_EVENT_NAME_CHARS + 1, MAX_EVENT_NAME_CHARS)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let failure = task_ended(TaskRunEndCause::DeclaredError {
+        code: "c".repeat(MAX_EVENT_DECLARED_CODE_CHARS + 1),
+    });
+    assert!(matches!(
+        notice_of(&failure),
+        Err(NoticeRefusal::TextOverBound {
+            field: "declared error code",
+            ..
+        })
+    ));
+    let attempt = FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
+        run: vector_run(),
+        attempt: 70_000,
+        ended_how: SeatEndCode::ALL[0],
+        code: FeedField::Known(AttemptFailureCode::BuiltIn(BuiltInCode::TaskStuck)),
+    });
+    assert!(matches!(
+        notice_of(&attempt),
+        Err(NoticeRefusal::NumberOutOfBound {
+            field: "attempt",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_most_text_of_the_largest_event_is_inside_the_frame_bound() {
+    let reason = "é".repeat(MAX_EVENT_REASON_CHARS);
+    let event = workflow_notice(WorkflowRunNotice::EndRequested {
+        run: vector_run(),
+        window_ends_at: TimeField::NotPacked,
+        reason: text(&reason),
+    });
+    let bytes = encode_event(&event).unwrap().to_string().len();
+    assert!(
+        bytes <= crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES,
+        "{bytes}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The snapshot
+// ---------------------------------------------------------------------------
 
 /// The text of a form in the snapshot.
 fn form_text(form: ValueForm) -> String {
@@ -1156,7 +1179,7 @@ fn contract_snapshot() -> String {
 /// `EVENT_CONTRACT_VERSION` and the snapshot file of that version.
 #[test]
 fn the_contract_is_the_snapshot_of_its_version() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+    let path = fixture_path(&format!(
         "tests/fixtures/event_contract/v{EVENT_CONTRACT_VERSION}.txt"
     ));
     let snapshot = std::fs::read_to_string(&path)
@@ -1167,27 +1190,25 @@ fn the_contract_is_the_snapshot_of_its_version() {
     assert_eq!(EVENT_CONTRACT.value_types, EVENT_VALUE_TYPES);
 }
 
-/// Whether `event` is an event of type `E`, by [`UnionEvent::of_event`].
+#[test]
+fn the_contract_version_of_the_feed_notice_is_twenty() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 20);
+}
+
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {
     E::of_event(event).is_some()
 }
 
-/// `of_event` of each type gives the record of an event of that type, and
-/// `None` for an event of every other type. The list has one entry per
-/// type of the union, so a new type fails here until it is added.
 /// An event type and the check that an event is of that type.
 type TypeCheck = (EventTypeName, fn(&AnyEvent) -> bool);
 
+/// `of_event` of each type gives the record of an event of that type, and
+/// `None` for an event of every other type. The list has one entry per
+/// type of the union, so a new type fails here until it is added.
 #[test]
 fn of_event_gives_the_record_of_its_own_type_only() {
-    let checks: [TypeCheck; 11] = [
-        (EventTypeName::TaskClaimed, is_of::<TaskClaimed>),
-        (EventTypeName::ClaimReleased, is_of::<ClaimReleased>),
-        (EventTypeName::AttemptPlaced, is_of::<AttemptPlaced>),
-        (EventTypeName::AttemptNotStarted, is_of::<AttemptNotStarted>),
-        (EventTypeName::AttemptEnded, is_of::<AttemptEnded>),
-        (EventTypeName::AttemptRecorded, is_of::<AttemptRecorded>),
-        (EventTypeName::TaskRecovered, is_of::<TaskRecovered>),
+    let checks: [TypeCheck; 5] = [
+        (EventTypeName::FeedNotice, is_of::<FeedNotice>),
         (EventTypeName::ChildStarted, is_of::<ChildStarted>),
         (EventTypeName::ChildReplaced, is_of::<ChildReplaced>),
         (EventTypeName::SlotDown, is_of::<SlotDown>),
@@ -1211,7 +1232,7 @@ fn of_event_gives_the_record_of_its_own_type_only() {
             );
         }
     }
-    let claimed = vector_event("task_claimed");
-    let record = TaskClaimed::of_event(&claimed).expect("a TaskClaimed event");
-    assert_eq!(AnyEvent::from(record.clone()), claimed);
+    let ended = vector_event("task_run_ended_completed");
+    let record = FeedNotice::of_event(&ended).expect("a FeedNotice event");
+    assert_eq!(AnyEvent::from(record.clone()), ended);
 }

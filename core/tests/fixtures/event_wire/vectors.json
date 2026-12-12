@@ -1,85 +1,680 @@
 {
-  "contract_version": 19,
+  "contract_version": 20,
   "vectors": [
     {
-      "name": "task_claimed",
-      "wire": ["TaskClaimed", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_ASYNC", 2, 50, 1500000]
+      "name": "task_run_sent_by_caller",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Sent",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "send_email",
+            [
+              "SentByCaller"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "claim_released",
-      "wire": ["ClaimReleased", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "QUEUE_FULL"]
+      "name": "task_run_sent_by_schedule",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Sent",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "send_email",
+            [
+              "ScheduledFire",
+              [
+                "Known",
+                "nightly"
+              ],
+              [
+                "Known",
+                1700000000123456789
+              ]
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_placed",
-      "wire": ["AttemptPlaced", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_ASYNC", 1, "ISOLATED", 4242, 250000]
+      "name": "task_run_sent_by_a_run_step",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Sent",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "send_email",
+            [
+              "SentByRun",
+              [
+                "Known",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
+              ],
+              [
+                "Known",
+                [
+                  "Present",
+                  2
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_not_started",
-      "wire": ["AttemptNotStarted", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", 1, "WORKFLOW_STOPPED"]
+      "name": "task_run_sent_as_a_rerun_of_a_swept_source",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Sent",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "send_email",
+            [
+              "RerunOf",
+              [
+                "DroppedByRetention"
+              ]
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_completed",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_THREAD", 1, ["ReportedByChild", ["Completed"], ["Reported", 1700000000100000000]], 2000000000]
+      "name": "task_run_sent_by_an_end_hook_not_packed",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Sent",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "send_email",
+            [
+              "EndHookOf",
+              [
+                "NotPacked"
+              ],
+              [
+                "Known",
+                [
+                  "Absent"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_user_code",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_ASYNC", 2, ["ReportedByChild", ["Failed", ["Custom", "RATE_LIMITED"]], ["Reported", 1700000000100000000]], 2000000000]
+      "name": "task_run_ended_completed",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "COMPLETED",
+            [
+              "NoCause"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_built_in_code",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "ISOLATED", 1, ["ReportedByChild", ["Failed", ["BuiltIn", "TASK_EXCEPTION"]], ["NotReported"]], 5000000]
+      "name": "task_run_ended_with_a_declared_error_code_only",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "DeclaredError",
+              "QUOTA_EXHAUSTED"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_worker_failure",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "ISOLATED", 1, ["ReportedByChild", ["WorkerFailure"], ["NotReported"]], 5000000]
+      "name": "task_run_ended_with_a_built_in_code",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "TASK_TIMEOUT"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_timed_out_in_child",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_ASYNC", 3, ["ReportedByChild", ["TimedOut"], ["Reported", 1700000000100000000]], 30000000000]
+      "name": "task_run_ended_cancelled",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "CANCELLED",
+            [
+              "Cancel",
+              "TASK_RUN_CANCELLED_BY_OPERATOR"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_by_worker",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_ASYNC", 3, ["DecidedByWorker", "TIMED_OUT", "TASK_TIMEOUT", ["Carrier", "{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"], 1700000000000000000, "SHARED_ASYNC", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "NOT_IN_WORKFLOW"], 30000000000]
+      "name": "task_run_ended_at_a_stop_request",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "CANCELLED",
+            [
+              "StoppedAtStopRequest"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_by_worker_without_carrier",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_ASYNC", 1, ["DecidedByWorker", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_BLOCKED_LOOP", ["NoCarrier"], 1700000000000000000, "SHARED_ASYNC", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "NOT_IN_WORKFLOW"], 30000000000]
+      "name": "task_run_ended_past_its_deadline",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "Deadline",
+              "DEADLINE_PASSED_BEFORE_ATTEMPT"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_by_worker_in_workflow",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "SHARED_THREAD", 2, ["DecidedByWorker", "CHILD_LOST", "WORKER_CRASHED", ["Carrier", "{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"], 1700000000000000000, "ISOLATED", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "WORKFLOW_NOT_KNOWN"], 30000000000]
+      "name": "attempt_superseded_with_a_built_in_code",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            2,
+            "SUSPENDED",
+            [
+              "Known",
+              [
+                "BuiltIn",
+                "TASK_STUCK"
+              ]
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_ended_not_known",
-      "wire": ["AttemptEnded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "ISOLATED", 1, ["NotKnown", 4242], 60000000000]
+      "name": "attempt_superseded_with_a_swept_code",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "SUSPENDED",
+            [
+              "DroppedByRetention"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_recorded_retry",
-      "wire": ["AttemptRecorded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", 2, ["RetryScheduled", 2, 1700000060000000000], 3000000]
+      "name": "workflow_run_started",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Started",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "onboarding",
+            3,
+            [
+              "SentByCaller"
+            ]
+          ]
+        ]
+      ]
     },
     {
-      "name": "attempt_recorded_failed",
-      "wire": ["AttemptRecorded", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", 3, ["Failed"], 1000000]
+      "name": "workflow_signal_accepted",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "SignalAccepted",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            [
+              "Known",
+              "approved"
+            ],
+            "BUFFERED"
+          ]
+        ]
+      ]
     },
     {
-      "name": "task_recovered",
-      "wire": ["TaskRecovered", 1700000000123456789, "0192f6a1-7b3c-7d4e-8f00-0123456789ab", "send_email", "default", "RUNNING_FAILED"]
+      "name": "workflow_end_requested",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "EndRequested",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            [
+              "Known",
+              1700000000123456789
+            ],
+            "maintenance"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_signal_consumed",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "SignalConsumed",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            [
+              "Known",
+              "approved"
+            ],
+            [
+              "Known",
+              7
+            ],
+            [
+              "Known",
+              1
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_wake_up_ended",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            5,
+            1700000000123456789,
+            1700000000124456789,
+            12,
+            3,
+            "SUSPENDED",
+            [
+              "Present",
+              "OS_SIGNAL"
+            ],
+            [
+              "Present",
+              -9
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_state_changed_by_a_command",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            9,
+            "PAUSED_BY_OPERATOR",
+            [
+              "Known",
+              "PAUSED"
+            ],
+            [
+              "Command",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
+              [
+                "DurableRun",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+                4
+              ]
+            ],
+            [
+              "Present",
+              "deploy window"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_state_changed_state_not_packed",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StateChanged",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            10,
+            "PAUSED_BY_OPERATOR",
+            [
+              "NotPacked"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_quarantined_with_no_detail",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            11,
+            "WORKFLOW_CODE_RAISED",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_command_applied",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "CommandApplied",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            12,
+            [
+              "Command",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
+              [
+                "Operator"
+              ]
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_end_hook_not_started",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "EndHookNotStarted",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            [
+              "NotPacked"
+            ],
+            [
+              "Known",
+              1
+            ],
+            "RUN_LIMIT_FULL"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_step_recorded",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            13,
+            [
+              "Known",
+              2
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_child_step_released",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "ChildStepReleased",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            14,
+            [
+              "Known",
+              2
+            ],
+            [
+              "Known",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_signal_not_consumed_at_end",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "SignalNotConsumedAtEnd",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            15,
+            [
+              "DroppedByRetention"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_duplicate_inbox_item_dropped",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "DuplicateInboxItemDropped",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "REPLY_ARRIVED"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_version_moved",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "VersionMoved",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            16,
+            [
+              "Known",
+              4
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_version_move_refused",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "VersionMoveRefused",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            17,
+            [
+              "NotPacked"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "child_process_incident",
+      "wire": [
+        "FeedNotice",
+        [
+          "ChildProcessIncident",
+          21,
+          1700000000123456789,
+          "SHARED_THREAD",
+          "OS_SIGNAL",
+          [
+            "Known",
+            3
+          ],
+          [
+            "Known",
+            [
+              "Absent"
+            ]
+          ],
+          [
+            "DroppedByRetention"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "schedule_fire_refused",
+      "wire": [
+        "FeedNotice",
+        [
+          "ScheduleFireRefused",
+          "nightly",
+          1700000000123456789,
+          "RUN_LIMIT_FULL",
+          1700000000123456790,
+          2
+        ]
+      ]
     },
     {
       "name": "child_started",
-      "wire": ["ChildStarted", 1700000000123456789, "SHARED_THREAD", 3, 4243, 850000000]
+      "wire": [
+        "ChildStarted",
+        1700000000123456789,
+        "SHARED_THREAD",
+        3,
+        4243,
+        850000000
+      ]
     },
     {
       "name": "child_replaced",
-      "wire": ["ChildReplaced", 1700000000123456789, "ISOLATED", 0, 4242, "MEMORY_LIMIT"]
+      "wire": [
+        "ChildReplaced",
+        1700000000123456789,
+        "ISOLATED",
+        0,
+        4242,
+        "MEMORY_LIMIT"
+      ]
     },
     {
       "name": "slot_down",
-      "wire": ["SlotDown", 1700000000123456789, "SHARED_ASYNC", 1, ["ResourceShortage", "EMFILE"]]
+      "wire": [
+        "SlotDown",
+        1700000000123456789,
+        "SHARED_ASYNC",
+        1,
+        [
+          "ResourceShortage",
+          "EMFILE"
+        ]
+      ]
     },
     {
       "name": "slot_recovered",
-      "wire": ["SlotRecovered", 1700000000123456789, "SHARED_ASYNC", 1]
+      "wire": [
+        "SlotRecovered",
+        1700000000123456789,
+        "SHARED_ASYNC",
+        1
+      ]
     }
   ]
 }

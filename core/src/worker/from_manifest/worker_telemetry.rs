@@ -26,6 +26,7 @@ use crate::telemetry::listen::ListenAddress;
 use crate::telemetry::registry::WorkerFacts;
 use crate::telemetry::worker::{TelemetryOn, WorkerTelemetry};
 use crate::telemetry::worker_registry::{worker_registry, WorkerNames, WorkerRegistry};
+use crate::worker::executor::handler_child::WorkerEndedSpans;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker_manifest::MetricsEndpoint;
 
@@ -36,6 +37,9 @@ pub(super) struct WorkerTelemetryParts {
     pub(super) telemetry: WorkerTelemetry,
     /// The metrics endpoint of the worker.
     pub(super) endpoint: WorkerEndpoint,
+    /// Where the facts of the spans of the attempts that the worker ended
+    /// go: none while the worker starts no handler child.
+    pub(super) ended_spans: WorkerEndedSpans,
 }
 
 impl WorkerTelemetryParts {
@@ -44,6 +48,7 @@ impl WorkerTelemetryParts {
         Self {
             telemetry: WorkerTelemetry::Off,
             endpoint: WorkerEndpoint::NoMetricsEndpoint,
+            ended_spans: WorkerEndedSpans::NoSpans,
         }
     }
 }
@@ -122,6 +127,7 @@ pub(super) fn telemetry_parts_of(
     WorkerTelemetryParts {
         telemetry: WorkerTelemetry::On(Arc::new(on)),
         endpoint: endpoint_of(address, registry),
+        ended_spans: WorkerEndedSpans::NoSpans,
     }
 }
 

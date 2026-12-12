@@ -24,6 +24,7 @@ use super::dispatch::ExecutionClass;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::executor::protocol::{ProcessId, RssReading};
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
+use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{BootFailure, BootFailureCause, PoolAtFailure};
 
 /// A slot that is down after a boot failure that can clear.
@@ -340,6 +341,8 @@ pub struct PoolBoard {
     /// Where the boots of the slots are told: a child ready, a slot down, a
     /// slot back in service.
     telemetry: WorkerTelemetry,
+    /// Where the `notice_events` frames of the children go.
+    notices: NoticeRoute,
 }
 
 impl PoolBoard {
@@ -380,12 +383,24 @@ impl PoolBoard {
             new_kind: Notify::new(),
             child_ready: Notify::new(),
             telemetry: WorkerTelemetry::Off,
+            notices: NoticeRoute::Dropped,
         }
     }
 
     /// This board, telling the boots of its slots to `telemetry`.
     pub fn with_telemetry(self, telemetry: WorkerTelemetry) -> Self {
         Self { telemetry, ..self }
+    }
+
+    /// This board, sending the `notice_events` frames of its children to
+    /// `notices`.
+    pub fn with_notice_route(self, notices: NoticeRoute) -> Self {
+        Self { notices, ..self }
+    }
+
+    /// Where the `notice_events` frames of the children go.
+    pub fn notice_route(&self) -> &NoticeRoute {
+        &self.notices
     }
 
     /// Where the boots of the slots are told.

@@ -33,16 +33,12 @@ pub const MAX_REFUSAL_REASON_CHARS: usize = 4096;
 /// more.
 pub const MAX_EVENTS_PER_FRAME: usize = 256;
 /// The most bytes of the wire form of one event in an `events` frame. The
-/// largest event is the `AttemptEnded` of an attempt that the worker ended:
-/// its internal trace carrier has at most
-/// [`crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES`] bytes of
-/// printable ASCII, which the JSON escape at most doubles (4,096 bytes), and
-/// its task name, its queue name and its internal worker id have at most 255
-/// characters each, of at most 6 JSON bytes each (4,590 bytes). Together
-/// with its other fields (about 330 bytes) that is less than 9,100 bytes.
-/// The bound is 12 KiB: the queue name has the bound of every other
-/// registered name, which raised the sum from 7,800 bytes.
-pub const MAX_EVENT_WIRE_BYTES: usize = 12 * 1024;
+/// largest event is the end request of a workflow run, whose reason has at
+/// most 1,024 characters, of at most 6 JSON bytes each (6,144 bytes); the
+/// largest of the other events holds a few names of at most 255 characters
+/// each (1,530 bytes each) and under 400 bytes of other fields. Every event
+/// is under 8,000 bytes. The bound is 8 KiB.
+pub const MAX_EVENT_WIRE_BYTES: usize = 8 * 1024;
 /// The most event handlers of one handler child, and so the most entries of
 /// one `handler_stats` frame.
 pub const MAX_EVENT_HANDLERS: usize = 32;

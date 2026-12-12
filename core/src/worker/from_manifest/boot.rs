@@ -69,8 +69,8 @@ use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::{
-    ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, PythonProgram,
-    StartHookLimit, StartHookMs, StoredValueLimitBytes,
+    ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, NoticeForwarding,
+    PythonProgram, StartHookLimit, StartHookMs, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
@@ -88,7 +88,7 @@ use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
-    PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
+    EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
 use crate::workflow_engine::wake_up::WakeUpPolicy;
 
@@ -261,6 +261,10 @@ fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLau
         database: ChildDatabaseInit {
             database_url: DatabaseUrl::new(manifest.database.database_url.expose().to_owned()),
             connection,
+        },
+        notice_forwarding: match &manifest.handlers {
+            EventHandlers::Handlers { .. } => NoticeForwarding::Forwarded,
+            EventHandlers::NoHandlers => NoticeForwarding::NotForwarded,
         },
     }
 }

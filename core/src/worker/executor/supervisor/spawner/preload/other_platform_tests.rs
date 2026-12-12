@@ -37,6 +37,7 @@ fn init() -> InitFrame {
             },
             task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
 

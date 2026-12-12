@@ -1,0 +1,551 @@
+//! The closed types of the feed event on the handler wire: the mirror of
+//! the typed feed event family (`feed::event`) in the forms of the event
+//! contract.
+//!
+//! A value of the family holds ids, names, codes, numbers and times. A
+//! declared error is its code only. A fact that the feed event does not hold
+//! is a named variant of its field type: `NotPacked` (the writer does not
+//! pack it) or `DroppedByRetention` (the fact row that held it was swept).
+//! The wire form of each type is as [`super::schema`] gives: a choice is its
+//! value's text; a variant type is `[tag, field, ...]`.
+//!
+//! Pure: no I/O.
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::schema::{
+    wire_text, wire_whole_number, CodeUnion, DecodeCause, DecodeRefusal, EncodeRefusal, EventValue,
+    ValueForm, WireValue,
+};
+use crate::catalog::{
+    BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
+    DeadlineCause, EnumValues, QuarantineReason, RunEndKind, SeatEndCode, TerminalStates,
+    WorkflowRunStateCode, WorkflowStateChangeCause,
+};
+use crate::core::config::bounded::BoundedU32;
+use crate::worker::executor::protocol::BoundedText;
+
+/// The most characters of a task, workflow, schedule or signal name: the
+/// bound of the registered name columns.
+pub const MAX_EVENT_NAME_CHARS: usize = 255;
+
+/// The most characters of the code of a declared error that an event
+/// carries. The code of a declared error has at most this many characters.
+pub const MAX_EVENT_DECLARED_CODE_CHARS: usize = 128;
+
+/// The most characters of an operator reason: the bound of the feed reason
+/// (1,024 bytes; a character has at least one byte).
+pub const MAX_EVENT_REASON_CHARS: usize = 1_024;
+
+/// The largest step number: a Postgres `integer`.
+pub const MAX_EVENT_STEP: u32 = i32::MAX as u32;
+
+/// The name of a task, workflow, schedule or signal.
+pub type NoticeName = BoundedText<MAX_EVENT_NAME_CHARS>;
+
+/// The code of a declared error. The data of the error is never in an event.
+pub type DeclaredCodeText = BoundedText<MAX_EVENT_DECLARED_CODE_CHARS>;
+
+/// The reason of an operator command or of an end request.
+pub type ReasonText = BoundedText<MAX_EVENT_REASON_CHARS>;
+
+/// The number of a step, from 0.
+pub type StepNumber = BoundedU32<0, MAX_EVENT_STEP>;
+
+/// The number of a version, a hook or another count that the feed holds in
+/// a `smallint`.
+pub type SmallNumber = BoundedU32<0, { u16::MAX as u32 }>;
+
+/// A count that the feed holds in an `integer` of 32 bits, from 0.
+pub type CountNumber = BoundedU32<0, { u32::MAX }>;
+
+macro_rules! whole_number_value {
+    ($type:ty, $name:literal) => {
+        impl EventValue for $type {
+            const FORM: ValueForm = ValueForm::WholeNumber {
+                min: <$type>::MIN as i64,
+                max: <$type>::MAX as i64,
+            };
+
+            fn to_wire(&self) -> Result<WireValue, EncodeRefusal> {
+                Ok(WireValue::from(*self))
+            }
+
+            fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
+                let number = wire_whole_number(wire)?;
+                <$type>::try_from(number).map_err(|_outside| {
+                    DecodeRefusal::new(DecodeCause::OutOfRange {
+                        min: i128::from(<$type>::MIN),
+                        max: i128::from(<$type>::MAX),
+                    })
+                })
+            }
+        }
+    };
+}
+
+whole_number_value!(i64, "i64");
+whole_number_value!(i32, "i32");
+
+/// A closed catalog enum whose wire value is its code text. The contract
+/// lists its members ([`ValueForm::Codes`]), built at compile time from the
+/// `ALL` and `as_str` of the enum; the decoder refuses a text that is no
+/// member.
+macro_rules! catalog_code_value {
+    ($($type:ident),+ $(,)?) => {$(
+        impl EventValue for $type {
+            const FORM: ValueForm = {
+                const COUNT: usize = <$type>::ALL.len();
+                static MEMBERS: [CatalogMember; COUNT] = {
+                    let mut members = [CatalogMember {
+                        name: "",
+                        value: "",
+                        doc: "",
+                        forms: CallForms::AnyForm,
+                    }; COUNT];
+                    let mut index = 0;
+                    while index < COUNT {
+                        let code = <$type>::ALL[index].as_str();
+                        members[index] = CatalogMember {
+                            name: code,
+                            value: code,
+                            doc: "",
+                            forms: CallForms::AnyForm,
+                        };
+                        index += 1;
+                    }
+                    members
+                };
+                static CATALOG: CodeCatalog = CodeCatalog {
+                    module: "catalog",
+                    type_name: stringify!($type),
+                    values: EnumValues::EqualText,
+                    doc: concat!("The members of ", stringify!($type), "."),
+                    members: &MEMBERS,
+                    terminal_states: TerminalStates::NotALifecycle,
+                };
+                static UNION: CodeUnion = CodeUnion {
+                    alias_name: stringify!($type),
+                    doc: concat!("A member of ", stringify!($type), "."),
+                    catalogs: std::slice::from_ref(&CATALOG),
+                };
+                ValueForm::Codes(&UNION)
+            };
+
+            fn to_wire(&self) -> Result<WireValue, EncodeRefusal> {
+                Ok(WireValue::String(self.as_str().to_owned()))
+            }
+
+            fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
+                let text = wire_text(wire)?;
+                <$type>::from_str_code(text)
+                    .ok_or_else(|| DecodeRefusal::unknown_name(stringify!($type), text))
+            }
+        }
+    )+};
+}
+
+catalog_code_value!(
+    BuiltInCode,
+    CancelCause,
+    ChildProcessExitKind,
+    DeadlineCause,
+    QuarantineReason,
+    RunEndKind,
+    SeatEndCode,
+    WorkflowRunStateCode,
+    WorkflowStateChangeCause,
+);
+
+/// A value that may be absent: the absence is a named variant.
+macro_rules! optional_value {
+    ($name:ident, $inner:ty, $doc:literal, $absent_doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+        pub enum $name {
+            #[doc = $absent_doc]
+            Absent,
+            /// The value.
+            Present { value: $inner },
+        }
+    };
+}
+
+/// A fact that the feed event may not hold, with the reason that it does not.
+macro_rules! feed_field {
+    ($name:ident, $inner:ty, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+        pub enum $name {
+            /// The feed event holds the fact.
+            Known { value: $inner },
+            /// The writer of the event does not pack the fact.
+            NotPacked,
+            /// The fact row that held the fact was swept with its retention
+            /// range.
+            DroppedByRetention,
+        }
+    };
+}
+
+optional_value!(
+    OptionalStep,
+    StepNumber,
+    "A step that may be none: the end of a run has no step.",
+    "No step: the event is about the end of the run."
+);
+optional_value!(
+    OptionalExitKind,
+    ChildProcessExitKind,
+    "The exit of a child process, when the wake-up ended with one.",
+    "The wake-up ended with no exit of its child process."
+);
+optional_value!(
+    OptionalCount,
+    i32,
+    "A whole number that may be absent.",
+    "No number."
+);
+optional_value!(
+    OptionalReason,
+    ReasonText,
+    "The reason of an operator command, when it has one.",
+    "The command has no reason."
+);
+
+feed_field!(
+    NameField,
+    NoticeName,
+    "A name that the feed event may not hold."
+);
+feed_field!(
+    TimeField,
+    DateTime<Utc>,
+    "A time that the feed event may not hold."
+);
+feed_field!(RunField, Uuid, "A run id that the feed event may not hold.");
+feed_field!(
+    StepField,
+    StepNumber,
+    "A step number that the feed event may not hold."
+);
+feed_field!(
+    OptionalStepField,
+    OptionalStep,
+    "A step or none, that the feed event may not hold."
+);
+feed_field!(
+    SequenceField,
+    i64,
+    "A sequence number that the feed event may not hold."
+);
+feed_field!(
+    SmallNumberField,
+    SmallNumber,
+    "A version or hook number that the feed event may not hold."
+);
+feed_field!(
+    WorkerNumberField,
+    i32,
+    "A worker number that the feed event may not hold."
+);
+feed_field!(
+    OptionalCountField,
+    OptionalCount,
+    "A whole number or none, that the feed event may not hold."
+);
+feed_field!(
+    StateField,
+    WorkflowRunStateCode,
+    "A run state that the feed event may not hold."
+);
+
+/// What made a run.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum OriginNotice {
+    /// A caller outside every run sent or started it.
+    SentByCaller,
+    /// A schedule fired it.
+    ScheduledFire {
+        schedule: NameField,
+        fire_time: TimeField,
+    },
+    /// The code of a run sent or started it.
+    SentByRun {
+        run: RunField,
+        step: OptionalStepField,
+    },
+    /// A rerun of `source`.
+    RerunOf { source: RunField },
+    /// An end hook of `run`; the step is none for the end of the run.
+    EndHookOf {
+        run: RunField,
+        step: OptionalStepField,
+    },
+}
+
+/// The code of a declared error: the code only, never its data.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum FailureNotice {
+    /// A code that horsies wrote.
+    BuiltIn { code: BuiltInCode },
+    /// A code that the task declared.
+    DeclaredError { code: DeclaredCodeText },
+}
+
+feed_field!(
+    FailureField,
+    FailureNotice,
+    "The failure code of an attempt, that the feed event may not hold."
+);
+
+/// Why a task run ended, by its end kind.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum TaskEndCauseNotice {
+    /// The run completed: no cause.
+    NoCause,
+    /// A code that horsies wrote.
+    BuiltIn { code: BuiltInCode },
+    /// A cancel.
+    Cancel { cause: CancelCause },
+    /// An attempt that a stop request reached ended at it.
+    StoppedAtStopRequest,
+    /// The deadline passed.
+    Deadline { cause: DeadlineCause },
+    /// The task declared an error; the event holds its code only.
+    DeclaredError { code: DeclaredCodeText },
+}
+
+/// How a signal was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum SignalDeliveryNotice {
+    /// A waiting step of the run took the signal.
+    Delivered,
+    /// The run keeps the signal in its buffer.
+    Buffered,
+}
+
+/// The kind of an inbox item that was dropped as a duplicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum InboxItemNotice {
+    StepEnded,
+    SignalArrived,
+    ChildEnded,
+    Command,
+    OtherRunChanged,
+    ReplyArrived,
+}
+
+/// Why an end hook started no run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum HookNotStartedNotice {
+    /// A workflow target whose run would be deeper than the tree depth bound.
+    DepthLimitReached,
+    /// A target whose `REFUSE` run limit had no free place for the key.
+    RunLimitFull,
+    /// A task target that only a wake-up runs.
+    TargetIsNotAQueuedTask,
+}
+
+/// The mode of the shared child process that died.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum IncidentModeNotice {
+    SharedAsync,
+    SharedThread,
+}
+
+/// Why a fire time made no run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum FireRefusalNotice {
+    IdRangeClosed,
+    RunLimitFull,
+    QueueNotServedForTaskMode,
+    ValueOverRegisteredLimit,
+    FireTimeTakenByAnotherRun,
+}
+
+/// Who issued a command.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum CommandIssuerNotice {
+    /// An operator.
+    Operator,
+    /// A task run.
+    TaskRun { task_run: Uuid },
+    /// A step of a durable function.
+    DurableRun { workflow_run: Uuid, step: i32 },
+}
+
+/// The ids of a command event.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum CommandNotice {
+    /// The event carries no command facts.
+    NoCommand,
+    /// The command and its issuer.
+    Command {
+        command_id: Uuid,
+        issued_by: CommandIssuerNotice,
+    },
+}
+
+/// An event of a task run.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum TaskRunNotice {
+    /// The run was sent.
+    Sent {
+        run: Uuid,
+        task_name: NoticeName,
+        origin: OriginNotice,
+    },
+    /// The run ended.
+    Ended {
+        run: Uuid,
+        end: RunEndKind,
+        cause: TaskEndCauseNotice,
+    },
+    /// An attempt ended and a later attempt took its place.
+    AttemptSuperseded {
+        run: Uuid,
+        attempt: SmallNumber,
+        ended_how: SeatEndCode,
+        code: FailureField,
+    },
+}
+
+/// An event of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum WorkflowRunNotice {
+    /// The run started.
+    Started {
+        run: Uuid,
+        workflow_name: NoticeName,
+        workflow_version: SmallNumber,
+        origin: OriginNotice,
+    },
+    /// A signal was accepted.
+    SignalAccepted {
+        run: Uuid,
+        signal: NameField,
+        delivery: SignalDeliveryNotice,
+    },
+    /// The end request of a durable function run.
+    EndRequested {
+        run: Uuid,
+        window_ends_at: TimeField,
+        reason: ReasonText,
+    },
+    /// A step took a signal.
+    SignalConsumed {
+        run: Uuid,
+        signal: NameField,
+        signal_seq: SequenceField,
+        step: StepField,
+    },
+    /// A wake-up ended.
+    WakeUpEnded {
+        run: Uuid,
+        generation: i64,
+        began_at: DateTime<Utc>,
+        ended_at: DateTime<Utc>,
+        worker_id: i32,
+        steps_recorded: i32,
+        ended_how: SeatEndCode,
+        exit_kind: OptionalExitKind,
+        exit_value: OptionalCount,
+    },
+    /// The run changed its state.
+    StateChanged {
+        run: Uuid,
+        event_seq: i64,
+        cause: WorkflowStateChangeCause,
+        state: StateField,
+        command: CommandNotice,
+        reason: OptionalReason,
+    },
+    /// The engine quarantined the run. The event holds no exception text.
+    Quarantined {
+        run: Uuid,
+        quarantine_seq: i64,
+        reason: QuarantineReason,
+        since: DateTime<Utc>,
+    },
+    /// A command was applied to the run.
+    CommandApplied {
+        run: Uuid,
+        event_seq: i64,
+        command: CommandNotice,
+        reason: OptionalReason,
+    },
+    /// An end hook started no run.
+    EndHookNotStarted {
+        run: Uuid,
+        step: OptionalStepField,
+        hook: SmallNumberField,
+        cause: HookNotStartedNotice,
+    },
+    /// A step recorded its outcome.
+    StepRecorded {
+        run: Uuid,
+        event_seq: i64,
+        step: StepField,
+    },
+    /// A child step was released.
+    ChildStepReleased {
+        run: Uuid,
+        event_seq: i64,
+        step: StepField,
+        child: RunField,
+    },
+    /// A signal was left in the buffer at the end of the run.
+    SignalNotConsumedAtEnd {
+        run: Uuid,
+        event_seq: i64,
+        signal: NameField,
+    },
+    /// An inbox item was dropped as a duplicate.
+    DuplicateInboxItemDropped {
+        run: Uuid,
+        item_kind: InboxItemNotice,
+    },
+    /// The run moved to another version.
+    VersionMoved {
+        run: Uuid,
+        event_seq: i64,
+        version: SmallNumberField,
+    },
+    /// The move of the run to another version was refused.
+    VersionMoveRefused {
+        run: Uuid,
+        event_seq: i64,
+        version: SmallNumberField,
+    },
+}
+
+/// An event of the feed, in the forms of the event contract. A handler of
+/// the worker gets the event that a transaction of this worker committed;
+/// the feed read gives the same event.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum FeedEventNotice {
+    /// An event of a task run.
+    TaskRun { event: TaskRunNotice },
+    /// An event of a workflow run.
+    WorkflowRun { event: WorkflowRunNotice },
+    /// A shared child process died without a known culprit.
+    ChildProcessIncident {
+        incident_id: i64,
+        at: DateTime<Utc>,
+        execution_mode: IncidentModeNotice,
+        exit_kind: ChildProcessExitKind,
+        worker_id: WorkerNumberField,
+        exit_value: OptionalCountField,
+        suspect_count: SmallNumberField,
+    },
+    /// A schedule fire time that made no run.
+    ScheduleFireRefused {
+        schedule: NoticeName,
+        fire_time: DateTime<Utc>,
+        code: FireRefusalNotice,
+        refused_at: DateTime<Utc>,
+        skipped_before: CountNumber,
+    },
+}

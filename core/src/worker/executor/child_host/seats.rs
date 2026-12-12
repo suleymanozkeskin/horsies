@@ -326,7 +326,8 @@ pub(super) async fn serve_isolated(
                 | ParentFrame::SharedRun { .. }
                 | ParentFrame::SharedRunWakeUp { .. }
                 | ParentFrame::RunLease(_)
-                | ParentFrame::Events(_),
+                | ParentFrame::Events(_)
+                | ParentFrame::WorkerEndedSpan(_),
             ) => return TaskServeEnd::BadParentFrame,
         }
     }
@@ -1078,7 +1079,8 @@ pub(super) async fn serve_shared_async(
                 | ParentFrame::Run { .. }
                 | ParentFrame::RunWakeUp { .. }
                 | ParentFrame::RunLease(_)
-                | ParentFrame::Events(_),
+                | ParentFrame::Events(_)
+                | ParentFrame::WorkerEndedSpan(_),
             ) => return TaskServeEnd::BadParentFrame,
         };
         let work = match run.work.clone() {
@@ -1813,7 +1815,8 @@ pub(super) async fn serve_shared_thread(
                 | ParentFrame::Run { .. }
                 | ParentFrame::RunWakeUp { .. }
                 | ParentFrame::RunLease(_)
-                | ParentFrame::Events(_),
+                | ParentFrame::Events(_)
+                | ParentFrame::WorkerEndedSpan(_),
             ) => return TaskServeEnd::BadParentFrame,
         };
         let work = match run.work.clone() {

@@ -29,7 +29,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
-use super::ended_spans::{EndedSpanScope, NODE_READER_STOP_BOUND};
+use super::ended_spans::EndedSpanScope;
 use super::host::ChildStartHook;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use crate::core::error::HorsiesErrorCode;
@@ -69,8 +69,7 @@ pub const HANDLER_LAST_STATS_BOUND: Duration = Duration::from_secs(1);
 
 // The stop of a handler child ends before the worker kills it.
 const _: () = assert!(
-    HANDLER_DRAIN.as_secs() + NODE_READER_STOP_BOUND.as_secs() + HANDLER_LAST_STATS_BOUND.as_secs()
-        < CHILD_STOP_TIMEOUT.as_secs()
+    HANDLER_DRAIN.as_secs() + HANDLER_LAST_STATS_BOUND.as_secs() < CHILD_STOP_TIMEOUT.as_secs()
 );
 
 /// The name of the thread of each handler.

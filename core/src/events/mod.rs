@@ -31,6 +31,8 @@
 //! (`tests/fixtures/event_contract/v<version>.txt`) is added. Tags are names,
 //! never positions, so a new type changes no existing tag.
 
+mod feed_values;
+mod from_feed;
 mod records;
 mod schema;
 mod values;
@@ -38,10 +40,17 @@ mod values;
 #[cfg(test)]
 mod tests;
 
-pub use records::{
-    AttemptEnded, AttemptNotStarted, AttemptPlaced, AttemptRecorded, ChildReplaced, ChildStarted,
-    ClaimReleased, SlotDown, SlotRecovered, TaskClaimed, TaskRecovered,
+pub use feed_values::{
+    CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
+    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
+    NameField, NoticeName, OptionalCount, OptionalCountField, OptionalExitKind, OptionalReason,
+    OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
+    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
+    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkerNumberField, WorkflowRunNotice,
+    MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
 };
+pub(crate) use from_feed::{notice_of, NoticeRefusal};
+pub use records::{ChildReplaced, ChildStarted, FeedNotice, SlotDown, SlotRecovered};
 pub use schema::{
     wire_text, wire_variant, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal, EncodeCause,
     EncodeRefusal, EventField, EventNamedValue, EventRecord, EventType, EventValue, FieldAccess,
@@ -49,13 +58,11 @@ pub use schema::{
     MAX_REFUSED_NAME_CHARS,
 };
 pub use values::{
-    AttemptEnd, AttemptErrorCode, AttemptNumber, AttemptRecord, AttemptStart, ChildResult,
-    CustomCodeText, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName, RetriesLeft,
-    RetryCount, RunTrace, SlotDownCause, SlotIndex, SpanEndState, TaskName, TraceCarrierText,
-    WorkerDecision, WorkerIdText, WorkflowPlace, BUILT_IN_TASK_CODES, MAX_ATTEMPT,
-    MAX_EVENT_CUSTOM_CODE_CHARS, MAX_EVENT_QUEUE_NAME_CHARS, MAX_EVENT_TASK_NAME_CHARS,
-    MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_SLOT_INDEX,
-    MAX_TASK_RETRIES,
+    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName,
+    RetriesLeft, RetryCount, RunTrace, SlotDownCause, SlotIndex, SpanEndState, TaskName,
+    TraceCarrierText, WorkerIdText, MAX_ATTEMPT, MAX_EVENT_QUEUE_NAME_CHARS,
+    MAX_EVENT_TASK_NAME_CHARS, MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS,
+    MAX_RETRY_COUNT, MAX_SLOT_INDEX, MAX_TASK_RETRIES,
 };
 
 // The closed types of other modules that event fields hold: the core's own
@@ -67,7 +74,7 @@ pub use crate::worker::executor::protocol::StopReason;
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
-pub const EVENT_CONTRACT_VERSION: u32 = 19;
+pub const EVENT_CONTRACT_VERSION: u32 = 20;
 
 /// The event contract, as `horsies-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,23 +97,37 @@ pub const EVENT_CONTRACT: EventContract = EventContract {
 /// Every closed type that an event field holds, in render order.
 pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <Execution as EventNamedValue>::NAMED,
-    <StopReason as EventNamedValue>::NAMED,
     <ShortageErrno as EventNamedValue>::NAMED,
-    <ReleaseReason as EventNamedValue>::NAMED,
-    <AttemptErrorCode as EventNamedValue>::NAMED,
-    <OperatorCancelEnd as EventNamedValue>::NAMED,
-    <ChildResult as EventNamedValue>::NAMED,
-    <AttemptStart as EventNamedValue>::NAMED,
-    <WorkerDecision as EventNamedValue>::NAMED,
-    <RunTrace as EventNamedValue>::NAMED,
-    <WorkflowPlace as EventNamedValue>::NAMED,
-    <LostClaimEnd as EventNamedValue>::NAMED,
-    <AttemptEnd as EventNamedValue>::NAMED,
-    <SpanEndState as EventNamedValue>::NAMED,
-    <AttemptRecord as EventNamedValue>::NAMED,
-    <RecoveryAction as EventNamedValue>::NAMED,
     <ReplaceReason as EventNamedValue>::NAMED,
     <SlotDownCause as EventNamedValue>::NAMED,
+    <SignalDeliveryNotice as EventNamedValue>::NAMED,
+    <InboxItemNotice as EventNamedValue>::NAMED,
+    <HookNotStartedNotice as EventNamedValue>::NAMED,
+    <IncidentModeNotice as EventNamedValue>::NAMED,
+    <FireRefusalNotice as EventNamedValue>::NAMED,
+    <OptionalStep as EventNamedValue>::NAMED,
+    <OptionalExitKind as EventNamedValue>::NAMED,
+    <OptionalCount as EventNamedValue>::NAMED,
+    <OptionalReason as EventNamedValue>::NAMED,
+    <NameField as EventNamedValue>::NAMED,
+    <TimeField as EventNamedValue>::NAMED,
+    <RunField as EventNamedValue>::NAMED,
+    <StepField as EventNamedValue>::NAMED,
+    <OptionalStepField as EventNamedValue>::NAMED,
+    <SequenceField as EventNamedValue>::NAMED,
+    <SmallNumberField as EventNamedValue>::NAMED,
+    <WorkerNumberField as EventNamedValue>::NAMED,
+    <OptionalCountField as EventNamedValue>::NAMED,
+    <StateField as EventNamedValue>::NAMED,
+    <FailureNotice as EventNamedValue>::NAMED,
+    <FailureField as EventNamedValue>::NAMED,
+    <OriginNotice as EventNamedValue>::NAMED,
+    <TaskEndCauseNotice as EventNamedValue>::NAMED,
+    <CommandIssuerNotice as EventNamedValue>::NAMED,
+    <CommandNotice as EventNamedValue>::NAMED,
+    <TaskRunNotice as EventNamedValue>::NAMED,
+    <WorkflowRunNotice as EventNamedValue>::NAMED,
+    <FeedEventNotice as EventNamedValue>::NAMED,
 ];
 
 /// An event that does not decode.
@@ -277,18 +298,29 @@ macro_rules! event_union {
 }
 
 event_union!(
-    TaskClaimed,
-    ClaimReleased,
-    AttemptPlaced,
-    AttemptNotStarted,
-    AttemptEnded,
-    AttemptRecorded,
-    TaskRecovered,
+    FeedNotice,
     ChildStarted,
     ChildReplaced,
     SlotDown,
     SlotRecovered,
 );
+
+/// The names of two retired lifecycle events, which the metric point tests of
+/// the worker telemetry still use as sample names of event types. They stand
+/// for two other types of the union until those tests name their own.
+#[cfg(test)]
+impl EventTypeName {
+    #[expect(
+        non_upper_case_globals,
+        reason = "the name of a retired variant, kept for tests that still use it"
+    )]
+    pub const TaskClaimed: EventTypeName = EventTypeName::SlotDown;
+    #[expect(
+        non_upper_case_globals,
+        reason = "the name of a retired variant, kept for tests that still use it"
+    )]
+    pub const AttemptEnded: EventTypeName = EventTypeName::SlotRecovered;
+}
 
 /// The wire form of `event`: `[tag, field, ...]`.
 ///

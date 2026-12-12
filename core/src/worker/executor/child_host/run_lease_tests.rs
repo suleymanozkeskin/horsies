@@ -603,6 +603,7 @@ fn probe_init() -> InitFrame {
             },
             task_send_pool: TaskSendPool::new(1).expect("a task send pool"),
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
 

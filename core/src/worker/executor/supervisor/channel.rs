@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::exit::{ChildExit, ExitState};
+use super::notice_route::NoticeRoute;
 use super::reception::Reception;
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::worker::executor::protocol::{
@@ -265,6 +266,7 @@ fn dispatch_of(frame: &ChildFrame) -> Option<DispatchNumber> {
         | ChildFrame::RunCancelled(_)
         | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
+        | ChildFrame::NoticeEvents(_)
         | ChildFrame::HandlerStats(_) => None,
     }
 }
@@ -350,7 +352,12 @@ fn partial_of(reader: &FrameReader) -> PartialFrame {
 
 /// Read frames until EOF, a failed read or a violation, and hand each to
 /// the inbox. Each pass of the outer loop is one read of the socket.
-async fn read_frames(mut stream: OwnedReadHalf, shared: Arc<InboxShared>, bound: MailboxBound) {
+async fn read_frames(
+    mut stream: OwnedReadHalf,
+    shared: Arc<InboxShared>,
+    bound: MailboxBound,
+    notices: NoticeRoute,
+) {
     let mut reader = FrameReader::new();
     let mut last_read_at = Instant::now();
     loop {
@@ -376,6 +383,16 @@ async fn read_frames(mut stream: OwnedReadHalf, shared: Arc<InboxShared>, bound:
                         &reader,
                     )
                 }
+            };
+            let frame = match frame {
+                ChildFrame::NoticeEvents(batch) => {
+                    // The notices are best effort and never wait: they take
+                    // no place in the inbox of the frames about runs.
+                    shared.lock().reception.note_frame(Instant::now());
+                    notices.deliver(batch);
+                    continue;
+                }
+                other => other,
             };
             let enqueued = {
                 let mut inbox = shared.lock();
@@ -547,6 +564,18 @@ impl ChildChannel {
         bound: MailboxBound,
         kill_wait: Duration,
     ) -> io::Result<Self> {
+        Self::attach_routing(spawned, spawner, bound, kill_wait, NoticeRoute::Dropped)
+    }
+
+    /// As [`ChildChannel::attach`], with the `notice_events` frames of the
+    /// child going to `notices`.
+    pub fn attach_routing(
+        spawned: SpawnedChild,
+        spawner: SpawnerHandle,
+        bound: MailboxBound,
+        kill_wait: Duration,
+        notices: NoticeRoute,
+    ) -> io::Result<Self> {
         spawned.socket.set_nonblocking(true)?;
         let stream = tokio::net::UnixStream::from_std(spawned.socket)?;
         let (read_half, writer) = stream.into_split();
@@ -560,7 +589,7 @@ impl ChildChannel {
             }),
             notify: Notify::new(),
         });
-        let reader_task = tokio::spawn(read_frames(read_half, Arc::clone(&shared), bound));
+        let reader_task = tokio::spawn(read_frames(read_half, Arc::clone(&shared), bound, notices));
         let drop_kill = KillOnDrop {
             child: spawned.id,
             pid: spawned.pid,

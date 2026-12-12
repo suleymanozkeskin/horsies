@@ -13,6 +13,7 @@ use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
+use super::notice_frames::NoticeBatch;
 use super::timing::END_WORK_PER_BYTE;
 use super::values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, DispatchNumber, FailureDetail,
@@ -473,24 +474,12 @@ fn check_handler_names(handlers: &[HandlerCounts]) -> Result<(), HandlerCountsIn
     Ok(())
 }
 
-/// The spans of attempts of workflow tasks that the worker ended, which a
-/// handler child made with no workflow node, since it started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SpanReadCounts {
-    /// The node read ran and failed.
-    pub read_failed: u64,
-    /// The node read did not run: the queue of the reader was full, or the
-    /// child stopped first.
-    pub not_read: u64,
-}
-
-/// The counts of each event handler of a handler child since it started,
-/// the counts of its span reads, and its RSS. The child sends one at a fixed
+/// The counts of each event handler of a handler child since it started, and
+/// its RSS. The child sends one at a fixed
 /// interval. Each holds the totals, so a lost frame loses no count.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandlerStatsFrame {
     pub handlers: HandlerCountsList,
-    pub span_reads: SpanReadCounts,
     pub rss: RssReading,
 }
 
@@ -612,6 +601,8 @@ pub enum ChildFrame {
     IsolatedEndPath(IsolatedEndPathFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
+    /// The feed events that the child committed, for the handlers of the app.
+    NoticeEvents(NoticeBatch),
     /// A workflow wake-up turn ended on a child seat.
     WakeUpEnded(WakeUpEndedFrame),
     /// A workflow wake-up turn ended and its last transaction was not
@@ -745,9 +736,10 @@ enum ChildWire<'a> {
     },
     HandlerStats {
         handlers: Vec<HandlerCountsWire<'a>>,
-        span_read_failed: u64,
-        span_not_read: u64,
         rss_mb: Option<f64>,
+    },
+    NoticeEvents {
+        count: u16,
     },
     WakeUpEnded {
         dispatch: Option<u64>,
@@ -1145,11 +1137,15 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
         ChildFrame::HandlerStats(stats) => pack(
             &ChildWire::HandlerStats {
                 handlers: handler_counts_wire(&stats.handlers),
-                span_read_failed: stats.span_reads.read_failed,
-                span_not_read: stats.span_reads.not_read,
                 rss_mb: stats.rss.wire(),
             },
             NO_BODY,
+        ),
+        ChildFrame::NoticeEvents(batch) => pack(
+            &ChildWire::NoticeEvents {
+                count: batch.event_count() as u16,
+            },
+            batch.packed(),
         ),
         ChildFrame::WakeUpEnded(ended) => pack(
             &ChildWire::WakeUpEnded {
@@ -1227,6 +1223,7 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         }
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
+        "notice_events" => ChildFrame::NoticeEvents(decode_notice_events(&fields, body)?),
         "wake_up_ended" => ChildFrame::WakeUpEnded(decode_wake_up_ended(&fields, &body)?),
         "wake_up_end_not_written" => {
             ChildFrame::WakeUpEndNotWritten(decode_wake_up_end_not_written(&fields, &body)?)
@@ -1701,13 +1698,7 @@ fn decode_handler_stats(
     fields: &Fields<'_>,
     body: &[u8],
 ) -> Result<HandlerStatsFrame, MalformedFrame> {
-    fields.only(&[
-        "kind",
-        "handlers",
-        "span_read_failed",
-        "span_not_read",
-        "rss_mb",
-    ])?;
+    fields.only(&["kind", "handlers", "rss_mb"])?;
     no_body("handler_stats", body)?;
     match fields.list_len("handlers")? <= MAX_EVENT_HANDLERS {
         true => {}
@@ -1729,12 +1720,15 @@ fn decode_handler_stats(
     })?;
     Ok(HandlerStatsFrame {
         handlers,
-        span_reads: SpanReadCounts {
-            read_failed: fields.whole("span_read_failed")?,
-            not_read: fields.whole("span_not_read")?,
-        },
         rss: fields.rss("rss_mb")?,
     })
+}
+
+fn decode_notice_events(fields: &Fields<'_>, body: Vec<u8>) -> Result<NoticeBatch, MalformedFrame> {
+    fields.only(&["kind", "count"])?;
+    let count =
+        usize::try_from(fields.whole("count")?).map_err(|_over| fields.out_of_bounds("count"))?;
+    NoticeBatch::new(count, body).map_err(|_outside| fields.out_of_bounds("count"))
 }
 
 fn decode_wake_up_phase(fields: &Fields<'_>, key: &str) -> Result<WakeUpPhase, MalformedFrame> {

@@ -43,7 +43,7 @@
 
 use std::fmt;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use deadpool::managed::{
@@ -67,6 +67,7 @@ use super::failure::{
     ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState, SqlStateSubject,
     StatementFailure, UnknownOutcomeCause,
 };
+use super::feed_tap::FeedTap;
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
@@ -784,9 +785,33 @@ pub struct CorePool {
     /// Where the guards of this pool count the connections that left the
     /// pool for a payload above the limit.
     evictions: Arc<OversizedEvictions>,
+    /// The tap of the feed events that the transactions of this pool commit,
+    /// when the process wants them ([`CorePool::tap_feed`]).
+    feed_tap: OnceLock<Arc<FeedTap>>,
+}
+
+/// What [`CorePool::tap_feed`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapFeedOutcome {
+    /// The pool taps its feed events into the tap from now on.
+    Tapped,
+    /// The pool already had a tap; it keeps it and the new tap gets nothing.
+    AlreadyTapped,
 }
 
 impl CorePool {
+    /// From now on, each transaction of this pool that commits keeps the
+    /// feed events that it wrote in `tap`, read from the transaction just
+    /// before its `COMMIT` ([`FeedTap`]). A connection that is already
+    /// checked out keeps the setting that it had at its checkout. A pool has
+    /// one tap for its lifetime.
+    pub fn tap_feed(&self, tap: Arc<FeedTap>) -> TapFeedOutcome {
+        match self.feed_tap.set(tap) {
+            Ok(()) => TapFeedOutcome::Tapped,
+            Err(_already_set) => TapFeedOutcome::AlreadyTapped,
+        }
+    }
+
     /// Builds a pool whose connections open and run on the process runtime
     /// ([`crate::process_runtime`]). Does no I/O: connections open at
     /// checkout. A plan that keeps connections open
@@ -853,6 +878,7 @@ impl CorePool {
             gate,
             pooling_check_passed: OnceCell::new(),
             evictions: Arc::new(OversizedEvictions::default()),
+            feed_tap: OnceLock::new(),
         }
     }
 
@@ -1050,6 +1076,7 @@ impl CorePool {
             protocol: self.plan.protocol,
             connect: Arc::clone(&self.connect),
             plan: self.plan,
+            feed_tap: self.feed_tap.get().cloned(),
             _permit: permit,
         };
         let role = self.plan.role;
@@ -1234,6 +1261,8 @@ pub struct PooledConnection {
     protocol: StatementProtocol,
     connect: Arc<ConnectPlan>,
     plan: PoolPlan,
+    /// The tap of the pool at the checkout of this connection.
+    pub(super) feed_tap: Option<Arc<FeedTap>>,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     _permit: GatePermit,

@@ -104,6 +104,8 @@ pub(crate) mod in_process;
 #[cfg(test)]
 mod isolated_end_path_tests;
 #[cfg(test)]
+mod notice_tap_tests;
+#[cfg(test)]
 mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
@@ -118,10 +120,7 @@ pub use body_scope::{
     WorkflowNodeIndex,
 };
 pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
-pub use ended_spans::{
-    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, NODE_READER_STOP_BOUND,
-    NODE_READ_QUEUE_SPANS,
-};
+pub use ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow};
 pub use event_loop::{EventLoopWatch, HostLoop, LoopSpanDefect, HOST_LOOP_TURN_TICK};
 pub use handle_setup::{child_handle_setup, ChildHandleRefused, ChildHandleSetup};
 pub use handlers::{

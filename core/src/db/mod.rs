@@ -39,6 +39,9 @@ mod ddl;
 mod deadline;
 mod environment;
 mod failure;
+mod feed_tap;
+#[cfg(test)]
+mod feed_tap_tests;
 pub(crate) mod listener;
 mod notice;
 mod payload;
@@ -80,6 +83,7 @@ pub use failure::{
     SqlStateClassification, StatementFailure, Transience, UnknownOutcomeCause,
     TRANSIENT_SQLSTATE_CLASSES,
 };
+pub use feed_tap::{FeedTap, TappedGroup, TAP_BYTES_MAXIMUM, TAP_GROUPS_MAXIMUM};
 pub use listener::{
     ChannelName, ChannelNameError, Listener, ListenerClose, ListenerStartFailure, PayloadEvent,
     PayloadFilter, PayloadSubscription, PendingWake, QueueCapacity, QueueCapacityError,
@@ -92,9 +96,9 @@ pub(crate) use pool::LoopWork;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
-    PoolSizingError, PoolStatus, PooledConnection, Reserve, DEFAULT_IDLE_PING_AFTER,
-    IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL, POSTGRES_MAX_BACKENDS,
-    WORKER_RESERVED_CONNECTIONS,
+    PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
+    DEFAULT_IDLE_PING_AFTER, IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL,
+    POSTGRES_MAX_BACKENDS, WORKER_RESERVED_CONNECTIONS,
 };
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;
 pub use session_lock::{

@@ -354,6 +354,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
             | ParentFrame::CancelRun { .. }
             | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)
+            | ParentFrame::WorkerEndedSpan(_)
             | ParentFrame::Stop,
         ) => {
             tracing::error!("the first parent frame was not an init frame");
@@ -552,7 +553,7 @@ fn runtime_threads(kind: TaskChild) -> NonZeroUsize {
 /// `PostgresConfig.pooled_connect_args`). In PgBouncer transaction mode the
 /// config also names the parent's session URL, which
 /// [`PostgresConfig::validate`] requires in that mode.
-fn child_broker_config(
+pub(super) fn child_broker_config(
     database_url: &str,
     connection: &ChildConnection,
     pool: ChildPool,
@@ -612,8 +613,13 @@ fn wake_up_database_of(
     let config = child_broker_config(database.database_url.as_str(), &database.connection, pool);
     config.validate().map_err(|error| error.to_string())?;
     let _entered = runtime.enter();
-    open_wake_up_database(&config, kept_open_of(pool), pool.check)
-        .map_err(|error| error.to_string())
+    open_wake_up_database(
+        &config,
+        kept_open_of(pool),
+        pool.check,
+        init.notice_forwarding,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// What the serve loop of a child kind needs beyond the shared context.

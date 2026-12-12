@@ -32,7 +32,10 @@ use super::seats::ServeEnd;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::error::HorsiesErrorCode;
 use crate::core::task::Execution;
-use crate::events::{AnyEvent, EventDecodeError, EventTypeName, SlotRecovered, TaskClaimed};
+use crate::events::{
+    AnyEvent, EventDecodeError, EventTypeName, FeedEventNotice, FeedNotice, SlotRecovered,
+    TaskEndCauseNotice, TaskRunNotice,
+};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
     decode_child_frame, BoundedText, ChildFrame, ChildKind, ChildLogLevel, ChildProgram,
@@ -62,20 +65,31 @@ fn slot_recovered(slot: u32) -> SlotRecovered {
     }
 }
 
-fn task_claimed(attempt: u32) -> TaskClaimed {
-    TaskClaimed {
-        at: time(),
-        task_id: Uuid::from_u128(u128::from(attempt)),
-        task_name: BoundedText::new("send_email".to_owned()).unwrap(),
-        queue: BoundedText::new("default".to_owned()).unwrap(),
-        execution: Execution::Isolated,
-        attempt: BoundedU32::try_from(attempt).unwrap(),
-        priority: BoundedU32::try_from(100).unwrap(),
-        queue_wait: Duration::from_millis(5),
+/// A feed event of a task run that ended; the run id holds `number`, so a
+/// test tells its events apart.
+fn task_ended(number: u32) -> FeedNotice {
+    FeedNotice {
+        event: FeedEventNotice::TaskRun {
+            event: TaskRunNotice::Ended {
+                run: Uuid::from_u128(u128::from(number)),
+                end: crate::catalog::RunEndKind::Completed,
+                cause: TaskEndCauseNotice::NoCause,
+            },
+        },
     }
 }
 
-async fn ignore_claimed(_event: TaskClaimed) -> Result<(), HandlerError> {
+/// The number of a [`task_ended`] event.
+fn number_of(event: &FeedNotice) -> u32 {
+    match &event.event {
+        FeedEventNotice::TaskRun {
+            event: TaskRunNotice::Ended { run, .. },
+        } => u32::try_from(run.as_u128()).expect("a number of a test event"),
+        other => panic!("not a task_ended event: {other:?}"),
+    }
+}
+
+async fn ignore_event(_event: FeedNotice) -> Result<(), HandlerError> {
     Ok(())
 }
 
@@ -128,13 +142,13 @@ fn a_handler_set_refuses_a_bad_name_a_repeated_name_and_one_handler_too_many() {
     set.add_blocking::<SlotRecovered>("audit.slots".to_owned(), ignore_slot)
         .unwrap();
     assert_eq!(
-        set.add_async::<TaskClaimed>("audit.slots".to_owned(), ignore_claimed),
+        set.add_async::<FeedNotice>("audit.slots".to_owned(), ignore_event),
         Err(EventHandlerRefused::RepeatedName {
             name: "audit.slots".to_owned()
         })
     );
     for bad in [String::new(), "(unknown)".to_owned(), "x".repeat(256)] {
-        let refused = set.add_async::<TaskClaimed>(bad.clone(), ignore_claimed);
+        let refused = set.add_async::<FeedNotice>(bad.clone(), ignore_event);
         assert!(
             matches!(refused, Err(EventHandlerRefused::InvalidName { .. })),
             "{bad:?}: {refused:?}"
@@ -147,7 +161,7 @@ fn a_handler_set_refuses_a_bad_name_a_repeated_name_and_one_handler_too_many() {
     }
     assert_eq!(set.len(), MAX_EVENT_HANDLERS);
     assert_eq!(
-        set.add_async::<TaskClaimed>("one.more".to_owned(), ignore_claimed),
+        set.add_async::<FeedNotice>("one.more".to_owned(), ignore_event),
         Err(EventHandlerRefused::TooMany {
             name: "one.more".to_owned()
         })
@@ -194,7 +208,7 @@ fn each_handler_refusal_has_the_code_of_the_python_refusal() {
 fn the_manifest_names_each_handler_and_its_event_type_in_registration_order() {
     let mut set = EventHandlerSet::new();
     assert_eq!(set.manifest(), EventHandlers::NoHandlers);
-    set.add_async::<TaskClaimed>("audit.claims".to_owned(), ignore_claimed)
+    set.add_async::<FeedNotice>("audit.claims".to_owned(), ignore_event)
         .unwrap();
     set.add_blocking::<SlotRecovered>("audit.slots".to_owned(), ignore_slot)
         .unwrap();
@@ -202,7 +216,7 @@ fn the_manifest_names_each_handler_and_its_event_type_in_registration_order() {
     assert_eq!(
         names,
         vec![
-            ("audit.claims", EventTypeName::TaskClaimed),
+            ("audit.claims", EventTypeName::FeedNotice),
             ("audit.slots", EventTypeName::SlotRecovered),
         ]
     );
@@ -211,7 +225,7 @@ fn the_manifest_names_each_handler_and_its_event_type_in_registration_order() {
         serde_json::json!({
             "kind": "HANDLERS",
             "handlers": [
-                {"name": "audit.claims", "event_type": "TaskClaimed"},
+                {"name": "audit.claims", "event_type": "FeedNotice"},
                 {"name": "audit.slots", "event_type": "SlotRecovered"}
             ]
         })
@@ -226,10 +240,10 @@ fn each_handler_takes_only_the_events_of_its_type() {
     let (slots_seen, slots) = channel::<u32>();
     let (slots_again_seen, slots_again) = channel::<u32>();
     let mut set = EventHandlerSet::new();
-    set.add_async::<TaskClaimed>(
+    set.add_async::<FeedNotice>(
         "claims".to_owned(),
-        async move |event: TaskClaimed| -> Result<(), HandlerError> {
-            let _sent = claims_seen.send(event.attempt.get());
+        async move |event: FeedNotice| -> Result<(), HandlerError> {
+            let _sent = claims_seen.send(number_of(&event));
             Ok(())
         },
     )
@@ -249,9 +263,9 @@ fn each_handler_takes_only_the_events_of_its_type() {
     .unwrap();
     let running = set.start(roomy()).unwrap();
     for event in [
-        AnyEvent::from(task_claimed(1)),
+        AnyEvent::from(task_ended(1)),
         AnyEvent::from(slot_recovered(3)),
-        AnyEvent::from(task_claimed(2)),
+        AnyEvent::from(task_ended(2)),
         AnyEvent::from(slot_recovered(4)),
     ] {
         running.offer(&event);
@@ -432,9 +446,9 @@ async fn the_service_hands_out_the_events_and_reports_the_totals_of_each_handler
         Ok(())
     })
     .unwrap();
-    set.add_async::<TaskClaimed>(
+    set.add_async::<FeedNotice>(
         "claims.failing".to_owned(),
-        async |_event: TaskClaimed| -> Result<(), HandlerError> {
+        async |_event: FeedNotice| -> Result<(), HandlerError> {
             Err(HandlerError::new("the claim was not written"))
         },
     )
@@ -451,7 +465,7 @@ async fn the_service_hands_out_the_events_and_reports_the_totals_of_each_handler
     });
     let batch = events_frame(&[
         AnyEvent::from(slot_recovered(1)),
-        AnyEvent::from(task_claimed(1)),
+        AnyEvent::from(task_ended(1)),
         AnyEvent::from(slot_recovered(2)),
     ]);
     parent.send(ParentFrame::Events(batch)).await.unwrap();
@@ -507,6 +521,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     };
     parent.send(ParentFrame::Init(init)).await.unwrap();
     let times = HandlerChildTimes {

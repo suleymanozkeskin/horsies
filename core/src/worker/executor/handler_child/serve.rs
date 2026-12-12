@@ -19,11 +19,11 @@ use super::{
     HandlerChildMetrics, StopSignal, EVENT_BATCH_MAX, HANDLER_MAILBOX_FRAMES, STOP_FLUSH_PASSES,
 };
 use crate::events::AnyEvent;
-use crate::telemetry::labels::{EventDropCause, LabelValue, SpanReadFailure};
+use crate::telemetry::labels::{EventDropCause, LabelValue};
 use crate::telemetry::worker::{EventBatch, EventQueue};
 use crate::worker::executor::protocol::{
-    ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame,
-    SpanReadCounts, WireEvent,
+    ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame, WireEvent,
+    WorkerEndedSpanFrame,
 };
 use crate::worker::executor::slots::booting::lost_after_kill;
 use crate::worker::executor::supervisor::{ChildChannel, ChildLost, FrameWait, CHANNEL_LOST_GRACE};
@@ -41,6 +41,7 @@ enum Step {
     Stop,
     Frame(FrameWait),
     Batch(EventBatch),
+    Span(WorkerEndedSpanFrame),
 }
 
 /// Serve a ready child: write the events of `queue` to it and record its
@@ -58,8 +59,25 @@ pub(super) async fn serve(
             () = supervision.stop.token.cancelled() => Step::Stop,
             wait = channel.await_frame(None) => Step::Frame(wait),
             batch = queue.next_batch(EVENT_BATCH_MAX) => Step::Batch(batch),
+            span = supervision.spans.next() => Step::Span(span),
         };
         match step {
+            Step::Span(span) => {
+                if let Err(failure) = channel
+                    .send_unbounded(&ParentFrame::WorkerEndedSpan(span))
+                    .await
+                {
+                    tracing::warn!(
+                        pid = channel.pid().get(),
+                        "a worker_ended_span frame could not be written to the handler child: \
+                         {failure}"
+                    );
+                    let lost =
+                        loss_after_failed_write(&supervision.metrics, &mut totals, &mut channel)
+                            .await;
+                    return dispose_lost(channel, lost).await;
+                }
+            }
             Step::Stop => {
                 stop_child(supervision, queue, channel, &mut totals).await;
                 return Served::Stopped;
@@ -162,6 +180,7 @@ fn frame_step(
             | ChildFrame::EndProgress(_)
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::LoopBlocked(_)
+            | ChildFrame::NoticeEvents(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
             | ChildFrame::WakeUpStuck(_),
@@ -398,6 +417,19 @@ async fn flush_then_stop_frame(
             }
         }
     }
+    for span in supervision.spans.take_waiting() {
+        if let Err(failure) = channel
+            .send_unbounded(&ParentFrame::WorkerEndedSpan(span))
+            .await
+        {
+            tracing::warn!(
+                pid = channel.pid().get(),
+                "a worker_ended_span frame could not be written to the stopping handler child: \
+                 {failure}"
+            );
+            return Flushed::WriteFailed;
+        }
+    }
     match channel.send_unbounded(&ParentFrame::Stop).await {
         Ok(()) => Flushed::StopFrameSent,
         Err(_failure) => Flushed::WriteFailed,
@@ -445,31 +477,18 @@ struct Totals {
 
 /// The totals that the current child reported last: those of each handler,
 /// by the position of the handler's label value (at most the declared
-/// handlers and the fallback), and those of the span reads. A frame holds
+/// handlers and the fallback). A frame holds
 /// totals since the child started, so a counter gets the growth of each
 /// total; a total below the last one adds nothing.
 #[derive(Debug, Default)]
 struct HandlerTotals {
     handlers: HashMap<u32, Totals>,
-    span_reads: SpanReadCounts,
 }
 
 impl HandlerTotals {
-    /// Add the growth of each total of `stats` to the handler counters and
-    /// to `horsies.spans.worker_ended.read_failures`, and set the RSS of the
-    /// child.
+    /// Add the growth of each total of `stats` to the handler counters, and
+    /// set the RSS of the child.
     fn record(&mut self, metrics: &HandlerChildMetrics, stats: &HandlerStatsFrame) {
-        let reads = stats.span_reads;
-        let last = self.span_reads;
-        let _recorded = metrics.span_read_failures.add(
-            (SpanReadFailure::ReadFailed,),
-            reads.read_failed.saturating_sub(last.read_failed),
-        );
-        let _recorded = metrics.span_read_failures.add(
-            (SpanReadFailure::NotRead,),
-            reads.not_read.saturating_sub(last.not_read),
-        );
-        self.span_reads = reads;
         for counts in stats.handlers.handlers() {
             let label = metrics.handlers.value_of(counts.handler.as_str());
             let last = self

@@ -1,0 +1,573 @@
+//! The conversion of a decoded feed event into the event of the handler
+//! wire.
+//!
+//! The wire type holds the same facts as the feed event. It differs in three
+//! points, each on purpose:
+//!
+//! - Every text and number has a bound of the contract. A value over its bound
+//!   refuses the conversion ([`NoticeRefusal`]); the writer drops the event
+//!   and counts it.
+//! - A fact whose fact row was swept is `DroppedByRetention`.
+//! - The detail text of a quarantine and of a refused version move is not in
+//!   the event: it can hold the text of a user exception.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::feed_values::{
+    CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
+    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
+    NameField, NoticeName, OptionalCount, OptionalCountField, OptionalExitKind, OptionalReason,
+    OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
+    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
+    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkerNumberField, WorkflowRunNotice,
+};
+use super::records::FeedNotice;
+use crate::catalog::WorkflowRunStateCode;
+use crate::core::config::bounded::BoundedU32;
+use crate::feed::event::{
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
+    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, RunOrigin,
+    ScheduleFireRefused, SignalDelivery, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
+    WorkflowRunEvent,
+};
+use crate::worker::executor::protocol::BoundedText;
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
+
+/// Why a feed event has no place on the handler wire.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NoticeRefusal {
+    /// A text is over the bound of its field.
+    #[error("the field {field} has {chars} characters; the bound is {bound}")]
+    TextOverBound {
+        field: &'static str,
+        chars: usize,
+        bound: usize,
+    },
+    /// A number is outside the bound of its field.
+    #[error("the field {field} holds {value}, which is outside its bound")]
+    NumberOutOfBound { field: &'static str, value: i64 },
+}
+
+/// The wire event of `event`. Pure.
+///
+/// Errors: [`NoticeRefusal`] for a text or a number over the bound of its
+/// field.
+pub(crate) fn notice_of(event: &FeedEvent) -> Result<FeedNotice, NoticeRefusal> {
+    let notice = match event {
+        FeedEvent::TaskRun(task) => FeedEventNotice::TaskRun {
+            event: task_run(task)?,
+        },
+        FeedEvent::WorkflowRun(workflow) => FeedEventNotice::WorkflowRun {
+            event: workflow_run(workflow)?,
+        },
+        FeedEvent::ChildProcessIncident(incident) => incident_notice(incident)?,
+        FeedEvent::ScheduleFireRefused(refused) => fire_refused(refused)?,
+    };
+    Ok(FeedNotice { event: notice })
+}
+
+fn text<const MAX: usize>(
+    field: &'static str,
+    value: &str,
+) -> Result<BoundedText<MAX>, NoticeRefusal> {
+    BoundedText::new(value.to_owned()).map_err(|over| NoticeRefusal::TextOverBound {
+        field,
+        chars: over.chars,
+        bound: over.bound,
+    })
+}
+
+fn number<const MIN: u32, const MAX: u32>(
+    field: &'static str,
+    value: u32,
+) -> Result<BoundedU32<MIN, MAX>, NoticeRefusal> {
+    BoundedU32::try_from(value).map_err(|_outside| NoticeRefusal::NumberOutOfBound {
+        field,
+        value: i64::from(value),
+    })
+}
+
+fn name(field: &'static str, value: &str) -> Result<NoticeName, NoticeRefusal> {
+    text(field, value)
+}
+
+fn step(field: &'static str, value: u32) -> Result<StepNumber, NoticeRefusal> {
+    number(field, value)
+}
+
+fn small(field: &'static str, value: u32) -> Result<SmallNumber, NoticeRefusal> {
+    number(field, value)
+}
+
+fn reason_text(field: &'static str, value: &str) -> Result<ReasonText, NoticeRefusal> {
+    text(field, value)
+}
+
+fn optional_reason(
+    field: &'static str,
+    value: &Option<String>,
+) -> Result<OptionalReason, NoticeRefusal> {
+    match value {
+        None => Ok(OptionalReason::Absent),
+        Some(text_value) => Ok(OptionalReason::Present {
+            value: reason_text(field, text_value)?,
+        }),
+    }
+}
+
+/// The wire field of a feed field: a known value is converted with
+/// `convert`; the two reasons for a missing fact keep their names.
+macro_rules! field_of {
+    ($wire:ident, $feed:expr, $convert:expr) => {
+        match $feed {
+            FeedField::Known(value) => $wire::Known {
+                value: ($convert)(value)?,
+            },
+            FeedField::NotPacked => $wire::NotPacked,
+            FeedField::FactRowGone => $wire::DroppedByRetention,
+        }
+    };
+}
+
+fn name_field(field: &'static str, source: &FeedField<String>) -> Result<NameField, NoticeRefusal> {
+    Ok(field_of!(NameField, source, |value: &String| name(
+        field, value
+    )))
+}
+
+fn time_field(source: &FeedField<DateTime<Utc>>) -> TimeField {
+    match source {
+        FeedField::Known(value) => TimeField::Known { value: *value },
+        FeedField::NotPacked => TimeField::NotPacked,
+        FeedField::FactRowGone => TimeField::DroppedByRetention,
+    }
+}
+
+fn run_field(source: &FeedField<Uuid>) -> RunField {
+    match source {
+        FeedField::Known(value) => RunField::Known { value: *value },
+        FeedField::NotPacked => RunField::NotPacked,
+        FeedField::FactRowGone => RunField::DroppedByRetention,
+    }
+}
+
+fn step_field(field: &'static str, source: &FeedField<u32>) -> Result<StepField, NoticeRefusal> {
+    Ok(field_of!(StepField, source, |value: &u32| step(
+        field, *value
+    )))
+}
+
+fn optional_step_field(
+    field: &'static str,
+    source: &FeedField<Option<u32>>,
+) -> Result<OptionalStepField, NoticeRefusal> {
+    Ok(field_of!(OptionalStepField, source, |value: &Option<
+        u32,
+    >| match value {
+        None => Ok(OptionalStep::Absent),
+        Some(number) => step(field, *number).map(|value| OptionalStep::Present { value }),
+    }))
+}
+
+fn sequence_field(source: &FeedField<i64>) -> SequenceField {
+    match source {
+        FeedField::Known(value) => SequenceField::Known { value: *value },
+        FeedField::NotPacked => SequenceField::NotPacked,
+        FeedField::FactRowGone => SequenceField::DroppedByRetention,
+    }
+}
+
+fn small_field(
+    field: &'static str,
+    source: &FeedField<u16>,
+) -> Result<SmallNumberField, NoticeRefusal> {
+    Ok(field_of!(SmallNumberField, source, |value: &u16| small(
+        field,
+        u32::from(*value)
+    )))
+}
+
+fn state_field(source: &FeedField<WorkflowRunStateCode>) -> StateField {
+    match source {
+        FeedField::Known(value) => StateField::Known { value: *value },
+        FeedField::NotPacked => StateField::NotPacked,
+        FeedField::FactRowGone => StateField::DroppedByRetention,
+    }
+}
+
+fn origin(source: &RunOrigin) -> Result<OriginNotice, NoticeRefusal> {
+    Ok(match source {
+        RunOrigin::SentByCaller => OriginNotice::SentByCaller,
+        RunOrigin::ScheduledFire {
+            schedule,
+            fire_time,
+        } => OriginNotice::ScheduledFire {
+            schedule: name_field("origin.schedule", schedule)?,
+            fire_time: time_field(fire_time),
+        },
+        RunOrigin::SentByRun { run, step } => OriginNotice::SentByRun {
+            run: run_field(run),
+            step: optional_step_field("origin.step", step)?,
+        },
+        RunOrigin::RerunOf { source } => OriginNotice::RerunOf {
+            source: run_field(source),
+        },
+        RunOrigin::EndHookOf { run, step } => OriginNotice::EndHookOf {
+            run: run_field(run),
+            step: optional_step_field("origin.step", step)?,
+        },
+    })
+}
+
+fn declared(code: &str) -> Result<DeclaredCodeText, NoticeRefusal> {
+    text("declared error code", code)
+}
+
+fn end_cause(source: &TaskRunEndCause) -> Result<TaskEndCauseNotice, NoticeRefusal> {
+    Ok(match source {
+        TaskRunEndCause::NoCause => TaskEndCauseNotice::NoCause,
+        TaskRunEndCause::BuiltIn(code) => TaskEndCauseNotice::BuiltIn { code: *code },
+        TaskRunEndCause::Cancel(cause) => TaskEndCauseNotice::Cancel { cause: *cause },
+        TaskRunEndCause::StoppedAtStopRequest => TaskEndCauseNotice::StoppedAtStopRequest,
+        TaskRunEndCause::Deadline(cause) => TaskEndCauseNotice::Deadline { cause: *cause },
+        TaskRunEndCause::DeclaredError { code } => TaskEndCauseNotice::DeclaredError {
+            code: declared(code)?,
+        },
+    })
+}
+
+fn failure_field(source: &FeedField<AttemptFailureCode>) -> Result<FailureField, NoticeRefusal> {
+    Ok(field_of!(
+        FailureField,
+        source,
+        |value: &AttemptFailureCode| match value {
+            AttemptFailureCode::BuiltIn(code) => Ok(FailureNotice::BuiltIn { code: *code }),
+            AttemptFailureCode::DeclaredError { code } => {
+                declared(code).map(|code| FailureNotice::DeclaredError { code })
+            }
+        }
+    ))
+}
+
+fn task_run(source: &TaskRunEvent) -> Result<TaskRunNotice, NoticeRefusal> {
+    Ok(match source {
+        TaskRunEvent::Sent {
+            run,
+            task_name,
+            origin: made_by,
+        } => TaskRunNotice::Sent {
+            run: *run,
+            task_name: name("task_name", task_name)?,
+            origin: origin(made_by)?,
+        },
+        TaskRunEvent::Ended { run, end, cause } => TaskRunNotice::Ended {
+            run: *run,
+            end: *end,
+            cause: end_cause(cause)?,
+        },
+        TaskRunEvent::AttemptSuperseded {
+            run,
+            attempt,
+            ended_how,
+            code,
+        } => TaskRunNotice::AttemptSuperseded {
+            run: *run,
+            attempt: small("attempt", *attempt)?,
+            ended_how: *ended_how,
+            code: failure_field(code)?,
+        },
+    })
+}
+
+fn command(source: &Option<CommandFacts>) -> CommandNotice {
+    match source {
+        None => CommandNotice::NoCommand,
+        Some(facts) => CommandNotice::Command {
+            command_id: facts.command_id,
+            issued_by: match facts.issued_by {
+                CommandIssuerFacts::Operator => CommandIssuerNotice::Operator,
+                CommandIssuerFacts::TaskRun { task_run } => {
+                    CommandIssuerNotice::TaskRun { task_run }
+                }
+                CommandIssuerFacts::DurableRun { workflow_run, step } => {
+                    CommandIssuerNotice::DurableRun { workflow_run, step }
+                }
+            },
+        },
+    }
+}
+
+fn wake_up_ended(run: Uuid, facts: &WakeUpEndFacts) -> WorkflowRunNotice {
+    WorkflowRunNotice::WakeUpEnded {
+        run,
+        generation: facts.generation,
+        began_at: facts.began_at,
+        ended_at: facts.ended_at,
+        worker_id: facts.worker_id,
+        steps_recorded: facts.steps_recorded,
+        ended_how: facts.ended_how,
+        exit_kind: facts.exit_kind.map_or(OptionalExitKind::Absent, |value| {
+            OptionalExitKind::Present { value }
+        }),
+        exit_value: facts.exit_value.map_or(OptionalCount::Absent, |value| {
+            OptionalCount::Present { value }
+        }),
+    }
+}
+
+fn signal_delivery(source: SignalDelivery) -> SignalDeliveryNotice {
+    match source {
+        SignalDelivery::Delivered => SignalDeliveryNotice::Delivered,
+        SignalDelivery::Buffered => SignalDeliveryNotice::Buffered,
+    }
+}
+
+fn inbox_item(source: InboxItemKind) -> InboxItemNotice {
+    match source {
+        InboxItemKind::StepEnded => InboxItemNotice::StepEnded,
+        InboxItemKind::SignalArrived => InboxItemNotice::SignalArrived,
+        InboxItemKind::ChildEnded => InboxItemNotice::ChildEnded,
+        InboxItemKind::Command => InboxItemNotice::Command,
+        InboxItemKind::OtherRunChanged => InboxItemNotice::OtherRunChanged,
+        InboxItemKind::ReplyArrived => InboxItemNotice::ReplyArrived,
+    }
+}
+
+fn hook_cause(source: HookNotStartedCause) -> HookNotStartedNotice {
+    match source {
+        HookNotStartedCause::DepthLimitReached => HookNotStartedNotice::DepthLimitReached,
+        HookNotStartedCause::RunLimitFull => HookNotStartedNotice::RunLimitFull,
+        HookNotStartedCause::TargetIsNotAQueuedTask => HookNotStartedNotice::TargetIsNotAQueuedTask,
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive match with one arm per workflow run event: a new feed event fails \
+              to compile here until it has a wire form"
+)]
+fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRefusal> {
+    match source {
+        WorkflowRunEvent::Started {
+            run,
+            workflow_name,
+            workflow_version,
+            origin: made_by,
+        } => started(*run, workflow_name, *workflow_version, made_by),
+        WorkflowRunEvent::SignalAccepted {
+            run,
+            signal,
+            delivery,
+        } => Ok(WorkflowRunNotice::SignalAccepted {
+            run: *run,
+            signal: name_field("signal", signal)?,
+            delivery: signal_delivery(*delivery),
+        }),
+        WorkflowRunEvent::EndRequested {
+            run,
+            window_ends_at,
+            reason,
+        } => Ok(WorkflowRunNotice::EndRequested {
+            run: *run,
+            window_ends_at: time_field(window_ends_at),
+            reason: reason_text("reason", reason)?,
+        }),
+        WorkflowRunEvent::SignalConsumed {
+            run,
+            signal,
+            signal_seq,
+            step: consumed_step,
+        } => Ok(WorkflowRunNotice::SignalConsumed {
+            run: *run,
+            signal: name_field("signal", signal)?,
+            signal_seq: sequence_field(signal_seq),
+            step: step_field("step", consumed_step)?,
+        }),
+        WorkflowRunEvent::WakeUpEnded { run, facts } => Ok(wake_up_ended(*run, facts)),
+        WorkflowRunEvent::StateChanged {
+            run,
+            event_seq,
+            cause,
+            state,
+            command: issued,
+            reason,
+        } => Ok(WorkflowRunNotice::StateChanged {
+            run: *run,
+            event_seq: *event_seq,
+            cause: *cause,
+            state: state_field(state),
+            command: command(issued),
+            reason: optional_reason("reason", reason)?,
+        }),
+        WorkflowRunEvent::Quarantined {
+            run,
+            quarantine_seq,
+            reason,
+            since,
+            detail: _not_on_the_wire,
+        } => Ok(WorkflowRunNotice::Quarantined {
+            run: *run,
+            quarantine_seq: *quarantine_seq,
+            reason: *reason,
+            since: *since,
+        }),
+        WorkflowRunEvent::CommandApplied {
+            run,
+            event_seq,
+            command: issued,
+            reason,
+        } => Ok(WorkflowRunNotice::CommandApplied {
+            run: *run,
+            event_seq: *event_seq,
+            command: command(issued),
+            reason: optional_reason("reason", reason)?,
+        }),
+        WorkflowRunEvent::EndHookNotStarted {
+            run,
+            step,
+            hook,
+            cause,
+        } => end_hook_not_started(*run, step, hook, *cause),
+        WorkflowRunEvent::StepRecorded {
+            run,
+            event_seq,
+            step,
+        } => Ok(WorkflowRunNotice::StepRecorded {
+            run: *run,
+            event_seq: *event_seq,
+            step: step_field("step", step)?,
+        }),
+        WorkflowRunEvent::ChildStepReleased {
+            run,
+            event_seq,
+            step,
+            child,
+        } => Ok(WorkflowRunNotice::ChildStepReleased {
+            run: *run,
+            event_seq: *event_seq,
+            step: step_field("step", step)?,
+            child: run_field(child),
+        }),
+        WorkflowRunEvent::SignalNotConsumedAtEnd {
+            run,
+            event_seq,
+            signal,
+        } => Ok(WorkflowRunNotice::SignalNotConsumedAtEnd {
+            run: *run,
+            event_seq: *event_seq,
+            signal: name_field("signal", signal)?,
+        }),
+        WorkflowRunEvent::DuplicateInboxItemDropped { run, item_kind } => {
+            Ok(WorkflowRunNotice::DuplicateInboxItemDropped {
+                run: *run,
+                item_kind: inbox_item(*item_kind),
+            })
+        }
+        WorkflowRunEvent::VersionMoved {
+            run,
+            event_seq,
+            version,
+        } => Ok(WorkflowRunNotice::VersionMoved {
+            run: *run,
+            event_seq: *event_seq,
+            version: small_field("version", version)?,
+        }),
+        WorkflowRunEvent::VersionMoveRefused {
+            run,
+            event_seq,
+            version,
+            detail: _not_on_the_wire,
+        } => Ok(WorkflowRunNotice::VersionMoveRefused {
+            run: *run,
+            event_seq: *event_seq,
+            version: small_field("version", version)?,
+        }),
+    }
+}
+
+fn started(
+    run: Uuid,
+    workflow_name: &str,
+    workflow_version: u16,
+    made_by: &RunOrigin,
+) -> Result<WorkflowRunNotice, NoticeRefusal> {
+    Ok(WorkflowRunNotice::Started {
+        run,
+        workflow_name: name("workflow_name", workflow_name)?,
+        workflow_version: small("workflow_version", u32::from(workflow_version))?,
+        origin: origin(made_by)?,
+    })
+}
+
+fn end_hook_not_started(
+    run: Uuid,
+    step: &FeedField<Option<u32>>,
+    hook: &FeedField<u16>,
+    cause: HookNotStartedCause,
+) -> Result<WorkflowRunNotice, NoticeRefusal> {
+    Ok(WorkflowRunNotice::EndHookNotStarted {
+        run,
+        step: optional_step_field("step", step)?,
+        hook: small_field("hook", hook)?,
+        cause: hook_cause(cause),
+    })
+}
+
+fn incident_notice(source: &ChildProcessIncident) -> Result<FeedEventNotice, NoticeRefusal> {
+    Ok(FeedEventNotice::ChildProcessIncident {
+        incident_id: source.incident_id,
+        at: source.at,
+        execution_mode: match source.execution_mode {
+            IncidentExecutionMode::SharedAsync => IncidentModeNotice::SharedAsync,
+            IncidentExecutionMode::SharedThread => IncidentModeNotice::SharedThread,
+        },
+        exit_kind: source.exit_kind,
+        worker_id: match &source.worker_id {
+            FeedField::Known(value) => WorkerNumberField::Known { value: *value },
+            FeedField::NotPacked => WorkerNumberField::NotPacked,
+            FeedField::FactRowGone => WorkerNumberField::DroppedByRetention,
+        },
+        exit_value: match &source.exit_value {
+            FeedField::Known(value) => OptionalCountField::Known {
+                value: value.map_or(OptionalCount::Absent, |value| OptionalCount::Present {
+                    value,
+                }),
+            },
+            FeedField::NotPacked => OptionalCountField::NotPacked,
+            FeedField::FactRowGone => OptionalCountField::DroppedByRetention,
+        },
+        suspect_count: small_field("suspect_count", &source.suspect_count)?,
+    })
+}
+
+fn fire_refused(source: &ScheduleFireRefused) -> Result<FeedEventNotice, NoticeRefusal> {
+    Ok(FeedEventNotice::ScheduleFireRefused {
+        schedule: name("schedule", &source.schedule)?,
+        fire_time: source.fire_time,
+        code: match source.code {
+            FireRefusalCode::IdRangeClosed => FireRefusalNotice::IdRangeClosed,
+            FireRefusalCode::RunLimitFull => FireRefusalNotice::RunLimitFull,
+            FireRefusalCode::QueueNotServedForTaskMode => {
+                FireRefusalNotice::QueueNotServedForTaskMode
+            }
+            FireRefusalCode::ValueOverRegisteredLimit => {
+                FireRefusalNotice::ValueOverRegisteredLimit
+            }
+            FireRefusalCode::FireTimeTakenByAnotherRun => {
+                FireRefusalNotice::FireTimeTakenByAnotherRun
+            }
+        },
+        refused_at: source.refused_at,
+        skipped_before: number("skipped_before", source.skipped_before)?,
+    })
+}
