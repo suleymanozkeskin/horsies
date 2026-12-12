@@ -350,7 +350,7 @@ pub fn wire_variant<'a>(
 /// The value of a whole JSON number.
 ///
 /// Errors: `WrongJsonKind` for any other JSON value, a fraction included.
-fn wire_whole_number(wire: &WireValue) -> Result<i128, DecodeRefusal> {
+pub(super) fn wire_whole_number(wire: &WireValue) -> Result<i128, DecodeRefusal> {
     let WireValue::Number(number) = wire else {
         return Err(DecodeRefusal::wrong_kind(JsonKind::WholeNumber));
     };

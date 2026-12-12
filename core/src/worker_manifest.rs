@@ -483,7 +483,8 @@ pub enum EventHandlers {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkerEndedSpans {
     /// The handler child makes these spans: the worker starts it also when
-    /// the app has no handler, and sends it the `AttemptEnded` events.
+    /// the app has no handler, and sends it a `worker_ended_span` frame for each
+    /// such attempt.
     MakeSpans,
     /// No span of an attempt that the worker ended.
     NoSpans,

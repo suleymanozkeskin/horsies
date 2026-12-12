@@ -183,6 +183,7 @@ impl WakeUpOnSeat {
         match end {
             TurnEnd::Report(frame) => {
                 let _held_before = self.in_flight.fetch_sub(1, Ordering::AcqRel);
+                self.core.send_notices(&self.context.writer).await;
                 self.context.writer.send(frame).await;
             }
             TurnEnd::EnginePanicked(panic) => self.hosts.core_stop.note_engine_panic(panic),

@@ -54,6 +54,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
 use super::workflows::{ChildWorkflows, DurableBody, WorkflowCode};
@@ -63,10 +64,10 @@ use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError
 use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
 use crate::core::PostgresConfig;
-use crate::db::{CorePool, KeptOpen, LoopWork};
+use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
 use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, FailureDetail, ParentFrame, WakeUpEndNotWrittenFrame, WakeUpFrame,
-    WakeUpPhase,
+    ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
+    WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase,
 };
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
@@ -114,6 +115,68 @@ pub(super) struct ChildWakeUpCore {
     pool: Arc<CorePool>,
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
+    /// The feed events that the transactions of the pool committed and the
+    /// parent has not got yet; none when the parent does not forward
+    /// notices.
+    notice_tap: NoticeTap,
+}
+
+/// Whether the pool of a child taps the feed events that it commits.
+#[derive(Clone)]
+pub(super) enum NoticeTap {
+    /// The parent forwards no notices: nothing is read or kept.
+    NotTapped,
+    /// The pool keeps the committed feed events here.
+    Tapped(Arc<FeedTap>),
+}
+
+impl ChildWakeUpCore {
+    /// The pool of the wake-ups, for the tests of the notice tap.
+    #[cfg(test)]
+    pub(super) fn pool(&self) -> &Arc<CorePool> {
+        &self.pool
+    }
+
+    /// The `notice_events` frames of the feed events that the pool committed
+    /// since the last call, one per feed group, in commit order. A group
+    /// whose bytes do not make a batch is dropped and logged: its events stay
+    /// in the feed.
+    pub(super) fn take_notice_frames(&self) -> Vec<ChildFrame> {
+        let NoticeTap::Tapped(tap) = &self.notice_tap else {
+            return Vec::new();
+        };
+        let dropped = tap.dropped_groups();
+        if dropped > 0 {
+            tracing::warn!(
+                dropped_groups = dropped,
+                "the notice tap of this child dropped feed groups at its bound; the handlers \
+                 of the app do not get their events (the feed holds them)"
+            );
+        }
+        tap.take()
+            .into_iter()
+            .filter_map(|group| {
+                match NoticeBatch::new(
+                    usize::try_from(group.event_count).unwrap_or(0),
+                    group.packed,
+                ) {
+                    Ok(batch) => Some(ChildFrame::NoticeEvents(batch)),
+                    Err(refused) => {
+                        tracing::error!("a feed group of this child is not forwarded: {refused}");
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Send the `notice_events` frames that wait, before the frame that
+    /// reports a wake-up end.
+    pub(super) async fn send_notices(&self, writer: &FrameWriter) {
+        for frame in self.take_notice_frames() {
+            writer.send(frame).await;
+        }
+    }
 }
 
 /// Builds the pool of the wake-ups of a child from `config`, keeping
@@ -126,6 +189,7 @@ pub(super) fn open_wake_up_database(
     config: &PostgresConfig,
     kept_open: KeptOpen,
     check: bool,
+    forwarding: NoticeForwarding,
 ) -> Result<WakeUpDatabase, PoolSettingsError> {
     let handle = CoreHandle::open(
         config,
@@ -134,12 +198,25 @@ pub(super) fn open_wake_up_database(
     )?;
     let pools = handle.pools()?;
     let pool = pools.pools().main_shared();
+    let notice_tap = match forwarding {
+        NoticeForwarding::NotForwarded => NoticeTap::NotTapped,
+        NoticeForwarding::Forwarded => {
+            let tap = Arc::new(FeedTap::new());
+            match pool.tap_feed(Arc::clone(&tap)) {
+                TapFeedOutcome::Tapped => NoticeTap::Tapped(tap),
+                TapFeedOutcome::AlreadyTapped => {
+                    unreachable!("the pool of a child is made here and tapped once")
+                }
+            }
+        }
+    };
     Ok(WakeUpDatabase::Open(Arc::new(ChildWakeUpCore {
         _handle: handle,
         pools,
         pool,
         log: StatementLog::from_echo(config.echo),
         hook_targets: Arc::new(HookTargetCache::new()),
+        notice_tap,
     })))
 }
 
@@ -207,6 +284,7 @@ pub(super) async fn serve_isolated_wake_up(
     };
     match end {
         TurnEnd::Report(frame) => {
+            core.send_notices(&context.writer).await;
             context.writer.send(frame).await;
             next
         }
@@ -333,6 +411,7 @@ fn route_frame(
             | ParentFrame::CancelRun { .. }
             | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)
+            | ParentFrame::WorkerEndedSpan(_)
             | ParentFrame::Stop),
         ) => return FrameRoute::Held(Box::new(other)),
     };

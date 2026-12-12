@@ -70,8 +70,10 @@ use super::supervision::{
     LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath, Supervision,
 };
 use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
+use super::worker_telemetry::WorkerTelemetryParts;
 use super::workflows::modes_of_budget;
 use super::{WorkerRunEnd, WorkerStopped};
+use crate::catalog::BuiltInCode;
 use crate::db::WakeSubscription;
 use crate::telemetry::labels::ClaimPassResult;
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
@@ -80,10 +82,13 @@ use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::BeginRoom;
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
 use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungBudgets};
+use crate::worker::executor::handler_child::{WorkerDecidedEnd, WorkerEndedSpans};
+use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
-    watched_placement, AttemptEnd, ChildOfRun, ClaimRead, ClaimedTask, ExecutionClass,
-    FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement, Submitted,
+    watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ClaimRead, ClaimedTask,
+    ExecutionClass, FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement, Submitted,
+    TimeoutSeen,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
@@ -126,11 +131,10 @@ struct Serving<'a> {
     live_wake_ups: &'a LiveWakeUps,
     /// Where a loop that lost its listener reports its death.
     deaths: &'a ServiceDeaths,
-    /// The telemetry of the worker.
-    telemetry: &'a WorkerTelemetry,
-    /// The metrics endpoint of the worker, whose probes the claim loop
-    /// feeds.
-    endpoint: &'a WorkerEndpoint,
+    /// The telemetry of the worker: its points, the metrics endpoint whose
+    /// probes the claim loop feeds, and where the facts of the spans of the
+    /// attempts that the worker ended go.
+    telemetry: &'a WorkerTelemetryParts,
 }
 
 /// How the services beside the claim loop ended.
@@ -236,8 +240,7 @@ async fn run_services(
         freed: shared.freed,
         live_wake_ups: &booted.beats.wake_ups,
         deaths: shared.deaths,
-        telemetry: &parts.telemetry.telemetry,
-        endpoint: &parts.telemetry.endpoint,
+        telemetry: &parts.telemetry,
     };
     let joined = tokio::join!(
         raise_serve_stop(stop, &drain, shared.deaths, &serve_stop),
@@ -428,6 +431,7 @@ async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Cancel
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
         serving
+            .telemetry
             .endpoint
             .claim_turn_within(CLAIM_POLL_INTERVAL.saturating_add(CLAIM_STEP_ALLOWANCE));
         match claim_once(serving, &std::mem::take(&mut rung), stop).await {
@@ -525,14 +529,17 @@ async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
     {
         Ok(turn) => {
             let dispatched = dispatch_turn(serving, turn);
-            serving.telemetry.claim_pass(match dispatched {
+            serving.telemetry.telemetry.claim_pass(match dispatched {
                 0 => ClaimPassResult::Empty,
                 _ => ClaimPassResult::Claimed,
             });
             dispatched
         }
         Err(error) => {
-            serving.telemetry.claim_pass(ClaimPassResult::Failed);
+            serving
+                .telemetry
+                .telemetry
+                .claim_pass(ClaimPassResult::Failed);
             tracing::warn!(%error, "a claim turn of the worker failed ({error}); it claims again");
             0
         }
@@ -797,7 +804,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
     match child_run_of(attempt, input, serving.queue_names) {
         ChildRun::Ready(claimed) => {
             let task = claimed.task.clone();
-            serving.telemetry.claimed(&QueueWaitFacts {
+            serving.telemetry.telemetry.claimed(&QueueWaitFacts {
                 queue_name: &task.queue_name,
                 execution: task.execution,
                 due_at: attempt.due_at,
@@ -819,7 +826,8 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
                 coordinator: Arc::clone(serving.coordinator),
                 dispatched: Arc::clone(serving.dispatched),
                 freed: Arc::clone(serving.freed),
-                telemetry: serving.telemetry.clone(),
+                telemetry: serving.telemetry.telemetry.clone(),
+                ended_spans: serving.telemetry.ended_spans.clone(),
                 claim_read,
             };
             let _task = serving
@@ -854,6 +862,8 @@ struct EndPaths {
     freed: Arc<Notify>,
     /// The telemetry of the worker.
     telemetry: WorkerTelemetry,
+    /// Where the facts of the span of an attempt that the worker ended go.
+    ended_spans: WorkerEndedSpans,
     /// When the worker read the claim result of the attempt.
     claim_read: ClaimRead,
 }
@@ -889,7 +899,17 @@ async fn settle_attempt(
             paths
                 .telemetry
                 .attempt_placed(&task, paths.claim_read, &placed);
+            let killed_at_deadline = matches!(
+                own,
+                AttemptEnd::TimedOut {
+                    seen: TimeoutSeen::AtKill,
+                    ..
+                }
+            );
             let read = paths.writer.read_end(&task, own);
+            if killed_at_deadline {
+                offer_killed_span(&paths.ended_spans, &task, &placed, &read);
+            }
             paths
                 .telemetry
                 .around_end_write(&task, &placed, read, |read| {
@@ -901,6 +921,46 @@ async fn settle_attempt(
     drop(placement);
     paths.dispatched.attempts.forget(task.task_id);
     log_settlement(&task, settlement);
+}
+
+/// The attempt of `task` ended at the kill of its child at the deadline
+/// (`read`): offer the facts of its span to the handler child, which makes
+/// the span that the killed child never ended.
+pub(super) fn offer_killed_span(
+    ended_spans: &WorkerEndedSpans,
+    task: &ClaimedTask,
+    placed: &ChildPlacement,
+    read: &ReadEnd,
+) {
+    let (
+        ChildPlacement::Placed(placed),
+        ReadEnd::Failed {
+            seat_end,
+            error_code,
+            ..
+        },
+    ) = (placed, read)
+    else {
+        return;
+    };
+    let Some(error_code) = BuiltInCode::from_str_code(error_code) else {
+        tracing::error!(
+            task_id = %task.task_id,
+            "the code {error_code} of an attempt that the worker ended is no built-in code; its \
+             span is not sent"
+        );
+        return;
+    };
+    let _sent = ended_spans.attempt_ended(
+        task,
+        WorkerDecidedEnd {
+            seat_end: *seat_end,
+            error_code,
+            child_execution: placed.child_execution,
+            started_at: placed.wall,
+            ended_at: chrono::Utc::now(),
+        },
+    );
 }
 
 /// Logs a settlement that left the row to recovery or wrote nothing that

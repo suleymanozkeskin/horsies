@@ -16,6 +16,7 @@ pub mod boot;
 pub mod channel;
 pub mod exit;
 mod exit_watch;
+pub mod notice_route;
 pub mod reception;
 pub mod socket;
 pub mod source;

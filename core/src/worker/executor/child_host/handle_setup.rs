@@ -120,6 +120,7 @@ mod tests {
             )
             .expect("1 MiB is a stored value limit"),
             child_kind,
+            notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         }
     }
 

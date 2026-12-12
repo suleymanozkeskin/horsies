@@ -1,0 +1,70 @@
+//! The notice tap of a wake-up child: with `forwarded` in its init frame, the
+//! feed events that its pool commits are kept and leave as `notice_events`
+//! frames; with `not_forwarded` it reads and keeps nothing.
+
+use super::host::child_broker_config;
+use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
+use crate::db::KeptOpen;
+use crate::feed::packed::{decode_group, FeedEventKind};
+use crate::feed::support::{feed_fixture, send_plain_on};
+use crate::worker::executor::protocol::{
+    ChildConnection, ChildFrame, ChildPool, NoticeForwarding, PoolMaxSize, PoolMinSize,
+};
+
+fn child_pool() -> ChildPool {
+    ChildPool {
+        min_size: PoolMinSize::new(0).unwrap(),
+        max_size: PoolMaxSize::new(2).unwrap(),
+        check: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forwarding_child_sends_the_feed_events_that_its_pool_committed_as_notice_frames() {
+    let fx = feed_fixture().await;
+    let config = child_broker_config(fx.pool.url(), &ChildConnection::default(), child_pool());
+    let WakeUpDatabase::Open(core) = open_wake_up_database(
+        &config,
+        KeptOpen::NoConnections,
+        false,
+        NoticeForwarding::Forwarded,
+    )
+    .unwrap() else {
+        panic!("a child with a database opens its pool");
+    };
+
+    let first = send_plain_on(core.pool(), fx.period_14d_class, "one").await;
+    let second = send_plain_on(core.pool(), fx.period_14d_class, "two").await;
+    let frames = core.take_notice_frames();
+
+    assert_eq!(frames.len(), 2, "one frame for the group of each commit");
+    for (frame, run) in frames.iter().zip([first, second]) {
+        let ChildFrame::NoticeEvents(batch) = frame else {
+            panic!("a notice_events frame: {frame:?}");
+        };
+        let events = decode_group(batch.packed(), batch.event_count() as i16).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, FeedEventKind::TaskRunSent);
+        assert_eq!(events[0].subject, Some(run));
+    }
+    assert!(core.take_notice_frames().is_empty(), "each group goes once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_does_not_forward_keeps_and_sends_nothing() {
+    let fx = feed_fixture().await;
+    let config = child_broker_config(fx.pool.url(), &ChildConnection::default(), child_pool());
+    let WakeUpDatabase::Open(core) = open_wake_up_database(
+        &config,
+        KeptOpen::NoConnections,
+        false,
+        NoticeForwarding::NotForwarded,
+    )
+    .unwrap() else {
+        panic!("a child with a database opens its pool");
+    };
+
+    let _run = send_plain_on(core.pool(), fx.period_14d_class, "one").await;
+
+    assert!(core.take_notice_frames().is_empty());
+}

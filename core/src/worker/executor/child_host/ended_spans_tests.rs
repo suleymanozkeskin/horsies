@@ -1,11 +1,10 @@
 //! The span of an attempt that the worker ended, in the handler child: the
-//! client gets the facts of the span once per such attempt, before the
-//! handlers get the event for a plain task; no other event and no scope with
-//! no spans calls the client; a client that panics is caught and the
-//! handlers still get the event; the node of a workflow task is read on the
-//! reader task, never on the dispatch; a failed read, a full queue and the
-//! stop give `WorkflowNotKnown` and are counted. No database and no process:
-//! the node reads are stubs, and the service writes to a socket pair.
+//! client gets the facts of the span once per `worker_ended_span` frame; an
+//! `events` frame and a scope with no spans call nothing; a client that
+//! panics is caught; the parent builds the frame from the claim, with the
+//! trace carrier of the task row and its origin, and builds none when the app
+//! exports no traces. No database and no process: the service writes to a
+//! socket pair.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -16,217 +15,112 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::body_scope::{BodyCarrier, RunWorkflow, WorkflowNodeIndex};
+use super::body_scope::{BodyCarrier, RunWorkflow};
 use super::ended_spans::{
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans, EndedWorkflow,
-    NodeRead, NodeReadFuture, NodeReads, StartedSpans,
 };
 use super::handler_host::{serve_handlers, HandlerChildTimes};
 use super::handlers::EventHandlerSet;
 use super::link::FrameWriter;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::core::config::bounded::BoundedU32;
+use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::task::Execution;
-use crate::core::{BuiltInTaskCode, OperationalCode, OutcomeCode};
 use crate::events::{
-    AnyEvent, AttemptEnd, AttemptEnded, AttemptStart, ChildResult, RunTrace, SlotRecovered,
-    WorkerDecision, WorkflowPlace,
+    AttemptNumber, FeedEventNotice, FeedNotice, RunTrace, TaskEndCauseNotice, TaskRunNotice,
 };
 use crate::process_exit::ProcessExit;
-use crate::worker::executor::protocol::{
-    BoundedText, EventBatch, EventsFrame, ParentFrame, ProcessId, SpanReadCounts, WireEvent,
+use crate::telemetry::trace_carrier::{
+    stored_trace, CarrierRefusalLog, PropagatedTrace, SendTrace,
 };
+use crate::worker::executor::handler_child::{
+    no_spans, span_link, worker_ended_span_frame, SpanOffer, SpanSent, WorkerDecidedEnd,
+    WorkerEndedSpans,
+};
+use crate::worker::executor::protocol::{
+    BoundedText, EventBatch, EventsFrame, ParentFrame, TaskOrigin, WireEvent, WorkerEndedSpanFrame,
+};
+use crate::worker::executor::slots::scripted::claimed_task_for_tests;
+use crate::worker::executor::slots::{ClaimedTask, RetryFacts};
 
 /// The longest wait of a test for the service or a handler.
 const WAIT: Duration = Duration::from_secs(10);
 
-const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
+const STEP_SPAN_ID: &str = "b7ad6b7169203331";
 const TASK_NAME: &str = "app.tasks.charge";
 const QUEUE_NAME: &str = "payments";
 const WORKER_ID: &str = "worker-7";
 
-fn placed_at() -> DateTime<Utc> {
+fn started_at() -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp_nanos(1_700_000_000_000_123_456)
-}
-
-/// The start that a shared child reported for an attempt whose run it
-/// ended at the deadline.
-fn reported_start() -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp_nanos(1_700_000_000_250_456_000)
-}
-
-/// The end of a shared run that its child ended at the deadline, with its
-/// start: the child reported it.
-fn timed_out_in_child() -> AttemptEnd {
-    AttemptEnd::ReportedByChild {
-        result: ChildResult::TimedOut,
-        start: AttemptStart::Reported {
-            started_at: reported_start(),
-        },
-    }
 }
 
 fn ended_at() -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp_nanos(1_700_000_030_500_654_321)
 }
 
-/// The node that links the task of the workflow tests.
-fn linked_node() -> RunWorkflow {
-    RunWorkflow::InWorkflow {
-        workflow_id: Uuid::from_u128(0xf007),
-        node_index: WorkflowNodeIndex::try_from(4).unwrap(),
-        root_workflow_id: Uuid::from_u128(0xf001),
+fn traceparent(span_id: &str) -> String {
+    format!("00-{TRACE_ID}-{span_id}-01")
+}
+
+/// The carrier that a send inside the step `STEP_SPAN_ID` stores.
+fn step_trace() -> RunTrace {
+    let carrier = BTreeMap::from([("traceparent".to_owned(), traceparent(STEP_SPAN_ID))]);
+    let stored = stored_trace(
+        SendTrace::Propagated(PropagatedTrace {
+            carrier,
+            trace_id: hex_bytes(TRACE_ID),
+        }),
+        &CarrierRefusalLog::new(),
+    );
+    let (kind, text, _trace_id) = stored.columns();
+    assert_eq!(kind, "CARRIER");
+    RunTrace::Carrier {
+        text: BoundedText::new(text.expect("a stored carrier has its text").to_owned()).unwrap(),
     }
 }
 
-/// Node reads that answer `answer` and record each task id that they read.
-struct StubReads {
-    answer: NodeRead,
-    reads: Mutex<Vec<Uuid>>,
+fn hex_bytes(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
 }
 
-impl StubReads {
-    fn answering(answer: NodeRead) -> Arc<StubReads> {
-        Arc::new(StubReads {
-            answer,
-            reads: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn reads(&self) -> Vec<Uuid> {
-        self.reads.lock().unwrap().clone()
-    }
+/// A claimed task of attempt 2 with the origin `origin` and the trace
+/// `trace`.
+fn claimed(origin: TaskOrigin, trace: RunTrace) -> ClaimedTask {
+    let mut task = claimed_task_for_tests(7, Execution::SharedThread);
+    task.task_name = TASK_NAME.to_owned();
+    task.queue_name = QUEUE_NAME.to_owned();
+    task.task_origin = origin;
+    task.trace = trace;
+    task.retry = RetryFacts {
+        retry_count: 1,
+        max_retries: 3,
+    };
+    task
 }
 
-impl NodeReads for StubReads {
-    fn read(&self, task_id: Uuid) -> NodeReadFuture {
-        self.reads.lock().unwrap().push(task_id);
-        Box::pin(std::future::ready(self.answer.clone()))
-    }
+fn worker_id() -> BoundedText<255> {
+    BoundedText::new(WORKER_ID.to_owned()).unwrap()
 }
 
-/// Node reads that hold each read until the test adds a permit to `gate`,
-/// then answer `answer`. Each read sends its task id to `entered` when it
-/// starts.
-struct HeldReads {
-    answer: NodeRead,
-    gate: Arc<Semaphore>,
-    entered: Mutex<Sender<Uuid>>,
-}
-
-impl HeldReads {
-    /// Held reads that answer `answer`, and the receiver of the reads that
-    /// started.
-    fn answering(answer: NodeRead) -> (Arc<HeldReads>, Receiver<Uuid>) {
-        let (entered, started) = channel();
-        let reads = Arc::new(HeldReads {
-            answer,
-            gate: Arc::new(Semaphore::new(0)),
-            entered: Mutex::new(entered),
-        });
-        (reads, started)
-    }
-
-    /// Let every held read and every later read end.
-    fn release(&self) {
-        self.gate.add_permits(Semaphore::MAX_PERMITS / 2);
-    }
-}
-
-impl NodeReads for HeldReads {
-    fn read(&self, task_id: Uuid) -> NodeReadFuture {
-        let _sent = self.entered.lock().unwrap().send(task_id);
-        let gate = Arc::clone(&self.gate);
-        let answer = self.answer.clone();
-        Box::pin(async move {
-            let _permit = gate.acquire_owned().await;
-            answer
-        })
-    }
-}
-
-/// The spans of `scope` with `reads`.
-fn spans_with<R: NodeReads + 'static>(scope: EndedSpanScope, reads: &Arc<R>) -> EndedSpans {
-    EndedSpans::with_reads(scope, Arc::clone(reads) as Arc<dyn NodeReads>)
-}
-
-/// The spans of a client that records each span to `seen`, with `reads`.
-fn recording_spans<R: NodeReads + 'static>(seen: Sender<Seen>, reads: &Arc<R>) -> EndedSpans {
-    spans_with(
-        EndedSpanScope::MakeSpans(Arc::new(RecordingSpans {
-            seen: Mutex::new(seen),
-        })),
-        reads,
-    )
-}
-
-/// The span step of `spans` with a queue of `capacity` spans, on the
-/// current runtime.
-fn started(spans: &EndedSpans, capacity: usize) -> StartedSpans {
-    spans.start(NonZeroUsize::new(capacity).unwrap())
-}
-
-/// The next value of `receiver` within [`WAIT`], from a task of a
-/// multi-thread runtime.
-fn next_value<T>(receiver: &Receiver<T>) -> T {
-    tokio::task::block_in_place(|| next_values(receiver, 1))
-        .pop()
-        .unwrap()
-}
-
-/// The end of an attempt that the worker ended for `reason`, of a task whose
-/// send stored a carrier, on an isolated child.
-fn decided(reason: WorkerDecision, workflow: WorkflowPlace) -> AttemptEnd {
-    AttemptEnd::DecidedByWorker {
-        reason,
-        error_code: reason.error_code(),
-        trace: RunTrace::Carrier {
-            text: BoundedText::new(format!(r#"{{"traceparent":"{TRACEPARENT}"}}"#)).unwrap(),
-        },
-        placed_at: placed_at(),
+fn timed_out_at_kill() -> WorkerDecidedEnd {
+    WorkerDecidedEnd {
+        seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: BuiltInCode::TaskTimeout,
         child_execution: Execution::Isolated,
-        worker_id: BoundedText::new(WORKER_ID.to_owned()).unwrap(),
-        workflow,
+        started_at: started_at(),
+        ended_at: ended_at(),
     }
 }
 
-fn reported() -> AttemptEnd {
-    AttemptEnd::ReportedByChild {
-        result: ChildResult::Completed,
-        start: AttemptStart::NotReported,
-    }
-}
-
-fn not_known() -> AttemptEnd {
-    AttemptEnd::NotKnown {
-        child_pid: ProcessId::new(4242).unwrap(),
-    }
-}
-
-/// Attempt 2 of a task of the class `SHARED_THREAD`, which ended with `end`.
-fn attempt_ended(end: AttemptEnd) -> AnyEvent {
-    AnyEvent::from(AttemptEnded {
-        at: ended_at(),
-        task_id: Uuid::from_u128(7),
-        task_name: BoundedText::new(TASK_NAME.to_owned()).unwrap(),
-        queue: BoundedText::new(QUEUE_NAME.to_owned()).unwrap(),
-        execution: Execution::SharedThread,
-        attempt: BoundedU32::try_from(2).unwrap(),
-        end,
-        run_duration: Duration::from_secs(30),
-    })
-}
-
-fn slot_recovered() -> AnyEvent {
-    AnyEvent::from(SlotRecovered {
-        at: ended_at(),
-        child_execution: Execution::Isolated,
-        slot: BoundedU32::try_from(0).unwrap(),
-    })
+fn frame_of(task: &ClaimedTask) -> WorkerEndedSpanFrame {
+    worker_ended_span_frame(task, &worker_id(), timed_out_at_kill()).unwrap()
 }
 
 /// The facts of one span that the client got, owned.
@@ -240,8 +134,8 @@ struct MadeSpan {
     execution: Execution,
     workflow: EndedWorkflow,
     carrier: BodyCarrier,
-    reason: WorkerDecision,
-    error_code: BuiltInTaskCode,
+    seat_end: SeatEndCode,
+    error_code: BuiltInCode,
     started_at: DateTime<Utc>,
     ended_at: DateTime<Utc>,
 }
@@ -257,44 +151,20 @@ impl MadeSpan {
             execution: attempt.execution,
             workflow: attempt.workflow,
             carrier: attempt.carrier.clone(),
-            reason: attempt.reason,
-            error_code: attempt.error_code.clone(),
+            seat_end: attempt.seat_end,
+            error_code: attempt.error_code,
             started_at: attempt.started_at,
             ended_at: attempt.ended_at,
         }
     }
 }
 
-/// The span that the client gets for an attempt of
-/// `attempt_ended(decided(reason, ..))` with the workflow node `workflow`:
-/// the kind of its child, not the class of its task; the carrier read into
-/// its map.
-fn expected_span(reason: WorkerDecision, workflow: EndedWorkflow) -> MadeSpan {
-    MadeSpan {
-        task_id: Uuid::from_u128(7),
-        task_name: TASK_NAME.to_owned(),
-        queue_name: QUEUE_NAME.to_owned(),
-        attempt: 2,
-        worker_id: WORKER_ID.to_owned(),
-        execution: Execution::Isolated,
-        workflow,
-        carrier: BodyCarrier::Carrier(BTreeMap::from([(
-            "traceparent".to_owned(),
-            TRACEPARENT.to_owned(),
-        )])),
-        reason,
-        error_code: reason.error_code(),
-        started_at: placed_at(),
-        ended_at: ended_at(),
-    }
-}
-
-/// What a test sees, in order: a span that the client made, or an
-/// `AttemptEnded` that a handler took, by the kind of its end.
+/// What a test sees, in order: a span that the client made, or an event that
+/// a handler took.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
     Span(MadeSpan),
-    Handled(&'static str),
+    Handled,
 }
 
 /// A client that sends each span that it gets to a channel.
@@ -324,24 +194,10 @@ impl EndedSpanMaker for PanickingSpans {
     }
 }
 
-fn end_kind(end: &AttemptEnd) -> &'static str {
-    match end {
-        AttemptEnd::DecidedByWorker { .. } => "decided",
-        AttemptEnd::ReportedByChild { .. } => "reported",
-        AttemptEnd::NotKnown { .. } => "not known",
-        AttemptEnd::ClaimLost { .. } => "claim lost",
-    }
-}
-
-/// The events frame of `events`, in order.
-fn events_frame(events: &[AnyEvent]) -> EventsFrame {
-    let wire: Vec<WireEvent> = events
-        .iter()
-        .map(|event| WireEvent::of(event).unwrap())
-        .collect();
-    EventsFrame {
-        events: EventBatch::new(&wire).unwrap(),
-    }
+fn recording_spans(seen: Sender<Seen>) -> EndedSpans {
+    EndedSpans::of_this_process(EndedSpanScope::MakeSpans(Arc::new(RecordingSpans {
+        seen: Mutex::new(seen),
+    })))
 }
 
 /// The next `count` values of `receiver`, each within [`WAIT`].
@@ -355,14 +211,26 @@ fn next_values<T>(receiver: &Receiver<T>, count: usize) -> Vec<T> {
         .collect()
 }
 
-/// A handler child that serves `spans` with one handler of `AttemptEnded`,
-/// which sends the kind of each end to `seen`.
+fn feed_event() -> FeedNotice {
+    FeedNotice {
+        event: FeedEventNotice::TaskRun {
+            event: TaskRunNotice::Ended {
+                run: Uuid::from_u128(7),
+                end: crate::catalog::RunEndKind::Completed,
+                cause: TaskEndCauseNotice::NoCause,
+            },
+        },
+    }
+}
+
+/// A handler child that serves `spans` with one handler of the feed events,
+/// which tells `seen` about each event.
 struct Serving {
     parent: tokio::sync::mpsc::Sender<ParentFrame>,
     service: tokio::task::JoinHandle<ServeEnd>,
-    /// The parent's end of the socket. It lives until the service ended:
-    /// a write to a closed peer exits the process with the parent-gone
-    /// code, which ends the whole test binary.
+    /// The parent's end of the socket. It lives until the service ended: a
+    /// write to a closed peer exits the process with the parent-gone code,
+    /// which ends the whole test binary.
     _peer: UnixStream,
 }
 
@@ -372,11 +240,8 @@ impl Serving {
         let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
         let handler_seen = Mutex::new(seen_tx);
         let mut set = EventHandlerSet::new();
-        set.add_blocking::<AttemptEnded>("ends".to_owned(), move |event| {
-            let _sent = handler_seen
-                .lock()
-                .unwrap()
-                .send(Seen::Handled(end_kind(&event.end)));
+        set.add_blocking::<FeedNotice>("events".to_owned(), move |_event| {
+            let _sent = handler_seen.lock().unwrap().send(Seen::Handled);
             Ok(())
         })
         .unwrap();
@@ -397,9 +262,19 @@ impl Serving {
         }
     }
 
-    async fn send(&self, events: &[AnyEvent]) {
+    async fn send_span(&self, frame: WorkerEndedSpanFrame) {
         self.parent
-            .send(ParentFrame::Events(events_frame(events)))
+            .send(ParentFrame::WorkerEndedSpan(frame))
+            .await
+            .unwrap();
+    }
+
+    async fn send_event(&self, event: FeedNotice) {
+        let wire = WireEvent::of(&event.into()).unwrap();
+        self.parent
+            .send(ParentFrame::Events(EventsFrame {
+                events: EventBatch::new(&[wire]).unwrap(),
+            }))
             .await
             .unwrap();
     }
@@ -410,367 +285,191 @@ impl Serving {
     }
 }
 
-/// Serve `spans` with one handler of `AttemptEnded`, which sends the kind
-/// of each end to `seen`, and hand it one events frame of `events`; stop
-/// after `count` values reached `seen`. Returns the values in order.
-async fn serve_and_see(
-    spans: EndedSpans,
-    seen_tx: Sender<Seen>,
-    seen: &Receiver<Seen>,
-    events: &[AnyEvent],
-    count: usize,
-) -> Vec<Seen> {
-    let serving = Serving::start(spans, seen_tx);
-    serving.send(events).await;
-    let values = tokio::task::block_in_place(|| next_values(seen, count));
-    serving.stop().await;
-    values
-}
-
-/// The span of an attempt that the worker ended comes once, with the facts
-/// of its span, before the handler gets the event; an end that the child
-/// reported, an end not known and another event type get no span; a plain
-/// task reads no node.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_span_of_an_attempt_that_the_worker_ended_comes_once_before_its_handlers() {
-    let (seen_tx, seen) = channel::<Seen>();
-    let reads = StubReads::answering(NodeRead::Failed("a plain task reads no node".to_owned()));
-    let spans = recording_spans(seen_tx.clone(), &reads);
-    let events = [
-        attempt_ended(decided(
-            WorkerDecision::TimedOut,
-            WorkflowPlace::NotInWorkflow,
-        )),
-        attempt_ended(reported()),
-        attempt_ended(not_known()),
-        slot_recovered(),
-    ];
-
-    let order = serve_and_see(spans, seen_tx, &seen, &events, 4).await;
-
-    assert_eq!(
-        order,
-        vec![
-            Seen::Span(expected_span(
-                WorkerDecision::TimedOut,
-                EndedWorkflow::Known(RunWorkflow::NotInWorkflow)
-            )),
-            Seen::Handled("decided"),
-            Seen::Handled("reported"),
-            Seen::Handled("not known"),
-        ]
-    );
-    assert!(seen.try_recv().is_err(), "no other span");
-    assert!(reads.reads().is_empty(), "a plain task reads no node");
-}
-
-/// A shared run that its child ended at the deadline is an end that the
-/// child reported: the span of the child is the span of the attempt, with
-/// the timeout, so the handler child makes none and the handler gets the
-/// event. A timeout at a kill gets the worker-made span, from the time the
-/// task reached its child. One attempt, one span.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_timeout_that_the_child_reported_gets_no_worker_made_span() {
-    let (seen_tx, seen) = channel::<Seen>();
-    let reads = StubReads::answering(NodeRead::Failed("a plain task reads no node".to_owned()));
-    let spans = recording_spans(seen_tx.clone(), &reads);
-    let events = [
-        attempt_ended(decided(
-            WorkerDecision::TimedOut,
-            WorkflowPlace::NotInWorkflow,
-        )),
-        attempt_ended(timed_out_in_child()),
-    ];
-
-    let order = serve_and_see(spans, seen_tx, &seen, &events, 3).await;
-
-    let killed = MadeSpan {
-        started_at: placed_at(),
-        ..expected_span(
-            WorkerDecision::TimedOut,
-            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
-        )
+fn expected_span(workflow: EndedWorkflow, trace: &RunTrace) -> MadeSpan {
+    let carrier = match trace {
+        RunTrace::Carrier { .. } => BodyCarrier::Carrier(BTreeMap::from([(
+            "traceparent".to_owned(),
+            traceparent(STEP_SPAN_ID),
+        )])),
+        RunTrace::NoCarrier => BodyCarrier::NoCarrier,
     };
-    assert_eq!(
-        order,
-        vec![
-            Seen::Span(killed),
-            Seen::Handled("decided"),
-            Seen::Handled("reported"),
-        ]
-    );
-    assert!(seen.try_recv().is_err(), "no other span");
-}
-
-/// Each reason of the worker gives one span with the code of its attempt
-/// row; a workflow task (a timeout kill among them) waits for its node,
-/// and the reader task makes its span with the node that the read gave.
-/// `NoSpans` reads no event and no node.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_reason_gives_one_span_with_its_code_and_the_node_that_was_read() {
-    let (seen_tx, seen) = channel::<Seen>();
-    let reads = StubReads::answering(NodeRead::Linked(linked_node()));
-    let spans = recording_spans(seen_tx, &reads);
-    let step = started(&spans, 16);
-    let cases = [
-        (
-            WorkerDecision::TimedOut,
-            BuiltInTaskCode::from(OutcomeCode::TaskTimeout),
-        ),
-        (
-            WorkerDecision::TaskBlockedLoop,
-            OperationalCode::TaskBlockedLoop.into(),
-        ),
-        (
-            WorkerDecision::NeighbourBlockedLoop,
-            OperationalCode::NeighbourBlockedLoop.into(),
-        ),
-        (
-            WorkerDecision::ChildLost,
-            OperationalCode::WorkerCrashed.into(),
-        ),
-    ];
-    for (reason, code) in &cases {
-        let event = attempt_ended(decided(*reason, WorkflowPlace::WorkflowNotKnown));
-        assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode, "{reason:?}");
-        match next_value(&seen) {
-            Seen::Span(span) => {
-                assert_eq!(
-                    span,
-                    expected_span(*reason, EndedWorkflow::Known(linked_node())),
-                    "{reason:?}"
-                );
-                assert_eq!(&span.error_code, code, "{reason:?}");
-            }
-            other => panic!("{reason:?} gives one span, not {other:?}"),
-        }
-    }
-    for event in [
-        attempt_ended(reported()),
-        attempt_ended(not_known()),
-        slot_recovered(),
-    ] {
-        assert_eq!(step.step(&event), EndedSpanStep::NotEndedByWorker);
-    }
-    step.stop(WAIT).await;
-    assert!(seen.try_recv().is_err());
-    assert_eq!(reads.reads(), vec![Uuid::from_u128(7); cases.len()]);
-    assert_eq!(spans.read_failures().counts(), SpanReadCounts::default());
-    let off = spans_with(EndedSpanScope::NoSpans, &reads);
-    let off_step = started(&off, 16);
-    let decided_event = attempt_ended(decided(
-        WorkerDecision::TimedOut,
-        WorkflowPlace::WorkflowNotKnown,
-    ));
-    assert_eq!(off_step.step(&decided_event), EndedSpanStep::SpansOff);
-    off_step.stop(WAIT).await;
-    assert_eq!(reads.reads().len(), cases.len(), "spans off read no node");
-}
-
-/// A workflow task killed at its timeout whose node read fails gets its
-/// span with `WorkflowNotKnown`, and the failure is counted; a read that
-/// finds no node gives `WorkflowNotKnown` and counts nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_read_gives_workflow_not_known_and_counts_the_failure() {
-    let cases = [
-        (NodeRead::Failed("the pool is closed".to_owned()), 1),
-        (NodeRead::NotLinked, 0),
-    ];
-    for (answer, failures) in cases {
-        let (seen_tx, seen) = channel::<Seen>();
-        let reads = StubReads::answering(answer.clone());
-        let spans = recording_spans(seen_tx, &reads);
-        let event = attempt_ended(decided(
-            WorkerDecision::TimedOut,
-            WorkflowPlace::WorkflowNotKnown,
-        ));
-
-        let step = started(&spans, 16);
-
-        assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode, "{answer:?}");
-        match next_value(&seen) {
-            Seen::Span(span) => assert_eq!(
-                span,
-                expected_span(WorkerDecision::TimedOut, EndedWorkflow::WorkflowNotKnown),
-                "{answer:?}"
-            ),
-            other => panic!("{answer:?} gives one span, not {other:?}"),
-        }
-        step.stop(WAIT).await;
-        assert_eq!(reads.reads(), vec![Uuid::from_u128(7)], "{answer:?}");
-        assert_eq!(
-            spans.read_failures().counts(),
-            SpanReadCounts {
-                read_failed: failures,
-                not_read: 0
-            },
-            "{answer:?}"
-        );
+    MadeSpan {
+        task_id: Uuid::from_u128(7),
+        task_name: TASK_NAME.to_owned(),
+        queue_name: QUEUE_NAME.to_owned(),
+        attempt: 2,
+        worker_id: WORKER_ID.to_owned(),
+        execution: Execution::Isolated,
+        workflow,
+        carrier,
+        seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: BuiltInCode::TaskTimeout,
+        started_at: started_at(),
+        ended_at: ended_at(),
     }
 }
 
-/// While the read of a node is held, the dispatch goes on: each later span
-/// of a workflow task waits in the queue, and a span that does not fit is
-/// made at once with `WorkflowNotKnown` and counted `not_read`. The spans
-/// that waited get their node when the read ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_queue_makes_the_span_at_once_and_counts_it() {
+async fn a_span_frame_makes_one_span_with_the_facts_of_its_attempt() {
     let (seen_tx, seen) = channel::<Seen>();
-    let (reads, entered) = HeldReads::answering(NodeRead::Linked(linked_node()));
-    let spans = recording_spans(seen_tx, &reads);
-    let step = started(&spans, 1);
-    let event = attempt_ended(decided(
-        WorkerDecision::TimedOut,
-        WorkflowPlace::WorkflowNotKnown,
-    ));
+    let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
+    let task = claimed(TaskOrigin::Plain, step_trace());
 
-    assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
-    let _first_read = tokio::task::block_in_place(|| entered.recv_timeout(WAIT).unwrap());
-    assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
-    assert_eq!(step.step(&event), EndedSpanStep::Made);
-
-    assert_eq!(
-        next_value(&seen),
-        Seen::Span(expected_span(
-            WorkerDecision::TimedOut,
-            EndedWorkflow::WorkflowNotKnown
-        ))
-    );
-    assert_eq!(
-        spans.read_failures().counts(),
-        SpanReadCounts {
-            read_failed: 0,
-            not_read: 1
-        }
-    );
-    reads.release();
-    let waited = tokio::task::block_in_place(|| next_values(&seen, 2));
-    assert_eq!(
-        waited,
-        vec![
-            Seen::Span(expected_span(
-                WorkerDecision::TimedOut,
-                EndedWorkflow::Known(linked_node())
-            ));
-            2
-        ]
-    );
-    step.stop(WAIT).await;
-    assert!(seen.try_recv().is_err(), "no other span");
-}
-
-/// At the stop, the reader task gets the drain; then the span whose read is
-/// held and each span left in the queue are made once with
-/// `WorkflowNotKnown`, and counted `not_read`. A read that ends later makes
-/// no second span.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_stop_makes_each_span_left_once_with_no_node() {
-    let (seen_tx, seen) = channel::<Seen>();
-    let (reads, entered) = HeldReads::answering(NodeRead::Linked(linked_node()));
-    let spans = recording_spans(seen_tx, &reads);
-    let step = started(&spans, 16);
-    let event = attempt_ended(decided(
-        WorkerDecision::ChildLost,
-        WorkflowPlace::WorkflowNotKnown,
-    ));
-    assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
-    let _first_read = tokio::task::block_in_place(|| entered.recv_timeout(WAIT).unwrap());
-    assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
-    assert_eq!(step.step(&event), EndedSpanStep::WaitsForNode);
-
-    step.stop(Duration::from_millis(50)).await;
-    reads.release();
-
-    let made = tokio::task::block_in_place(|| next_values(&seen, 3));
-    assert_eq!(
-        made,
-        vec![
-            Seen::Span(expected_span(
-                WorkerDecision::ChildLost,
-                EndedWorkflow::WorkflowNotKnown
-            ));
-            3
-        ]
-    );
-    assert!(seen.try_recv().is_err(), "no second span");
-    assert!(entered.try_recv().is_err(), "one read only");
-    assert_eq!(
-        spans.read_failures().counts(),
-        SpanReadCounts {
-            read_failed: 0,
-            not_read: 3
-        }
-    );
-}
-
-/// The handlers get each event while the read of a node is held: the read
-/// runs on the reader task, never on the dispatch.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_node_read_never_holds_an_event() {
-    let (seen_tx, seen) = channel::<Seen>();
-    let (reads, entered) = HeldReads::answering(NodeRead::Linked(linked_node()));
-    let spans = recording_spans(seen_tx.clone(), &reads);
-    let serving = Serving::start(spans, seen_tx);
-
-    serving
-        .send(&[
-            attempt_ended(decided(
-                WorkerDecision::TimedOut,
-                WorkflowPlace::WorkflowNotKnown,
-            )),
-            attempt_ended(reported()),
-        ])
-        .await;
-    let while_held = tokio::task::block_in_place(|| {
-        let _read = entered.recv_timeout(WAIT).unwrap();
-        next_values(&seen, 2)
-    });
-    reads.release();
-    let after = next_value(&seen);
+    serving.send_span(frame_of(&task)).await;
+    let values = tokio::task::block_in_place(|| next_values(&seen, 1));
     serving.stop().await;
 
     assert_eq!(
-        while_held,
-        vec![Seen::Handled("decided"), Seen::Handled("reported")]
+        values,
+        vec![Seen::Span(expected_span(
+            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+            &task.trace
+        ))]
     );
+    assert!(seen.try_recv().is_err(), "no other span");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_span_of_a_graph_node_task_has_no_workflow_attribute() {
+    let (seen_tx, seen) = channel::<Seen>();
+    let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
+    let task = claimed(TaskOrigin::GraphNode, RunTrace::NoCarrier);
+
+    serving.send_span(frame_of(&task)).await;
+    let values = tokio::task::block_in_place(|| next_values(&seen, 1));
+    serving.stop().await;
+
     assert_eq!(
-        after,
-        Seen::Span(expected_span(
-            WorkerDecision::TimedOut,
-            EndedWorkflow::Known(linked_node())
-        ))
+        values,
+        vec![Seen::Span(expected_span(
+            EndedWorkflow::WorkflowNotKnown,
+            &RunTrace::NoCarrier
+        ))]
     );
 }
 
-/// A client that panics is caught at each span; the handler still gets the
-/// event and the service goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_that_panics_is_caught_and_the_handlers_still_get_the_event() {
+async fn a_feed_event_reaches_its_handler_and_makes_no_span() {
+    let (seen_tx, seen) = channel::<Seen>();
+    let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
+
+    serving.send_event(feed_event()).await;
+    let values = tokio::task::block_in_place(|| next_values(&seen, 1));
+    serving.stop().await;
+
+    assert_eq!(values, vec![Seen::Handled]);
+    assert!(seen.try_recv().is_err(), "no span for an event");
+}
+
+#[test]
+fn a_scope_with_no_spans_calls_no_client() {
+    let spans = EndedSpans::of_this_process(EndedSpanScope::NoSpans);
+    let frame = frame_of(&claimed(TaskOrigin::Plain, RunTrace::NoCarrier));
+    assert_eq!(spans.make(&frame), EndedSpanStep::SpansOff);
+}
+
+#[test]
+fn a_client_that_panics_is_caught_and_the_next_span_is_made() {
     install_panic_hook();
     let maker = Arc::new(PanickingSpans {
         calls: AtomicUsize::new(0),
     });
-    let reads = StubReads::answering(NodeRead::NotLinked);
-    let panicking = || {
-        spans_with(
-            EndedSpanScope::MakeSpans(Arc::clone(&maker) as Arc<dyn EndedSpanMaker>),
-            &reads,
-        )
-    };
-    let event = attempt_ended(decided(
-        WorkerDecision::ChildLost,
-        WorkflowPlace::NotInWorkflow,
+    let spans = EndedSpans::of_this_process(EndedSpanScope::MakeSpans(
+        Arc::clone(&maker) as Arc<dyn EndedSpanMaker>
     ));
-    let step = started(&panicking(), 16);
-    assert_eq!(step.step(&event), EndedSpanStep::Panicked);
-    step.stop(WAIT).await;
+    let frame = frame_of(&claimed(TaskOrigin::Plain, RunTrace::NoCarrier));
+
+    assert_eq!(spans.make(&frame), EndedSpanStep::Panicked);
+    assert_eq!(spans.make(&frame), EndedSpanStep::Panicked);
+    assert_eq!(maker.calls.load(Ordering::Relaxed), 2);
+}
+
+/// The attempt of a task that its worker killed at the deadline: the parent
+/// builds the frame from the claim, the handler child makes the span, and the
+/// span has the end time of the worker, the code of the attempt row and the
+/// carrier of the task row. The span that the killed child opened never
+/// ended; this one closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_ended_attempt_span_closes() {
+    let (link, queue) = span_link();
+    let parent = WorkerEndedSpans::ToHandlerChild {
+        link: link.clone(),
+        worker_id: worker_id(),
+    };
+    let task = claimed(TaskOrigin::Plain, step_trace());
+
+    let sent = parent.attempt_ended(&task, timed_out_at_kill());
+    assert_eq!(sent, SpanSent::Offered(SpanOffer::Queued));
+    let frames = queue.take_waiting();
+    assert_eq!(frames.len(), 1);
 
     let (seen_tx, seen) = channel::<Seen>();
-    let order = serve_and_see(panicking(), seen_tx, &seen, &[event.clone(), event], 2).await;
+    let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
+    for frame in frames {
+        serving.send_span(frame).await;
+    }
+    let values = tokio::task::block_in_place(|| next_values(&seen, 1));
+    serving.stop().await;
 
+    let Seen::Span(span) = &values[0] else {
+        panic!("one span, not {values:?}");
+    };
+    assert_eq!(span.ended_at, ended_at());
+    assert!(span.ended_at > span.started_at);
+    assert_eq!(span.error_code, BuiltInCode::TaskTimeout);
+    assert_eq!(span.attempt, AttemptNumber::try_from(2).unwrap().get());
+    assert_eq!(link.dropped(), 0);
+}
+
+/// A worker whose app exports no traces builds and sends no frame.
+#[test]
+fn a_worker_with_no_trace_endpoint_sends_no_span_frame() {
+    let task = claimed(TaskOrigin::Plain, step_trace());
+    let sent = WorkerEndedSpans::NoSpans.attempt_ended(&task, timed_out_at_kill());
+    assert_eq!(sent, SpanSent::NotWanted);
+    assert!(no_spans().take_waiting().is_empty());
+}
+
+/// A run starts a wake-up, whose step sends a child task: the carrier that
+/// the step's send stored on the child's row reaches the span of that
+/// child's attempt that the worker ended, unchanged, in the trace of the
+/// run. The core adds no span of its own: the span of each level is the
+/// client's, and the carrier links them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn otel_run_wakeup_step_child_span_tree() {
+    let (link, queue) = span_link();
+    let parent = WorkerEndedSpans::ToHandlerChild {
+        link,
+        worker_id: worker_id(),
+    };
+    // The child task of the step: its row stores the carrier of the step
+    // span, whose trace is the trace of the run and its wake-up.
+    let child = claimed(TaskOrigin::GraphNode, step_trace());
+    let _sent = parent.attempt_ended(&child, timed_out_at_kill());
+    let frame = queue.take_waiting().remove(0);
+    let RunTrace::Carrier { text } = &frame.trace else {
+        panic!("the frame carries the carrier of the row");
+    };
+    let carrier: BTreeMap<String, String> = serde_json::from_str(text.as_str()).unwrap();
+    assert_eq!(carrier["traceparent"], traceparent(STEP_SPAN_ID));
+
+    let (seen_tx, seen) = channel::<Seen>();
+    let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
+    serving.send_span(frame).await;
+    let values = tokio::task::block_in_place(|| next_values(&seen, 1));
+    serving.stop().await;
+
+    let Seen::Span(span) = &values[0] else {
+        panic!("one span, not {values:?}");
+    };
+    // The parent of the child's attempt span is the step span, in the trace
+    // of the run.
     assert_eq!(
-        order,
-        vec![Seen::Handled("decided"), Seen::Handled("decided")]
+        span.carrier,
+        BodyCarrier::Carrier(BTreeMap::from([(
+            "traceparent".to_owned(),
+            traceparent(STEP_SPAN_ID)
+        )]))
     );
-    assert_eq!(maker.calls.load(Ordering::Relaxed), 3);
+    assert_eq!(span.workflow, EndedWorkflow::WorkflowNotKnown);
 }

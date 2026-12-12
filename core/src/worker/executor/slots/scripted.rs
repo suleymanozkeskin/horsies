@@ -98,6 +98,11 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
     }
 }
 
+/// A claimed task with id `number`, for the tests of other modules.
+pub(crate) fn claimed_task_for_tests(number: u128, execution: ExecutionClass) -> ClaimedTask {
+    task(number, execution)
+}
+
 /// The input of every scripted task.
 pub(super) fn input() -> TaskInputText {
     TaskInputText::new("{}".to_owned())
@@ -148,6 +153,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
         )
         .expect("1 MiB is a stored value limit"),
         child_kind,
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
 

@@ -21,11 +21,14 @@
 //! pool with its locks. The server rolls it back when the socket closes. Call
 //! [`Transaction::rollback`] to keep the connection.
 
+use std::sync::Arc;
+
 use tokio_postgres::Row;
 
 use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
 use super::failure::{NotSentCause, StatementFailure};
+use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::pool::PooledConnection;
 use super::statement::{BoundStatement, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -315,6 +318,7 @@ impl Transaction<'_> {
     /// cancel grace is `OutcomeUnknown`.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
+        let tapped = self.read_feed_groups(deadline).await;
         match self.state {
             TransactionState::Open => {
                 let result = self
@@ -322,6 +326,9 @@ impl Transaction<'_> {
                     .command(TransactionCommand::Commit, deadline)
                     .await;
                 self.state = TransactionState::Ended;
+                if let (Ok(()), Some((tap, groups))) = (&result, tapped) {
+                    tap.keep(groups);
+                }
                 if let Err(StatementFailure::NotSent { .. }) = &result {
                     // `COMMIT` was not sent (its deadline had passed), so the
                     // transaction is still open on the server. The connection
@@ -349,6 +356,46 @@ impl Transaction<'_> {
                 })
             }
         }
+    }
+
+    /// With a feed tap on the connection, reads the feed groups that this
+    /// transaction wrote, in the transaction, for the tap to keep when the
+    /// `COMMIT` succeeds. Without a tap, or when the transaction is not open,
+    /// it reads nothing. A failed read fails the transaction like any other
+    /// statement of it.
+    async fn read_feed_groups(
+        &mut self,
+        deadline: WorkDeadline,
+    ) -> Option<(Arc<FeedTap>, Vec<TappedGroup>)> {
+        let tap = self.connection.feed_tap.clone()?;
+        let TransactionState::Open = self.state else {
+            return None;
+        };
+        let rows = match self.query(&READ_OWN_GROUPS.bind().finish(), deadline).await {
+            Ok(rows) => rows,
+            // The failure is in the state of the transaction: the commit
+            // that follows reports it.
+            Err(_recorded_in_state) => return None,
+        };
+        let mut groups = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match (
+                row.try_get::<_, i16>("event_count"),
+                row.try_get::<_, Vec<u8>>("events"),
+            ) {
+                (Ok(event_count), Ok(packed)) => groups.push(TappedGroup {
+                    event_count,
+                    packed,
+                }),
+                (Err(error), _) | (_, Err(error)) => {
+                    tracing::error!(
+                        "a feed group of the transaction has a form that this build does not \
+                         read, so the handlers of this worker do not get it: {error}"
+                    );
+                }
+            }
+        }
+        Some((tap, groups))
     }
 
     /// Rolls the transaction back within `deadline`. Nothing of it commits in

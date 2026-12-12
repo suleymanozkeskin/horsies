@@ -51,8 +51,8 @@ use crate::worker::executor::placement::{
 use crate::worker::executor::protocol::{
     AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
     DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMs,
-    PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild, StartHookLimit,
-    StoredValueLimitBytes, TaskSendPool, ThreadSeats, WakeUpFrame,
+    NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
+    StartHookLimit, StoredValueLimitBytes, TaskSendPool, ThreadSeats, WakeUpFrame,
 };
 use crate::worker::executor::slots::board::DrainingChild;
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
@@ -110,6 +110,9 @@ pub struct ChildLaunch {
     /// ([`crate::worker::executor::protocol::ChildConnection::of_config`]).
     /// Only a child of a worker that serves workflows gets them.
     pub database: ChildDatabaseInit,
+    /// Whether the children that commit feed events send them to the worker
+    /// parent: when the app has an event handler.
+    pub notice_forwarding: NoticeForwarding,
 }
 
 /// How the preload process of the children starts (Linux).
@@ -316,6 +319,10 @@ fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) ->
         child_kind,
         start_hook: launch.start_hook,
         stored_value_limit: facts.stored_value_limit,
+        notice_forwarding: match facts.workload {
+            WorkerWorkloadKind::TasksOnly => NoticeForwarding::NotForwarded,
+            WorkerWorkloadKind::WithWorkflows => launch.notice_forwarding,
+        },
     }
 }
 

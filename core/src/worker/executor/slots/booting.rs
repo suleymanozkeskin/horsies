@@ -13,6 +13,7 @@ use crate::worker::executor::placement::{place_process, ChildCpus};
 use crate::worker::executor::protocol::{
     ChildFrame, ChildKind, InitFrame, ParentFrame, RssReading,
 };
+use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{
     boot_end_of, wait_for_exit, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
     BootReply, ChildChannel, ChildCommand, ChildLost, ChildSource, FrameWait, LastRecord,
@@ -58,6 +59,8 @@ pub(crate) struct BootTarget<'a> {
     pub ready_bound: Duration,
     /// Cancelled at the stop: the attempt kills its child and ends.
     pub stop: &'a CancellationToken,
+    /// Where the `notice_events` frames of the child go.
+    pub notices: NoticeRoute,
 }
 
 impl BootSlot<'_> {
@@ -74,6 +77,7 @@ impl BootSlot<'_> {
             kill_wait: self.kill_wait,
             ready_bound: CHILD_READY_TIMEOUT,
             stop: &self.board.stop,
+            notices: self.board.notice_route().clone(),
         }
     }
 }
@@ -405,11 +409,12 @@ pub(crate) async fn boot_attempt(target: &BootTarget<'_>) -> BootAttempt {
         Err(failure) => return BootAttempt::Ended(BootEnd::Failed(failure)),
     };
     let child_id = spawned.id;
-    let attached = ChildChannel::attach(
+    let attached = ChildChannel::attach_routing(
         spawned,
         target.spawner.clone(),
         target.mailbox,
         target.kill_wait,
+        target.notices.clone(),
     );
     let mut channel = match attached {
         Ok(channel) => channel,
@@ -499,6 +504,7 @@ async fn boot_reply(
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::HandlerStats(_)
+            | ChildFrame::NoticeEvents(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
             | ChildFrame::WakeUpStuck(_),

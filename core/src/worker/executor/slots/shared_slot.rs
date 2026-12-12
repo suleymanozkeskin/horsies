@@ -1409,6 +1409,7 @@ async fn on_frame(
         ChildFrame::RunCancelled(_) => Err(BadFrame::WrongKind("run_cancelled")),
         ChildFrame::IsolatedEndPath(_) => Err(BadFrame::WrongKind("isolated_end_path")),
         ChildFrame::HandlerStats(_) => Err(BadFrame::WrongKind("handler_stats")),
+        ChildFrame::NoticeEvents(_) => Err(BadFrame::WrongKind("notice_events")),
         ChildFrame::WakeUpEnded(ended) => {
             on_wake_up_report(pool, local, generation, WakeUpReport::Ended(ended))
         }

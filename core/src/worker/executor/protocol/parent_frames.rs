@@ -22,16 +22,18 @@ use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
+use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
+use super::task_origin::TaskOrigin;
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
 use crate::broker::registries::WorkflowForm;
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
 use crate::core::task::fencing::TaskAttempt;
-use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
 
 /// The database URL a child connects with. It holds a password, so it
 /// travels in the init frame (never in argv, which `ps` shows) and its debug
@@ -275,6 +277,9 @@ pub struct InitFrame {
     /// The registered stored value limit of the cluster: the largest value
     /// that the child sends to be stored.
     pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the child sends the feed events that it commits to the
+    /// parent, for the handlers of the app.
+    pub notice_forwarding: NoticeForwarding,
 }
 
 /// Whether a child runs the app's start hook before it takes work.
@@ -587,6 +592,9 @@ pub enum ParentFrame {
     /// each child that holds a run after each covered beat pass. No body.
     RunLease(RunLease),
     Events(EventsFrame),
+    /// The facts of the span of an attempt that the worker ended. Sent to a
+    /// handler child only. No body.
+    WorkerEndedSpan(WorkerEndedSpanFrame),
     /// Exit normally. Sent only to a child with no task.
     Stop,
 }
@@ -632,6 +640,7 @@ enum ParentWire<'a> {
         child_kind: ChildKindWire,
         start_hook: StartHookWire,
         stored_value_limit_bytes: u64,
+        notice_forwarding: &'static str,
     },
     Run {
         task_id: Uuid,
@@ -738,6 +747,20 @@ enum ParentWire<'a> {
         lease: RunLeaseWire,
     },
     Events,
+    WorkerEndedSpan {
+        task_id: Uuid,
+        task_name: &'a str,
+        queue_name: &'a str,
+        attempt: u32,
+        worker_id: &'a str,
+        child_execution: serde_json::Value,
+        seat_end: &'static str,
+        error_code: &'static str,
+        started_at: String,
+        ended_at: String,
+        trace: TraceWire<'a>,
+        origin: &'static str,
+    },
     Stop,
 }
 
@@ -1069,6 +1092,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 child_kind: child_kind_wire(init.child_kind),
                 start_hook: start_hook_wire(init.start_hook),
                 stored_value_limit_bytes: init.stored_value_limit.get(),
+                notice_forwarding: init.notice_forwarding.as_str(),
             },
             NO_BODY,
         ),
@@ -1218,6 +1242,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
             NO_BODY,
         ),
         ParentFrame::Events(events) => pack(&ParentWire::Events, events.events.body().as_bytes()),
+        ParentFrame::WorkerEndedSpan(span) => encode_worker_ended_span(span),
         ParentFrame::Stop => pack(&ParentWire::Stop, NO_BODY),
     }
 }
@@ -1308,6 +1333,12 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             Ok(ParentFrame::Events(EventsFrame {
                 events: decode_event_batch(body)?,
             }))
+        }
+        "worker_ended_span" => {
+            no_body("worker_ended_span", &body)?;
+            Ok(ParentFrame::WorkerEndedSpan(decode_worker_ended_span(
+                &fields,
+            )?))
         }
         "stop" => {
             fields.only(&["kind"])?;
@@ -1410,6 +1441,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "child_kind",
         "start_hook",
         "stored_value_limit_bytes",
+        "notice_forwarding",
     ])?;
     let database = match fields.optional_object("database")? {
         Some(db_fields) => Some(decode_database_init(&db_fields)?),
@@ -1423,6 +1455,89 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         child_kind: decode_child_kind(&fields.object("child_kind")?)?,
         start_hook: decode_start_hook(&fields.object("start_hook")?)?,
         stored_value_limit: fields.bounded_count("stored_value_limit_bytes")?,
+        notice_forwarding: decode_notice_forwarding(fields)?,
+    })
+}
+
+fn decode_notice_forwarding(fields: &Fields<'_>) -> Result<NoticeForwarding, MalformedFrame> {
+    NoticeForwarding::parse(fields.text("notice_forwarding")?)
+        .ok_or_else(|| fields.broken_rule("notice_forwarding", "is not forwarded or not_forwarded"))
+}
+
+fn encode_worker_ended_span(
+    span: &WorkerEndedSpanFrame,
+) -> Result<EncodedFrame<'_>, FrameEncodeError> {
+    pack(
+        &ParentWire::WorkerEndedSpan {
+            task_id: span.task_id,
+            task_name: span.task_name.as_str(),
+            queue_name: span.queue_name.as_str(),
+            attempt: span.attempt.get(),
+            worker_id: span.worker_id.as_str(),
+            child_execution: wire_of(&span.child_execution),
+            seat_end: span.seat_end.as_str(),
+            error_code: span.error_code.as_str(),
+            started_at: time_text(&span.started_at),
+            ended_at: time_text(&span.ended_at),
+            trace: trace_wire(&span.trace),
+            origin: span.origin.as_str(),
+        },
+        NO_BODY,
+    )
+}
+
+/// The wire value of a closed type of the event contract. The closed types
+/// give no refusal: a choice is its name.
+fn wire_of<T: EventValue>(value: &T) -> serde_json::Value {
+    match value.to_wire() {
+        Ok(wire) => wire,
+        Err(refusal) => unreachable!("a choice of the contract has a wire form: {refusal}"),
+    }
+}
+
+/// The value of a closed type of the event contract from the field `key`.
+fn closed_value<T: EventValue>(fields: &Fields<'_>, key: &str) -> Result<T, MalformedFrame> {
+    let text = fields.text(key)?;
+    T::from_wire(&serde_json::Value::String(text.to_owned()))
+        .map_err(|_unknown| fields.broken_rule(key, "is not a value of its closed type"))
+}
+
+fn decode_worker_ended_span(fields: &Fields<'_>) -> Result<WorkerEndedSpanFrame, MalformedFrame> {
+    fields.only(&[
+        "kind",
+        "task_id",
+        "task_name",
+        "queue_name",
+        "attempt",
+        "worker_id",
+        "child_execution",
+        "seat_end",
+        "error_code",
+        "started_at",
+        "ended_at",
+        "trace",
+        "origin",
+    ])?;
+    let attempt = u32::try_from(fields.whole("attempt")?)
+        .ok()
+        .and_then(|attempt| AttemptNumber::try_from(attempt).ok())
+        .ok_or_else(|| fields.out_of_bounds("attempt"))?;
+    Ok(WorkerEndedSpanFrame {
+        task_id: fields.task_id("task_id")?,
+        task_name: fields.bounded_text("task_name")?,
+        queue_name: fields.bounded_text("queue_name")?,
+        attempt,
+        worker_id: fields.bounded_text("worker_id")?,
+        child_execution: closed_value(fields, "child_execution")?,
+        seat_end: SeatEndCode::from_str_code(fields.text("seat_end")?)
+            .ok_or_else(|| fields.broken_rule("seat_end", "is not a seat end code"))?,
+        error_code: BuiltInCode::from_str_code(fields.text("error_code")?)
+            .ok_or_else(|| fields.broken_rule("error_code", "is not a built-in code"))?,
+        started_at: fields.time("started_at")?,
+        ended_at: fields.time("ended_at")?,
+        trace: decode_trace(&fields.object("trace")?)?,
+        origin: TaskOrigin::parse(fields.text("origin")?)
+            .map_err(|_unknown| fields.broken_rule("origin", "is not PLAIN or GRAPH_NODE"))?,
     })
 }
 

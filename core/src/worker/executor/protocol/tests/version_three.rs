@@ -13,11 +13,12 @@ use crate::events::{decode_event, AttemptStart, RunTrace, TraceCarrierText};
 const CARRIER: &str =
     r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#;
 
-/// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`.
-const CLAIM_RELEASED: &str = r#"["ClaimReleased",1700000000123456789,"0192f6a1-7b3c-7d4e-8f00-0123456789ab","send_email","default","QUEUE_FULL"]"#;
+/// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`: a feed
+/// event and a retired child slot event.
+const CLAIM_RELEASED: &str = r#"["FeedNotice",["ScheduleFireRefused","nightly",1700000000123456789,"RUN_LIMIT_FULL",1700000000123456790,2]]"#;
 const SLOT_RECOVERED: &str = r#"["SlotRecovered",1700000000123456789,"SHARED_ASYNC",1]"#;
 
-fn carrier_trace() -> RunTrace {
+pub(super) fn carrier_trace() -> RunTrace {
     RunTrace::Carrier {
         text: TraceCarrierText::new(CARRIER.to_owned()).unwrap(),
     }
@@ -79,7 +80,7 @@ fn a_version_two_init_frame_is_a_protocol_mismatch() {
             r#""process_name":"horsies-child","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
             r#""check":true},"task_send_pool":2},"#,
-            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
+            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
         ),
         b"",
     );
@@ -734,7 +735,7 @@ fn a_reported_start_round_trips_exactly() {
 // The handler kind
 // ---------------------------------------------------------------------------
 
-fn handler_init() -> InitFrame {
+pub(super) fn handler_init() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
@@ -751,6 +752,7 @@ fn handler_init() -> InitFrame {
         child_kind: ChildKind::Handler(HandlerChild {
             task_send_pool: TaskSendPool::new(2).unwrap(),
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
 
@@ -767,7 +769,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
                 r#""child_kind":{"kind":"handler","task_send_pool":2},"#,
-                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576}"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
             b"",
         ),
@@ -922,53 +924,40 @@ fn a_batch_holds_one_to_the_most_events() {
     );
 }
 
-/// The wire form of an `AttemptEnded` of an attempt that the worker ended,
-/// with the largest numbers, the longest names of each closed set, a task name of 255, a queue name of 255 and a worker id of 255
-/// characters that JSON writes as 6 bytes each, and the internal carrier
-/// `text`.
-fn largest_attempt_ended(text: &str) -> crate::events::AnyEvent {
+/// The wire form of the largest feed event: the end request of a workflow
+/// run with a reason of the most characters, each of which JSON writes as 6
+/// bytes.
+fn largest_feed_notice() -> crate::events::AnyEvent {
     let wire = json!([
-        "AttemptEnded",
-        i64::MAX,
-        "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-        "\u{1}".repeat(crate::events::MAX_EVENT_TASK_NAME_CHARS),
-        "\u{1}".repeat(crate::events::MAX_EVENT_QUEUE_NAME_CHARS),
-        "SHARED_THREAD",
-        crate::events::MAX_ATTEMPT,
+        "FeedNotice",
         [
-            "DecidedByWorker",
-            "NEIGHBOUR_BLOCKED_LOOP",
-            "RUN_RECOVERY_LIMIT_REACHED",
-            ["Carrier", text],
-            i64::MAX,
-            "SHARED_THREAD",
-            "\u{1}".repeat(crate::events::MAX_EVENT_WORKER_ID_CHARS),
-            "WORKFLOW_NOT_KNOWN"
-        ],
-        u64::MAX,
+            "WorkflowRun",
+            [
+                "EndRequested",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+                ["Known", i64::MAX],
+                "\u{1}".repeat(crate::events::MAX_EVENT_REASON_CHARS)
+            ]
+        ]
     ]);
     decode_event(&wire).unwrap()
 }
 
-/// A carrier that the send stores has at most
-/// `MAX_TRACE_CARRIER_BYTES` bytes of printable ASCII, which JSON writes as
-/// at most 2 bytes each: the largest event fits its bound.
+/// The largest feed event fits the bound of an event of a frame.
 #[test]
-fn the_largest_event_of_a_stored_carrier_fits_its_bound() {
-    let backslashes = "\\".repeat(crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES);
-    let event = WireEvent::of(&largest_attempt_ended(&backslashes)).unwrap();
+fn the_largest_feed_event_fits_its_bound() {
+    let event = WireEvent::of(&largest_feed_notice()).unwrap();
     assert!(event.as_str().len() <= MAX_EVENT_WIRE_BYTES);
 }
 
-/// An event over its bound is refused with its type and its size; the
-/// writer drops it and counts it.
+/// An event over its bound is refused with its type, its size and the
+/// bound; the writer drops it and counts it.
 #[test]
 fn an_event_over_its_bound_is_refused() {
-    let controls = "\u{0}".repeat(crate::events::MAX_EVENT_TRACE_CARRIER_CHARS);
-    match WireEvent::of(&largest_attempt_ended(&controls)) {
-        Err(WireEventRefusal::OverBound { event, bytes }) => {
-            assert_eq!(event, "AttemptEnded");
-            assert!(bytes > MAX_EVENT_WIRE_BYTES, "{bytes}");
+    match WireEvent::of_within(&largest_feed_notice(), 100) {
+        Err(WireEventRefusal::OverBound { event, bytes, max }) => {
+            assert_eq!((event, max), ("FeedNotice", 100));
+            assert!(bytes > 100, "{bytes}");
         }
         other => panic!("expected the bound refusal, got {other:?}"),
     }
@@ -995,10 +984,6 @@ fn the_handler_stats_frame_carries_the_counts_of_each_handler() {
                 counts("app.handlers.on_end", 2, 0),
             ])
             .unwrap(),
-            span_reads: SpanReadCounts {
-                read_failed: 4,
-                not_read: 1,
-            },
             rss: rss(40.5),
         }),
         &framed(
@@ -1006,7 +991,6 @@ fn the_handler_stats_frame_carries_the_counts_of_each_handler() {
                 r#"{"kind":"handler_stats","handlers":["#,
                 r#"{"handler":"app.handlers.on_claim","errors":0,"dropped":3},"#,
                 r#"{"handler":"app.handlers.on_end","errors":2,"dropped":0}],"#,
-                r#""span_read_failed":4,"span_not_read":1,"#,
                 r#""rss_mb":40.5}"#,
             ),
             b"",
@@ -1015,11 +999,10 @@ fn the_handler_stats_frame_carries_the_counts_of_each_handler() {
     assert_child_bytes(
         &ChildFrame::HandlerStats(HandlerStatsFrame {
             handlers: HandlerCountsList::new(Vec::new()).unwrap(),
-            span_reads: SpanReadCounts::default(),
             rss: RssReading::Unreadable,
         }),
         &framed(
-            r#"{"kind":"handler_stats","handlers":[],"span_read_failed":0,"span_not_read":0,"rss_mb":null}"#,
+            r#"{"kind":"handler_stats","handlers":[],"rss_mb":null}"#,
             b"",
         ),
     );
@@ -1031,8 +1014,6 @@ fn each_malformed_handler_stats_frame_is_refused_with_its_field() {
     let meta = json!({
         "kind": "handler_stats",
         "handlers": [entry("a")],
-        "span_read_failed": 0,
-        "span_not_read": 0,
         "rss_mb": 1.0,
     });
     let too_many: Vec<Value> = (0..=MAX_EVENT_HANDLERS)
@@ -1129,20 +1110,6 @@ fn each_malformed_handler_stats_frame_is_refused_with_its_field() {
                 expected: ExpectedType::Number,
             },
         ),
-        (
-            "span_read_failed",
-            None,
-            MalformedFrame::MissingField {
-                field: "span_read_failed".to_owned(),
-            },
-        ),
-        (
-            "span_not_read",
-            Some(json!(-1)),
-            MalformedFrame::OutOfBounds {
-                field: "span_not_read".to_owned(),
-            },
-        ),
     ];
     for (key, value, expected) in cases {
         let changed = with_field(&meta, key, value.clone());
@@ -1197,7 +1164,6 @@ fn a_list_of_handler_counts_names_each_handler_once() {
 fn the_frames_of_a_handler_child_have_their_own_kinds() {
     let stats = encode_child_frame(&ChildFrame::HandlerStats(HandlerStatsFrame {
         handlers: HandlerCountsList::new(Vec::new()).unwrap(),
-        span_reads: SpanReadCounts::default(),
         rss: RssReading::Unreadable,
     }))
     .unwrap()

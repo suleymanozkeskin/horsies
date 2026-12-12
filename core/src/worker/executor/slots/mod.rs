@@ -140,6 +140,7 @@ pub use child_exit::{
     ChildExitReport, ChildExitShare, SettledChildExit, SlotOccupant, WakeUpExitShare,
     WakeUpSettlement, WakeUpSlotOccupant,
 };
+pub use dispatch::TimeoutSeen;
 pub use dispatch::{
     AttemptEnd, AttemptLog, Claimed, ClaimedTask, ExecutionClass, NotRunCause, RetryFacts,
     Settlement, TaskOrigin,
@@ -147,7 +148,7 @@ pub use dispatch::{
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};
 #[cfg(test)]
-pub use dispatch::{CancelledEnd, ReportedEnd, RetryPlacement, TimeoutSeen};
+pub use dispatch::{CancelledEnd, ReportedEnd, RetryPlacement};
 pub use dispatch::{TerminalState, WrittenEnd};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
 pub(crate) use pool::watched_placement;

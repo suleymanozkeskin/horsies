@@ -102,63 +102,6 @@ pub type Priority = BoundedU32<1, MAX_QUEUE_PRIORITY>;
 /// The index of a slot of a worker, from 0.
 pub type SlotIndex = BoundedU32<0, MAX_SLOT_INDEX>;
 
-/// The four built-in task code catalogs. Their wire values are unique
-/// across them.
-pub const BUILT_IN_TASK_CODES: CodeUnion = CodeUnion {
-    alias_name: "BuiltInTaskCode",
-    doc: "A built-in task error code: a member of one of the four built-in code catalogs.",
-    catalogs: &[
-        <OperationalCode as CodeEnum>::CATALOG,
-        <ContractCode as CodeEnum>::CATALOG,
-        <RetrievalCode as CodeEnum>::CATALOG,
-        <OutcomeCode as CodeEnum>::CATALOG,
-    ],
-};
-
-impl EventValue for BuiltInTaskCode {
-    const FORM: ValueForm = ValueForm::Codes(&BUILT_IN_TASK_CODES);
-
-    fn to_wire(&self) -> Result<WireValue, EncodeRefusal> {
-        Ok(WireValue::String(self.as_str().to_owned()))
-    }
-
-    fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
-        let text = wire_text(wire)?;
-        BuiltInTaskCode::parse(text)
-            .ok_or_else(|| DecodeRefusal::unknown_name(BUILT_IN_TASK_CODES.alias_name, text))
-    }
-}
-
-// Deferred to task-path phase: `From<NotRunCause> for ReleaseReason`.
-
-/// The error code of an attempt that ended with a task error.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum AttemptErrorCode {
-    /// A built-in code of the core.
-    BuiltIn { code: BuiltInTaskCode },
-    /// A code that the task chose, of at most 128 characters.
-    Custom { code: CustomCodeText },
-    /// A code that the task chose, of more than 128 characters. The event
-    /// does not carry it; the attempt row and the history row keep it.
-    CustomOverBound,
-}
-
-impl From<&TaskErrorCode> for AttemptErrorCode {
-    fn from(code: &TaskErrorCode) -> Self {
-        match code {
-            TaskErrorCode::BuiltIn(built_in) => Self::BuiltIn {
-                code: built_in.clone(),
-            },
-            TaskErrorCode::Custom(custom) => {
-                match CustomCodeText::new(custom.as_str().to_owned()) {
-                    Ok(text) => Self::Custom { code: text },
-                    Err(_over_bound) => Self::CustomOverBound,
-                }
-            }
-        }
-    }
-}
-
 /// How a run ended after an operator cancelled its task (`cancel_task` with
 /// the policy `INCLUDE_RUNNING`). The cancel statement recorded the attempt as
 /// `CANCELLED` and moved the task to history; what the body returned is
@@ -191,27 +134,6 @@ pub enum LostClaimEnd {
     ChildLost,
 }
 
-/// How the task ended a run that its child reported.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum ChildResult {
-    /// The task returned a value. The attempt outcome is `COMPLETED`.
-    Completed,
-    /// The task returned an error, or a result that the worker could not
-    /// read. The attempt outcome is `FAILED`.
-    Failed { error_code: AttemptErrorCode },
-    /// The worker code of the child failed, not the task. The attempt
-    /// outcome is `WORKER_FAILURE`, with the code `DATABASE_ERROR`.
-    WorkerFailure,
-    /// The deadline of a shared run fired in its child before the task
-    /// ended, and the child ended the run at the deadline. The attempt
-    /// outcome is `FAILED`, with the code `TASK_TIMEOUT`.
-    TimedOut,
-    /// An operator cancelled the task while it ran, and the child ended the
-    /// run as `end` says. The attempt outcome is `CANCELLED`, with the code
-    /// `TASK_CANCELLED`.
-    Cancelled { end: OperatorCancelEnd },
-}
-
 /// When the attempt started: the time of the start write that set the task
 /// RUNNING.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
@@ -223,47 +145,6 @@ pub enum AttemptStart {
     NotReported,
 }
 
-/// Why the worker ended an attempt itself. The attempt outcome is `FAILED`,
-/// except after an operator cancel: `CANCELLED`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
-pub enum WorkerDecision {
-    /// The task reached its timeout, and the worker killed its child. The
-    /// code is `TASK_TIMEOUT`.
-    TimedOut,
-    /// The task held the event loop of its shared async child past the block
-    /// limit; the worker killed the child. The code is `TASK_BLOCKED_LOOP`.
-    TaskBlockedLoop,
-    /// Another task held the event loop of this task's shared async child
-    /// past the block limit; the worker killed the child. The code is
-    /// `NEIGHBOUR_BLOCKED_LOOP`.
-    NeighbourBlockedLoop,
-    /// The child was lost before it reported the end, and its exit was
-    /// seen. The code is `WORKER_CRASHED`.
-    ChildLost,
-    /// An operator cancelled the task while it ran, and the worker killed
-    /// the child before it reported the end: the hard stop after the cancel
-    /// grace of an isolated task, its deadline, or the drain deadline. The
-    /// attempt outcome is `CANCELLED`, with the code `TASK_CANCELLED`.
-    KilledAfterCancel,
-    /// An operator cancelled the task while it ran, and the child was lost
-    /// before it reported the end. The attempt outcome is `CANCELLED`, with
-    /// the code `TASK_CANCELLED`.
-    LostAfterCancel,
-}
-
-impl WorkerDecision {
-    /// The error code that the attempt row records for this end.
-    pub fn error_code(self) -> BuiltInTaskCode {
-        match self {
-            Self::TimedOut => OutcomeCode::TaskTimeout.into(),
-            Self::TaskBlockedLoop => OperationalCode::TaskBlockedLoop.into(),
-            Self::NeighbourBlockedLoop => OperationalCode::NeighbourBlockedLoop.into(),
-            Self::ChildLost => OperationalCode::WorkerCrashed.into(),
-            Self::KilledAfterCancel | Self::LostAfterCancel => OutcomeCode::TaskCancelled.into(),
-        }
-    }
-}
-
 /// The stored trace carrier of a task.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum RunTrace {
@@ -271,65 +152,6 @@ pub enum RunTrace {
     Carrier { text: TraceCarrierText },
     /// The task row has no carrier.
     NoCarrier,
-}
-
-/// What the worker knows of the workflow node that links a task, when it
-/// ends an attempt of the task itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
-pub enum WorkflowPlace {
-    /// No workflow node links the task: the claim read a plain task.
-    NotInWorkflow,
-    /// A workflow node links the task. The worker does not know the workflow
-    /// id, the node index or the root workflow: the start write of the child
-    /// read them, and the child reported no end.
-    WorkflowNotKnown,
-}
-
-/// How an attempt ended.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum AttemptEnd {
-    /// The child reported how the run ended, in a result frame. The span
-    /// that the child opened for the attempt is its span.
-    ReportedByChild {
-        result: ChildResult,
-        start: AttemptStart,
-    },
-    /// The worker ended the attempt with no result frame of the child: it
-    /// killed the child, or the child was lost. The outcome is `FAILED`,
-    /// with the code of `reason`. The span of the child never ended; the
-    /// internal fields are the facts of the span of this attempt that the
-    /// handler child makes.
-    DecidedByWorker {
-        reason: WorkerDecision,
-        /// Internal: the code that the attempt row records for `reason`:
-        /// the `error.type` of the span.
-        #[event_schema(internal)]
-        error_code: BuiltInTaskCode,
-        /// Internal: the trace carrier of the task, the parent of the span.
-        #[event_schema(internal)]
-        trace: RunTrace,
-        /// Internal: when the task reached its child (wall clock of the
-        /// worker): the start of the span.
-        #[event_schema(internal)]
-        placed_at: DateTime<Utc>,
-        /// Internal: the execution class of the child that ran the
-        /// attempt, the execution class of the span.
-        #[event_schema(internal)]
-        child_execution: Execution,
-        /// Internal: the worker that claimed the task and ended the attempt.
-        #[event_schema(internal)]
-        worker_id: WorkerIdText,
-        /// Internal: what the worker knows of the workflow node of the task.
-        #[event_schema(internal)]
-        workflow: WorkflowPlace,
-    },
-    /// The worker killed the child and did not see its exit. Nothing was
-    /// written: stale recovery or the claim lease decides the task.
-    NotKnown { child_pid: ProcessId },
-    /// The claim of the attempt was lost while the run held it, and the
-    /// worker stopped the run; `end` says how the run ended. Nothing was
-    /// written for the attempt.
-    ClaimLost { end: LostClaimEnd },
 }
 
 /// The state of a task row after the sends of an end write whose span
@@ -343,42 +165,6 @@ pub enum SpanEndState {
     /// At least one send reached the database and its answer was lost: it
     /// may have committed, whatever the sends after it gave.
     CommitUnknown,
-}
-
-/// What the worker recorded for the end of an attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum AttemptRecord {
-    /// The task is `COMPLETED`.
-    Completed,
-    /// The task is `FAILED`: no retry is left or admitted.
-    Failed,
-    /// The task is `PENDING` for its next attempt.
-    RetryScheduled {
-        /// The retry count of the task after this attempt.
-        retry_count: RetryCount,
-        /// When the next attempt is due.
-        next_retry_at: DateTime<Utc>,
-    },
-    /// The claim went back to the queue: the task is `PENDING` with the same
-    /// retry count.
-    ClaimReleased,
-    /// The task is no longer held by this claim; nothing was written.
-    NotHeld,
-    /// A stop request (a cancel, an ending, stop steps) reached the task
-    /// while it ran, and its body stopped: the worker wrote the end, and the
-    /// task is `CANCELLED` with the stopper's cause.
-    RecordedByCancel,
-    /// Nothing was written: stale recovery or the claim lease decides the
-    /// task.
-    LeftToRecovery,
-    /// The end-write span ended before a send applied: every send failed
-    /// with an error that may clear, or the one send of an end that the
-    /// worker did not hold failed. The task waits for recovery; `last_send`
-    /// says what the sends of the end left.
-    EndWriteSpanEnded { last_send: SpanEndState },
-    /// The write failed with an error that no retry can clear; the task
-    /// waits for recovery.
-    WriteFailed,
 }
 
 /// Why a slot is down: a boot failure that can clear. The worker boots the

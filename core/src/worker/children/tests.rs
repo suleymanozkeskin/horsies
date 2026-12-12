@@ -29,6 +29,7 @@ fn database() -> ChildDatabaseInit {
 
 fn launch() -> ChildLaunch {
     ChildLaunch {
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         command: ChildCommand {
             program: PathBuf::from("/usr/bin/python3"),
             args: vec!["-m".into(), "horsies.core.worker.child_main".into()],
@@ -423,6 +424,7 @@ fn preload_command() -> ChildCommand {
 
 fn launch_with_preload() -> ChildLaunch {
     ChildLaunch {
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         preload: PreloadProgram::Command(preload_command()),
         ..launch()
     }

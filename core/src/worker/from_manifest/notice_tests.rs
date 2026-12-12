@@ -58,7 +58,7 @@ use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::SendOnce;
 use crate::db::{CorePool, IsolationLevel, TypedStatement};
 use crate::test_support::TestDatabase;
-use crate::worker::cancel_router::StopRoutes;
+use crate::worker::cancel_router::{StopRoutes, CANCEL_CHANNEL};
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_ending_its_run_at_a_cancel, taken_runs_log, TestDir,
@@ -394,14 +394,65 @@ async fn request_stop(pool: &CorePool, class: i16, task_run_id: Uuid) {
     );
 }
 
+/// What the stop request of a test does with the notice of the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopNotice {
+    /// The stop request owes its notice, and the worker (its pump, which the
+    /// feed loop and the claim loop poke) or the test sends it.
+    Owed,
+    /// The database refuses to record the owed notice of the stop: no process
+    /// ever sends it, whichever drain runs. Only the stop poll finds the stop.
+    NeverOwed,
+}
+
+/// The name of the trigger that refuses the owed notice of a stop.
+const BLOCK_STOP_NOTICE_TRIGGER: &str = "horsies_test_block_stop_notice";
+
+/// Installs on `database` a trigger that drops each owed notice of the stop
+/// channel before it is recorded in the outbox, so that the notice of a stop
+/// is never sent by any drain. Every other owed notice is recorded as before.
+async fn block_the_stop_notice(database: &TestDatabase) {
+    let client = database.connect().await;
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION horsies.{BLOCK_STOP_NOTICE_TRIGGER}() RETURNS trigger \
+                 LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF NEW.channel = '{CANCEL_CHANNEL}' THEN RETURN NULL; END IF; \
+                 RETURN NEW; \
+             END $$; \
+             CREATE TRIGGER {BLOCK_STOP_NOTICE_TRIGGER} BEFORE INSERT \
+                 ON horsies.horsies_notice_outbox \
+                 FOR EACH ROW EXECUTE FUNCTION horsies.{BLOCK_STOP_NOTICE_TRIGGER}();"
+        ))
+        .await
+        .expect("install the trigger that refuses the owed notice of a stop");
+}
+
+/// The owed notices of the stop channel that the outbox holds.
+async fn owed_stop_notices(database: &TestDatabase) -> i64 {
+    database
+        .connect()
+        .await
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            &[&CANCEL_CHANNEL],
+        )
+        .await
+        .expect("count the owed notices of the stop channel")
+        .get(0)
+}
+
 /// The stop of the run held by the worker of `document` on `database`
-/// (its child's pid in `pid_file`): `between` runs after the stop request
-/// and before the wait for the end. The run ends cancelled; returns what
-/// the stop notice router routed.
+/// (its child's pid in `pid_file`): `notice` says whether the notice of the
+/// stop can be sent, and `between` runs after the stop request and before
+/// the wait for the end. The run ends cancelled; returns what the stop
+/// notice router routed.
 async fn stop_a_held_run<F, Fut>(
     database: &TestDatabase,
     document: &Value,
     pid_file: &str,
+    notice: StopNotice,
     between: F,
 ) -> StopRoutes
 where
@@ -412,11 +463,22 @@ where
     let class = registered_class(database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
     let task_run_id = send_until_taken(database, &pool, class, pid_file).await;
+    match notice {
+        StopNotice::Owed => {}
+        StopNotice::NeverOwed => block_the_stop_notice(database).await,
+    }
     request_stop(&pool, class, task_run_id).await;
     between().await;
     let record = ended_run(&pool, task_run_id).await;
     pool.close();
     assert_eq!(record.outcome, RunEndKind::Cancelled);
+    if notice == StopNotice::NeverOwed {
+        assert_eq!(
+            owed_stop_notices(database).await,
+            0,
+            "the outbox never held the notice of the stop"
+        );
+    }
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
     assert_nothing_left(Path::new(pid_file), &[database]).await;
@@ -429,7 +491,7 @@ async fn the_stop_of_a_running_task_reaches_its_child_by_its_notice() {
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     let document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MS);
-    let routes = stop_a_held_run(&database, &document, &pid_file, || {
+    let routes = stop_a_held_run(&database, &document, &pid_file, StopNotice::Owed, || {
         send_owed_notices(&database)
     })
     .await;
@@ -452,20 +514,26 @@ async fn a_stop_whose_notice_the_listener_lost_is_found_by_the_stop_poll_at_the_
     let mut document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MS);
     document["database"]["session_database"] =
         json!({"kind": "SEPARATE", "url": proxy.proxy_url_for(database.url())});
-    let routes = stop_a_held_run(&database, &document, &pid_file, || async {
-        proxy.cut_connections();
-        send_owed_notices(&database).await;
-        until(
-            "the listener lost its connection and connects again",
-            END_WAIT,
-            || {
-                let refused = proxy.refused_connections();
-                async move { refused >= 1 }
-            },
-        )
-        .await;
-        proxy.restore_connections();
-    })
+    let routes = stop_a_held_run(
+        &database,
+        &document,
+        &pid_file,
+        StopNotice::Owed,
+        || async {
+            proxy.cut_connections();
+            send_owed_notices(&database).await;
+            until(
+                "the listener lost its connection and connects again",
+                END_WAIT,
+                || {
+                    let refused = proxy.refused_connections();
+                    async move { refused >= 1 }
+                },
+            )
+            .await;
+            proxy.restore_connections();
+        },
+    )
     .await;
     assert_eq!(
         routes,
@@ -484,7 +552,14 @@ async fn a_stop_whose_notice_is_never_sent_is_found_by_the_stop_poll_after_the_n
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
     let document = cancel_ending_document(database.url(), &pid_file, SHORTEST_BEAT_MS);
-    let routes = stop_a_held_run(&database, &document, &pid_file, || async {}).await;
+    let routes = stop_a_held_run(
+        &database,
+        &document,
+        &pid_file,
+        StopNotice::NeverOwed,
+        || async {},
+    )
+    .await;
     assert_eq!(
         routes,
         StopRoutes {

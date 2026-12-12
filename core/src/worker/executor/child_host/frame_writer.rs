@@ -114,6 +114,7 @@ fn route(frame: ChildFrame) -> Routed {
         ChildFrame::Ready(_)
         | ChildFrame::BootFailed(_)
         | ChildFrame::LoopBlocked(_)
+        | ChildFrame::NoticeEvents(_)
         | ChildFrame::HandlerStats(_) => Place::Body(FrameOf::ChildWide),
     };
     match place {

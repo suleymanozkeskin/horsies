@@ -1,7 +1,8 @@
 //! The handler child of a worker: one child process that runs the event
 //! handlers of the app, and makes the spans of the attempts that the worker
-//! ended. The worker sends it the lifecycle events of its points in
-//! `events` frames; it sends `handler_stats` frames back.
+//! ended. The worker sends it the feed events that this worker committed in
+//! `events` frames, and the facts of each span in `worker_ended_span`
+//! frames; it sends `handler_stats` frames back.
 //!
 //! It is not a slot: the slot board, the claim budgets and the pool failure
 //! rule do not see it. Its failures never stop the worker and never touch a
@@ -34,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{DeclaredNames, DeclaredValue, HandlerName};
-use crate::telemetry::labels::{EventDropCause, MemoryProcess, SpanReadFailure};
+use crate::telemetry::labels::{EventDropCause, MemoryProcess};
 use crate::telemetry::registry::{Counter, Gauge, HandleRefused, Registry};
 use crate::telemetry::worker::{EventQueue, EVENT_QUEUE_CAPACITY};
 use crate::worker::executor::placement::ChildCpus;
@@ -44,13 +45,25 @@ use crate::worker::executor::supervisor::{
     ChildCommand, ChildSource, SpawnFuture, SpawnerHandle, CHILD_STOP_TIMEOUT,
 };
 
+mod forward;
 mod serve;
+mod span_sender;
+mod spans;
 pub mod state;
 mod supervise;
 
 #[cfg(test)]
+mod forward_tests;
+#[cfg(test)]
 mod tests;
 
+pub use forward::{
+    start_notice_forwarder, NoticeDecoder, NoticeForwarder, NoticeStatsSnapshot, NOTICE_BATCH_QUEUE,
+};
+pub use span_sender::{
+    worker_ended_span_frame, SpanFrameRefusal, SpanSent, WorkerDecidedEnd, WorkerEndedSpans,
+};
+pub use spans::{no_spans, span_link, SpanLink, SpanOffer, SpanQueue, SPAN_QUEUE_CAPACITY};
 pub use state::{handler_child_json, HandlerChildState, HandlerChildView};
 #[cfg(test)]
 pub use state::{AfterDown, HandlerChildDown, HandlerDownCause};
@@ -160,8 +173,6 @@ pub struct HandlerChildMetrics {
     handler_errors: Counter<(DeclaredValue<HandlerName>,)>,
     /// `horsies.telemetry.handler.dropped{handler}`.
     handler_dropped: Counter<(DeclaredValue<HandlerName>,)>,
-    /// `horsies.spans.worker_ended.read_failures{reason}`.
-    span_read_failures: Counter<(SpanReadFailure,)>,
     /// `horsies.worker.memory.rss{process}`.
     rss: Gauge<(MemoryProcess,)>,
     /// The handler names that the registry declares.
@@ -181,7 +192,6 @@ impl HandlerChildMetrics {
             events_dropped: registry.counter(MetricId::EventsDropped)?,
             handler_errors: registry.counter(MetricId::HandlerErrors)?,
             handler_dropped: registry.counter(MetricId::HandlerDropped)?,
-            span_read_failures: registry.counter(MetricId::SpanReadFailures)?,
             rss: registry.gauge(MetricId::MemoryRss)?,
             handlers: registry.labels().handlers.clone(),
         })
@@ -297,17 +307,19 @@ impl HandlerChildRun {
     pub fn start(
         config: HandlerChildConfig,
         queue: EventQueue,
+        spans: SpanQueue,
         metrics: HandlerChildMetrics,
         spawner: SpawnerHandle,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(ExecSpawns(spawner.clone()));
-        Self::start_from_source(config, queue, metrics, spawner, source)
+        Self::start_from_source(config, queue, spans, metrics, spawner, source)
     }
 
     /// As [`HandlerChildRun::start`], with the children of `source`.
     pub(crate) fn start_from_source(
         config: HandlerChildConfig,
         queue: EventQueue,
+        spans: SpanQueue,
         metrics: HandlerChildMetrics,
         spawner: SpawnerHandle,
         source: Arc<dyn ChildSource>,
@@ -323,6 +335,7 @@ impl HandlerChildRun {
             metrics,
             state,
             stop: stop.clone(),
+            spans,
         };
         let task = tokio::spawn(supervise::supervise(supervision, queue));
         Self {

@@ -76,6 +76,8 @@ mod fresh_child_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod killed_span_tests;
+#[cfg(test)]
 mod loss_tests;
 #[cfg(test)]
 mod metrics_scrape;

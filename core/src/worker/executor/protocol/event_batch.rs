@@ -29,11 +29,12 @@ pub enum WireEventRefusal {
     #[error(transparent)]
     NotEncoded(EventEncodeError),
     /// The wire form of the event is over its bound.
-    #[error(
-        "the {event} event has {bytes} bytes of wire form; the bound is {max}",
-        max = MAX_EVENT_WIRE_BYTES
-    )]
-    OverBound { event: &'static str, bytes: usize },
+    #[error("the {event} event has {bytes} bytes of wire form; the bound is {max}")]
+    OverBound {
+        event: &'static str,
+        bytes: usize,
+        max: usize,
+    },
 }
 
 impl WireEvent {
@@ -43,17 +44,28 @@ impl WireEvent {
     /// form; [`WireEventRefusal::OverBound`] for a wire form over
     /// [`MAX_EVENT_WIRE_BYTES`].
     pub fn of(event: &AnyEvent) -> Result<WireEvent, WireEventRefusal> {
+        Self::of_within(event, MAX_EVENT_WIRE_BYTES)
+    }
+
+    /// The wire form of `event`, at most `max_bytes` bytes. Pure.
+    ///
+    /// Errors: as [`WireEvent::of`], with `max_bytes` as the bound.
+    pub(crate) fn of_within(
+        event: &AnyEvent,
+        max_bytes: usize,
+    ) -> Result<WireEvent, WireEventRefusal> {
         let wire = encode_event(event).map_err(WireEventRefusal::NotEncoded)?;
         let bytes = to_json_bytes(&wire).expect(
             "the wire value of an event holds only texts, whole numbers and arrays, so its \
              encoding cannot fail",
         );
         let text = String::from_utf8(bytes).expect("the JSON encoder writes UTF-8");
-        match text.len() <= MAX_EVENT_WIRE_BYTES {
+        match text.len() <= max_bytes {
             true => Ok(WireEvent(text)),
             false => Err(WireEventRefusal::OverBound {
                 event: event.event_type().name,
                 bytes: text.len(),
+                max: max_bytes,
             }),
         }
     }
