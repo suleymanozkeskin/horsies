@@ -79,6 +79,7 @@ fn limit(
         place_reuse_after: reuse,
         when_full,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     }
 }
 
@@ -105,9 +106,19 @@ async fn harness() -> GraphTestHarness {
     let cfg = HarnessConfig::default()
         .with_run_limit(limit("lim.refuse_task", 1, None, RunLimitWhenFull::Refuse))
         .with_run_limit(limit("lim.wait_one", 1, None, RunLimitWhenFull::Wait))
-        .with_run_limit(limit("lim.fan", 2, None, RunLimitWhenFull::Wait))
-        .with_run_limit(limit("lim.creating", 1, None, RunLimitWhenFull::Refuse))
-        .with_run_limit(limit("lim.keyed", 1, None, RunLimitWhenFull::Wait))
+        .with_run_limit(RunLimitDeclaration {
+            scope: RunLimitScope::CreatingRun,
+            ..limit("lim.fan", 2, None, RunLimitWhenFull::Wait)
+        })
+        .with_run_limit(RunLimitDeclaration {
+            scope: RunLimitScope::CreatingRun,
+            ..limit("lim.creating", 1, None, RunLimitWhenFull::Refuse)
+        })
+        .with_run_limit(RunLimitDeclaration {
+            key_field: Some("tenant".to_owned()),
+            scope: RunLimitScope::InputField,
+            ..limit("lim.keyed", 1, None, RunLimitWhenFull::Wait)
+        })
         .with_run_limit(limit(
             "lim.reuse",
             1,

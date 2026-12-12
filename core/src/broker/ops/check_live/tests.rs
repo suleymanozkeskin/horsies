@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{
-    check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding,
+    check_live, BindingOwner, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding,
     SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
 };
 use crate::broker::core_rows::StatementLog;
@@ -23,8 +23,8 @@ use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest, RunLimitDeclaration,
-    RunLimitWhenFull, SegmentLimit, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    RunLimitScope, RunLimitWhenFull, SegmentLimit, SignalDeclaration, TaskDeclaration, TaskKind,
+    TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
     WorkflowVersionDeclaration,
 };
 use crate::core::config::app_databases::{
@@ -378,6 +378,7 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     }];
     harness
         .db
@@ -398,6 +399,48 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
                 seed_max_open: 3,
                 ..
             }
+        )),
+        "{findings:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn check_live_a_binding_of_another_scope_than_its_limit_is_found() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    harness
+        .db
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_run_limits (run_limit_id, max_open, when_full, name) \
+             VALUES (1, 9, 1, 'wf_limit')",
+            &[],
+        )
+        .await
+        .expect("insert the limit");
+    let bound = harness
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_task_names SET run_limit_id = 1, run_limit_scope = 3 \
+             WHERE name = $1",
+            &[&ALL_TASKS[0]],
+        )
+        .await
+        .expect("bind the task by hand");
+    assert_eq!(bound, 1);
+    let findings = run(&harness, &request, &config, None, &[]).await;
+    assert!(
+        findings.iter().any(|finding| matches!(
+            finding,
+            LiveFinding::RunLimitBindingScopeDiffersFromLimit {
+                limit,
+                owner: BindingOwner::Task { name },
+                binding_scope: RunLimitScope::CreatingRun,
+                limit_scope: RunLimitScope::WholeLimit,
+            } if limit == "wf_limit" && name == ALL_TASKS[0]
         )),
         "{findings:?}"
     );

@@ -558,6 +558,7 @@ async fn a_child_node_at_a_full_wait_limit_waits_in_line_and_starts_when_a_place
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
+            scope: RunLimitScope::WholeLimit,
         })
         .with_workflow(
             WorkflowSpecConfig::graph("wf.lim_child").with_run_limit(RunLimitBinding {

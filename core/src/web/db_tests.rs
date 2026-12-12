@@ -155,7 +155,7 @@ async fn the_registered_run_limits_are_listed_with_their_places_and_the_wait_lin
     let (next_status, next) =
         get(&handler, &format!("/api/run-limits?size=10&after={cursor}")).await;
     assert_eq!(next_status, StatusCode::OK, "{next}");
-    assert_eq!(next["entries"].as_array().expect("entries").len(), 4);
+    assert_eq!(next["entries"].as_array().expect("entries").len(), 5);
     assert_eq!(next["has_more"], false);
 }
 

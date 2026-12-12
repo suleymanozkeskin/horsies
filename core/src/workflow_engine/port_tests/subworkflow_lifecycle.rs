@@ -133,6 +133,7 @@ async fn child_refuse_run_limit_fails_parent_step_with_run_limit_full() {
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
+            scope: RunLimitScope::WholeLimit,
         })
         .with_workflow(
             WorkflowSpecConfig::graph("wf.lim_child").with_run_limit(RunLimitBinding {

@@ -58,12 +58,16 @@ COMMENT ON CONSTRAINT horsies_workflow_versions_mode_known ON horsies_workflow_v
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_limit_shape ON horsies_workflow_versions IS 'readable form: (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))';
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_deadline_shape ON horsies_workflow_versions IS 'readable form: run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval ''0'')';
 
--- horsies_run_limits: 1 of 5 CHECKs in form A
+-- horsies_run_limits: 2 of 6 CHECKs in form A
 ALTER TABLE horsies_run_limits
     DROP CONSTRAINT horsies_run_limits_when_full_known,
+    DROP CONSTRAINT horsies_run_limits_scope_matches_key_field,
     -- readable: when_full IN (1, 2)
-    ADD CONSTRAINT horsies_run_limits_when_full_known CHECK (when_full = ANY ('{1,2}'::smallint[]));
+    ADD CONSTRAINT horsies_run_limits_when_full_known CHECK (when_full = ANY ('{1,2}'::smallint[])),
+    -- readable: scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))
+    ADD CONSTRAINT horsies_run_limits_scope_matches_key_field CHECK (scope = ANY ('{1,2,3}'::smallint[]) AND ((scope = 2) = (key_field IS NOT NULL)));
 COMMENT ON CONSTRAINT horsies_run_limits_when_full_known ON horsies_run_limits IS 'readable form: when_full IN (1, 2)';
+COMMENT ON CONSTRAINT horsies_run_limits_scope_matches_key_field ON horsies_run_limits IS 'readable form: scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))';
 
 -- horsies_hook_targets: 1 of 1 CHECKs in form A
 ALTER TABLE horsies_hook_targets

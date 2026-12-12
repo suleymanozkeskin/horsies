@@ -247,6 +247,7 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
         place_reuse_after: Some(Duration::ZERO),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     assert!(matches!(
         validate_registration_request(&req_zero),
@@ -260,6 +261,7 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
         place_reuse_after: Some(Duration::from_nanos(500)),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     assert!(matches!(
         validate_registration_request(&req_sub_us),
@@ -354,13 +356,15 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 place_reuse_after: Some(Duration::from_secs(5)),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
+                scope: RunLimitScope::WholeLimit,
             },
             RunLimitDeclaration {
                 name: "lim.refuse".to_owned(),
                 initial_max_open: 3,
                 place_reuse_after: None,
                 when_full: RunLimitWhenFull::Refuse,
-                key_field: None,
+                key_field: Some("tenant".to_owned()),
+                scope: RunLimitScope::InputField,
             },
         ],
         tasks: vec![
@@ -841,6 +845,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
         place_reuse_after: Some(Duration::from_secs(5)),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     base.run_limits.push(RunLimitDeclaration {
         name: "lim.b".to_owned(),
@@ -848,6 +853,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Refuse,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     let mut limited_task = queued_task("task.lim", "default", ExecutionMode::Isolated);
     limited_task.run_limit = Some(RunLimitBinding {
@@ -976,7 +982,11 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     });
     assert!(matches!(
         register_worker(&mut client, &task_change_scope).await,
-        Err(RegistrationError::TaskRunLimitConflict { .. })
+        Err(RegistrationError::RunLimitBindingScopeConflict {
+            limit_scope: RunLimitScope::WholeLimit,
+            binding_scope: RunLimitScope::InputField,
+            ..
+        })
     ));
 
     let mut task_add_limit = base.clone();
@@ -1255,6 +1265,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.beta".to_owned(),
@@ -1262,6 +1273,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.tree".to_owned(),
@@ -1269,6 +1281,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::CreatingRun,
     });
     let mut task_alpha = queued_task("task.alpha", "default", ExecutionMode::Isolated);
     task_alpha.run_limit = Some(RunLimitBinding {
@@ -1411,6 +1424,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     req1.run_limits.push(RunLimitDeclaration {
         name: "lim.src_b".to_owned(),
@@ -1418,6 +1432,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     let mut task_a = queued_task("task.src_a", "default", ExecutionMode::Isolated);
     task_a.run_limit = Some(RunLimitBinding {
@@ -1494,6 +1509,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     req_x1
         .workflows
@@ -1585,6 +1601,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.c2".to_owned(),
@@ -1592,6 +1609,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     seed.workflows
         .push(simple_workflow("wf.c1", WorkflowForm::DurableFunction));
@@ -1921,6 +1939,7 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     let live_ids = register_worker(&mut client, &live_req).await.unwrap();
 
@@ -1982,6 +2001,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
         place_reuse_after: Some(weekly_reuse),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     });
     let mut task = queued_task("task.long_bounds", "default", ExecutionMode::Isolated);
     task.run_limit = Some(RunLimitBinding {
@@ -2248,6 +2268,7 @@ fn cycle_limit(name: &str) -> RunLimitDeclaration {
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     }
 }
 
@@ -2467,6 +2488,7 @@ async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_r
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: Some("tenant".to_owned()),
+        scope: RunLimitScope::InputField,
     });
     register_worker(&mut client, &request).await.unwrap();
     let stored: Option<String> = client
@@ -2494,6 +2516,7 @@ async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_r
     ));
     let mut no_field = request.clone();
     no_field.run_limits[0].key_field = None;
+    no_field.run_limits[0].scope = RunLimitScope::WholeLimit;
     assert!(matches!(
         register_worker(&mut client, &no_field).await,
         Err(RegistrationError::RunLimitDefinitionConflict {
@@ -2506,6 +2529,159 @@ async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_r
     assert!(matches!(
         register_worker(&mut client, &empty_field).await,
         Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+fn scoped_limit(name: &str, scope: RunLimitScope) -> RunLimitDeclaration {
+    RunLimitDeclaration {
+        name: name.to_owned(),
+        initial_max_open: 2,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+        key_field: match scope {
+            RunLimitScope::InputField => Some("tenant".to_owned()),
+            RunLimitScope::WholeLimit | RunLimitScope::CreatingRun => None,
+        },
+        scope,
+    }
+}
+
+#[tokio::test]
+async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field() {
+    let db = TestDatabase::create().await;
+    let client = db.connect().await;
+    let insert = |scope: i16, key_field: Option<&'static str>, id: i32| {
+        let client = &client;
+        async move {
+            client
+                .execute(
+                    "INSERT INTO horsies.horsies_run_limits \
+                     (run_limit_id, max_open, when_full, name, key_field, scope) \
+                     VALUES ($1, 1, 1, $2, $3, $4)",
+                    &[&id, &format!("lim.{id}"), &key_field, &scope],
+                )
+                .await
+        }
+    };
+    let refused = |outcome: Result<u64, tokio_postgres::Error>| {
+        let error = outcome.expect_err("the CHECK refuses the row");
+        error
+            .as_db_error()
+            .and_then(|db_error| db_error.constraint().map(str::to_owned))
+            .or_else(|| Some(format!("{error:?}")))
+    };
+    let check = Some("horsies_run_limits_scope_matches_key_field".to_owned());
+
+    assert_eq!(
+        refused(insert(2, None, 1).await),
+        check,
+        "input field without a field"
+    );
+    assert_eq!(
+        refused(insert(1, Some("tenant"), 2).await),
+        check,
+        "whole limit with a field"
+    );
+    assert_eq!(
+        refused(insert(3, Some("tenant"), 3).await),
+        check,
+        "creating run with a field"
+    );
+    assert_eq!(
+        refused(insert(4, None, 4).await),
+        check,
+        "a scope outside 1 to 3"
+    );
+    for (scope, key_field, id) in [(1, None, 5), (2, Some("tenant"), 6), (3, None, 7)] {
+        insert(scope, key_field, id).await.expect("a fitting row");
+    }
+}
+
+#[tokio::test]
+async fn a_registration_that_finds_another_scope_for_a_limit_is_refused() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut request = empty_request("limit-scope-worker");
+    request.queues.push(uncapped_queue("default", 50));
+    request
+        .run_limits
+        .push(scoped_limit("lim.scoped", RunLimitScope::WholeLimit));
+    register_worker(&mut client, &request).await.unwrap();
+    let stored: i16 = client
+        .query_one(
+            "SELECT scope FROM horsies.horsies_run_limits WHERE name = 'lim.scoped'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, RunLimitScope::WholeLimit.as_i16());
+
+    let mut another = request.clone();
+    another.run_limits[0] = scoped_limit("lim.scoped", RunLimitScope::CreatingRun);
+    assert!(matches!(
+        register_worker(&mut client, &another).await,
+        Err(RegistrationError::RunLimitDefinitionConflict { field: "scope", .. })
+    ));
+
+    let mut field_without_scope = request.clone();
+    field_without_scope.run_limits[0].key_field = Some("tenant".to_owned());
+    assert!(matches!(
+        register_worker(&mut client, &field_without_scope).await,
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+    let mut scope_without_field = request.clone();
+    scope_without_field.run_limits[0].scope = RunLimitScope::InputField;
+    assert!(matches!(
+        register_worker(&mut client, &scope_without_field).await,
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_binding_of_another_scope_than_its_limit_is_refused_for_a_task_and_a_workflow_version() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut limits = empty_request("binding-scope-worker");
+    limits.queues.push(uncapped_queue("default", 50));
+    limits
+        .run_limits
+        .push(scoped_limit("lim.whole", RunLimitScope::WholeLimit));
+    register_worker(&mut client, &limits).await.unwrap();
+
+    let mut task_request = limits.clone();
+    let mut task = queued_task("task.bound", "default", ExecutionMode::Isolated);
+    task.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.whole".to_owned(),
+        scope: RunLimitScope::CreatingRun,
+    });
+    task_request.tasks.push(task);
+    assert!(matches!(
+        register_worker(&mut client, &task_request).await,
+        Err(RegistrationError::RunLimitBindingScopeConflict {
+            limit_scope: RunLimitScope::WholeLimit,
+            binding_scope: RunLimitScope::CreatingRun,
+            ..
+        })
+    ));
+
+    let mut version_request = limits.clone();
+    version_request
+        .workflows
+        .push(simple_workflow("wf.bound", WorkflowForm::DurableFunction));
+    let mut version = simple_version("wf.bound", 1, "default", ExecutionMode::Isolated);
+    version.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.whole".to_owned(),
+        scope: RunLimitScope::InputField,
+    });
+    version_request.workflow_versions.push(version);
+    assert!(matches!(
+        register_worker(&mut client, &version_request).await,
+        Err(RegistrationError::RunLimitBindingScopeConflict {
+            limit_scope: RunLimitScope::WholeLimit,
+            binding_scope: RunLimitScope::InputField,
+            ..
+        })
     ));
 }
 

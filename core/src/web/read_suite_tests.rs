@@ -516,8 +516,44 @@ async fn an_input_value_key_that_names_no_key_is_refused() {
     for refused in [no_value, both, not_a_number, stray, no_field] {
         assert_eq!(refused, StatusCode::BAD_REQUEST);
     }
-    assert_eq!(no_field_body["code"], "INVALID_INPUT");
+    assert_eq!(no_field_body["code"], "LIMIT_HAS_NO_KEY_FIELD");
     assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_key_that_does_not_fit_the_scope_of_a_limit_answers_its_own_code() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let run = Uuid::from_u128(7);
+
+    let (value_status, value_body) = get(
+        &handler,
+        "/api/run-limits/wait_per_creating_run/runs?key=INPUT_VALUE&value_int=1",
+    )
+    .await;
+    let (run_status, run_body) = get(
+        &handler,
+        &format!("/api/run-limits/wait_whole/runs?key=CREATING_RUN&creating_run={run}"),
+    )
+    .await;
+    let (no_run_status, no_run_body) = get(
+        &handler,
+        "/api/run-limits/wait_per_field/runs?key=CREATED_BY_NO_RUN",
+    )
+    .await;
+    let (every_status, every_body) = get(
+        &handler,
+        "/api/run-limits/wait_per_creating_run/runs?key=EVERY_KEY",
+    )
+    .await;
+
+    assert_eq!(value_status, StatusCode::BAD_REQUEST, "{value_body}");
+    assert_eq!(value_body["code"], "LIMIT_HAS_NO_KEY_FIELD");
+    assert_eq!(run_status, StatusCode::BAD_REQUEST, "{run_body}");
+    assert_eq!(run_body["code"], "LIMIT_NOT_KEYED_BY_CREATING_RUN");
+    assert_eq!(no_run_status, StatusCode::BAD_REQUEST, "{no_run_body}");
+    assert_eq!(no_run_body["code"], "LIMIT_NOT_KEYED_BY_CREATING_RUN");
+    assert_eq!(every_status, StatusCode::OK, "{every_body}");
 }
 
 // ---- the event stream ----

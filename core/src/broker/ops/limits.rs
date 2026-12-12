@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::list_runs::summary::{decode_summary, RunSummary};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::registries::RunLimitScope;
 use crate::broker::repeat::{
     BinaryReader, FeedPositionText, PageCursorText, TextFormError, TextFormKind,
 };
@@ -36,9 +37,10 @@ const LIMIT_RUNS_CURSOR_LIST_TAG: u8 = 30;
 
 static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_limit_runs",
-    "WITH lim AS (SELECT l.run_limit_id FROM horsies.horsies_run_limits l WHERE l.name = $1), \
+    "WITH lim AS (SELECT l.run_limit_id, l.scope FROM horsies.horsies_run_limits l WHERE l.name = $1), \
           pos AS (SELECT next_position - 1 AS feed_position, \
-                         (SELECT count(*) FROM lim) AS limits \
+                         (SELECT count(*) FROM lim) AS limits, \
+                         (SELECT scope FROM lim) AS limit_scope \
                   FROM horsies.horsies_feed_counter), \
           members AS ( \
             SELECT p.holder_id AS run_id, p.holder_kind AS kind, 1::smallint AS role, \
@@ -80,7 +82,7 @@ static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
               ON v.workflow_version_id = w.workflow_version_id \
             LEFT JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
           ) \
-     SELECT pos.feed_position, pos.limits, page.* \
+     SELECT pos.feed_position, pos.limits, pos.limit_scope, page.* \
      FROM pos LEFT JOIN page ON true \
      ORDER BY page.phase, page.key_digest, page.key_xact",
     &[
@@ -276,8 +278,14 @@ pub enum LimitRunsRead {
     NoSuchLimit {
         name: String,
     },
-    /// The limit declared no key field, so a key value names no key of it.
+    /// The scope of the limit is not the input field, so a key value names
+    /// no key of it.
     LimitHasNoKeyField {
+        name: String,
+    },
+    /// The scope of the limit is not the creating run, so a creating-run key
+    /// names no key of it.
+    LimitNotKeyedByCreatingRun {
         name: String,
     },
 }
@@ -291,19 +299,27 @@ pub enum LimitRunsError {
     KeyValue(#[from] CanonicalKeyError),
 }
 
-static READ_KEY_FIELD: TypedStatement = TypedStatement::new(
-    "ops_read_limit_key_field",
-    "SELECT key_field FROM horsies.horsies_run_limits WHERE name = $1",
+static READ_LIMIT_KEYING: TypedStatement = TypedStatement::new(
+    "ops_read_limit_keying",
+    "SELECT scope, key_field FROM horsies.horsies_run_limits WHERE name = $1",
     &[ParameterType::Text],
 );
+
+/// The `scope` of a limit keyed by an input field (`RunLimitScope::InputField`).
+const INPUT_FIELD_SCOPE_CODE: i16 = RunLimitScope::InputField as i16;
+/// The `scope` of a limit keyed by the creating run (`RunLimitScope::CreatingRun`).
+const CREATING_RUN_SCOPE_CODE: i16 = RunLimitScope::CreatingRun as i16;
 
 /// What the key filter names for one limit.
 enum KeyDigest {
     /// Every key: no digest filter.
     EveryKey,
-    /// The one digest.
+    /// The one digest, of a key that every scope can have.
     One(Uuid),
-    /// The limit declared no key field.
+    /// The one digest of a creating-run key. The page statement reads the
+    /// scope of the limit and refuses a limit of another scope.
+    OneCreatingRun(Uuid),
+    /// The scope of the limit is not the input field.
     NoKeyField,
     /// No limit has the name.
     NoSuchLimit,
@@ -321,26 +337,38 @@ async fn key_digest_of(
     match key {
         LimitKeyFilter::EveryKey => Ok(KeyDigest::EveryKey),
         LimitKeyFilter::WholeLimit => Ok(KeyDigest::One(whole_limit_key_digest(limit_name))),
-        LimitKeyFilter::CreatingRun(run) => Ok(KeyDigest::One(creating_run_limit_key_digest(*run))),
-        LimitKeyFilter::CreatedByNoRun => Ok(KeyDigest::One(no_creating_run_limit_key_digest())),
+        LimitKeyFilter::CreatingRun(run) => Ok(KeyDigest::OneCreatingRun(
+            creating_run_limit_key_digest(*run),
+        )),
+        LimitKeyFilter::CreatedByNoRun => {
+            Ok(KeyDigest::OneCreatingRun(no_creating_run_limit_key_digest()))
+        }
         LimitKeyFilter::InputValue(value) => {
             let name = limit_name.to_owned();
-            let read = READ_KEY_FIELD.bind().value(&name).finish();
+            let read = READ_LIMIT_KEYING.bind().value(&name).finish();
             let rows = query_on(conn, log, &read, deadline)
                 .await
                 .map_err(BrokerError::from)?;
             let Some(row) = rows.first() else {
                 return Ok(KeyDigest::NoSuchLimit);
             };
+            let scope: i16 = column(row, &READ_LIMIT_KEYING, "scope").map_err(BrokerError::from)?;
             let field: Option<String> =
-                column(row, &READ_KEY_FIELD, "key_field").map_err(BrokerError::from)?;
-            match field {
-                None => Ok(KeyDigest::NoKeyField),
-                Some(field) => Ok(KeyDigest::One(input_field_limit_key_digest(
+                column(row, &READ_LIMIT_KEYING, "key_field").map_err(BrokerError::from)?;
+            match (scope == INPUT_FIELD_SCOPE_CODE, field) {
+                (true, Some(field)) => Ok(KeyDigest::One(input_field_limit_key_digest(
                     limit_name,
                     &field,
                     &value.canonical_bytes()?,
                 ))),
+                (false, _) => Ok(KeyDigest::NoKeyField),
+                (true, None) => Err(BrokerError::from(RowDecodeError::Shape {
+                    statement: READ_LIMIT_KEYING.name(),
+                    reason: format!(
+                        "limit `{limit_name}` has scope {INPUT_FIELD_SCOPE_CODE} and no key field"
+                    ),
+                })
+                .into()),
             }
         }
     }
@@ -360,10 +388,11 @@ pub async fn list_limit_runs(
     let deadline = pool.caller_work_deadline();
     let statement = &LIST_LIMIT_RUNS;
     let mut conn = checkout_batch(pool, statement, deadline).await?;
-    let digest =
+    let (digest, creating_run_key) =
         match key_digest_of(&mut conn, log, deadline, &request.limit_name, &request.key).await? {
-            KeyDigest::EveryKey => None,
-            KeyDigest::One(digest) => Some(digest),
+            KeyDigest::EveryKey => (None, false),
+            KeyDigest::One(digest) => (Some(digest), false),
+            KeyDigest::OneCreatingRun(digest) => (Some(digest), true),
             KeyDigest::NoKeyField => {
                 return Ok(LimitRunsRead::LimitHasNoKeyField {
                     name: request.limit_name.clone(),
@@ -375,17 +404,20 @@ pub async fn list_limit_runs(
                 });
             }
         };
-    Ok(read_page(&mut conn, log, deadline, request, digest).await?)
+    Ok(read_page(&mut conn, log, deadline, request, digest, creating_run_key).await?)
 }
 
 /// Reads the page of `request` at the key digest `digest` (`None`: every
-/// key).
+/// key). `creating_run_key` names a digest of a creating-run key: the
+/// statement then answers [`LimitRunsRead::LimitNotKeyedByCreatingRun`] for a
+/// limit of another scope.
 async fn read_page(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
     deadline: crate::db::WorkDeadline,
     request: &LimitRunsRequest,
     digest: Option<Uuid>,
+    creating_run_key: bool,
 ) -> Result<LimitRunsRead, BrokerError> {
     let statement = &LIST_LIMIT_RUNS;
     let role = request.role.map(|role| match role {
@@ -416,6 +448,12 @@ async fn read_page(
     let limits: i64 = column(first, statement, "limits")?;
     if limits == 0 {
         return Ok(LimitRunsRead::NoSuchLimit {
+            name: request.limit_name.clone(),
+        });
+    }
+    let limit_scope: i16 = column(first, statement, "limit_scope")?;
+    if creating_run_key && limit_scope != CREATING_RUN_SCOPE_CODE {
+        return Ok(LimitRunsRead::LimitNotKeyedByCreatingRun {
             name: request.limit_name.clone(),
         });
     }

@@ -142,6 +142,7 @@ impl DurableFixture {
                     place_reuse_after: None,
                     when_full: RunLimitWhenFull::Refuse,
                     key_field: None,
+                    scope: RunLimitScope::WholeLimit,
                 }],
                 tasks: vec![
                     TaskDeclaration {

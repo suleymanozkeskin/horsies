@@ -41,6 +41,12 @@ pub(crate) enum ApiCode {
     RunDroppedByRetention,
     /// The run is not visible yet and may still commit.
     RunNotFoundMayStillCommit,
+    /// A key value names no key of a run limit whose scope is not the input
+    /// field.
+    LimitHasNoKeyField,
+    /// A creating-run key names no key of a run limit whose scope is not the
+    /// creating run.
+    LimitNotKeyedByCreatingRun,
     /// A named object (queue, schedule, step) is not registered.
     ObjectNotFound,
     /// The schedule was removed.
