@@ -32,8 +32,8 @@ use crate::workflow_engine::signals::matching::{
     match_signals, read_matching_inputs_in_tx, UnconsumedSignal,
 };
 use crate::workflow_engine::signals::target_run::{
-    arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, RunRowLock, RunWake,
-    TargetRunFacts, WorkflowRunLeaves,
+    arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, EndWindow, RunRowLock,
+    RunWake, TargetRunFacts, WorkflowRunLeaves,
 };
 use crate::workflow_engine::signals::{
     PreparedMatchKey, PreparedSignal, SignalDelivery, SignalNameKind, SignalRefusal,
@@ -177,6 +177,7 @@ pub(crate) async fn apply_signal_locked_in_tx(
         signal_name_id: name.signal_name_id,
         delivery,
         encoded: &encoded,
+        end_window: target.facts.end_window,
     };
     let signal_seq = insert_signal_row(tx, log, &target.leaves, &row, deadline).await?;
     let inbox = INSERT_SIGNAL_INBOX_ITEM
@@ -456,6 +457,9 @@ struct NewSignalRow<'a> {
     signal_name_id: i32,
     delivery: SignalDelivery,
     encoded: &'a EncodedSignal,
+    /// The end window of the target run, read under the run lock. The feed
+    /// event of an end request carries it.
+    end_window: EndWindow,
 }
 
 /// Inserts the signal row and its feed event (kind 5) in one statement.
@@ -478,6 +482,10 @@ async fn insert_signal_row(
         SignalNameKind::Declared(_) => None,
         SignalNameKind::EndRequest { reason } => Some(reason.as_str()),
     };
+    let end_window_ends_at: Option<DateTime<Utc>> = match row.end_window {
+        EndWindow::EndsAt(window_ends_at) => Some(window_ends_at),
+        EndWindow::NotRequested => None,
+    };
     let sql = insert_signal_sql(&leaves.signals);
     let rows = query_unnamed_in(
         tx,
@@ -499,6 +507,7 @@ async fn insert_signal_row(
             ParameterType::Bytea,
             ParameterType::Bytea,
             ParameterType::Text,
+            ParameterType::Timestamptz,
         ],
         &[
             &prepared.target.workflow_run_id,
@@ -515,6 +524,7 @@ async fn insert_signal_row(
             &row.encoded.payload,
             &row.encoded.match_key_text,
             &reason,
+            &end_window_ends_at,
         ],
         deadline,
     )
@@ -547,10 +557,7 @@ fn insert_signal_sql(signals_leaf: &str) -> String {
                     horsies.horsies_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
                         ins.accept_answer, NULL::smallint, ins.signal_seq, ins.arrived_at, \
                         int4send(ins.signal_name_id) || coalesce(CASE WHEN $14::text IS NOT NULL THEN \
-                            timestamptz_send((SELECT w.end_window_ends_at \
-                                              FROM horsies.horsies_workflow_runs w \
-                                              WHERE w.id = ins.workflow_run_id \
-                                                AND w.retention_class_id = $10)) END, ''::bytea), \
+                            timestamptz_send($15::timestamptz) END, ''::bytea), \
                         $14::text) \
              FROM ins \
          ) \
