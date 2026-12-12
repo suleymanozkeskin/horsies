@@ -447,6 +447,44 @@ fn a_text_over_its_bound_is_refused() {
 }
 
 #[test]
+fn a_queue_name_of_the_most_characters_decodes_and_one_more_is_refused() {
+    let event = <TaskClaimed as EventRecord>::TYPE;
+    let queue = item_of(&event, "queue");
+    let at_bound = with_item(&event, queue, json!("q".repeat(MAX_EVENT_QUEUE_NAME_CHARS)));
+    assert!(decode_event(&at_bound).is_ok());
+    let (_, refusal) = malformed(&with_item(
+        &event,
+        queue,
+        json!("q".repeat(MAX_EVENT_QUEUE_NAME_CHARS + 1)),
+    ));
+    assert_eq!(
+        refusal.cause,
+        DecodeCause::TextOverBound {
+            chars: MAX_EVENT_QUEUE_NAME_CHARS + 1,
+            bound: MAX_EVENT_QUEUE_NAME_CHARS
+        }
+    );
+    assert_eq!(MAX_EVENT_QUEUE_NAME_CHARS, 255);
+}
+
+#[test]
+fn the_retired_nothing_owed_record_is_refused_as_an_unknown_name() {
+    let recorded = <AttemptRecorded as EventRecord>::TYPE;
+    let (_, refusal) = malformed(&with_item(
+        &recorded,
+        item_of(&recorded, "record"),
+        json!(["NothingOwed"]),
+    ));
+    assert_eq!(
+        refusal.cause,
+        DecodeCause::UnknownName {
+            type_name: "AttemptRecord",
+            found: RefusedName::cut("NothingOwed")
+        }
+    );
+}
+
+#[test]
 fn a_uuid_in_another_form_is_refused() {
     let event = <TaskClaimed as EventRecord>::TYPE;
     for text in [

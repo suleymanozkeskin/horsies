@@ -1063,9 +1063,7 @@ mod dead_worker_releaser_tests {
 
     #[tokio::test]
     async fn dead_worker_wake_up_reaping_holds_reaped_at_until_released_and_peer_claims_it() {
-        use crate::broker::claims::{
-            claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
-        };
+        use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
         use crate::broker::partition_maintenance::ensure_partition_coverage;
         use crate::broker::pools::core_pool_for_test_url;
         use crate::broker::registries::{
@@ -1206,7 +1204,6 @@ mod dead_worker_releaser_tests {
                 worker_id: dead.worker_id,
                 routes: vec![route],
                 limit: 2,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -1341,7 +1338,6 @@ mod dead_worker_releaser_tests {
                 worker_id: peer.worker_id,
                 routes: vec![route],
                 limit: 2,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await

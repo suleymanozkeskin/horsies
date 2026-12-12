@@ -25,9 +25,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 #[cfg(test)]
-pub use crate::broker::claims::{
-    claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
-};
+pub use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
 #[cfg(test)]
 use crate::broker::expiry_and_orphans::{run_wake_up_deadline_pass, run_workflow_arrival_pass};
 #[cfg(test)]
@@ -1732,7 +1730,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claim_wake_ups_honors_route_priority_pause_permits_skip_filter_and_generic_plan() {
+    async fn claim_wake_ups_honors_route_priority_pause_permits_and_generic_plan() {
         let fx = setup_wake_up_fixture().await;
 
         let fast_1 = start_run(
@@ -1810,16 +1808,13 @@ mod tests {
             },
         ];
 
-        // Skip `unlim_1` using `SkippedWorkflowRunIds`.
-        let skipped = SkippedWorkflowRunIds::from_ids([unlim_1]).unwrap();
         let out = claim_wake_ups(
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: all_routes.clone(),
-                limit: 5,
-                skipped_workflow_run_ids: skipped,
+                limit: 3,
             },
         )
         .await
@@ -1828,18 +1823,18 @@ mod tests {
         assert!(out.worker_live);
         assert!(!out.cluster_permits_exhausted);
         // Should claim: 2 from `capped` (capped at 2 permits, leaving capped_3),
-        // 0 from paused `fast`, and 1 from `unlimited` (`unlim_2`, skipping `unlim_1`).
+        // 0 from paused `fast`, and 1 from `unlimited` (`unlim_1`, the oldest due).
         assert_eq!(out.claimed.len(), 3);
         let claimed_ids: Vec<Uuid> = out.claimed.iter().map(|c| c.workflow_run_id).collect();
         assert!(!claimed_ids.contains(&fast_1));
-        assert!(!claimed_ids.contains(&unlim_1));
-        assert!(claimed_ids.contains(&unlim_2));
+        assert!(!claimed_ids.contains(&unlim_2));
+        assert!(claimed_ids.contains(&unlim_1));
         // Capped queue claims appear before unlimited (priority 20 < 30) and hold queue_stripe.
         assert_eq!(out.claimed[0].queue_id, fx.capped_queue_id);
         assert_eq!(out.claimed[1].queue_id, fx.capped_queue_id);
         assert!(out.claimed[0].queue_stripe.is_some());
         assert!(out.claimed[1].queue_stripe.is_some());
-        assert_eq!(out.claimed[2].workflow_run_id, unlim_2);
+        assert_eq!(out.claimed[2].workflow_run_id, unlim_1);
         assert_eq!(out.claimed[2].queue_stripe, None);
 
         // Verify capped queue permit stripes reached 0 free while third capped run stays waiting.
@@ -1866,7 +1861,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![all_routes[1]],
                 limit: 2,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -1875,7 +1869,7 @@ mod tests {
         assert_eq!(out_exhausted.exhausted_queue_ids, vec![fx.capped_queue_id]);
         assert!(capped_1 != capped_2 && capped_2 != capped_3);
 
-        // Unpause `fast` -> `fast_1` is claimed ahead of `unlim_1`.
+        // Unpause `fast` -> `fast_1` is claimed ahead of `unlim_2`.
         fx.db
             .client()
             .execute(
@@ -1891,23 +1885,22 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: all_routes,
                 limit: 2,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
         .expect("claim after unpause");
         assert_eq!(out2.claimed.len(), 2);
         assert_eq!(out2.claimed[0].workflow_run_id, fast_1);
-        assert_eq!(out2.claimed[1].workflow_run_id, unlim_1);
+        assert_eq!(out2.claimed[1].workflow_run_id, unlim_2);
 
-        // Verify generic plan uses Index Scan on `horsies_wake_up_queue_claim` with
-        // `NOT coalesce(e.workflow_run_id = ANY($skipped), false)`.
+        // Verify the generic plan of the per-route read uses an Index Scan on
+        // `horsies_wake_up_queue_claim`.
         let explain_client = fx.db.connect().await;
         explain_client
             .batch_execute(
                 "SET enable_seqscan = off; \
                  SET plan_cache_mode = force_generic_plan; \
-                 PREPARE wake_up_claim_plan(int4, int2, uuid[], int4) AS \
+                 PREPARE wake_up_claim_plan(int4, int2, int4) AS \
                  SELECT e.workflow_run_id, e.due_at \
                  FROM horsies.horsies_wake_up_queue e \
                  WHERE e.route_id = $1 \
@@ -1915,17 +1908,16 @@ mod tests {
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
                    AND e.due_at <= horsies.horsies_now() \
-                   AND NOT coalesce(e.workflow_run_id = ANY($3), false) \
                  ORDER BY e.due_at, e.workflow_run_id \
-                 LIMIT $4 \
+                 LIMIT $3 \
                  FOR UPDATE OF e SKIP LOCKED;",
             )
             .await
             .expect("prepare wake-up claim generic plan");
 
         let explain_sql = format!(
-            "EXPLAIN (COSTS OFF) EXECUTE wake_up_claim_plan({}, 25::smallint, ARRAY['{}']::uuid[], 10)",
-            fx.route_fast_shared, fast_1
+            "EXPLAIN (COSTS OFF) EXECUTE wake_up_claim_plan({}, 25::smallint, 10)",
+            fx.route_fast_shared
         );
         let plan_rows = explain_client
             .query(&explain_sql, &[])
@@ -1972,13 +1964,11 @@ mod tests {
             worker_id: fx.worker_a,
             routes: vec![route],
             limit: 4,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
         let req_b = ClaimWakeUpsRequest {
             worker_id: fx.worker_b,
             routes: vec![route],
             limit: 4,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
 
         let (res_a, res_b) = tokio::join!(
@@ -2032,7 +2022,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2068,7 +2057,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2107,7 +2095,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2185,7 +2172,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2230,7 +2216,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2276,7 +2261,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2400,7 +2384,6 @@ mod tests {
                     worker_id: fx.worker_a,
                     routes: vec![shared_route],
                     limit: 1,
-                    skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
                 },
             )
             .await
@@ -2463,7 +2446,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![shared_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2529,7 +2511,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![isolated_route],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await
@@ -2658,7 +2639,6 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![route],
                 limit: 3,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await

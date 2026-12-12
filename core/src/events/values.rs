@@ -362,8 +362,6 @@ pub enum AttemptRecord {
     /// The claim went back to the queue: the task is `PENDING` with the same
     /// retry count.
     ClaimReleased,
-    /// The child wrote what the end needs; the worker owed no write.
-    NothingOwed,
     /// The task is no longer held by this claim; nothing was written.
     NotHeld,
     /// A stop request (a cancel, an ending, stop steps) reached the task

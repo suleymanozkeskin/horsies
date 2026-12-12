@@ -13,8 +13,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{
     release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimRouteInput,
-    ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome, SkippedWorkflowRunIds,
-    WakeUpClaimRouteInput,
+    ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -808,7 +807,6 @@ impl WorkerCoordinator {
             worker_id: self.worker_id,
             routes,
             limit: free_seats,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
         let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
         let pass = run_wake_up_claim_and_begin_pass(

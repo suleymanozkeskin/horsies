@@ -59,8 +59,8 @@ pub const HOST_LINK_FRAME_BOUND: usize = 4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as
 /// The frames the link holds for the host at most in the handler child,
 /// which records no lease: one. With the one frame that the link thread
 /// holds while it waits, that is two `events` frames of at most
-/// `MAX_EVENTS_PER_FRAME × MAX_EVENT_WIRE_BYTES` (2 MiB) of events each, and
-/// the read buffer (at most `READ_BUFFER_BOUND`, about 1 MiB): about 5 MiB.
+/// `MAX_EVENTS_PER_FRAME × MAX_EVENT_WIRE_BYTES` (3 MiB) of events each, and
+/// the read buffer (at most `READ_BUFFER_BOUND`, about 1 MiB): about 7 MiB.
 /// Past that the socket holds the parent back, as when the host read the
 /// socket itself.
 pub(super) const HANDLER_LINK_FRAME_BOUND: usize = 1;

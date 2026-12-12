@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::claims::{
     claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
-    SkippedTaskNameIds, SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+    SkippedTaskNameIds, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -402,7 +402,6 @@ impl DurableFixture {
                     execution_mode: ExecutionMode::Isolated,
                 }],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await

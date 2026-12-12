@@ -11,8 +11,7 @@ use uuid::Uuid;
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
-    ClaimedAttempt, SkippedTaskNameIds, SkippedWorkflowRunIds, TaskRunInputKey,
-    WakeUpClaimRouteInput,
+    ClaimedAttempt, SkippedTaskNameIds, TaskRunInputKey, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -786,7 +785,6 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             routes,
             limit: 1,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
         let entry = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
             .await
@@ -846,7 +844,6 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
             limit: 1,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
             .await
@@ -877,7 +874,6 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
             limit: 1,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
             .await

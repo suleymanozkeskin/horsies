@@ -138,8 +138,8 @@ pub struct CustomQueueConfig {
 }
 
 /// Longest allowed queue name in bytes: the stored bound of
-/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 52 bytes).
-/// A longer name is refused here, before the registry insert would fail that
+/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 255 bytes),
+/// the bound of every other registered name. A longer name is refused here, before the registry insert would fail that
 /// check.
 pub(crate) const MAX_QUEUE_NAME_BYTES: usize = crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
@@ -170,7 +170,7 @@ impl CustomQueueConfig {
     /// - `name` is not empty
     /// - `name` has no whitespace at the start or the end (Python
     ///   `check_queue_name`: `name != name.strip()`)
-    /// - `name` is at most 52 bytes (the stored bound of the queue name)
+    /// - `name` is at most 255 bytes (the stored bound of the queue name)
     /// - `priority` is between 1 and 100 (matching Python `Field(ge=1, le=100)`)
     pub fn validate(&self) -> Vec<CustomQueueConfigError> {
         let mut errors = Vec::new();
@@ -290,25 +290,25 @@ mod tests {
     }
 
     #[test]
-    fn custom_queue_name_at_52_bytes_ok() {
-        // 52 bytes is the stored bound of the queue name.
+    fn custom_queue_name_at_255_bytes_ok() {
+        // 255 bytes is the stored bound of the queue name.
         let config = CustomQueueConfig {
-            name: "a".repeat(52),
+            name: "a".repeat(255),
             priority: 1,
             max_concurrency: Some(5),
         };
         assert!(
             config.validate().is_empty(),
-            "52-byte name must be accepted"
+            "255-byte name must be accepted"
         );
     }
 
     #[test]
-    fn custom_queue_name_over_52_bytes_rejected() {
-        // A 53-byte name is over the stored bound of the queue name and would
+    fn custom_queue_name_over_255_bytes_rejected() {
+        // A 256-byte name is over the stored bound of the queue name and would
         // fail the registry insert. Reject it at config time instead.
         let config = CustomQueueConfig {
-            name: "a".repeat(53),
+            name: "a".repeat(256),
             priority: 1,
             max_concurrency: Some(5),
         };
@@ -317,8 +317,8 @@ mod tests {
         assert!(matches!(
             errors[0],
             CustomQueueConfigError::NameTooLong {
-                len: 53,
-                max: 52,
+                len: 256,
+                max: 255,
                 ..
             }
         ));

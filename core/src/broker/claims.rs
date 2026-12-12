@@ -62,11 +62,6 @@ pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedW
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;
 
-/// Maximum skipped workflow run ids forwarded in one wake-up claim statement.
-/// The served worker skips none; the tests build a list.
-#[cfg(test)]
-pub const MAX_SKIPPED_WORKFLOW_RUN_IDS: usize = MONITORING_LIST_CAP;
-
 /// PostgreSQL advisory lock namespace for workflow runs (`S(R)` / `X(R)`).
 pub const WORKFLOW_RUN_ADVISORY_LOCK_NS: i32 = 1_213_354_823;
 
@@ -499,8 +494,7 @@ static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
 
 /// Fast-path wake-up claim when no individual queue cap is tighter than `effective_limit`.
 ///
-/// Uses `NOT coalesce(e.workflow_run_id = ANY($4::uuid[]), false)` (never `<> ALL`) so
-/// PostgreSQL generic plans stay on `horsies_wake_up_queue_claim`.
+/// The per-route read stays on `horsies_wake_up_queue_claim` under a generic plan.
 static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_simple",
     "WITH routes AS ( \
@@ -546,12 +540,11 @@ static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
                AND e.due_at <= horsies.horsies_now() \
-               AND NOT coalesce(e.workflow_run_id = ANY($4::uuid[]), false) \
              ORDER BY e.due_at, e.workflow_run_id \
-             LIMIT $5 \
+             LIMIT $4 \
              FOR UPDATE OF e SKIP LOCKED \
          ) c \
-         LIMIT $5 \
+         LIMIT $4 \
      ), \
      numbered AS ( \
          SELECT \
@@ -573,13 +566,170 @@ static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              qs.stripe AS queue_stripe, \
              cs.stripe AS cluster_stripe \
          FROM numbered n \
-         LEFT JOIN unnest($7::int2[], $8::int4[], $9::int2[]) \
+         LEFT JOIN unnest($6::int2[], $7::int4[], $8::int2[]) \
               AS qs(queue_id, q_rn, stripe) \
            ON qs.queue_id = n.queue_id \
           AND qs.q_rn = n.q_rn \
-         LEFT JOIN unnest($10::int4[], $11::int2[]) \
+         LEFT JOIN unnest($9::int4[], $10::int2[]) \
               AS cs(g_rn, stripe) \
            ON cs.g_rn = n.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies.horsies_wake_up_queue q \
+         SET state = 2, \
+             worker_id = $5, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.claim_generation, \
+             q.route_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ) \
+     SELECT \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.claim_generation, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         r.workflow_version_id, \
+         wf.name AS workflow_name, \
+         wv.version AS workflow_version, \
+         u.run_limit_id, \
+         u.priority, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     ORDER BY u.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::Int4,      // $4 effective_limit
+        ParameterType::Int4,      // $5 worker_id
+        ParameterType::Int2Array, // $6 queue_slot_queues
+        ParameterType::Int4Array, // $7 queue_slot_ords
+        ParameterType::Int2Array, // $8 queue_slot_stripes
+        ParameterType::Int4Array, // $9 cluster_slot_ords
+        ParameterType::Int2Array, // $10 cluster_slot_stripes
+    ],
+);
+
+/// General-path wake-up claim enforcing distinct per-queue caps alongside the global limit.
+static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
+    "claims_claim_wake_ups_capped",
+    "WITH routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority, r.queue_limit \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[], $4::int4[]) \
+              AS r(route_id, queue_id, queue_priority, queue_limit) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             r.queue_limit, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     candidates AS ( \
+         SELECT \
+             c.workflow_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.queue_limit, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.workflow_run_id, \
+                 e.due_at \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+             ORDER BY e.due_at, e.workflow_run_id \
+             LIMIT least($5, p.queue_limit) \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+     ), \
+     per_queue AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             queue_priority, \
+             queue_limit, \
+             priority, \
+             due_at, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS q_rn \
+         FROM candidates \
+     ), \
+     bounded AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS g_rn \
+         FROM per_queue \
+         WHERE q_rn <= queue_limit \
+         ORDER BY queue_priority, priority, due_at, workflow_run_id \
+         LIMIT $5 \
+     ), \
+     assigned AS ( \
+         SELECT \
+             b.workflow_run_id, \
+             b.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM bounded b \
+         LEFT JOIN unnest($7::int2[], $8::int4[], $9::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = b.queue_id \
+          AND qs.q_rn = b.q_rn \
+         LEFT JOIN unnest($10::int4[], $11::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = b.g_rn \
      ), \
      updated AS ( \
          UPDATE horsies.horsies_wake_up_queue q \
@@ -633,7 +783,7 @@ static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array, // $1 route_ids
         ParameterType::Int2Array, // $2 queue_ids
         ParameterType::Int2Array, // $3 queue_priorities
-        ParameterType::UuidArray, // $4 skipped workflow_run_ids
+        ParameterType::Int4Array, // $4 queue_limits
         ParameterType::Int4,      // $5 effective_limit
         ParameterType::Int4,      // $6 worker_id
         ParameterType::Int2Array, // $7 queue_slot_queues
@@ -641,166 +791,6 @@ static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array, // $9 queue_slot_stripes
         ParameterType::Int4Array, // $10 cluster_slot_ords
         ParameterType::Int2Array, // $11 cluster_slot_stripes
-    ],
-);
-
-/// General-path wake-up claim enforcing distinct per-queue caps alongside the global limit.
-static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
-    "claims_claim_wake_ups_capped",
-    "WITH routes AS ( \
-         SELECT r.route_id, r.queue_id, r.queue_priority, r.queue_limit \
-         FROM unnest($1::int4[], $2::int2[], $3::int2[], $4::int4[]) \
-              AS r(route_id, queue_id, queue_priority, queue_limit) \
-     ), \
-     pairs AS MATERIALIZED ( \
-         SELECT \
-             r.route_id, \
-             r.queue_id, \
-             r.queue_priority, \
-             r.queue_limit, \
-             rp.priority \
-         FROM routes r \
-         JOIN horsies.horsies_route_priorities rp \
-           ON rp.route_id = r.route_id \
-         WHERE NOT EXISTS ( \
-             SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
-             WHERE qp.queue_id = r.queue_id \
-         ) \
-         ORDER BY r.queue_priority, rp.priority, r.route_id \
-     ), \
-     candidates AS ( \
-         SELECT \
-             c.workflow_run_id, \
-             p.queue_id, \
-             p.queue_priority, \
-             p.queue_limit, \
-             p.priority, \
-             c.due_at \
-         FROM ( \
-             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
-             FROM pairs \
-             ORDER BY queue_priority, priority, route_id \
-         ) p \
-         CROSS JOIN LATERAL ( \
-             SELECT \
-                 e.workflow_run_id, \
-                 e.due_at \
-             FROM horsies.horsies_wake_up_queue e \
-             WHERE e.route_id = p.route_id \
-               AND e.priority = p.priority \
-               AND e.claimed_at IS NULL \
-               AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND NOT coalesce(e.workflow_run_id = ANY($5::uuid[]), false) \
-             ORDER BY e.due_at, e.workflow_run_id \
-             LIMIT least($6, p.queue_limit) \
-             FOR UPDATE OF e SKIP LOCKED \
-         ) c \
-     ), \
-     per_queue AS ( \
-         SELECT \
-             workflow_run_id, \
-             queue_id, \
-             queue_priority, \
-             queue_limit, \
-             priority, \
-             due_at, \
-             row_number() OVER ( \
-                 PARTITION BY queue_id \
-                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
-             )::int4 AS q_rn \
-         FROM candidates \
-     ), \
-     bounded AS ( \
-         SELECT \
-             workflow_run_id, \
-             queue_id, \
-             q_rn, \
-             row_number() OVER ( \
-                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
-             )::int4 AS g_rn \
-         FROM per_queue \
-         WHERE q_rn <= queue_limit \
-         ORDER BY queue_priority, priority, due_at, workflow_run_id \
-         LIMIT $6 \
-     ), \
-     assigned AS ( \
-         SELECT \
-             b.workflow_run_id, \
-             b.g_rn, \
-             qs.stripe AS queue_stripe, \
-             cs.stripe AS cluster_stripe \
-         FROM bounded b \
-         LEFT JOIN unnest($8::int2[], $9::int4[], $10::int2[]) \
-              AS qs(queue_id, q_rn, stripe) \
-           ON qs.queue_id = b.queue_id \
-          AND qs.q_rn = b.q_rn \
-         LEFT JOIN unnest($11::int4[], $12::int2[]) \
-              AS cs(g_rn, stripe) \
-           ON cs.g_rn = b.g_rn \
-     ), \
-     updated AS ( \
-         UPDATE horsies.horsies_wake_up_queue q \
-         SET state = 2, \
-             worker_id = $7, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
-             queue_stripe = a.queue_stripe, \
-             cluster_stripe = a.cluster_stripe \
-         FROM assigned a \
-         WHERE q.workflow_run_id = a.workflow_run_id \
-           AND q.claimed_at IS NULL \
-           AND q.parked_at IS NULL \
-         RETURNING \
-             a.g_rn, \
-             q.workflow_run_id, \
-             q.limit_key_digest, \
-             q.due_at, \
-             q.claimed_at, \
-             q.claim_generation, \
-             q.route_id, \
-             q.run_limit_id, \
-             q.priority, \
-             q.retention_class_id, \
-             q.queue_stripe, \
-             q.cluster_stripe \
-     ) \
-     SELECT \
-         u.workflow_run_id, \
-         u.limit_key_digest, \
-         u.due_at, \
-         u.claimed_at, \
-         u.claim_generation, \
-         u.route_id, \
-         r.queue_id, \
-         r.execution_mode, \
-         r.workflow_version_id, \
-         wf.name AS workflow_name, \
-         wv.version AS workflow_version, \
-         u.run_limit_id, \
-         u.priority, \
-         u.retention_class_id, \
-         u.queue_stripe, \
-         u.cluster_stripe \
-     FROM updated u \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-     ORDER BY u.g_rn",
-    &[
-        ParameterType::Int4Array, // $1 route_ids
-        ParameterType::Int2Array, // $2 queue_ids
-        ParameterType::Int2Array, // $3 queue_priorities
-        ParameterType::Int4Array, // $4 queue_limits
-        ParameterType::UuidArray, // $5 skipped workflow_run_ids
-        ParameterType::Int4,      // $6 effective_limit
-        ParameterType::Int4,      // $7 worker_id
-        ParameterType::Int2Array, // $8 queue_slot_queues
-        ParameterType::Int4Array, // $9 queue_slot_ords
-        ParameterType::Int2Array, // $10 queue_slot_stripes
-        ParameterType::Int4Array, // $11 cluster_slot_ords
-        ParameterType::Int2Array, // $12 cluster_slot_stripes
     ],
 );
 
@@ -1121,52 +1111,6 @@ pub struct ClaimAttemptsOutcome {
     pub exhausted_queue_ids: Vec<i16>,
 }
 
-/// Error returned when constructing [`SkippedWorkflowRunIds`] above [`MAX_SKIPPED_WORKFLOW_RUN_IDS`].
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "too many skipped workflow run ids: got {count}, maximum is {MAX_SKIPPED_WORKFLOW_RUN_IDS}"
-)]
-pub struct TooManySkippedWorkflowRuns {
-    pub count: usize,
-}
-
-/// Deduplicated, sorted list of `workflow_run_id`s skipped by a wake-up claim pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SkippedWorkflowRunIds {
-    ids: Vec<Uuid>,
-}
-
-impl SkippedWorkflowRunIds {
-    /// Empty skip list.
-    pub fn none() -> Self {
-        Self { ids: Vec::new() }
-    }
-
-    /// Build a bounded, sorted, deduplicated skip list.
-    #[cfg(test)]
-    pub fn from_ids(
-        ids: impl IntoIterator<Item = Uuid>,
-    ) -> Result<Self, TooManySkippedWorkflowRuns> {
-        let mut unique: BTreeSet<Uuid> = BTreeSet::new();
-        for id in ids {
-            unique.insert(id);
-        }
-        if unique.len() > MAX_SKIPPED_WORKFLOW_RUN_IDS {
-            return Err(TooManySkippedWorkflowRuns {
-                count: unique.len(),
-            });
-        }
-        Ok(Self {
-            ids: unique.into_iter().collect(),
-        })
-    }
-
-    pub fn as_slice(&self) -> &[Uuid] {
-        &self.ids
-    }
-}
-
 /// One registered wake-up claim route eligible for a wake-up claim pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeUpClaimRouteInput {
@@ -1183,7 +1127,6 @@ pub struct ClaimWakeUpsRequest {
     pub worker_id: i32,
     pub routes: Vec<WakeUpClaimRouteInput>,
     pub limit: usize,
-    pub skipped_workflow_run_ids: SkippedWorkflowRunIds,
 }
 
 /// One claimed wake-up entry returned by [`claim_wake_ups`].
@@ -2061,7 +2004,6 @@ pub(crate) async fn claim_attempts(
 /// - queue and cluster permit stripes (`horsies_queue_permit_pools` /
 ///   `horsies_queue_permit_stripes`, locked in ascending `(pool_id, stripe)` order;
 ///   unlimited queues and clusters touch no stripe table)
-/// - generic-plan-safe skip filter (`NOT coalesce(e.workflow_run_id = ANY($skipped), false)`)
 /// - route priority ordering `(queue_priority, priority, due_at, workflow_run_id)`
 ///   with `FOR UPDATE SKIP LOCKED`
 /// - zero prefetch: callers pass only free seats of the routes' execution mode.
@@ -2264,7 +2206,6 @@ pub async fn claim_wake_ups(
     let needs_per_queue_cap = eligible_routes
         .iter()
         .any(|(_, lim)| *lim < effective_limit);
-    let skipped_ids: Vec<Uuid> = request.skipped_workflow_run_ids.as_slice().to_vec();
     let limit_i32 = i32::try_from(effective_limit).unwrap_or(i32::MAX);
 
     let (claim_stmt_def, rows) = if needs_per_queue_cap {
@@ -2274,7 +2215,6 @@ pub async fn claim_wake_ups(
             .value(&queue_ids)
             .value(&queue_priorities)
             .value(&queue_limits)
-            .value(&skipped_ids)
             .value(&limit_i32)
             .value(&request.worker_id)
             .value(&queue_slot_queues)
@@ -2293,7 +2233,6 @@ pub async fn claim_wake_ups(
             .value(&route_ids)
             .value(&queue_ids)
             .value(&queue_priorities)
-            .value(&skipped_ids)
             .value(&limit_i32)
             .value(&request.worker_id)
             .value(&queue_slot_queues)

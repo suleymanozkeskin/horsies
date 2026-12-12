@@ -26,7 +26,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::outbox::{
     call_answer_horsies, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
@@ -204,7 +204,6 @@ async fn claim_one(h: &GraphTestHarness, workflow: &str) -> BeginWakeUpRequest {
             worker_id: h.ids.worker_id,
             routes,
             limit: 1,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         },
     )
     .await

@@ -284,11 +284,11 @@ fn the_link_of_a_task_child_reads_ahead_the_frames_of_the_protocol() {
 }
 
 /// The bytes that the link of the handler child holds in frames: the queued
-/// frames and the one the link thread holds while it waits, at most 4 MiB
+/// frames and the one the link thread holds while it waits, at most 6 MiB
 /// of events.
 #[test]
-fn the_handler_link_holds_at_most_four_mebibytes_of_events() {
+fn the_handler_link_holds_at_most_six_mebibytes_of_events() {
     let held_event_bytes =
         (HANDLER_LINK_FRAME_BOUND + 1) * MAX_EVENTS_PER_FRAME * MAX_EVENT_WIRE_BYTES;
-    assert!(held_event_bytes <= 4 << 20, "{held_event_bytes} bytes");
+    assert!(held_event_bytes <= 6 << 20, "{held_event_bytes} bytes");
 }

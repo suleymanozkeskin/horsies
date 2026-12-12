@@ -9,7 +9,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::WorkflowRunState;
@@ -114,7 +114,6 @@ pub(super) async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

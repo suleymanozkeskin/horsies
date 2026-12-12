@@ -41,7 +41,7 @@ use super::wake_up_tests::{
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, BeginAttemptItem, BeginAttemptOutcome,
     ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, SkippedTaskNameIds,
-    SkippedWorkflowRunIds, WakeUpClaimRouteInput, FRESH_RULE_PROBE_DEPTH,
+    WakeUpClaimRouteInput, FRESH_RULE_PROBE_DEPTH,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
@@ -2130,7 +2130,6 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
         worker_id,
         routes: vec![wake_up_route_of(database, run).await],
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let claimed = claim_wake_ups(pool, StatementLog::Off, &request)
         .await

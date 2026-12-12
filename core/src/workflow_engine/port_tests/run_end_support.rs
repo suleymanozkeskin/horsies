@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt,
-    SkippedTaskNameIds, SkippedWorkflowRunIds, TaskRunInputKey,
+    SkippedTaskNameIds, TaskRunInputKey,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
@@ -114,7 +114,6 @@ pub(crate) async fn try_begin_wake_up_of(
         worker_id: h.ids.worker_id,
         routes,
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

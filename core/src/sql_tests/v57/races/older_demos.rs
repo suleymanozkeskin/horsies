@@ -13,9 +13,7 @@
 use uuid::Uuid;
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
-use crate::broker::claims::{
-    claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp, SkippedWorkflowRunIds,
-};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
@@ -391,7 +389,6 @@ async fn a_claim_that_re_reads_an_entry_a_newer_claim_took_and_released_takes_a_
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let (late, first_generation) = tokio::join!(
         claim_wake_ups(&h.pool, StatementLog::Off, &request),

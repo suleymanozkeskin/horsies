@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::detail::tests::sample_detail;
 use super::*;
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowEventKind};
 use crate::db::{CheckoutClass, IsolationLevel};
@@ -29,7 +29,6 @@ async fn begin_for(h: &GraphTestHarness, run: Uuid) -> BegunWakeUp {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

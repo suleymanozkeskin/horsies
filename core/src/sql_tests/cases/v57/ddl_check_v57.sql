@@ -743,6 +743,14 @@ SELECT ddl_case('E', 'task run: a step task run with an unknown invocation (4)',
 -- Queue permits
 SELECT ddl_case('E', 'queue: an unknown permit cap kind', 'REFUSE horsies_queues_permit_cap_kind_known',
     $q$INSERT INTO horsies_queues VALUES (201, 50, 3, 'e.queue.bad')$q$);
+SELECT ddl_case('E', 'queue: a name of 255 bytes', 'ACCEPT',
+    format($q$INSERT INTO horsies_queues VALUES (9101, 50, 1, %L)$q$, repeat('q', 255)));
+SELECT ddl_case('E', 'queue: a name of 255 two-byte characters (510 bytes)', 'REFUSE horsies_queues_name_length',
+    format($q$INSERT INTO horsies_queues VALUES (9102, 50, 1, %L)$q$, repeat('é', 255)));
+SELECT ddl_case('E', 'queue: a name of 256 bytes', 'REFUSE horsies_queues_name_length',
+    format($q$INSERT INTO horsies_queues VALUES (9103, 50, 1, %L)$q$, repeat('q', 256)));
+SELECT ddl_case('E', 'queue: an empty name', 'REFUSE horsies_queues_name_length',
+    $q$INSERT INTO horsies_queues VALUES (9104, 50, 1, '')$q$);
 SELECT ddl_case('E', 'queue permit pool: a capped queue with 100 permits in 4 stripes', 'ACCEPT',
     $q$INSERT INTO horsies_queue_permit_pools VALUES (201, 100, 201, 1, 4)$q$);
 SELECT ddl_case('E', 'queue permit pool: zero permits', 'REFUSE horsies_queue_permit_pools_limit_positive',

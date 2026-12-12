@@ -56,9 +56,10 @@ pub const OPERATOR_REASON_MAXIMUM: usize = 1_024;
 pub const COMMAND_ANSWER_DETAIL_MAXIMUM: usize = 1_024;
 
 /// Maximum UTF-8 byte length of a queue name: the stored bound of
-/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 52 bytes). No
+/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 255 bytes),
+/// the bound of every other registered name ([`DEFINITION_NAME_MAX_BYTES`]). No
 /// notification channel carries the queue name.
-pub const QUEUE_NAME_MAX_BYTES: usize = 52;
+pub const QUEUE_NAME_MAX_BYTES: usize = 255;
 
 /// Maximum UTF-8 byte length of registry definition names (tasks, workflows, schedules, etc.).
 pub const DEFINITION_NAME_MAX_BYTES: usize = 255;

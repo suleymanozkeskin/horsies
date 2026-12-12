@@ -36,7 +36,7 @@ use super::support::{
     database_clock, install_lock_census, noted_transactions, print_census_by_phase, print_measure,
     Phase,
 };
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::WorkflowForm;
@@ -163,7 +163,6 @@ async fn begin(h: &GraphTestHarness, workflow: &str) -> BegunWakeUp {
         worker_id: h.ids.worker_id,
         routes,
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, LOG, &claim)
         .await

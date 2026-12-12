@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, wait_until_lock_waiters, Holder, LockWait};
 use super::support::{at, checkout_statement, pid_in, signals_fixture, GRAPH};
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_slot, CreateDataScheduleOutcome, CreateDataScheduleRequest,
@@ -261,7 +261,6 @@ async fn claim_the_wake_up(h: &GraphTestHarness, run: Uuid) -> BeginWakeUpReques
             worker_id: h.ids.worker_id,
             routes: h.all_wake_up_routes(),
             limit: 1,
-            skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
         },
     )
     .await

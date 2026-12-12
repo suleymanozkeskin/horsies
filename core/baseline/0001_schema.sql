@@ -179,7 +179,7 @@ CREATE TABLE horsies_queues (
     CONSTRAINT horsies_queues_priority_range CHECK (priority BETWEEN 1 AND 100),
     CONSTRAINT horsies_queues_permit_cap_kind_known CHECK (permit_cap_kind IN (1, 2)),
     -- The doorbell channel horsies_route_<route_id> and all notification channel names stay below 64 bytes.
-    CONSTRAINT horsies_queues_name_length CHECK (octet_length(name) BETWEEN 1 AND 52)
+    CONSTRAINT horsies_queues_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
 );
 
 CREATE TABLE horsies_workflows (

@@ -26,7 +26,7 @@ use super::tests::{
     run_one_task_graph, run_state_and_reason, task_target, BodyFuture,
 };
 use super::EndHooksRead;
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
@@ -456,7 +456,6 @@ pub(super) async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

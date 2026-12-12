@@ -799,7 +799,7 @@ mod tests {
     };
     use crate::workflow_engine::wake_up::{
         begin_wake_up, claim_wake_ups, BeginWakeUpOutcome, BeginWakeUpRequest, ClaimWakeUpsRequest,
-        SkippedWorkflowRunIds, WakeUpClaimRouteInput,
+        WakeUpClaimRouteInput,
     };
 
     struct MockCommitter {
@@ -1553,7 +1553,6 @@ mod tests {
                     execution_mode: ExecutionMode::Isolated,
                 }],
                 limit: 1,
-                skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
             },
         )
         .await

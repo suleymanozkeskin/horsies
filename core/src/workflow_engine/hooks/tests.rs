@@ -20,7 +20,7 @@ use super::resolve::{
 };
 use super::start::{start_end_hooks_in, HookStartInput};
 use super::targets::read_hook_targets_in;
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::WorkflowForm;
@@ -394,7 +394,6 @@ pub(super) async fn begin_durable(
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

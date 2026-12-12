@@ -1679,3 +1679,137 @@ fn a_replaced_attempt_with_a_seat_end_outside_its_check_fails_loud() {
     let (attempts, ends) = rows_before(2, &[99]);
     let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, attempts, ends);
 }
+
+/// A registration of one queue with the given name and one task that runs
+/// on it.
+fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> RegistrationRequest {
+    let opts = b"{}".to_vec();
+    let opts_digest = digest_plain_bytes(b"horsies.task_options", &[&opts]);
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 7101,
+            hostname: "long-queue-host".to_owned(),
+            process_name: "long-queue-worker".to_owned(),
+            capabilities: vec![1, 2, 3],
+        },
+        prefetch_buffer: 0,
+        retention_classes: vec![class],
+        error_codes: vec!["DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned()],
+        queues: vec![QueueDeclaration {
+            name: queue_name.to_owned(),
+            priority: 10,
+            permit_limit: None,
+            stripe_count: None,
+        }],
+        run_limits: Vec::new(),
+        tasks: vec![TaskDeclaration {
+            name: "long_queue_task".to_owned(),
+            kind: TaskKind::Queued,
+            queue_name: Some(queue_name.to_owned()),
+            execution_mode: Some(ExecutionMode::Isolated),
+            options: TaskOptionsSpec::new(opts_digest, opts),
+            run_limit: None,
+            published_value_names: Vec::new(),
+        }],
+        workflows: Vec::new(),
+        workflow_versions: Vec::new(),
+        code_schedules: Vec::new(),
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 8 * 1024 * 1024,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 1,
+            batches_at_once: 4,
+        },
+    }
+}
+
+/// A queue of 255 bytes, the bound of every registered name, registers, takes
+/// a send and gives its task to a claim. A name of 256 bytes is refused by
+/// the registration and by the send.
+#[tokio::test]
+async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_refused() {
+    let longest = "q".repeat(crate::core::defaults::QUEUE_NAME_MAX_BYTES);
+    assert_eq!(longest.len(), 255);
+    let class = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+
+    let test_pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(test_pool.url(), 6);
+    let mut client = crate::test_support::connect(test_pool.url()).await;
+
+    let too_long = "q".repeat(256);
+    match register_worker(&mut client, &one_queue_request(&too_long, class)).await {
+        Err(crate::broker::registries::RegistrationError::InvalidDeclaration(text)) => {
+            assert!(text.contains("byte length 256"), "{text}");
+        }
+        other => panic!("a 256-byte queue name must be refused: {other:?}"),
+    }
+
+    let ids = register_worker(&mut client, &one_queue_request(&longest, class))
+        .await
+        .expect("a 255-byte queue name registers");
+    let _ = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("ensure partition coverage");
+
+    let mut item = TaskSendItem::new(
+        "long_queue_task",
+        ids.retention_classes[&class],
+        b"{}".to_vec(),
+    );
+    let refused = prepare_task_send(
+        &TaskSendItem {
+            queue_override: Some(too_long),
+            ..item.clone()
+        },
+        &PrepareSendConfig::default(),
+    );
+    assert!(matches!(
+        refused,
+        Err(crate::core::history::enqueue::SendValidationError::InvalidQueueName { .. })
+    ));
+
+    item.queue_override = Some(longest.clone());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let sent = send_task(
+        &core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send on the 255-byte queue");
+    let task_run_id = match sent.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+
+    let queue_id = ids.queues[longest.as_str()];
+    let route_id = route_id_for(&client, queue_id, 1).await;
+    let claimed = claim_attempts(
+        &core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id,
+                queue_priority: 10,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: 1,
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim on the 255-byte queue");
+    assert_eq!(claimed.claimed.len(), 1);
+    assert_eq!(claimed.claimed[0].task_run_id, task_run_id);
+}

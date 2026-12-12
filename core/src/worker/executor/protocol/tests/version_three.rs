@@ -372,7 +372,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
     );
 }
 
-/// The largest attempt and a queue name of 52 characters round trip in both
+/// The largest attempt and a queue name of 255 characters round trip in both
 /// run frames.
 #[test]
 fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
@@ -923,7 +923,7 @@ fn a_batch_holds_one_to_the_most_events() {
 }
 
 /// The wire form of an `AttemptEnded` of an attempt that the worker ended,
-/// with the largest numbers, the longest names of each closed set, a task name of 255, a queue name of 52 and a worker id of 255
+/// with the largest numbers, the longest names of each closed set, a task name of 255, a queue name of 255 and a worker id of 255
 /// characters that JSON writes as 6 bytes each, and the internal carrier
 /// `text`.
 fn largest_attempt_ended(text: &str) -> crate::events::AnyEvent {

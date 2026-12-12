@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, hand_off, pid_in, HandOff};
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, SkippedWorkflowRunIds};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::WaitTarget;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
@@ -277,7 +277,6 @@ async fn claim_on_version(h: &GraphTestHarness, version: i16) -> (Uuid, i64) {
         worker_id: h.ids.worker_id,
         routes,
         limit: 1,
-        skipped_workflow_run_ids: SkippedWorkflowRunIds::none(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await
