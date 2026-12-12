@@ -15,21 +15,27 @@ extern crate self as horsies_core;
 pub(crate) mod broker;
 pub mod catalog;
 pub(crate) mod caught_future;
+pub mod check;
+pub mod client;
 #[doc(hidden)]
 pub mod core;
 pub mod db;
+pub mod definitions;
 pub mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
 pub mod failure_cause;
 pub(crate) mod feed;
+pub mod host;
 // Deferred to task-path phase
 // pub mod handle;
 pub mod log_targets;
 pub mod manifest;
 pub mod manifest_schema;
+pub mod operations;
 pub mod process_exit;
 pub mod process_runtime;
+pub mod refusal;
 pub mod scheduler_manifest;
 #[cfg(test)]
 mod sql_tests;
@@ -39,6 +45,7 @@ pub mod telemetry;
 pub mod test_runtime;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod values;
 #[cfg(feature = "web")]
 pub mod web;
 pub(crate) mod worker;

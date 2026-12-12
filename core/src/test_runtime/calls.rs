@@ -12,70 +12,7 @@
 
 use super::crash::CrashPoint;
 
-/// The name of a call of the app (the closed set of the public API).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallName {
-    Send,
-    SendBatch,
-    Start,
-    StartBatch,
-    Signal,
-    SignalOrStart,
-    Rerun,
-    Repeat,
-    RunForKey,
-    CallAnswer,
-    Wait,
-    WaitChange,
-    WaitPublished,
-    WaitReply,
-    WaitOutput,
-    State,
-    Input,
-    Published,
-    Attempts,
-    Steps,
-    Step,
-    EndHooks,
-    History,
-    CancelRun,
-    PauseWorkflowRun,
-    ResumeWorkflowRun,
-    UnblockWorkflowRun,
-    FailWorkflowRun,
-    RequestWorkflowEnd,
-    MoveWorkflowToVersion,
-    Publish,
-    ReadPublished,
-    WriteOutput,
-    Reply,
-    CreateSchedule,
-    ChangeSchedule,
-    RemoveSchedule,
-    PauseSchedule,
-    ResumeSchedule,
-    FireSchedule,
-    ScheduleState,
-    ScheduleFires,
-    QueueState,
-    PauseQueue,
-    ResumeQueue,
-    SetMaxOpen,
-    LimitState,
-    LimitRuns,
-    RegisterFeedReader,
-    UnregisterFeedReader,
-    ReadFeed,
-    FeedPosition,
-    ListRuns,
-    Health,
-    DrainWorker,
-    RegisteredWorkflow,
-    DatabaseTime,
-    CheckLive,
-    ReplayTest,
-    Serve,
-}
+pub use crate::operations::CallName;
 
 impl CallName {
     /// Whether this runtime serves a lost reply of the call: the runtime
@@ -142,7 +79,9 @@ impl CallName {
             | CallName::DatabaseTime
             | CallName::CheckLive
             | CallName::ReplayTest
-            | CallName::Serve => false,
+            | CallName::Serve
+            | CallName::Parse
+            | CallName::TestRuntime => false,
         }
     }
 }
