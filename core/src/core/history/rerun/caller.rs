@@ -9,8 +9,9 @@
 //!   ([`CallerType`]), so the caller's driver infers nothing and needs no
 //!   type extension.
 //! - [`CallerTransaction`]: the two methods a transaction needs, to run one
-//!   such statement and give its one row, and to classify its driver error
-//!   by SQLSTATE ([`SqlStateOf`]). The Rust client implements it for
+//!   such statement and give its result in the shape that the statement
+//!   declares ([`RowShape`], [`CallerResult`]), and to classify its driver
+//!   error by SQLSTATE ([`SqlStateOf`]). The Rust client implements it for
 //!   `tokio_postgres::Transaction` and `sqlx::Transaction<'_, Postgres>`.
 //!   The core's own [`Transaction`] implements it here, so the core's own
 //!   path needs no adapter.
@@ -23,6 +24,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{one_row, RowDecodeError};
+use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
     TypedStatement, UnknownOutcomeCause, WorkDeadline,
@@ -40,7 +42,18 @@ pub enum CallerType {
     Bytea,
     Uuid,
     Timestamptz,
+    Int2Array,
+    Int4Array,
+    Int8Array,
+    TextArray,
+    ByteaArray,
+    UuidArray,
+    TimestamptzArray,
 }
+
+/// The most elements of one array value of a caller statement: the longest
+/// list that any call binds is a wait of [`WAIT_MEMBER_MAXIMUM`] members.
+pub const CALLER_ARRAY_ELEMENTS_MAXIMUM: usize = WAIT_MEMBER_MAXIMUM;
 
 impl CallerType {
     /// The SQL name, as the casts of the statement text spell it.
@@ -58,11 +71,18 @@ impl CallerType {
             Self::Bytea => ParameterType::Bytea,
             Self::Uuid => ParameterType::Uuid,
             Self::Timestamptz => ParameterType::Timestamptz,
+            Self::Int2Array => ParameterType::Int2Array,
+            Self::Int4Array => ParameterType::Int4Array,
+            Self::Int8Array => ParameterType::Int8Array,
+            Self::TextArray => ParameterType::TextArray,
+            Self::ByteaArray => ParameterType::ByteaArray,
+            Self::UuidArray => ParameterType::UuidArray,
+            Self::TimestamptzArray => ParameterType::TimestamptzArray,
         }
     }
 
     /// The caller type of a parameter type, or `None` for a type that a
-    /// caller statement does not use (floats, JSON, arrays).
+    /// caller statement does not use (floats, JSON, bool and JSON arrays).
     fn of_parameter(parameter: ParameterType) -> Option<Self> {
         match parameter {
             ParameterType::Bool => Some(Self::Bool),
@@ -73,19 +93,19 @@ impl CallerType {
             ParameterType::Bytea => Some(Self::Bytea),
             ParameterType::Uuid => Some(Self::Uuid),
             ParameterType::Timestamptz => Some(Self::Timestamptz),
+            ParameterType::Int2Array => Some(Self::Int2Array),
+            ParameterType::Int4Array => Some(Self::Int4Array),
+            ParameterType::Int8Array => Some(Self::Int8Array),
+            ParameterType::TextArray => Some(Self::TextArray),
+            ParameterType::ByteaArray => Some(Self::ByteaArray),
+            ParameterType::UuidArray => Some(Self::UuidArray),
+            ParameterType::TimestamptzArray => Some(Self::TimestamptzArray),
             ParameterType::Float4
             | ParameterType::Float8
             | ParameterType::Json
             | ParameterType::Jsonb
             | ParameterType::BoolArray
-            | ParameterType::Int2Array
-            | ParameterType::Int4Array
-            | ParameterType::Int8Array
             | ParameterType::Float8Array
-            | ParameterType::TextArray
-            | ParameterType::ByteaArray
-            | ParameterType::UuidArray
-            | ParameterType::TimestamptzArray
             | ParameterType::JsonbArray => None,
         }
     }
@@ -102,6 +122,13 @@ pub enum StatementValue {
     Bytea(Vec<u8>),
     Uuid(Uuid),
     Timestamptz(DateTime<Utc>),
+    Int2Array(Vec<i16>),
+    Int4Array(Vec<i32>),
+    Int8Array(Vec<i64>),
+    TextArray(Vec<String>),
+    ByteaArray(Vec<Vec<u8>>),
+    UuidArray(Vec<Uuid>),
+    TimestamptzArray(Vec<DateTime<Utc>>),
     /// SQL `NULL` of this type.
     Null(CallerType),
 }
@@ -118,7 +145,37 @@ impl StatementValue {
             Self::Bytea(_) => CallerType::Bytea,
             Self::Uuid(_) => CallerType::Uuid,
             Self::Timestamptz(_) => CallerType::Timestamptz,
+            Self::Int2Array(_) => CallerType::Int2Array,
+            Self::Int4Array(_) => CallerType::Int4Array,
+            Self::Int8Array(_) => CallerType::Int8Array,
+            Self::TextArray(_) => CallerType::TextArray,
+            Self::ByteaArray(_) => CallerType::ByteaArray,
+            Self::UuidArray(_) => CallerType::UuidArray,
+            Self::TimestamptzArray(_) => CallerType::TimestamptzArray,
             Self::Null(value_type) => *value_type,
+        }
+    }
+
+    /// The number of elements of an array value, or `None` for a value that
+    /// is not an array. Pure.
+    pub fn array_elements(&self) -> Option<usize> {
+        match self {
+            Self::Int2Array(values) => Some(values.len()),
+            Self::Int4Array(values) => Some(values.len()),
+            Self::Int8Array(values) => Some(values.len()),
+            Self::TextArray(values) => Some(values.len()),
+            Self::ByteaArray(values) => Some(values.len()),
+            Self::UuidArray(values) => Some(values.len()),
+            Self::TimestamptzArray(values) => Some(values.len()),
+            Self::Bool(_)
+            | Self::Int2(_)
+            | Self::Int4(_)
+            | Self::Int8(_)
+            | Self::Text(_)
+            | Self::Bytea(_)
+            | Self::Uuid(_)
+            | Self::Timestamptz(_)
+            | Self::Null(_) => None,
         }
     }
 }
@@ -161,6 +218,132 @@ pub enum CallerStatementRefused {
         statement: &'static str,
         position: usize,
     },
+    #[error(
+        "statement `{statement}` parameter ${position} is an array of {given} elements; an \
+         array has at most {CALLER_ARRAY_ELEMENTS_MAXIMUM}"
+    )]
+    ArrayTooLong {
+        statement: &'static str,
+        position: usize,
+        given: usize,
+    },
+}
+
+/// The most rows that a statement of a caller transaction gives.
+pub const CALLER_ROWS_MAXIMUM: usize = BATCH_ITEM_MAXIMUM;
+
+/// Why a row bound is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a caller statement gives at most {CALLER_ROWS_MAXIMUM} rows; the bound is {given}")]
+pub struct RowBoundRefused {
+    pub given: usize,
+}
+
+/// The most rows that a statement may give: 1 to [`CALLER_ROWS_MAXIMUM`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowBound(u16);
+
+impl RowBound {
+    /// The bound `rows`.
+    ///
+    /// Errors: [`RowBoundRefused`] for 0 or more than [`CALLER_ROWS_MAXIMUM`].
+    pub fn new(rows: usize) -> Result<Self, RowBoundRefused> {
+        match u16::try_from(rows) {
+            Ok(small) if small >= 1 && usize::from(small) <= CALLER_ROWS_MAXIMUM => Ok(Self(small)),
+            Ok(_) | Err(_) => Err(RowBoundRefused { given: rows }),
+        }
+    }
+
+    /// The bound as a count.
+    pub const fn get(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// How many rows a statement gives: declared by the statement, so the bound
+/// is in the statement and not in a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowShape {
+    /// A write: the count of rows affected only.
+    NoRows,
+    /// Exactly one row.
+    One,
+    /// 0 to n rows.
+    AtMost(RowBound),
+}
+
+/// The rows of a statement of shape [`RowShape::AtMost`]: at most its bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedRows(Vec<CallerRow>);
+
+impl BoundedRows {
+    /// The rows `rows` of a statement with the bound `bound`.
+    ///
+    /// Errors: [`CallerRowRefused::MoreRowsThanBound`] when there are more.
+    pub fn new(
+        statement: &'static str,
+        bound: RowBound,
+        rows: Vec<CallerRow>,
+    ) -> Result<Self, CallerRowRefused> {
+        match rows.len() > bound.get() {
+            true => Err(CallerRowRefused::MoreRowsThanBound {
+                statement,
+                bound: bound.get(),
+                given: rows.len(),
+            }),
+            false => Ok(Self(rows)),
+        }
+    }
+
+    /// The rows, in the order of the statement.
+    pub fn rows(&self) -> &[CallerRow] {
+        &self.0
+    }
+}
+
+/// What a statement gave, in the shape that it declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallerResult {
+    /// [`RowShape::NoRows`]: the count of rows affected.
+    Affected(u64),
+    /// [`RowShape::One`]: the row.
+    One(CallerRow),
+    /// [`RowShape::AtMost`]: the rows.
+    Rows(BoundedRows),
+}
+
+impl CallerResult {
+    /// The result itself when it has the shape that `statement` declares.
+    ///
+    /// Errors: [`CallerRowRefused::ResultOfAnotherShape`] when a driver gave
+    /// another shape, and [`CallerRowRefused::MoreRowsThanBound`] when it
+    /// gave more rows than the bound.
+    pub fn in_shape_of(
+        self,
+        statement: &CallerStatement,
+    ) -> Result<CallerResult, CallerRowRefused> {
+        let declared = statement.shape();
+        match (&self, declared) {
+            (CallerResult::Affected(_), RowShape::NoRows)
+            | (CallerResult::One(_), RowShape::One) => Ok(self),
+            (CallerResult::Rows(rows), RowShape::AtMost(bound)) => {
+                match rows.rows().len() > bound.get() {
+                    true => Err(CallerRowRefused::MoreRowsThanBound {
+                        statement: statement.name(),
+                        bound: bound.get(),
+                        given: rows.rows().len(),
+                    }),
+                    false => Ok(self),
+                }
+            }
+            (CallerResult::Affected(_) | CallerResult::One(_) | CallerResult::Rows(_), _) => {
+                Err(CallerRowRefused::ResultOfAnotherShape {
+                    statement: statement.name(),
+                    declared,
+                })
+            }
+        }
+    }
 }
 
 /// One core statement for a transaction that the caller owns: the frozen
@@ -175,6 +358,7 @@ pub struct CallerStatement {
     named_sql: String,
     parameters: Vec<StatementValue>,
     columns: &'static [CallerColumn],
+    shape: RowShape,
 }
 
 /// Two caller statements are equal when their name, text, values and
@@ -185,22 +369,38 @@ impl PartialEq for CallerStatement {
             && self.sql == other.sql
             && self.parameters == other.parameters
             && self.columns == other.columns
+            && self.shape == other.shape
     }
 }
 
 impl Eq for CallerStatement {}
 
 impl CallerStatement {
-    /// `statement` with `parameters`, read as `columns`.
+    /// `statement` with `parameters`, read as `columns`, giving exactly one
+    /// row ([`RowShape::One`]).
     ///
-    /// Errors: [`CallerStatementRefused`] when the values do not fit the
-    /// declared parameters (count, then type, in order), when a declared
-    /// type is not a [`CallerType`], or when the text names a parameter it
-    /// does not declare.
+    /// Errors: as [`CallerStatement::with_shape`].
     pub fn new(
         statement: &TypedStatement,
         parameters: Vec<StatementValue>,
         columns: &'static [CallerColumn],
+    ) -> Result<Self, CallerStatementRefused> {
+        Self::with_shape(statement, parameters, columns, RowShape::One)
+    }
+
+    /// `statement` with `parameters`, read as `columns`, giving its result in
+    /// the shape `shape`.
+    ///
+    /// Errors: [`CallerStatementRefused`] when the values do not fit the
+    /// declared parameters (count, then type, in order), when a declared
+    /// type is not a [`CallerType`], when an array has more than
+    /// [`CALLER_ARRAY_ELEMENTS_MAXIMUM`] elements, or when the text names a
+    /// parameter it does not declare.
+    pub fn with_shape(
+        statement: &TypedStatement,
+        parameters: Vec<StatementValue>,
+        columns: &'static [CallerColumn],
+        shape: RowShape,
     ) -> Result<Self, CallerStatementRefused> {
         let declared = statement.parameter_types();
         if declared.len() != parameters.len() {
@@ -230,6 +430,15 @@ impl CallerStatement {
                 }
                 Some(_) => {}
             }
+            if let Some(given) = value.array_elements() {
+                if given > CALLER_ARRAY_ELEMENTS_MAXIMUM {
+                    return Err(CallerStatementRefused::ArrayTooLong {
+                        statement: statement.name(),
+                        position,
+                        given,
+                    });
+                }
+            }
         }
         let sql = positional_sql(statement)?;
         let named_sql = named_bind_sql(statement)?;
@@ -240,6 +449,7 @@ impl CallerStatement {
             named_sql,
             parameters,
             columns,
+            shape,
         })
     }
 
@@ -268,6 +478,11 @@ impl CallerStatement {
     /// The result columns, in the order of the row.
     pub fn columns(&self) -> &'static [CallerColumn] {
         self.columns
+    }
+
+    /// How many rows the statement gives.
+    pub fn shape(&self) -> RowShape {
+        self.shape
     }
 }
 
@@ -415,6 +630,17 @@ pub enum CallerRowRefused {
         declared: CallerType,
         given: CallerType,
     },
+    #[error("statement `{statement}` declares the shape {declared:?}; the driver gave another")]
+    ResultOfAnotherShape {
+        statement: &'static str,
+        declared: RowShape,
+    },
+    #[error("statement `{statement}` gives at most {bound} rows; the driver gave {given}")]
+    MoreRowsThanBound {
+        statement: &'static str,
+        bound: usize,
+        given: usize,
+    },
 }
 
 impl CallerRow {
@@ -468,20 +694,22 @@ impl CallerRow {
 }
 
 /// A transaction that the caller owns. It runs one caller statement and
-/// gives its one row; it does not commit.
+/// gives its result in the declared shape; it does not commit.
 pub trait CallerTransaction: Send {
-    /// The error of the caller's driver: the statement failed, or the
-    /// result was not one row of the declared columns.
+    /// The error of the caller's driver: the statement failed.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Run `statement` (its [`CallerStatement::sql`] with its
-    /// [`CallerStatement::parameters`]) in this transaction, and give its
-    /// one row, with one value per [`CallerStatement::columns`], decoded as
-    /// the declared type (SQL `NULL` as [`StatementValue::Null`]).
-    fn query_one(
+    /// Runs `statement` (its [`CallerStatement::sql`] with its
+    /// [`CallerStatement::parameters`]) in this transaction and gives its
+    /// result in the shape that [`CallerStatement::shape`] declares, decoded
+    /// as the declared column types (SQL `NULL` as [`StatementValue::Null`]).
+    /// The core checks the shape of the answer
+    /// ([`CallerResult::in_shape_of`]): a driver answer of another shape is
+    /// refused there.
+    fn run(
         &mut self,
         statement: &CallerStatement,
-    ) -> impl Future<Output = Result<CallerRow, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<CallerResult, Self::Error>> + Send;
 
     /// The SQLSTATE of a driver error that this transaction gave. Pure: it
     /// reads `error` and runs nothing.
@@ -619,18 +847,41 @@ impl<'t, 'c> OwnTransaction<'t, 'c> {
 impl CallerTransaction for OwnTransaction<'_, '_> {
     type Error = OwnTransactionError;
 
-    async fn query_one(
+    async fn run(
         &mut self,
         statement: &CallerStatement,
-    ) -> Result<CallerRow, OwnTransactionError> {
+    ) -> Result<CallerResult, OwnTransactionError> {
         let mut binder = statement.statement.bind();
         for value in statement.parameters() {
             binder = bind_value(binder, value);
         }
         let bound = binder.finish();
-        let rows = self.transaction.query(&bound, self.deadline).await?;
-        let row = one_row(rows, &statement.statement)?;
-        Ok(decode_row(&row, statement)?)
+        match statement.shape() {
+            RowShape::NoRows => {
+                let affected = self.transaction.execute(&bound, self.deadline).await?;
+                Ok(CallerResult::Affected(affected))
+            }
+            RowShape::One => {
+                let rows = self.transaction.query(&bound, self.deadline).await?;
+                let row = one_row(rows, &statement.statement)?;
+                Ok(CallerResult::One(decode_row(&row, statement)?))
+            }
+            RowShape::AtMost(bound_rows) => {
+                let rows = self.transaction.query(&bound, self.deadline).await?;
+                let mut decoded = Vec::with_capacity(rows.len().min(bound_rows.get()));
+                for row in &rows {
+                    decoded.push(decode_row(row, statement)?);
+                }
+                let bounded =
+                    BoundedRows::new(statement.name(), bound_rows, decoded).map_err(|refused| {
+                        RowDecodeError::Shape {
+                            statement: statement.name(),
+                            reason: refused.to_string(),
+                        }
+                    })?;
+                Ok(CallerResult::Rows(bounded))
+            }
+        }
     }
 
     fn sql_state(error: &OwnTransactionError) -> SqlStateOf {
@@ -694,6 +945,13 @@ static NULL_TEXT: Option<String> = None;
 static NULL_BYTEA: Option<Vec<u8>> = None;
 static NULL_UUID: Option<Uuid> = None;
 static NULL_TIMESTAMPTZ: Option<DateTime<Utc>> = None;
+static NULL_INT2_ARRAY: Option<Vec<i16>> = None;
+static NULL_INT4_ARRAY: Option<Vec<i32>> = None;
+static NULL_INT8_ARRAY: Option<Vec<i64>> = None;
+static NULL_TEXT_ARRAY: Option<Vec<String>> = None;
+static NULL_BYTEA_ARRAY: Option<Vec<Vec<u8>>> = None;
+static NULL_UUID_ARRAY: Option<Vec<Uuid>> = None;
+static NULL_TIMESTAMPTZ_ARRAY: Option<Vec<DateTime<Utc>>> = None;
 
 /// Bind one value with the Rust type of its caller type.
 fn bind_value<'a>(binder: ParameterBinder<'a>, value: &'a StatementValue) -> ParameterBinder<'a> {
@@ -706,6 +964,13 @@ fn bind_value<'a>(binder: ParameterBinder<'a>, value: &'a StatementValue) -> Par
         StatementValue::Bytea(value) => binder.value(value),
         StatementValue::Uuid(value) => binder.value(value),
         StatementValue::Timestamptz(value) => binder.value(value),
+        StatementValue::Int2Array(value) => binder.value(value),
+        StatementValue::Int4Array(value) => binder.value(value),
+        StatementValue::Int8Array(value) => binder.value(value),
+        StatementValue::TextArray(value) => binder.value(value),
+        StatementValue::ByteaArray(value) => binder.value(value),
+        StatementValue::UuidArray(value) => binder.value(value),
+        StatementValue::TimestamptzArray(value) => binder.value(value),
         StatementValue::Null(CallerType::Bool) => binder.value(&NULL_BOOL),
         StatementValue::Null(CallerType::Int2) => binder.value(&NULL_INT2),
         StatementValue::Null(CallerType::Int4) => binder.value(&NULL_INT4),
@@ -714,6 +979,13 @@ fn bind_value<'a>(binder: ParameterBinder<'a>, value: &'a StatementValue) -> Par
         StatementValue::Null(CallerType::Bytea) => binder.value(&NULL_BYTEA),
         StatementValue::Null(CallerType::Uuid) => binder.value(&NULL_UUID),
         StatementValue::Null(CallerType::Timestamptz) => binder.value(&NULL_TIMESTAMPTZ),
+        StatementValue::Null(CallerType::Int2Array) => binder.value(&NULL_INT2_ARRAY),
+        StatementValue::Null(CallerType::Int4Array) => binder.value(&NULL_INT4_ARRAY),
+        StatementValue::Null(CallerType::Int8Array) => binder.value(&NULL_INT8_ARRAY),
+        StatementValue::Null(CallerType::TextArray) => binder.value(&NULL_TEXT_ARRAY),
+        StatementValue::Null(CallerType::ByteaArray) => binder.value(&NULL_BYTEA_ARRAY),
+        StatementValue::Null(CallerType::UuidArray) => binder.value(&NULL_UUID_ARRAY),
+        StatementValue::Null(CallerType::TimestamptzArray) => binder.value(&NULL_TIMESTAMPTZ_ARRAY),
     }
 }
 
@@ -773,6 +1045,34 @@ fn decode_column(
             .try_get::<_, Option<DateTime<Utc>>>(column.name)
             .map_err(refused)?
             .map(StatementValue::Timestamptz),
+        CallerType::Int2Array => row
+            .try_get::<_, Option<Vec<i16>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::Int2Array),
+        CallerType::Int4Array => row
+            .try_get::<_, Option<Vec<i32>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::Int4Array),
+        CallerType::Int8Array => row
+            .try_get::<_, Option<Vec<i64>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::Int8Array),
+        CallerType::TextArray => row
+            .try_get::<_, Option<Vec<String>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::TextArray),
+        CallerType::ByteaArray => row
+            .try_get::<_, Option<Vec<Vec<u8>>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::ByteaArray),
+        CallerType::UuidArray => row
+            .try_get::<_, Option<Vec<Uuid>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::UuidArray),
+        CallerType::TimestamptzArray => row
+            .try_get::<_, Option<Vec<DateTime<Utc>>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::TimestamptzArray),
     };
     Ok(value.unwrap_or(null))
 }
@@ -1135,3 +1435,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod contract_tests;
