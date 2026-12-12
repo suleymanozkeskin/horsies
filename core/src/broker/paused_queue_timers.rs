@@ -34,7 +34,9 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+};
 
 /// The name of the statement that locks the run row of its leaf.
 const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
@@ -205,30 +207,30 @@ pub async fn run_paused_queue_timer_pass(
     Ok(report)
 }
 
-async fn settle_candidate(
-    pool: &CorePool,
-    conn: &mut crate::db::PooledConnection,
+/// The run row of `run` locked `FOR UPDATE` in its leaf, or `None` when the
+/// run or its leaf is gone.
+async fn lock_run_timers(
+    tx: &mut Transaction<'_>,
     log: StatementLog,
     run: Uuid,
     class: i16,
-) -> Result<CandidateOutcome, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let classes = load_retention_classes_in(&mut tx, log, &[class], deadline).await?;
+    deadline: WorkDeadline,
+) -> Result<Option<LockedRunTimers>, BrokerError> {
+    let classes = load_retention_classes_in(tx, log, &[class], deadline).await?;
     let Some(&meta) = classes.get(&class) else {
-        roll_back(tx, deadline).await?;
-        return Ok(CandidateOutcome::Skipped);
+        return Ok(None);
     };
     let leaf = retention_leaf_name("horsies_workflow_runs", run, class, meta)?;
     let leaf_sql = format!(
         "SELECT state, deadline, end_window_ends_at, \
-                coalesce(least(deadline, end_window_ends_at) <= horsies.horsies_now(), false) AS timer_passed \
+                coalesce(least(deadline, end_window_ends_at) <= horsies.horsies_now(), false) \
+                    AS timer_passed \
          FROM horsies.{leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
          FOR UPDATE"
     );
     let rows = match query_unnamed_in(
-        &mut tx,
+        tx,
         log,
         LOCK_RUN_LEAF_STATEMENT,
         &leaf_sql,
@@ -239,17 +241,28 @@ async fn settle_candidate(
     .await
     {
         Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            roll_back(tx, deadline).await?;
-            return Ok(CandidateOutcome::Skipped);
-        }
+        Err(failure) if is_undefined_table(&failure) => return Ok(None),
         Err(failure) => return Err(BrokerError::Statement(failure)),
     };
-    let Some(row) = first_row(rows) else {
+    match first_row(rows) {
+        Some(row) => Ok(Some(decode_locked_run(&row)?)),
+        None => Ok(None),
+    }
+}
+
+async fn settle_candidate(
+    pool: &CorePool,
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    run: Uuid,
+    class: i16,
+) -> Result<CandidateOutcome, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let Some(timers) = lock_run_timers(&mut tx, log, run, class, deadline).await? else {
         roll_back(tx, deadline).await?;
         return Ok(CandidateOutcome::Skipped);
     };
-    let timers = decode_locked_run(&row)?;
 
     let ns = LOCK_NS_WORKFLOW_RUN;
     let lock = ACQUIRE_WORKFLOW_RUN_LOCK
