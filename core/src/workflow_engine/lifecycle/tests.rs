@@ -1046,3 +1046,99 @@ async fn a_paused_or_quarantined_limited_run_keeps_its_place_and_the_waiting_run
     );
     h.teardown().await;
 }
+
+/// The end of `run` as the feed holds it, read back through the feed decoder:
+/// the end kind and its cause. Exactly one end event of the run is expected.
+async fn end_in_the_feed(
+    h: &GraphTestHarness,
+    run: Uuid,
+) -> (
+    crate::catalog::RunEndKind,
+    crate::feed::event::WorkflowRunEndCause,
+) {
+    use crate::feed::event::{FeedEvent, WorkflowRunEvent};
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+                run: ended,
+                end,
+                cause,
+                ..
+            }) if *ended == run => Some((*end, cause.clone())),
+            FeedEvent::WorkflowRun(_)
+            | FeedEvent::TaskRun(_)
+            | FeedEvent::ChildProcessIncident(_)
+            | FeedEvent::ScheduleFireRefused(_) => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1, "one end event of the run: {events:?}");
+    ends[0].clone()
+}
+
+/// The `ending_cause` that the row of `run` stores.
+async fn stored_ending_cause_of(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one(
+            "SELECT ending_cause FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the ending cause")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_run_quarantined_while_ending_replaces_its_ending_cause_and_the_end_event_carries_it(
+) {
+    use crate::catalog::RunEndKind;
+    use crate::feed::event::WorkflowRunEndCause;
+    let h = harness().await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let operator_cancel = WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code();
+    let first = WorkflowRunCommandAction::Cancel {
+        running_steps: FINISH,
+    };
+    h.command_applies(run, first).await;
+    let entered = WorkflowStateChangeCause::EndingByOperatorCancel;
+    assert_eq!(
+        stored_ending_cause_of(&h, run).await,
+        Some(entered.to_db_code())
+    );
+    let _q = quarantine_by_wake_up(&h, run, QuarantineReason::WakeUpEndNotRecorded).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::QuarantinedWhileEnding
+    );
+    // Put another ending cause on the row, as an ending that another cause
+    // entered holds it, so the cancel below must replace it.
+    let other = WorkflowStateChangeCause::EndingByEndWindow.to_db_code();
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET ending_cause = $2 WHERE id = $1",
+            &[&run, &other],
+        )
+        .await
+        .expect("set the entering cause");
+    let second = WorkflowRunCommandAction::Cancel {
+        running_steps: STOP,
+    };
+    h.command_applies(run, second).await;
+    assert_eq!(stored_ending_cause_of(&h, run).await, Some(operator_cancel));
+    let _ = h.drive_until_quiescent(None, 30).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    assert_eq!(
+        end_in_the_feed(&h, run).await,
+        (
+            RunEndKind::Cancelled,
+            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel)
+        )
+    );
+    h.teardown().await;
+}
