@@ -501,7 +501,7 @@ async fn a_tick_that_refuses_the_fire_of_a_data_owned_schedule_counts_it_under_t
         StatementLog::Off,
         &CreateDataScheduleRequest {
             name: "data.refused".to_owned(),
-            command_id: uuid::Uuid::new_v4(),
+            command_id: fx.mint_id_at_db_now().await,
             operator_reason: "a schedule that targets an unserved route".to_owned(),
             pattern: interval_pattern(60),
             timezone: "UTC".to_owned(),
