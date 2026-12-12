@@ -6,9 +6,9 @@ use std::time::Duration;
 use crate::broker::core_rows::StatementLog;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::outcomes::{
-    AnalyzePassReport, CoveragePassReport, MaintenancePassReport,
-};
+#[cfg(test)]
+use crate::core::history::outcomes::AnalyzePassReport;
+use crate::core::history::outcomes::{CoveragePassReport, MaintenancePassReport};
 use crate::core::history::partitions::{manager, retirement};
 use crate::db::CorePool;
 
@@ -32,6 +32,7 @@ pub async fn ensure_partition_coverage(
     manager::ensure_partition_coverage(pool, log, options).await
 }
 
+#[cfg(test)]
 /// Runs the one-time 32-page `ANALYZE` pass on attached open and forever leaves.
 pub async fn analyze_grown_open_leaves(
     pool: &CorePool,

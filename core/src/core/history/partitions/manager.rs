@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::{
     column, one_row, query_in, query_on, run_ddl_in, run_ddl_on, StatementLog,
 };
+#[cfg(test)]
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::commands::{AnalyzeOptions, CoverageOptions};
 use crate::core::history::ddl::classes::{
@@ -42,9 +43,10 @@ use crate::core::history::partitions::catalog::{
     RetentionClassRow,
 };
 use crate::core::history::partitions::ddl_lock::{try_ddl_lock_in, DdlLockAnswer};
+#[cfg(test)]
+use crate::core::history::periods::aligned_range_for_date;
 use crate::core::history::periods::{
-    aligned_range_for_date, aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid,
-    uuid_utc_date,
+    aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, uuid_utc_date,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, SqlIdentifier, StatementFailure,
@@ -281,6 +283,7 @@ const EXPLICIT_COVERAGE_ATTEMPTS: usize = 100;
 /// The wait between two tries of an explicit coverage call.
 const EXPLICIT_COVERAGE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
+#[cfg(test)]
 /// Ensures the single aligned period range covering `target_date` exists across
 /// all fact tables of `family` and is recorded in `horsies_partition_ranges`.
 ///

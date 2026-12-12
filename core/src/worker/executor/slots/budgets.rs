@@ -5,11 +5,15 @@
 //!   the runs of a closing slot; nothing for a down slot; and, beside each,
 //!   the runs of the child that drains beside the slot's child.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 use super::dispatch::ExecutionClass;
-use super::route::{ClaimPlan, ClaimRoute};
+use super::route::ClaimPlan;
+#[cfg(test)]
+use super::route::ClaimRoute;
 
+#[cfg(test)]
 /// A route referenced a budget class that has no configured capacity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("route for {class} targets unheld budget {budget}")]
@@ -18,6 +22,7 @@ pub struct UnheldBudget {
     pub budget: ExecutionClass,
 }
 
+#[cfg(test)]
 /// Active budgets and class routes advertised by a worker on a claim pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimClasses {
@@ -25,6 +30,7 @@ pub struct ClaimClasses {
     routes: BTreeMap<ExecutionClass, ExecutionClass>,
 }
 
+#[cfg(test)]
 impl ClaimClasses {
     /// Builds validated class budgets and routes: every route target must exist in `budgets`.
     pub fn new(
@@ -84,6 +90,7 @@ pub struct SharedSlotService {
     pub draining: DrainingSeats,
 }
 
+#[cfg(test)]
 /// The capacity of one budget in a claim pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetCapacity {
@@ -126,6 +133,7 @@ pub(crate) struct PoolTaken {
     pub(crate) live_task_ids: Vec<uuid::Uuid>,
 }
 
+#[cfg(test)]
 /// The capacity of the `ISOLATED` budget.
 pub fn isolated_capacity(slots: &[SlotService]) -> u32 {
     let in_service = slots
@@ -135,6 +143,7 @@ pub fn isolated_capacity(slots: &[SlotService]) -> u32 {
     u32::try_from(in_service).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
 /// The capacity of a shared budget: the seats of the child that each slot
 /// serves, and the runs of its draining child.
 pub fn shared_capacity(slots: &[SharedSlotService]) -> u32 {
@@ -173,6 +182,7 @@ impl PoolService {
         )
     }
 
+    #[cfg(test)]
     /// The capacity of every budget of the plan.
     pub fn capacities(&self) -> Vec<BudgetCapacity> {
         self.plan()
@@ -189,6 +199,7 @@ impl PoolService {
             .collect()
     }
 
+    #[cfg(test)]
     /// The budgets and routes of one claim pass (Python `_claim_params`:
     /// `budgets_json(self._claim_capacity())`, `routes_json(claim_plan)`):
     /// the capacity in service of each budget of the plan, and the budget of

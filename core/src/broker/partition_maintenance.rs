@@ -19,14 +19,22 @@
 use crate::broker::core_rows::StatementLog;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::maintenance::{coverage, pruning};
+use crate::core::history::maintenance::coverage;
+#[cfg(test)]
+use crate::core::history::maintenance::pruning;
+#[cfg(test)]
 use crate::core::history::outcomes::{
-    AnalyzePassReport, ClosePassReport, CoveragePassReport, DropPassReport, FeedLeafDropOutcome,
-    MaintenancePassReport, PartitionRangeRow, RangeAbsenceReason,
+    AnalyzePassReport, ClosePassReport, DropPassReport, FeedLeafDropOutcome, PartitionRangeRow,
+    RangeAbsenceReason,
 };
+use crate::core::history::outcomes::{CoveragePassReport, MaintenancePassReport};
+#[cfg(test)]
 use crate::core::history::partitions::catalog;
-use crate::db::{CorePool, Transaction, WorkDeadline};
+use crate::db::CorePool;
+#[cfg(test)]
+use crate::db::{Transaction, WorkDeadline};
 
+#[cfg(test)]
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -43,6 +51,7 @@ pub async fn ensure_partition_coverage(
     coverage::ensure_partition_coverage(pool, log, options).await
 }
 
+#[cfg(test)]
 /// Admits one or more `range_id` values inside `tx` via
 /// `horsies_id_range_admit($1::integer[])`, returning any ranges not in
 /// `state = 1`.
@@ -55,6 +64,7 @@ pub async fn admit_id_ranges(
     catalog::admit_id_ranges(tx, log, range_ids, deadline).await
 }
 
+#[cfg(test)]
 /// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
@@ -66,6 +76,7 @@ pub async fn lookup_range_for_id(
     catalog::lookup_range_for_id(pool, log, retention_class_id, id, deadline).await
 }
 
+#[cfg(test)]
 /// Resolves the retention absence reason for `(retention_class_id, id)`.
 pub async fn range_absence_reason(
     pool: &CorePool,
@@ -77,6 +88,7 @@ pub async fn range_absence_reason(
     catalog::range_absence_reason(pool, log, retention_class_id, id, deadline).await
 }
 
+#[cfg(test)]
 /// Runs one non-blocking range close pass on `pool`.
 pub async fn close_eligible_ranges(
     pool: &CorePool,
@@ -86,6 +98,7 @@ pub async fn close_eligible_ranges(
     pruning::close_eligible_ranges(pool, log, options).await
 }
 
+#[cfg(test)]
 /// Drops expired fact ranges and expired feed leaves on `pool`, finalizing
 /// pending concurrent detaches first.
 pub async fn drop_expired_ranges(
@@ -96,6 +109,7 @@ pub async fn drop_expired_ranges(
     pruning::drop_expired_ranges(pool, log, options).await
 }
 
+#[cfg(test)]
 /// Drops expired event feed leaves alone on `pool`.
 pub async fn drop_expired_feed_leaves(
     pool: &CorePool,
@@ -105,6 +119,7 @@ pub async fn drop_expired_feed_leaves(
     pruning::drop_expired_feed_leaves(pool, log, options).await
 }
 
+#[cfg(test)]
 /// Analyzes attached open and forever leaves that have grown to at least
 /// `options.min_heap_pages` heap pages and have never been analyzed.
 pub async fn analyze_grown_open_leaves(

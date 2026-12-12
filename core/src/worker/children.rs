@@ -58,14 +58,17 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::board::DrainingChild;
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
+#[cfg(test)]
+use crate::worker::executor::slots::ChildRss;
+#[cfg(test)]
+use crate::worker::executor::slots::DownState;
 use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
     dispatch_route, start_children, AttemptConfirmationRun, AttemptEnd, BaselineLimits,
-    BeginOnReady, ChildLayout, ChildOfRun, ChildRss, ChildrenStart, ChildrenStartFailed, Claimed,
-    DispatchRoute, DownState, ExecutionClass, FreeCapacity, IsolatedPool, IsolatedPoolConfig,
-    IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService,
-    PoolStopReport, SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase, Submitted,
-    TaskLimit,
+    BeginOnReady, ChildLayout, ChildOfRun, ChildrenStart, ChildrenStartFailed, Claimed,
+    DispatchRoute, ExecutionClass, FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
+    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
+    SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{
@@ -571,17 +574,20 @@ impl ChildrenView {
         }
     }
 
+    #[cfg(test)]
     /// Every slot that is down, with its board index (Python `_down_slots`).
     pub fn down_slots(&self) -> Vec<(usize, DownState)> {
         self.board.down_slots()
     }
 
+    #[cfg(test)]
     /// The last RSS reading of the child of each slot that has one, in slot
     /// order: the ready frame of the child, then each result frame.
     pub fn child_rss(&self) -> Vec<ChildRss> {
         self.board.child_rss()
     }
 
+    #[cfg(test)]
     /// The kind of the children of the slot at board index `slot`, an index
     /// of [`ChildrenView::down_slots`].
     pub fn kind_of(&self, slot: usize) -> ExecutionClass {

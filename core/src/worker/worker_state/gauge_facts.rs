@@ -1,7 +1,9 @@
 //! Pure gauge and summary derivations from typed worker state snapshots and
 //! child process facts.
 
-use super::{ChildMode, ChildProcessFact, ChildState, WorkerStateRow};
+use super::ChildMode;
+#[cfg(test)]
+use super::{ChildProcessFact, ChildState, WorkerStateRow};
 use crate::worker::executor::protocol::ProcessId;
 
 /// Counts partitioned by the three execution modes.
@@ -48,6 +50,7 @@ impl ClassCounts {
     }
 }
 
+#[cfg(test)]
 /// Counts of child processes by lifecycle state (solo-at-once model).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChildStateCounts {
@@ -73,6 +76,7 @@ pub struct UnreadableChild {
     pub pid: ProcessId,
 }
 
+#[cfg(test)]
 /// One child process RSS observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildRssReading {
@@ -112,6 +116,7 @@ impl ChildrenRss {
     }
 }
 
+#[cfg(test)]
 /// Aggregates child RSS readings without counting unreadable readings as 0.
 pub fn children_rss_of(readings: &[ChildRssReading]) -> ChildrenRss {
     let mut unreadable = Vec::new();
@@ -142,6 +147,7 @@ pub fn children_rss_of(readings: &[ChildRssReading]) -> ChildrenRss {
     }
 }
 
+#[cfg(test)]
 /// Declared seat counts of a decoded worker snapshot row by execution mode.
 pub fn seats_of_row(row: &WorkerStateRow) -> ClassCounts {
     ClassCounts {
@@ -151,6 +157,7 @@ pub fn seats_of_row(row: &WorkerStateRow) -> ClassCounts {
     }
 }
 
+#[cfg(test)]
 /// Active seat occupant counts summed across child process facts by mode.
 pub fn occupants_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     children.iter().fold(ClassCounts::default(), |acc, child| {
@@ -159,6 +166,7 @@ pub fn occupants_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     })
 }
 
+#[cfg(test)]
 /// Stuck seat occupant counts summed across child process facts by mode.
 pub fn stuck_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     children.iter().fold(ClassCounts::default(), |acc, child| {
@@ -167,6 +175,7 @@ pub fn stuck_by_mode(children: &[ChildProcessFact]) -> ClassCounts {
     })
 }
 
+#[cfg(test)]
 /// Child process counts grouped by lifecycle state (`Serving`, `Draining`, `Killed`).
 pub fn child_counts_by_state(children: &[ChildProcessFact]) -> ChildStateCounts {
     let mut counts = ChildStateCounts::default();

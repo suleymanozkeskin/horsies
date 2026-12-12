@@ -214,6 +214,7 @@ pub(crate) fn time_of_stored(micros_from_2000: i64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_micros(from_1970)
 }
 
+#[cfg(test)]
 /// The stored microseconds of a time. Pure.
 fn micros_of_time(at: DateTime<Utc>) -> i64 {
     at.timestamp_micros() - POSTGRES_EPOCH_OFFSET_MICROS
@@ -322,6 +323,7 @@ pub(crate) enum PackedEncodeError {
     ReasonTooLong { length: usize },
 }
 
+#[cfg(test)]
 /// Packs one event as `horsies_feed_event(...)` does. Pure.
 ///
 /// Errors: [`PackedEncodeError`] for a data element or a reason over its
@@ -357,6 +359,7 @@ pub(crate) fn encode_event(event: &PackedEvent) -> Result<Vec<u8>, PackedEncodeE
     Ok(out)
 }
 
+#[cfg(test)]
 /// A length of at most 1,024 as its two stored bytes. Pure.
 fn length_field(length: usize) -> [u8; 2] {
     let bounded = u16::try_from(length).unwrap_or(u16::MAX);

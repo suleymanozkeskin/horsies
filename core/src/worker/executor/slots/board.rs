@@ -264,6 +264,7 @@ fn kept_rss(rss: LastRss, phase: &SlotPhase) -> LastRss {
     }
 }
 
+#[cfg(test)]
 /// The last RSS reading of the child of one slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChildRss {
@@ -523,6 +524,7 @@ impl PoolBoard {
         Ok(baselines)
     }
 
+    #[cfg(test)]
     /// Wait for the baseline of the first ready child of a kind that had no
     /// ready child in the first generation. Each kind comes at most once; a
     /// kind of the first generation never comes.
@@ -575,6 +577,7 @@ impl PoolBoard {
         self.lock().slots[index].phase.clone()
     }
 
+    #[cfg(test)]
     /// The child that drains beside the child of slot `index`.
     pub fn draining_child(&self, index: usize) -> DrainingChild {
         DrainingChild::of(self.lock().slots[index].draining)
@@ -659,6 +662,7 @@ impl PoolBoard {
         }
     }
 
+    #[cfg(test)]
     /// The last RSS reading of each child of each slot that has one, in slot
     /// order, for the worker snapshot: the child of the slot's phase, then
     /// its draining child. A slot that boots, retires or is down has no
@@ -806,6 +810,7 @@ impl PoolBoard {
         self.failed.cancel();
     }
 
+    #[cfg(test)]
     /// Wait until the pools fail, and return the failure that won (Python
     /// `SlotPool.wait_failed`). Waits forever on pools that never fail.
     pub async fn wait_failed(&self) -> PoolFailure {

@@ -216,6 +216,7 @@ pub async fn start_children(
     Ok(ChildrenStart::Started { baselines })
 }
 
+#[cfg(test)]
 /// Run the memory baseline guard on the first ready child of each kind
 /// that had no ready child at the first start (Python
 /// `_new_kind_baseline_loop`). Returns the first baseline at or above its

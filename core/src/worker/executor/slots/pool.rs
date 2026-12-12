@@ -24,6 +24,7 @@ use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRu
 use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
+#[cfg(test)]
 use crate::core::lifecycle::{AttemptPlacement, SlotWait};
 use crate::events::QueueName;
 use crate::worker::cancel_router::{
@@ -229,6 +230,7 @@ impl PlacementReceipt {
 }
 
 impl ChildPlacement {
+    #[cfg(test)]
     /// The placement that the attempt row of the task keeps, for a task
     /// whose claim result the worker read at `read`: the slot wait from the
     /// read to the placement, or no placement for a task that reached no

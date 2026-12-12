@@ -103,6 +103,7 @@ impl NoticeSink for NoticeForwarder {
 }
 
 impl NoticeForwarder {
+    #[cfg(test)]
     /// What the forwarder did so far.
     pub fn stats(&self) -> NoticeStatsSnapshot {
         let counts = &self.counts;

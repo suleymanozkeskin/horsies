@@ -133,6 +133,7 @@ impl ClaimPlan {
     }
 }
 
+#[cfg(test)]
 /// One line that names the route of each class, for the start log (Python
 /// `describe_claim_plan`): `ISOLATED -> ISOLATED budget, SHARED_ASYNC -> not
 /// served, ...`. Pure.
@@ -147,6 +148,7 @@ pub fn describe_claim_plan(plan: ClaimPlan) -> String {
         .join(", ")
 }
 
+#[cfg(test)]
 /// The start log line of the classes of which the worker claims no row, or
 /// none when it serves every class (Python `_log_claim_plan`). A worker is
 /// not refused for them. Pure.

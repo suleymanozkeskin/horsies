@@ -64,6 +64,7 @@ pub(crate) struct ReaderLagFact {
 }
 
 impl ReaderLagFact {
+    #[cfg(test)]
     /// Whether the stored position is older than the reader's maximum lag.
     /// Pure.
     pub(crate) fn is_past_max_lag(&self) -> bool {

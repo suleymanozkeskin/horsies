@@ -10,7 +10,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
-use crate::core::history::outcomes::{PartitionRangeRow, RangeAbsenceReason, RangeState};
+#[cfg(test)]
+use crate::core::history::outcomes::RangeAbsenceReason;
+use crate::core::history::outcomes::{PartitionRangeRow, RangeState};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
     StatementFailure, Transaction, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
@@ -263,6 +265,7 @@ pub(crate) fn decode_family(code: i16) -> Result<RetentionFamily, HistoryError> 
     }
 }
 
+#[cfg(test)]
 /// Calls `horsies_id_range_admit($1::integer[])` inside `tx`.
 ///
 /// Takes shared transaction-scoped advisory locks `(1213354825, range_id)` in
@@ -286,6 +289,7 @@ pub async fn admit_id_ranges(
     Ok(not_open)
 }
 
+#[cfg(test)]
 /// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
@@ -306,6 +310,7 @@ pub async fn lookup_range_for_id(
         .transpose()
 }
 
+#[cfg(test)]
 /// Looks up the `horsies_partition_ranges` row for `(retention_class_id, id)`
 /// and translates its state into a typed [`RangeAbsenceReason`].
 pub async fn range_absence_reason(

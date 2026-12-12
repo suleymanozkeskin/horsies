@@ -173,6 +173,7 @@ pub struct SchedulerTickReport {
     pub failures: Vec<SchedulerTickFailure>,
 }
 
+#[cfg(test)]
 /// Execute one bounded scheduler tick against `pool`.
 ///
 /// Per-schedule failures are isolated, logged, and collected in

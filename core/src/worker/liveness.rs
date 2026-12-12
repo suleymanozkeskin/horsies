@@ -47,6 +47,7 @@ use crate::core::defaults::{
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
+#[cfg(test)]
 use crate::worker::executor::protocol::{RunLeaseMs, MAX_RUN_LEASE_MS};
 use crate::worker::held_ends::EndSubject;
 
@@ -368,6 +369,7 @@ pub fn compute_seat_occupant_lease(
     self_stop_after.checked_sub(now.saturating_duration_since(last_beat_sent))
 }
 
+#[cfg(test)]
 /// Converts [`compute_seat_occupant_lease`] into a wire [`RunLeaseMs`] value,
 /// rounding whole milliseconds down and clamping to [`MAX_RUN_LEASE_MS`] (0 ms
 /// once expired).

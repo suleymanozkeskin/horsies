@@ -71,6 +71,7 @@ impl SpanLink {
         }
     }
 
+    #[cfg(test)]
     /// The frames dropped since the queue was made.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
@@ -127,6 +128,7 @@ pub fn span_link() -> (SpanLink, SpanQueue) {
     )
 }
 
+#[cfg(test)]
 /// A queue that no frame ever enters: the app exports no traces.
 pub fn no_spans() -> SpanQueue {
     let (_link, queue) = span_link();

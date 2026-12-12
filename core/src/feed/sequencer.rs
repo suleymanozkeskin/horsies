@@ -287,6 +287,7 @@ pub(crate) struct UntilIdle {
     pub stopped_by: IdleStop,
 }
 
+#[cfg(test)]
 /// Runs sequencer transactions until no group is pending, another sequencer
 /// holds the lock, the counter row is missing, or [`SEQUENCE_PASS_LIMIT`]
 /// passes ran.

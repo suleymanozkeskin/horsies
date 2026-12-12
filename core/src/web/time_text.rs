@@ -42,6 +42,7 @@ impl Serialize for PydanticTime {
     }
 }
 
+#[cfg(test)]
 /// Serialize `duration` as a JSON number of seconds, as [`seconds_number`]
 /// gives it.
 pub(crate) fn seconds<S: Serializer>(

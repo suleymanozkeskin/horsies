@@ -551,6 +551,7 @@ pub struct ChildChannel {
 }
 
 impl ChildChannel {
+    #[cfg(test)]
     /// Take a spawned child: its socket moves onto the core runtime and a
     /// reader task starts. Must run inside the core runtime. `kill_wait` is
     /// the longest wait for its exit after a `SIGKILL`

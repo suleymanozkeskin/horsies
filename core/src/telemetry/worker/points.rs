@@ -26,7 +26,9 @@ use chrono::{DateTime, Utc};
 
 use super::{QueueLabel, TaskLabel, TelemetryOn, WorkerTelemetry};
 use crate::core::lifecycle::SlotWait;
-use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
+#[cfg(test)]
+use crate::telemetry::labels::ClaimReleaseReason;
+use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, ExecutionClass, Placed,
 };
@@ -51,6 +53,7 @@ impl WorkerTelemetry {
         }
     }
 
+    #[cfg(test)]
     /// The worker released a claimed task before it reached a child, for
     /// `reason`.
     pub(crate) fn released(&self, reason: ClaimReleaseReason) {
