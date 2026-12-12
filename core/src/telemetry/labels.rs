@@ -743,7 +743,7 @@ closed_label! {
     /// What a reaper pass changed (the `action` label of
     /// `horsies.recovery.rows`): one value per kind of row that a pass
     /// moves, so each count is exact.
-    ReaperAction, 22 {
+    ReaperAction, 24 {
         WorkerDeclaredDead => "worker_declared_dead",
         WorkerReaped => "worker_reaped",
         DeadWorkerClaimReleased => "dead_worker_claim_released",
@@ -754,6 +754,10 @@ closed_label! {
         WorkflowRunExpiredWaitingForPlace => "workflow_run_expired_waiting_for_place",
         WorkflowRunCancelledByEndWindowWaitingForPlace =>
             "workflow_run_cancelled_by_end_window_waiting_for_place",
+        WorkflowRunEndingByEndWindowWhileQueuePaused =>
+            "workflow_run_ending_by_end_window_while_queue_paused",
+        WorkflowRunEndingByDeadlineWhileQueuePaused =>
+            "workflow_run_ending_by_deadline_while_queue_paused",
         ArrivalAdmitted => "arrival_admitted",
         ArrivalQueued => "arrival_queued",
         ArrivalRefused => "arrival_refused",
