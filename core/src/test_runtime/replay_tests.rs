@@ -135,7 +135,7 @@ async fn a_session_of_the_replay_pool_refuses_a_write() {
     let database = TestDatabase::create_empty().await;
     let client = crate::test_support::connect(&read_only_url(database.url())).await;
     let refused = client
-        .batch_execute("CREATE TABLE horsies.horsies_replay_write_probe (x integer)")
+        .batch_execute("CREATE TABLE public.horsies_replay_write_probe (x integer)")
         .await
         .expect_err("a write on a read only session");
     assert_eq!(
