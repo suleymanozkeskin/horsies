@@ -26,7 +26,6 @@ use crate::core::history::outcomes::{
 };
 use crate::core::history::partitions::catalog;
 use crate::db::{CorePool, Transaction, WorkDeadline};
-use crate::worker::recovery::fence::{Fenced, PassFence};
 
 use uuid::Uuid;
 
@@ -42,16 +41,6 @@ pub async fn ensure_partition_coverage(
     options: &CoverageOptions,
 ) -> Result<CoveragePassReport, HistoryError> {
     coverage::ensure_partition_coverage(pool, log, options).await
-}
-
-/// Runs one partition coverage pass on `pool` under `fence`.
-pub(crate) async fn ensure_partition_coverage_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &CoverageOptions,
-    fence: &F,
-) -> Result<Fenced<CoveragePassReport, F::Refusal>, HistoryError> {
-    coverage::ensure_partition_coverage_under(pool, log, options, fence).await
 }
 
 /// Admits one or more `range_id` values inside `tx` via
@@ -135,16 +124,6 @@ pub async fn close_eligible_ranges(
     pruning::close_eligible_ranges(pool, log, options).await
 }
 
-/// Runs one non-blocking range close pass on `pool` under `fence`.
-pub(crate) async fn close_eligible_ranges_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &CloseOptions,
-    fence: &F,
-) -> Result<Fenced<ClosePassReport, F::Refusal>, HistoryError> {
-    pruning::close_eligible_ranges_under(pool, log, options, fence).await
-}
-
 /// Drops expired fact ranges and expired feed leaves on `pool`, finalizing
 /// pending concurrent detaches first.
 pub async fn drop_expired_ranges(
@@ -153,16 +132,6 @@ pub async fn drop_expired_ranges(
     options: &DropOptions,
 ) -> Result<DropPassReport, HistoryError> {
     pruning::drop_expired_ranges(pool, log, options).await
-}
-
-/// Drops expired fact ranges and expired feed leaves on `pool` under `fence`.
-pub(crate) async fn drop_expired_ranges_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &DropOptions,
-    fence: &F,
-) -> Result<Fenced<DropPassReport, F::Refusal>, HistoryError> {
-    pruning::drop_expired_ranges_under(pool, log, options, fence).await
 }
 
 /// Drops expired event feed leaves alone on `pool`.
@@ -174,16 +143,6 @@ pub async fn drop_expired_feed_leaves(
     pruning::drop_expired_feed_leaves(pool, log, options).await
 }
 
-/// Drops expired event feed leaves on `pool` under `fence`.
-pub(crate) async fn drop_expired_feed_leaves_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &DropOptions,
-    fence: &F,
-) -> Result<Fenced<Vec<FeedLeafDropOutcome>, F::Refusal>, HistoryError> {
-    pruning::drop_expired_feed_leaves_under(pool, log, options, fence).await
-}
-
 /// Analyzes attached open and forever leaves that have grown to at least
 /// `options.min_heap_pages` heap pages and have never been analyzed.
 pub async fn analyze_grown_open_leaves(
@@ -192,16 +151,6 @@ pub async fn analyze_grown_open_leaves(
     options: &AnalyzeOptions,
 ) -> Result<AnalyzePassReport, HistoryError> {
     coverage::analyze_grown_open_leaves(pool, log, options).await
-}
-
-/// Analyzes grown open and forever leaves on `pool` under `fence`.
-pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &AnalyzeOptions,
-    fence: &F,
-) -> Result<Fenced<AnalyzePassReport, F::Refusal>, HistoryError> {
-    coverage::analyze_grown_open_leaves_under(pool, log, options, fence).await
 }
 
 /// Runs a complete partition maintenance pass on `pool` in order: coverage,
@@ -221,28 +170,6 @@ pub async fn run_partition_maintenance_pass(
         close_options,
         drop_options,
         analyze_options,
-    )
-    .await
-}
-
-/// Runs a complete partition maintenance pass on `pool` under `fence`.
-pub(crate) async fn run_partition_maintenance_pass_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    coverage_options: &CoverageOptions,
-    close_options: &CloseOptions,
-    drop_options: &DropOptions,
-    analyze_options: &AnalyzeOptions,
-    fence: &F,
-) -> Result<Fenced<MaintenancePassReport, F::Refusal>, HistoryError> {
-    coverage::run_maintenance_pass_under(
-        pool,
-        log,
-        coverage_options,
-        close_options,
-        drop_options,
-        analyze_options,
-        fence,
     )
     .await
 }

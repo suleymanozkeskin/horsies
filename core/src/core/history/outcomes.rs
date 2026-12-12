@@ -156,6 +156,32 @@ pub struct CoveragePassReport {
     pub ranges_recorded: usize,
     /// Lower positions of `horsies_feed_events` leaves created during this pass.
     pub feed_leaves_created: Vec<i64>,
+    /// Number of DDL units (a class partition, a leaf, the feed leaves) that the
+    /// pass left to another worker because that worker held the DDL lock of the
+    /// relation. The next pass tries them again.
+    pub units_held_by_another_worker: usize,
+}
+
+/// What the creation of one class partition or leaf did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeafCreation {
+    /// The relation did not exist; this call created and attached it.
+    Created,
+    /// The relation already existed and is attached where it belongs.
+    AlreadyAttached,
+    /// Another session holds the DDL lock of the relation; this call wrote
+    /// nothing.
+    HeldByAnotherWorker,
+}
+
+/// What one call of the feed leaf creation did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedLeavesEnsured {
+    /// Lower positions of the feed leaves that this call created.
+    pub created: Vec<i64>,
+    /// The call stopped because another session holds the DDL lock of the
+    /// feed events table.
+    pub stopped_by_another_worker: bool,
 }
 
 /// Outcome of attempting to close one candidate range.
@@ -246,6 +272,13 @@ pub enum RangeDropOutcome {
         range_id: i32,
         retention_class_id: i16,
     },
+    /// Another session holds the DDL lock of a leaf of the range (or the lock
+    /// of the range itself, which a purge batch of the range holds). This pass
+    /// wrote nothing for the range; the next pass tries it again.
+    HeldByAnotherWorker {
+        range_id: i32,
+        retention_class_id: i16,
+    },
 }
 
 /// Outcome of processing one expired or detaching feed leaf in a drop pass.
@@ -261,6 +294,12 @@ pub enum FeedLeafDropOutcome {
     /// Feed leaf detach hit lock timeout (`55P03`) and remains pending for the
     /// next pass's `DETACH FINALIZE`.
     DetachDeferred {
+        lower_position: i64,
+        leaf_name: String,
+    },
+    /// Another session holds the DDL lock of the feed leaf; this pass wrote
+    /// nothing for it.
+    HeldByAnotherWorker {
         lower_position: i64,
         leaf_name: String,
     },

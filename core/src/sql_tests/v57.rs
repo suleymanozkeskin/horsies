@@ -17,6 +17,7 @@ use crate::db::HORSIES_SCHEMA;
 use crate::test_support::TestDatabase;
 
 mod feed;
+mod purge;
 mod races;
 
 const SCHEMA_SQL: &str = include_str!("../../baseline/0001_schema.sql");

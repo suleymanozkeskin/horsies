@@ -1,0 +1,655 @@
+//! The purge of the ended trees of a workflow-family range.
+//!
+//! One pass reads pages of ended roots in `(ended_at, id)` order from the
+//! leaf-local roots index, keeps the trees that pass the eligibility check
+//! without any lock, packs them into batches ([`super::trees`]), and deletes
+//! each batch in one transaction. The transaction follows the lock order of
+//! the engine and waits for none of its locks:
+//! 1. the workflow run rows, ascending id, `FOR UPDATE SKIP LOCKED`;
+//! 2. the workflow run advisory locks (`LOCK_NS_WORKFLOW_RUN`), ascending
+//!    key, tried;
+//! 3. the id range lock (`LOCK_NS_ID_RANGE`), tried.
+//!
+//! Then the eligibility check runs again, in a snapshot taken after the
+//! locks, and then the deletes, children first, the workflow runs last. A
+//! tree that lost a row lock or an advisory lock, or that fails the second
+//! check, stays whole: nothing of a tree is deleted partly, except the
+//! chunks of a tree that is larger than one transaction (bottom-up, root
+//! last).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{query_unnamed_in, query_unnamed_on};
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::history::errors::HistoryError;
+use crate::core::history::names::WORKFLOW_RUNS_TABLE;
+use crate::core::history::partitions::catalog::{checkout_maintenance, unnamed_column};
+use crate::core::history::partitions::retirement::try_id_range_lock_in;
+use crate::core::history::purge::leaf_sql::{
+    delete_statement, TASK_TABLES_CHILDREN_FIRST, WORKFLOW_TABLES_CHILDREN_FIRST,
+};
+use crate::core::history::purge::range::RangeJob;
+use crate::core::history::purge::report::{PurgeEnd, PurgedCounts};
+use crate::core::history::purge::tree_sql::{
+    eligible_roots_statement, members_statement, root_page_statement, PageCursor,
+};
+use crate::core::history::purge::trees::{
+    pack_batches, BatchLimits, DeleteUnit, TaskMember, TreeMembers, WorkflowMember,
+};
+use crate::db::{IsolationLevel, ParameterType, Transaction};
+
+const ROOT_PAGE: &str = "purge_read_root_page";
+const MEMBERS: &str = "purge_read_tree_members";
+const ELIGIBLE: &str = "purge_check_eligible_roots";
+const LOCK_ROWS: &str = "purge_lock_workflow_run_rows";
+const LOCK_KEYS: &str = "purge_try_workflow_run_locks";
+const RANGE_PURGING: &str = "purge_check_range_purging";
+const SET_TIMEOUT: &str = "purge_set_statement_timeout";
+const DELETE_ROWS: &str = "purge_delete_rows";
+
+/// What a pass over a workflow-family range did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FamilyOutcome {
+    pub(super) counts: PurgedCounts,
+    pub(super) batches_committed: usize,
+    pub(super) end: PurgeEnd,
+}
+
+/// How one delete transaction ended.
+enum BatchEnd {
+    Committed(PurgedCounts),
+    RangeLockHeldByAnotherSession,
+    RangeLeftPurgeStates,
+}
+
+/// One root of a page.
+#[derive(Debug, Clone, Copy)]
+struct RootRow {
+    id: Uuid,
+    ended_at: DateTime<Utc>,
+}
+
+fn limits_of(job: RangeJob<'_>) -> Result<BatchLimits, HistoryError> {
+    let size = |count: u32| {
+        NonZeroUsize::new(usize::try_from(count).unwrap_or(usize::MAX))
+            .ok_or_else(|| HistoryError::contract("a purge batch bound is zero"))
+    };
+    Ok(BatchLimits {
+        trees: size(job.options.trees_per_batch.get())?,
+        workflow_runs: size(job.options.workflow_runs_per_batch.get())?,
+        task_runs: size(job.options.task_runs_per_batch.get())?,
+    })
+}
+
+/// Purges the ended trees of one workflow-family range, within the bounds of
+/// the options.
+///
+/// Errors: a statement failed ([`HistoryError::Statement`]). A failed delete
+/// transaction rolled back: nothing of its batch is deleted, and the batches
+/// before it are committed.
+pub(super) async fn purge_workflow_family(
+    job: RangeJob<'_>,
+) -> Result<FamilyOutcome, HistoryError> {
+    let limits = limits_of(job)?;
+    let page_size = job.options.trees_per_batch.get();
+    let mut outcome = FamilyOutcome {
+        counts: PurgedCounts::default(),
+        batches_committed: 0,
+        end: PurgeEnd::BoundSpent,
+    };
+    let mut cursor = PageCursor::Start;
+    let max_batches = usize::try_from(job.options.max_batches_per_pass.get()).unwrap_or(usize::MAX);
+
+    for _page in 0..job.options.max_batches_per_pass.get() {
+        let roots = read_root_page(job, cursor, page_size).await?;
+        let Some(last) = roots.last().copied() else {
+            outcome.end = PurgeEnd::CandidatesExhausted;
+            return Ok(outcome);
+        };
+        cursor = PageCursor::After {
+            ended_at: last.ended_at,
+            id: last.id,
+        };
+        let trees = eligible_trees(job, &roots).await?;
+        outcome.counts.kept += roots.len().saturating_sub(trees.len());
+
+        for batch in pack_batches(&trees, limits) {
+            if outcome.batches_committed >= max_batches {
+                return Ok(outcome);
+            }
+            match run_batch(job, &batch).await? {
+                BatchEnd::Committed(counts) => {
+                    outcome.counts = outcome.counts.plus(counts);
+                    outcome.batches_committed += 1;
+                }
+                BatchEnd::RangeLockHeldByAnotherSession => {
+                    outcome.end = PurgeEnd::RangeLockHeldByAnotherSession;
+                    return Ok(outcome);
+                }
+                BatchEnd::RangeLeftPurgeStates => {
+                    outcome.end = PurgeEnd::RangeLeftPurgeStates;
+                    return Ok(outcome);
+                }
+            }
+        }
+        if roots.len() < usize::try_from(page_size).unwrap_or(usize::MAX) {
+            outcome.end = PurgeEnd::CandidatesExhausted;
+            return Ok(outcome);
+        }
+    }
+    Ok(outcome)
+}
+
+async fn read_root_page(
+    job: RangeJob<'_>,
+    cursor: PageCursor,
+    page_size: u32,
+) -> Result<Vec<RootRow>, HistoryError> {
+    let sql = root_page_statement(job.leaves, cursor)?;
+    let deadline = job.pool.worker_parent_work_deadline();
+    let mut conn = checkout_maintenance(job.pool, ROOT_PAGE, deadline).await?;
+    let (period, limit) = (job.period_days(), i64::from(page_size));
+    let rows = match cursor {
+        PageCursor::Start => {
+            query_unnamed_on(
+                &mut conn,
+                job.log,
+                ROOT_PAGE,
+                &sql,
+                &[ParameterType::Int4, ParameterType::Int8],
+                &[&period, &limit],
+                deadline,
+            )
+            .await?
+        }
+        PageCursor::After { ended_at, id } => {
+            query_unnamed_on(
+                &mut conn,
+                job.log,
+                ROOT_PAGE,
+                &sql,
+                &[
+                    ParameterType::Int4,
+                    ParameterType::Int8,
+                    ParameterType::Timestamptz,
+                    ParameterType::Uuid,
+                ],
+                &[&period, &limit, &ended_at, &id],
+                deadline,
+            )
+            .await?
+        }
+    };
+    let mut roots = Vec::with_capacity(rows.len());
+    for row in &rows {
+        roots.push(RootRow {
+            id: unnamed_column(row, ROOT_PAGE, "id")?,
+            ended_at: unnamed_column(row, ROOT_PAGE, "ended_at")?,
+        });
+    }
+    Ok(roots)
+}
+
+/// The members of the roots of `roots` that pass the eligibility check, in
+/// the order of `roots`. Reads without a lock.
+async fn eligible_trees(
+    job: RangeJob<'_>,
+    roots: &[RootRow],
+) -> Result<Vec<TreeMembers>, HistoryError> {
+    let deadline = job.pool.worker_parent_work_deadline();
+    let mut conn = checkout_maintenance(job.pool, ELIGIBLE, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let ids: Vec<Uuid> = roots.iter().map(|root| root.id).collect();
+    let read = async {
+        let eligible = eligible_in(&mut tx, job, &ids, deadline).await?;
+        let eligible_ids: Vec<Uuid> = ids
+            .iter()
+            .copied()
+            .filter(|id| eligible.contains(id))
+            .collect();
+        members_in(&mut tx, job, &eligible_ids, deadline).await
+    }
+    .await;
+    match read {
+        Ok(mut members) => {
+            tx.commit(deadline).await?;
+            Ok(ids.iter().filter_map(|id| members.remove(id)).collect())
+        }
+        Err(error) => {
+            let _rolled = tx.rollback(deadline).await;
+            Err(error)
+        }
+    }
+}
+
+async fn eligible_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    roots: &[Uuid],
+    deadline: crate::db::WorkDeadline,
+) -> Result<HashSet<Uuid>, HistoryError> {
+    if roots.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let sql = eligible_roots_statement(job.leaves)?;
+    let roots_value = roots.to_vec();
+    let (class, period) = (job.range.retention_class_id, job.period_days());
+    let rows = query_unnamed_in(
+        tx,
+        job.log,
+        ELIGIBLE,
+        &sql,
+        &[
+            ParameterType::UuidArray,
+            ParameterType::Int2,
+            ParameterType::Int4,
+        ],
+        &[&roots_value, &class, &period],
+        deadline,
+    )
+    .await?;
+    let mut eligible = HashSet::with_capacity(rows.len());
+    for row in &rows {
+        eligible.insert(unnamed_column::<Uuid>(row, ELIGIBLE, "root_id")?);
+    }
+    Ok(eligible)
+}
+
+async fn members_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    roots: &[Uuid],
+    deadline: crate::db::WorkDeadline,
+) -> Result<HashMap<Uuid, TreeMembers>, HistoryError> {
+    if roots.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sql = members_statement(job.leaves)?;
+    let roots_value = roots.to_vec();
+    let class = job.range.retention_class_id;
+    let rows = query_unnamed_in(
+        tx,
+        job.log,
+        MEMBERS,
+        &sql,
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&roots_value, &class],
+        deadline,
+    )
+    .await?;
+    let mut trees: HashMap<Uuid, TreeMembers> = HashMap::new();
+    for row in &rows {
+        let root_id: Uuid = unnamed_column(row, MEMBERS, "root_id")?;
+        let kind: i16 = unnamed_column(row, MEMBERS, "kind")?;
+        let id: Uuid = unnamed_column(row, MEMBERS, "id")?;
+        let tree = trees.entry(root_id).or_insert_with(|| TreeMembers {
+            root_id,
+            workflow_runs: Vec::new(),
+            task_runs: Vec::new(),
+        });
+        match kind {
+            1 => tree.workflow_runs.push(WorkflowMember {
+                id,
+                depth: unnamed_column(row, MEMBERS, "depth")?,
+            }),
+            2 => tree.task_runs.push(TaskMember {
+                id,
+                owner: unnamed_column(row, MEMBERS, "owner_id")?,
+            }),
+            other => {
+                return Err(HistoryError::contract(format!(
+                    "the tree member statement answered kind {other}"
+                )));
+            }
+        }
+    }
+    Ok(trees)
+}
+
+/// Runs one delete transaction over `batch`.
+async fn run_batch(job: RangeJob<'_>, batch: &[DeleteUnit]) -> Result<BatchEnd, HistoryError> {
+    let deadline = job.batch_deadline();
+    let mut conn = checkout_maintenance(job.pool, DELETE_ROWS, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    match delete_batch_in(&mut tx, job, batch, deadline).await {
+        Ok(BatchEnd::Committed(counts)) => {
+            tx.commit(deadline).await?;
+            Ok(BatchEnd::Committed(counts))
+        }
+        Ok(ended_without_delete) => {
+            let _rolled = tx.rollback(deadline).await;
+            Ok(ended_without_delete)
+        }
+        Err(error) => {
+            let _rolled = tx.rollback(deadline).await;
+            Err(error)
+        }
+    }
+}
+
+/// What the lock phase of a delete transaction left.
+enum LockPhase<'a> {
+    /// The units that hold every row lock, run lock and the range lock.
+    Locked(Vec<&'a DeleteUnit>),
+    /// The transaction must end without a delete.
+    EndedWithoutDelete(BatchEnd),
+}
+
+/// The rows that one delete transaction removes, and what it counts.
+struct DeletePlan {
+    /// The units that the plan deletes (all or part of their rows).
+    units_planned: usize,
+    counts: PurgedCounts,
+    workflow_run_ids: Vec<Uuid>,
+    task_run_ids: Vec<Uuid>,
+}
+
+async fn delete_batch_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    batch: &[DeleteUnit],
+    deadline: crate::db::WorkDeadline,
+) -> Result<BatchEnd, HistoryError> {
+    set_statement_timeout(tx, job, deadline).await?;
+    let units = match lock_units_in(tx, job, batch, deadline).await? {
+        LockPhase::Locked(units) => units,
+        LockPhase::EndedWithoutDelete(end) => return Ok(end),
+    };
+    let mut plan = plan_deletes_in(tx, job, &units, deadline).await?;
+    plan.counts.kept = batch.len().saturating_sub(plan.units_planned);
+    plan.counts.rows = delete_members_in(
+        tx,
+        job,
+        &plan.workflow_run_ids,
+        &plan.task_run_ids,
+        deadline,
+    )
+    .await?;
+    Ok(BatchEnd::Committed(plan.counts))
+}
+
+/// Takes, in the lock order of the engine, the row locks, the run locks and
+/// the id range lock of the batch, and keeps the units that got every lock.
+async fn lock_units_in<'a>(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    batch: &'a [DeleteUnit],
+    deadline: crate::db::WorkDeadline,
+) -> Result<LockPhase<'a>, HistoryError> {
+    let all_ids: Vec<Uuid> = batch
+        .iter()
+        .flat_map(|unit| unit.workflow_run_ids.iter().copied())
+        .collect();
+    let locked_rows = lock_workflow_rows_in(tx, job, &all_ids, deadline).await?;
+    let after_rows: Vec<&DeleteUnit> = batch
+        .iter()
+        .filter(|unit| {
+            unit.workflow_run_ids
+                .iter()
+                .all(|id| locked_rows.contains(id))
+        })
+        .collect();
+
+    let row_locked_ids: Vec<Uuid> = after_rows
+        .iter()
+        .flat_map(|unit| unit.workflow_run_ids.iter().copied())
+        .collect();
+    let locked_keys = try_workflow_run_locks_in(tx, job, &row_locked_ids, deadline).await?;
+    let after_keys: Vec<&DeleteUnit> = after_rows
+        .into_iter()
+        .filter(|unit| {
+            unit.workflow_run_ids
+                .iter()
+                .all(|id| locked_keys.contains(id))
+        })
+        .collect();
+
+    if !try_id_range_lock_in(tx, job.log, job.range.range_id, deadline).await? {
+        return Ok(LockPhase::EndedWithoutDelete(
+            BatchEnd::RangeLockHeldByAnotherSession,
+        ));
+    }
+    if !range_is_purging_in(tx, job, deadline).await? {
+        return Ok(LockPhase::EndedWithoutDelete(
+            BatchEnd::RangeLeftPurgeStates,
+        ));
+    }
+    Ok(LockPhase::Locked(after_keys))
+}
+
+/// Checks the locked units again in a snapshot taken after the locks, and
+/// plans the rows to delete: each unit that is still eligible, cut to the
+/// members that still exist.
+async fn plan_deletes_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    units: &[&DeleteUnit],
+    deadline: crate::db::WorkDeadline,
+) -> Result<DeletePlan, HistoryError> {
+    let roots: Vec<Uuid> = units.iter().map(|unit| unit.root_id).collect();
+    let eligible = eligible_in(tx, job, &roots, deadline).await?;
+    let eligible_roots: Vec<Uuid> = roots
+        .iter()
+        .copied()
+        .filter(|root| eligible.contains(root))
+        .collect();
+    let members = members_in(tx, job, &eligible_roots, deadline).await?;
+
+    let mut plan = DeletePlan {
+        units_planned: 0,
+        counts: PurgedCounts::default(),
+        workflow_run_ids: Vec::new(),
+        task_run_ids: Vec::new(),
+    };
+    for unit in units.iter().filter(|unit| eligible.contains(&unit.root_id)) {
+        let Some(tree) = members.get(&unit.root_id) else {
+            continue;
+        };
+        if unit.whole_tree && tree.workflow_runs.len() != unit.workflow_run_ids.len() {
+            continue;
+        }
+        let current: HashSet<Uuid> = tree.workflow_runs.iter().map(|member| member.id).collect();
+        let current_tasks: HashSet<Uuid> = tree.task_runs.iter().map(|member| member.id).collect();
+        let workflow_runs = unit
+            .workflow_run_ids
+            .iter()
+            .filter(|id| current.contains(id));
+        let task_runs = unit
+            .task_run_ids
+            .iter()
+            .filter(|id| current_tasks.contains(id));
+        let (before_workflow, before_tasks) =
+            (plan.workflow_run_ids.len(), plan.task_run_ids.len());
+        plan.workflow_run_ids.extend(workflow_runs);
+        plan.task_run_ids.extend(task_runs);
+        plan.units_planned += 1;
+        plan.counts.trees += usize::from(unit.deletes_root());
+        plan.counts.workflow_runs += plan.workflow_run_ids.len() - before_workflow;
+        plan.counts.workflow_owned_task_runs += plan.task_run_ids.len() - before_tasks;
+    }
+    Ok(plan)
+}
+
+pub(super) async fn set_statement_timeout(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    deadline: crate::db::WorkDeadline,
+) -> Result<(), HistoryError> {
+    let timeout = format!("{}ms", job.options.batch_statement_timeout.as_millis());
+    let _rows = query_unnamed_in(
+        tx,
+        job.log,
+        SET_TIMEOUT,
+        "SELECT set_config('statement_timeout', $1::text, true)",
+        &[ParameterType::Text],
+        &[&timeout],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Locks the workflow run rows that exist, ascending id, skipping the rows
+/// that another session holds. Returns the ids locked.
+async fn lock_workflow_rows_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    ids: &[Uuid],
+    deadline: crate::db::WorkDeadline,
+) -> Result<HashSet<Uuid>, HistoryError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workflow_runs = job.leaves.leaf(WORKFLOW_RUNS_TABLE)?;
+    let sql = format!(
+        "SELECT id FROM horsies.{workflow_runs} \
+         WHERE id = ANY($1::uuid[]) AND retention_class_id = $2::smallint \
+         ORDER BY id FOR UPDATE SKIP LOCKED"
+    );
+    let ids_value = ids.to_vec();
+    let class = job.range.retention_class_id;
+    let rows = query_unnamed_in(
+        tx,
+        job.log,
+        LOCK_ROWS,
+        &sql,
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&ids_value, &class],
+        deadline,
+    )
+    .await?;
+    let mut locked = HashSet::with_capacity(rows.len());
+    for row in &rows {
+        locked.insert(unnamed_column::<Uuid>(row, LOCK_ROWS, "id")?);
+    }
+    Ok(locked)
+}
+
+/// Tries the workflow run advisory lock of each run, ascending key, and
+/// waits for none. Returns the ids of the runs whose lock this transaction
+/// holds.
+async fn try_workflow_run_locks_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    ids: &[Uuid],
+    deadline: crate::db::WorkDeadline,
+) -> Result<HashSet<Uuid>, HistoryError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let namespace = LOCK_NS_WORKFLOW_RUN;
+    let ids_value = ids.to_vec();
+    let rows = query_unnamed_in(
+        tx,
+        job.log,
+        LOCK_KEYS,
+        "WITH keyed AS ( \
+             SELECT u.w AS wf_id, horsies.horsies_workflow_run_lock_key(u.w) AS k \
+             FROM unnest($2::uuid[]) AS u(w) \
+         ), tried AS ( \
+             SELECT s.k, pg_try_advisory_xact_lock($1::integer, s.k) AS got \
+             FROM (SELECT DISTINCT k FROM keyed) s ORDER BY s.k \
+         ) \
+         SELECT keyed.wf_id, tried.got FROM keyed JOIN tried ON tried.k = keyed.k",
+        &[ParameterType::Int4, ParameterType::UuidArray],
+        &[&namespace, &ids_value],
+        deadline,
+    )
+    .await?;
+    let mut held = HashSet::with_capacity(rows.len());
+    for row in &rows {
+        if unnamed_column::<bool>(row, LOCK_KEYS, "got")? {
+            held.insert(unnamed_column::<Uuid>(row, LOCK_KEYS, "wf_id")?);
+        }
+    }
+    Ok(held)
+}
+
+/// Whether the range still has `purged_at` set and is open-pinned or closed.
+pub(super) async fn range_is_purging_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    deadline: crate::db::WorkDeadline,
+) -> Result<bool, HistoryError> {
+    let rows = query_unnamed_in(
+        tx,
+        job.log,
+        RANGE_PURGING,
+        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_partition_ranges \
+                        WHERE range_id = $1::integer AND purged_at IS NOT NULL \
+                          AND state IN (2, 5)) AS purging",
+        &[ParameterType::Int4],
+        &[&job.range.range_id],
+        deadline,
+    )
+    .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| HistoryError::contract("the range check returned no row"))?;
+    Ok(unnamed_column::<bool>(row, RANGE_PURGING, "purging")?)
+}
+
+/// Deletes the task rows of `task_run_ids` and the workflow rows of
+/// `workflow_run_ids`, children first, the workflow runs last. Returns the
+/// rows deleted.
+async fn delete_members_in(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    workflow_run_ids: &[Uuid],
+    task_run_ids: &[Uuid],
+    deadline: crate::db::WorkDeadline,
+) -> Result<u64, HistoryError> {
+    let mut deleted = 0_u64;
+    if !task_run_ids.is_empty() {
+        for (table, id_column) in TASK_TABLES_CHILDREN_FIRST {
+            deleted += delete_from(tx, job, table, id_column, task_run_ids, deadline).await?;
+        }
+    }
+    if !workflow_run_ids.is_empty() {
+        for (table, id_column) in WORKFLOW_TABLES_CHILDREN_FIRST {
+            deleted += delete_from(tx, job, table, id_column, workflow_run_ids, deadline).await?;
+        }
+    }
+    Ok(deleted)
+}
+
+pub(super) async fn delete_from(
+    tx: &mut Transaction<'_>,
+    job: RangeJob<'_>,
+    table: &'static str,
+    id_column: &'static str,
+    ids: &[Uuid],
+    deadline: crate::db::WorkDeadline,
+) -> Result<u64, HistoryError> {
+    let sql = delete_statement(job.leaves, table, id_column)?;
+    let ids_value = ids.to_vec();
+    let class = job.range.retention_class_id;
+    let rows = query_unnamed_in(
+        tx,
+        job.log,
+        DELETE_ROWS,
+        &sql,
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&ids_value, &class],
+        deadline,
+    )
+    .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| HistoryError::contract("a delete statement returned no count"))?;
+    let removed: i64 = unnamed_column(row, DELETE_ROWS, "removed")?;
+    Ok(u64::try_from(removed).unwrap_or(0))
+}

@@ -1136,3 +1136,353 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
     }
     core.close();
 }
+
+// ---------------------------------------------------------------------------
+// No gate: the passes of two workers at once, and the tried DDL locks.
+// ---------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use crate::core::history::names::FEED_EVENTS;
+use crate::core::history::partitions::ddl_lock::LOCK_NS_PARTITION_DDL;
+use crate::core::history::periods::uuid_utc_date;
+use crate::core::history::purge::test_fixture::purged_class_of;
+use crate::core::history::purge::{run_purge_pass, PurgeOptions};
+use crate::db::CorePool;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// The days that the two workers of the two-worker test run through: more
+/// than the period of the 14 day class and its leaf, so a range closes and
+/// drops.
+const TWO_WORKER_DAYS: u32 = 18;
+
+/// One day, in whole seconds of the test clock.
+const DAY: Duration = Duration::from_secs(86_400);
+
+/// A session that holds the DDL lock of `relation` until it is dropped.
+async fn hold_ddl_lock(url: &str, relation: &str) -> tokio_postgres::Client {
+    let holder = crate::test_support::connect(url).await;
+    let got: bool = holder
+        .query_one(
+            "SELECT pg_try_advisory_lock($1::integer, hashtext($2::text))",
+            &[&LOCK_NS_PARTITION_DDL, &relation],
+        )
+        .await
+        .expect("take the DDL lock")
+        .get(0);
+    assert!(got, "the DDL lock of {relation} was free");
+    holder
+}
+
+async fn init_feed_counter(fx: &TaskSendFixture) {
+    sql::query(
+        "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
+         VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("initialize the feed counter");
+}
+
+/// The oldest range of the class: its id, state code and lower date.
+async fn oldest_range(fx: &TaskSendFixture, class: i16) -> (i32, i16, NaiveDate) {
+    let row = sql::query(
+        "SELECT range_id, state, lower_id FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 ORDER BY range_id LIMIT 1",
+    )
+    .bind(class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("read the oldest range");
+    let lower_id: Uuid = row.get("lower_id");
+    (
+        row.get("range_id"),
+        row.get("state"),
+        uuid_utc_date(lower_id).expect("a timestamp id"),
+    )
+}
+
+/// A leaf that another session is creating is left to it: the pass writes
+/// neither the leaf nor the range row, counts the unit, and the pass after
+/// the other session ended makes both.
+#[tokio::test]
+async fn a_leaf_creation_that_another_session_holds_is_left_to_it_and_made_at_the_next_pass() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    fx.advance_clock(3 * DAY).await;
+    let today = db_today_utc(&fx.pool).await;
+    let (lower_date, _upper) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
+    let leaf = period_leaf_name("horsies_task_runs", class, lower_date).expect("a leaf name");
+    let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
+
+    let report =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("a coverage pass");
+    assert!(report.units_held_by_another_worker >= 1, "{report:?}");
+    assert!(!relation_exists(&fx.pool, leaf.as_str()).await);
+    let rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 AND lower_id = $2",
+    )
+    .bind(class)
+    .bind(boundary_uuid(lower_date))
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the range rows");
+    assert_eq!(
+        rows, 0,
+        "no range row before every leaf of the window is attached"
+    );
+
+    drop(holder);
+    let later = ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("the next coverage pass");
+    assert_eq!(later.units_held_by_another_worker, 0, "{later:?}");
+    assert!(relation_exists(&fx.pool, leaf.as_str()).await);
+}
+
+/// A detach that another session runs is left to it: the drop pass writes
+/// the held outcome and no detach, and the pass after finishes the drop.
+#[tokio::test]
+async fn a_detach_that_another_session_holds_is_left_to_it_and_dropped_at_the_next_pass() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    let (range_id, _state, lower_date) = oldest_range(&fx, class).await;
+    fx.advance_clock(2 * DAY).await;
+    let closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("a close pass");
+    assert!(closed.closed_count() >= 1, "{closed:?}");
+    fx.advance_clock(15 * DAY).await;
+
+    let leaf = period_leaf_name("horsies_task_runs", class, lower_date).expect("a leaf name");
+    let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
+    let held = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("a drop pass");
+    assert!(
+        held.fact_outcomes
+            .contains(&RangeDropOutcome::HeldByAnotherWorker {
+                range_id,
+                retention_class_id: class,
+            }),
+        "{held:?}"
+    );
+    assert!(
+        relation_exists(&fx.pool, leaf.as_str()).await,
+        "no detach ran"
+    );
+
+    drop(holder);
+    let later = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("the next drop pass");
+    assert!(
+        later
+            .fact_outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, RangeDropOutcome::Dropped { range_id: dropped, .. } if *dropped == range_id)),
+        "{later:?}"
+    );
+    assert!(!relation_exists(&fx.pool, leaf.as_str()).await);
+    assert_eq!(oldest_range(&fx, class).await.1, 4);
+}
+
+/// A feed leaf that another session is creating is left to it, and the next
+/// pass makes the leaves.
+#[tokio::test]
+async fn a_feed_leaf_creation_that_another_session_holds_is_left_to_it() {
+    let fx = TaskSendFixture::new().await;
+    init_feed_counter(&fx).await;
+    // Two leaf widths of positions were sequenced: the feed needs more leaves ahead.
+    sql::query("UPDATE horsies.horsies_feed_counter SET next_position = next_position + 134217728")
+        .execute(&fx.pool)
+        .await
+        .expect("advance the feed counter");
+    let holder = hold_ddl_lock(fx.pool.url(), FEED_EVENTS).await;
+
+    let report =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("a coverage pass");
+    assert!(report.units_held_by_another_worker >= 1, "{report:?}");
+    assert!(report.feed_leaves_created.is_empty(), "{report:?}");
+
+    drop(holder);
+    let later = ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("the next coverage pass");
+    assert_eq!(later.units_held_by_another_worker, 0, "{later:?}");
+    assert!(!later.feed_leaves_created.is_empty(), "{later:?}");
+}
+
+/// One worker's turn of every maintenance pass and the purge, at once with
+/// another worker's: both end clean, and the database is consistent: no
+/// range stays detaching, a range dropped once, every attached leaf has its
+/// range row.
+#[tokio::test]
+async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_consistent_state() {
+    let fx = TaskSendFixture::new().await;
+    init_feed_counter(&fx).await;
+    let first: Arc<CorePool> = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4));
+    let second: Arc<CorePool> = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4));
+
+    for _day in 0..TWO_WORKER_DAYS {
+        fx.advance_clock(DAY).await;
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut turns = Vec::new();
+        for pool in [Arc::clone(&first), Arc::clone(&second)] {
+            let barrier = Arc::clone(&barrier);
+            turns.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let report = run_partition_maintenance_pass(
+                    &pool,
+                    StatementLog::Off,
+                    &CoverageOptions::default(),
+                    &CloseOptions::default(),
+                    &DropOptions::default(),
+                    &AnalyzeOptions::default(),
+                )
+                .await?;
+                let purge =
+                    run_purge_pass(&pool, StatementLog::Off, &PurgeOptions::default()).await?;
+                Ok::<_, crate::core::history::errors::HistoryError>((report, purge))
+            }));
+        }
+        for turn in turns {
+            let (report, _purge) = turn
+                .await
+                .expect("the turn task")
+                .expect("a turn of every pass beside another worker's");
+            assert!(report
+                .drop
+                .fact_outcomes
+                .iter()
+                .all(|outcome| !matches!(outcome, RangeDropOutcome::ReopenedDueToLiveWork { .. })));
+        }
+    }
+
+    // A window whose leaves were made by both workers gets its range row at the
+    // next pass of either; one more pass of one worker settles the last day.
+    let _settled = run_partition_maintenance_pass(
+        &first,
+        StatementLog::Off,
+        &CoverageOptions::default(),
+        &CloseOptions::default(),
+        &DropOptions::default(),
+        &AnalyzeOptions::default(),
+    )
+    .await
+    .expect("the settling pass");
+
+    let stuck: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_partition_ranges WHERE state = 3")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the detaching ranges");
+    assert_eq!(stuck, 0, "no range stays detaching");
+    let dropped: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_partition_ranges WHERE state = 4")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the dropped ranges");
+    assert!(dropped >= 1, "a range was dropped");
+    let orphan_leaves: String = sql::query_scalar(
+        "SELECT count(*)::text || ' e.g. ' \
+                || coalesce((array_agg(c.relname::text || '=' || coalesce(st.state::text, 'norow')))[1:5]::text, '') \
+         FROM pg_inherits i \
+         JOIN pg_class c ON c.oid = i.inhrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_class p ON p.oid = i.inhparent \
+         LEFT JOIN LATERAL ( \
+             SELECT r.state FROM horsies.horsies_partition_ranges r \
+             WHERE c.relname = 'horsies_task_runs_c' || r.retention_class_id \
+                               || '_' || to_char(horsies.horsies_uuid_time(r.lower_id) \
+                                                 AT TIME ZONE 'UTC', 'YYYYMMDD') \
+             LIMIT 1) st ON true \
+         WHERE n.nspname = 'horsies' AND c.relkind = 'r' \
+           AND p.relname LIKE 'horsies\\_task\\_runs\\_c%' \
+           AND coalesce(st.state, 0) NOT IN (1, 2, 5)",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the leaves with no live range row");
+    assert!(
+        orphan_leaves.starts_with("0 "),
+        "every attached leaf has a range row that is not dropped: {orphan_leaves}"
+    );
+}
+
+/// A forever class has no range row, no close, no drop and no purge: its
+/// records stay through any number of years of the test clock.
+#[tokio::test]
+async fn forever_class_never_pruned() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.forever_class;
+    let item = crate::core::history::enqueue::TaskSendItem::new(
+        "plain_task",
+        class,
+        br#"{"n":1}"#.to_vec(),
+    );
+    let prepared = crate::core::history::enqueue::prepare_task_send(
+        &item,
+        &crate::core::history::enqueue::PrepareSendConfig::default(),
+    )
+    .expect("prepare");
+    let id = match crate::broker::enqueue_task::send_task(
+        &fx.core,
+        StatementLog::Off,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        &prepared,
+        crate::broker::enqueue_task::SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        crate::broker::enqueue_task::SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    fx.end_task_run_completed(id, class).await;
+
+    for years in 0..3_u64 {
+        fx.advance_clock(400 * DAY).await;
+        let _ = run_partition_maintenance_pass(
+            &fx.core,
+            StatementLog::Off,
+            &CoverageOptions::default(),
+            &CloseOptions::default(),
+            &DropOptions::default(),
+            &AnalyzeOptions::default(),
+        )
+        .await
+        .expect("a maintenance pass");
+        let purge = run_purge_pass(&fx.core, StatementLog::Off, &PurgeOptions::default())
+            .await
+            .expect("a purge pass");
+        assert!(
+            purge
+                .ranges
+                .iter()
+                .all(|outcome| purged_class_of(outcome) != Some(class)),
+            "year {years}: {purge:?}"
+        );
+    }
+    let kept: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the task run");
+    assert_eq!(kept, 1, "a forever record stays");
+    let ranges: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+    )
+    .bind(class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the ranges");
+    assert_eq!(ranges, 0, "a forever class has no range row");
+}

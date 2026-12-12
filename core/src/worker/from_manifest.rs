@@ -83,6 +83,8 @@ mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;
 #[cfg(test)]
+mod retention_served_tests;
+#[cfg(test)]
 mod segment_limit_tests;
 mod serve;
 #[cfg(test)]

@@ -12,5 +12,6 @@ pub mod names;
 pub mod outcomes;
 pub mod partitions;
 pub mod periods;
+pub mod purge;
 pub mod reads;
 pub mod rerun;

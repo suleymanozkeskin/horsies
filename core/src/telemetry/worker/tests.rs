@@ -670,6 +670,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
         operational_sweep: OperationalSweepReport::default(),
         relay: None,
         change_waiter_pass: None,
+        purge: None,
     };
 
     watched.telemetry.reaper_pass(&report);
