@@ -25,7 +25,7 @@ fn registry() -> Arc<Registry> {
         Registry::for_worker(RegistryLabels {
             tasks: DeclaredNames::none(),
             queues: DeclaredNames::none(),
-            handlers: DeclaredNames::none(),
+            workflows: DeclaredNames::none(),
             schedules: DeclaredNames::none(),
             error_codes: ErrorCodeValues::none(),
             process: ProcessFacts::Worker(WorkerFacts {

@@ -19,7 +19,7 @@ use super::{
     HandlerChildMetrics, StopSignal, EVENT_BATCH_MAX, HANDLER_MAILBOX_FRAMES, STOP_FLUSH_PASSES,
 };
 use crate::events::AnyEvent;
-use crate::telemetry::labels::{EventDropCause, LabelValue};
+use crate::telemetry::labels::EventDropCause;
 use crate::telemetry::worker::{EventBatch, EventQueue};
 use crate::worker::executor::protocol::{
     ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame, WireEvent,
@@ -476,32 +476,26 @@ struct Totals {
 }
 
 /// The totals that the current child reported last: those of each handler,
-/// by the position of the handler's label value (at most the declared
-/// handlers and the fallback). A frame holds
-/// totals since the child started, so a counter gets the growth of each
-/// total; a total below the last one adds nothing.
+/// by the position of the handler in the frame (a handler has no label). A
+/// frame holds totals since the child started, so a counter gets the growth
+/// of each total; a total below the last one adds nothing.
 #[derive(Debug, Default)]
 struct HandlerTotals {
-    handlers: HashMap<u32, Totals>,
+    handlers: HashMap<usize, Totals>,
 }
 
 impl HandlerTotals {
     /// Add the growth of each total of `stats` to the handler counters, and
     /// set the RSS of the child.
     fn record(&mut self, metrics: &HandlerChildMetrics, stats: &HandlerStatsFrame) {
-        for counts in stats.handlers.handlers() {
-            let label = metrics.handlers.value_of(counts.handler.as_str());
-            let last = self
-                .handlers
-                .get(&label.position())
-                .copied()
-                .unwrap_or_default();
+        for (position, counts) in stats.handlers.handlers().iter().enumerate() {
+            let last = self.handlers.get(&position).copied().unwrap_or_default();
             let errors = counts.errors.saturating_sub(last.errors);
             let dropped = counts.dropped.saturating_sub(last.dropped);
-            let _recorded = metrics.handler_errors.add((label,), errors);
-            let _recorded = metrics.handler_dropped.add((label,), dropped);
+            let _recorded = metrics.handler_errors.add((), errors);
+            let _recorded = metrics.handler_dropped.add((), dropped);
             let _previous = self.handlers.insert(
-                label.position(),
+                position,
                 Totals {
                     errors: counts.errors,
                     dropped: counts.dropped,

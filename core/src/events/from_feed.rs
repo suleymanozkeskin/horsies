@@ -8,8 +8,9 @@
 //!   refuses the conversion ([`NoticeRefusal`]); the writer drops the event
 //!   and counts it.
 //! - A fact whose fact row was swept is `DroppedByRetention`.
-//! - The detail text of a quarantine and of a refused version move is not in
-//!   the event: it can hold the text of a user exception.
+//! - A quarantine has no detail text: it can hold the text of a user
+//!   exception. The detail of a refused version move is made from closed ids
+//!   (no user text) and is on the wire.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,10 +27,10 @@ use uuid::Uuid;
 use super::feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    NameField, NoticeName, OptionalCount, OptionalCountField, OptionalExitKind, OptionalReason,
-    OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
-    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
-    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkerNumberField, WorkflowRunNotice,
+    NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
+    OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField, SignalDeliveryNotice,
+    SmallNumber, SmallNumberField, StateField, StepField, StepNumber, TaskEndCauseNotice,
+    TaskRunNotice, TimeField, WorkflowRunNotice,
 };
 use super::records::FeedNotice;
 use crate::catalog::WorkflowRunStateCode;
@@ -240,8 +241,8 @@ fn end_cause(source: &TaskRunEndCause) -> Result<TaskEndCauseNotice, NoticeRefus
         TaskRunEndCause::Cancel(cause) => TaskEndCauseNotice::Cancel { cause: *cause },
         TaskRunEndCause::StoppedAtStopRequest => TaskEndCauseNotice::StoppedAtStopRequest,
         TaskRunEndCause::Deadline(cause) => TaskEndCauseNotice::Deadline { cause: *cause },
-        TaskRunEndCause::DeclaredError { code } => TaskEndCauseNotice::DeclaredError {
-            code: declared(code)?,
+        TaskRunEndCause::DeclaredError(declared_error) => TaskEndCauseNotice::DeclaredError {
+            code: declared(&declared_error.code)?,
         },
     })
 }
@@ -252,8 +253,8 @@ fn failure_field(source: &FeedField<AttemptFailureCode>) -> Result<FailureField,
         source,
         |value: &AttemptFailureCode| match value {
             AttemptFailureCode::BuiltIn(code) => Ok(FailureNotice::BuiltIn { code: *code }),
-            AttemptFailureCode::DeclaredError { code } => {
-                declared(code).map(|code| FailureNotice::DeclaredError { code })
+            AttemptFailureCode::DeclaredError(declared_error) => {
+                declared(&declared_error.code).map(|code| FailureNotice::DeclaredError { code })
             }
         }
     ))
@@ -414,7 +415,6 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             quarantine_seq,
             reason,
             since,
-            detail: _not_on_the_wire,
         } => Ok(WorkflowRunNotice::Quarantined {
             run: *run,
             quarantine_seq: *quarantine_seq,
@@ -486,11 +486,12 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             run,
             event_seq,
             version,
-            detail: _not_on_the_wire,
+            detail,
         } => Ok(WorkflowRunNotice::VersionMoveRefused {
             run: *run,
             event_seq: *event_seq,
             version: small_field("version", version)?,
+            detail: text("detail", detail)?,
         }),
     }
 }
@@ -532,21 +533,12 @@ fn incident_notice(source: &ChildProcessIncident) -> Result<FeedEventNotice, Not
             IncidentExecutionMode::SharedThread => IncidentModeNotice::SharedThread,
         },
         exit_kind: source.exit_kind,
-        worker_id: match &source.worker_id {
-            FeedField::Known(value) => WorkerNumberField::Known { value: *value },
-            FeedField::NotPacked => WorkerNumberField::NotPacked,
-            FeedField::FactRowGone => WorkerNumberField::DroppedByRetention,
+        worker_id: source.worker_id,
+        exit_value: match source.exit_value {
+            None => OptionalCount::Absent,
+            Some(value) => OptionalCount::Present { value },
         },
-        exit_value: match &source.exit_value {
-            FeedField::Known(value) => OptionalCountField::Known {
-                value: value.map_or(OptionalCount::Absent, |value| OptionalCount::Present {
-                    value,
-                }),
-            },
-            FeedField::NotPacked => OptionalCountField::NotPacked,
-            FeedField::FactRowGone => OptionalCountField::DroppedByRetention,
-        },
-        suspect_count: small_field("suspect_count", &source.suspect_count)?,
+        suspect_count: small("suspect_count", u32::from(source.suspect_count))?,
     })
 }
 

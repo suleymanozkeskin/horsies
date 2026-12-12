@@ -20,9 +20,9 @@ use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::Execution;
 use crate::feed::event::{
-    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
-    FeedField, FireRefusalCode, IncidentExecutionMode, RunOrigin, ScheduleFireRefused,
-    TaskRunEndCause, TaskRunEvent, WorkflowRunEvent,
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
+    FeedEvent, FeedField, FireRefusalCode, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    ScheduleFireRefused, TaskRunEndCause, TaskRunEvent, WorkflowRunEvent,
 };
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{BoundedText, ProcessId};
@@ -497,6 +497,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 run: vector_run(),
                 event_seq: 17,
                 version: SmallNumberField::NotPacked,
+                detail: text("the call at step 3 has another input"),
             }),
         ),
     ]
@@ -512,11 +513,9 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
                 at: time(VECTOR_AT),
                 execution_mode: IncidentModeNotice::SharedThread,
                 exit_kind: ChildProcessExitKind::ALL[0],
-                worker_id: WorkerNumberField::Known { value: 3 },
-                exit_value: OptionalCountField::Known {
-                    value: OptionalCount::Absent,
-                },
-                suspect_count: SmallNumberField::DroppedByRetention,
+                worker_id: 3,
+                exit_value: OptionalCount::Absent,
+                suspect_count: number(2),
             }),
         ),
         (
@@ -919,9 +918,9 @@ fn task_ended(cause: TaskRunEndCause) -> FeedEvent {
 
 #[test]
 fn a_declared_error_is_its_code_and_nothing_else_on_the_wire() {
-    let event = task_ended(TaskRunEndCause::DeclaredError {
+    let event = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode {
         code: "QUOTA_EXHAUSTED".to_owned(),
-    });
+    }));
     let wire = encode_event(&AnyEvent::from(notice_of(&event).unwrap())).unwrap();
     let text = wire.to_string();
     assert!(text.contains("QUOTA_EXHAUSTED"));
@@ -944,53 +943,64 @@ fn text_of<const MAX: usize>(value: &str) -> BoundedText<MAX> {
 }
 
 #[test]
-fn a_quarantine_and_a_refused_version_move_carry_no_detail_text() {
+fn a_refused_version_move_carries_its_detail_in_words_and_a_quarantine_carries_none() {
     let quarantined = FeedEvent::WorkflowRun(WorkflowRunEvent::Quarantined {
         run: vector_run(),
         quarantine_seq: 4,
         reason: QuarantineReason::ALL[0],
         since: time(VECTOR_AT),
-        detail: FeedField::Known("ValueError: customer 7 not found".to_owned()),
     });
     let refused = FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused {
         run: vector_run(),
         event_seq: 5,
         version: FeedField::Known(2),
-        detail: FeedField::Known("the step 3 of customer 7 differs".to_owned()),
+        detail: "the call at step 3 has another input".to_owned(),
     });
-    for event in [quarantined, refused] {
-        let wire = encode_event(&AnyEvent::from(notice_of(&event).unwrap()))
+    let wire_of = |event: &FeedEvent| {
+        encode_event(&AnyEvent::from(notice_of(event).unwrap()))
             .unwrap()
-            .to_string();
-        assert!(!wire.contains("customer"), "{wire}");
+            .to_string()
+    };
+    assert!(wire_of(&refused).contains("the call at step 3 has another input"));
+    match converted(&quarantined) {
+        FeedEventNotice::WorkflowRun {
+            event: WorkflowRunNotice::Quarantined { quarantine_seq, .. },
+        } => assert_eq!(quarantine_seq, 4),
+        other => panic!("{other:?}"),
     }
 }
 
 #[test]
-fn a_fact_row_that_was_swept_is_dropped_by_retention_and_a_missing_fact_is_not_packed() {
-    let incident = |worker: FeedField<i32>| {
+fn an_incident_converts_its_plain_facts_and_a_missing_exit_value_is_absent() {
+    let incident = |exit_value: Option<i32>| {
         FeedEvent::ChildProcessIncident(ChildProcessIncident {
             incident_id: 9,
             at: time(VECTOR_AT),
             execution_mode: IncidentExecutionMode::SharedAsync,
             exit_kind: ChildProcessExitKind::ALL[0],
-            worker_id: worker,
-            exit_value: FeedField::FactRowGone,
-            suspect_count: FeedField::NotPacked,
+            worker_id: 4,
+            exit_value,
+            suspect_count: 2,
+            suspects: IncidentSuspects::DroppedByRetention,
         })
     };
-    match converted(&incident(FeedField::Known(4))) {
-        FeedEventNotice::ChildProcessIncident {
-            worker_id,
-            exit_value,
-            suspect_count,
-            ..
-        } => {
-            assert_eq!(worker_id, WorkerNumberField::Known { value: 4 });
-            assert_eq!(exit_value, OptionalCountField::DroppedByRetention);
-            assert_eq!(suspect_count, SmallNumberField::NotPacked);
+    for (given, expected) in [
+        (None, OptionalCount::Absent),
+        (Some(9), OptionalCount::Present { value: 9 }),
+    ] {
+        match converted(&incident(given)) {
+            FeedEventNotice::ChildProcessIncident {
+                worker_id,
+                exit_value,
+                suspect_count,
+                ..
+            } => {
+                assert_eq!(worker_id, 4);
+                assert_eq!(exit_value, expected);
+                assert_eq!(suspect_count, number(2));
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
 }
 
@@ -1066,9 +1076,9 @@ fn a_name_over_its_bound_refuses_the_conversion_with_its_field() {
         }
         other => panic!("{other:?}"),
     }
-    let failure = task_ended(TaskRunEndCause::DeclaredError {
+    let failure = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode {
         code: "c".repeat(MAX_EVENT_DECLARED_CODE_CHARS + 1),
-    });
+    }));
     assert!(matches!(
         notice_of(&failure),
         Err(NoticeRefusal::TextOverBound {

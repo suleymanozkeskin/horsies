@@ -68,12 +68,12 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
     }
 }
 
-/// A worker registry that declares the handler [`ON_END`].
+/// A worker registry.
 fn handler_registry() -> Arc<Registry> {
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
         queues: DeclaredNames::none(),
-        handlers: DeclaredNames::new([ON_END]).declared,
+        workflows: DeclaredNames::none(),
         schedules: DeclaredNames::none(),
         error_codes: ErrorCodeValues::none(),
         process: ProcessFacts::Worker(WorkerFacts {
@@ -572,9 +572,8 @@ fn stats(handlers: &[(&str, u64, u64)], rss_mib: f64) -> ChildFrame {
 }
 
 /// The `handler_stats` frames hold totals: each counter gets the growth of
-/// its handler's total; a name that the registry does not declare counts
-/// under `(unknown)`; the RSS of the child is the gauge of the handler
-/// child.
+/// the total of each handler (by its position in the frame) and has no
+/// label; the RSS of the child is the gauge of the handler child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn handler_stats_frames_give_the_handler_counters_and_the_rss() {
     let dir = TestDir::new();
@@ -592,22 +591,13 @@ async fn handler_stats_frames_give_the_handler_counters_and_the_rss() {
         "the second stats frame is recorded",
         STATE_WAIT,
         &[],
-        || {
-            series_of(&registry, MetricId::HandlerErrors)
-                == vec![
-                    (vec!["(unknown)".to_owned()], SampleValue::Counter(1)),
-                    (vec![ON_END.to_owned()], SampleValue::Counter(5)),
-                ]
-        },
+        || series_of(&registry, MetricId::HandlerErrors) == vec![(vec![], SampleValue::Counter(6))],
     )
     .await;
 
     assert_eq!(
         series_of(&registry, MetricId::HandlerDropped),
-        vec![
-            (vec!["(unknown)".to_owned()], SampleValue::Counter(0)),
-            (vec![ON_END.to_owned()], SampleValue::Counter(1)),
-        ]
+        vec![(vec![], SampleValue::Counter(1))]
     );
     assert_eq!(
         series_of(&registry, MetricId::MemoryRss),

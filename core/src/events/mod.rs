@@ -43,11 +43,11 @@ mod tests;
 pub use feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    NameField, NoticeName, OptionalCount, OptionalCountField, OptionalExitKind, OptionalReason,
+    MoveDetailText, NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
     OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
     SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
-    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkerNumberField, WorkflowRunNotice,
-    MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
+    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowRunNotice, MAX_EVENT_DECLARED_CODE_CHARS,
+    MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
 };
 pub(crate) use from_feed::{notice_of, NoticeRefusal};
 pub use records::{ChildReplaced, ChildStarted, FeedNotice, SlotDown, SlotRecovered};
@@ -116,8 +116,6 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <OptionalStepField as EventNamedValue>::NAMED,
     <SequenceField as EventNamedValue>::NAMED,
     <SmallNumberField as EventNamedValue>::NAMED,
-    <WorkerNumberField as EventNamedValue>::NAMED,
-    <OptionalCountField as EventNamedValue>::NAMED,
     <StateField as EventNamedValue>::NAMED,
     <FailureNotice as EventNamedValue>::NAMED,
     <FailureField as EventNamedValue>::NAMED,

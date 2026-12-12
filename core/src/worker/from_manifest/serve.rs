@@ -1022,14 +1022,20 @@ async fn wait_for_work(
         WorkWake::Other => {}
         WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
             if wake == ClaimWake::Reconnected {
-                serving.telemetry.listener_event(ListenerEvent::Reconnected);
+                serving
+                    .telemetry
+                    .telemetry
+                    .listener_event(ListenerEvent::Reconnected);
             }
             note_wake(&mut rung, wake);
             gap = ListenerGap::of(wake);
             let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE, &mut rung, &mut gap);
         }
         WorkWake::Claim(ClaimWake::ListenerStopped) => {
-            serving.telemetry.listener_event(ListenerEvent::Stopped);
+            serving
+                .telemetry
+                .telemetry
+                .listener_event(ListenerEvent::Stopped);
             wakes.note_listener_stopped();
             serving
                 .deaths

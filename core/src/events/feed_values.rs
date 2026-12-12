@@ -38,6 +38,11 @@ pub const MAX_EVENT_DECLARED_CODE_CHARS: usize = 128;
 /// (1,024 bytes; a character has at least one byte).
 pub const MAX_EVENT_REASON_CHARS: usize = 1_024;
 
+/// The most characters of the detail of a refused version move: fixed words,
+/// a step number or a signal name of at most [`MAX_EVENT_NAME_CHARS`]
+/// characters.
+pub const MAX_EVENT_MOVE_DETAIL_CHARS: usize = 512;
+
 /// The largest step number: a Postgres `integer`.
 pub const MAX_EVENT_STEP: u32 = i32::MAX as u32;
 
@@ -46,6 +51,9 @@ pub type NoticeName = BoundedText<MAX_EVENT_NAME_CHARS>;
 
 /// The code of a declared error. The data of the error is never in an event.
 pub type DeclaredCodeText = BoundedText<MAX_EVENT_DECLARED_CODE_CHARS>;
+
+/// The detail of a refused version move, in words made from closed ids.
+pub type MoveDetailText = BoundedText<MAX_EVENT_MOVE_DETAIL_CHARS>;
 
 /// The reason of an operator command or of an end request.
 pub type ReasonText = BoundedText<MAX_EVENT_REASON_CHARS>;
@@ -244,16 +252,6 @@ feed_field!(
     SmallNumberField,
     SmallNumber,
     "A version or hook number that the feed event may not hold."
-);
-feed_field!(
-    WorkerNumberField,
-    i32,
-    "A worker number that the feed event may not hold."
-);
-feed_field!(
-    OptionalCountField,
-    OptionalCount,
-    "A whole number or none, that the feed event may not hold."
 );
 feed_field!(
     StateField,
@@ -518,6 +516,7 @@ pub enum WorkflowRunNotice {
         run: Uuid,
         event_seq: i64,
         version: SmallNumberField,
+        detail: MoveDetailText,
     },
 }
 
@@ -536,9 +535,9 @@ pub enum FeedEventNotice {
         at: DateTime<Utc>,
         execution_mode: IncidentModeNotice,
         exit_kind: ChildProcessExitKind,
-        worker_id: WorkerNumberField,
-        exit_value: OptionalCountField,
-        suspect_count: SmallNumberField,
+        worker_id: i32,
+        exit_value: OptionalCount,
+        suspect_count: SmallNumber,
     },
     /// A schedule fire time that made no run.
     ScheduleFireRefused {

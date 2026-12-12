@@ -34,7 +34,6 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{DeclaredNames, DeclaredValue, HandlerName};
 use crate::telemetry::labels::{EventDropCause, MemoryProcess};
 use crate::telemetry::registry::{Counter, Gauge, HandleRefused, Registry};
 use crate::telemetry::worker::{EventQueue, EVENT_QUEUE_CAPACITY};
@@ -169,14 +168,12 @@ pub struct HandlerChildConfig {
 pub struct HandlerChildMetrics {
     /// `horsies.telemetry.events.dropped{cause}`.
     events_dropped: Counter<(EventDropCause,)>,
-    /// `horsies.telemetry.handler.errors{handler}`.
-    handler_errors: Counter<(DeclaredValue<HandlerName>,)>,
-    /// `horsies.telemetry.handler.dropped{handler}`.
-    handler_dropped: Counter<(DeclaredValue<HandlerName>,)>,
+    /// `horsies.telemetry.handler.errors`.
+    handler_errors: Counter<()>,
+    /// `horsies.telemetry.handler.dropped`.
+    handler_dropped: Counter<()>,
     /// `horsies.worker.memory.rss{process}`.
     rss: Gauge<(MemoryProcess,)>,
-    /// The handler names that the registry declares.
-    handlers: DeclaredNames<HandlerName>,
 }
 
 /// Bytes in one MiB, the unit of a child's RSS reading.
@@ -193,7 +190,6 @@ impl HandlerChildMetrics {
             handler_errors: registry.counter(MetricId::HandlerErrors)?,
             handler_dropped: registry.counter(MetricId::HandlerDropped)?,
             rss: registry.gauge(MetricId::MemoryRss)?,
-            handlers: registry.labels().handlers.clone(),
         })
     }
 
