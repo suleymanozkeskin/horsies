@@ -144,6 +144,12 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <RerunErrorCode as CodeEnum>::CATALOG,
     <ClientFamily as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
+    // The v9 catalogs: the call names, the flat refusal codes, the causes of a
+    // defect and the check problem codes.
+    <crate::operations::CallName as CodeEnum>::CATALOG,
+    <crate::refusal::RefusalCode as CodeEnum>::CATALOG,
+    <crate::refusal::DefectCauseCode as CodeEnum>::CATALOG,
+    <crate::check::CheckProblemCode as CodeEnum>::CATALOG,
 ];
 
 #[cfg(test)]
