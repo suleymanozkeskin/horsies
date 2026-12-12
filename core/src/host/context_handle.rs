@@ -3,8 +3,7 @@
 //! [`DurableContextHandle`] is the type that a durable body holds. Cloning it
 //! shares the context. Its invariants live here: one context call at a time
 //! ([`CallLatch`], [`CallInFlight`]) and the suspend flag that the engine reads
-//! after a pending poll ([`SuspendFlag`]). The context calls themselves are
-//! methods that a later package adds.
+//! after a pending poll ([`SuspendFlag`]).
 
 #![deny(
     clippy::too_many_lines,

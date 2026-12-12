@@ -1,8 +1,7 @@
 //! The check of a client's configuration and definitions.
 //!
-//! This package defines the types: the closed problem codes
+//! This module holds the types: the closed problem codes
 //! ([`CheckProblemCode`]), the problems, the answers and the checked inputs.
-//! The rules that produce problems are built on these types.
 
 #![deny(
     clippy::too_many_lines,

@@ -1,8 +1,5 @@
 //! The handle types of a client: what an operation runs on, the
 //! configuration of a client, its fault seam and the attempt of a body.
-//!
-//! The handle itself (`ClientCore`: create, connect, close, run, serve)
-//! is built on these types in a later package.
 
 #![deny(
     clippy::too_many_lines,

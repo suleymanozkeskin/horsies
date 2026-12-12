@@ -1,9 +1,7 @@
 //! The attempt of a running body: its fence and the path of its calls.
 //!
 //! One type serves every body that has an attempt: a queued attempt in a test
-//! runtime, and an inline step in a wake-up child. A queued attempt in a task
-//! child reaches the worker parent through a relay transport, which a later
-//! package adds as a second variant of [`AttemptTransport`].
+//! runtime, and an inline step in a wake-up child.
 
 #![deny(
     clippy::too_many_lines,

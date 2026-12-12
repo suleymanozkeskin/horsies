@@ -2,10 +2,10 @@
 //!
 //! One trait, one exhaustive implementation per error type: [`RefusalOf`].
 //! A variant that only a defect can make is a [`Failure::Defect`]. The
-//! implementations of this package are the shared ones: the database failure
-//! rule ([`database::database_failure`]), [`BrokerError`], [`StatementFailure`],
-//! [`RowDecodeError`] and [`ProcessConnectError`]. The error types of each
-//! operation family are converted where the family is built.
+//! implementations here are the shared ones: the database failure rule
+//! ([`database::database_failure`]), [`BrokerError`], [`StatementFailure`],
+//! [`RowDecodeError`] and [`ProcessConnectError`]. The error types of an
+//! operation family are converted next to the family.
 
 #![deny(
     clippy::too_many_lines,
