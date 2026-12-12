@@ -18,7 +18,6 @@ use super::attempt_begin::{AttemptBeginOnReady, AttemptConfirmationRun};
 #[cfg(test)]
 use super::board::SlotPhase;
 use super::board::{PoolBoard, PoolHealth};
-use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
@@ -601,26 +600,6 @@ impl PoolShared {
         }
     }
 
-    /// The slots that are taken now, and the busy tasks: each busy task and
-    /// each task that waits for a slot takes one. A run whose row stale
-    /// recovery or another claim moved counts until its child can no
-    /// longer run it.
-    fn taken(&self) -> PoolTaken {
-        let queue = lock(&self.queue);
-        let taken = queue.busy.len().saturating_add(queue.runs.len());
-        PoolTaken {
-            taken: u32::try_from(taken).unwrap_or(u32::MAX),
-            live_task_ids: queue
-                .busy
-                .values()
-                .filter_map(|busy| match busy {
-                    BusyOccupant::Attempt(task_run_id) => Some(*task_run_id),
-                    BusyOccupant::WakeUp(_) => None,
-                })
-                .collect(),
-        }
-    }
-
     /// The slots that take a task at once: the idle slots less the tasks
     /// that wait for a slot. 0 once the pools stop or failed.
     fn free_slots(&self) -> u32 {
@@ -1131,17 +1110,6 @@ impl IsolatedPool {
     /// tasks that the worker claimed ahead of its free slots.
     pub fn waiting_past_free_slots(&self) -> u32 {
         self.shared.waiting_past_idle()
-    }
-
-    /// The isolated slots that are taken now, and the tasks that a child of
-    /// the pool runs or may still run, under one lock. A busy task takes its
-    /// slot from the moment a slot takes it until the slot ended it and,
-    /// when the child leaves with it (a kill, a loss, work that the run
-    /// left, a retire), until the child's exit is seen. Each task that waits
-    /// for a slot takes one too. The claim counts these slots as taken,
-    /// whatever the database counts, and takes no row of a busy task.
-    pub(crate) fn taken(&self) -> PoolTaken {
-        self.shared.taken()
     }
 
     /// The service state of each isolated slot, for the claim budget.

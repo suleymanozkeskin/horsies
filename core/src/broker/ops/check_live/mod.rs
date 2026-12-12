@@ -59,10 +59,6 @@ pub const FINDINGS_PER_CHECK_MAXIMUM: usize = 100;
 /// The most open runs one finding counts.
 pub const OPEN_RUN_COUNT_MAXIMUM: usize = 100_000;
 
-/// The most stored values one check decodes (the default of a caller that
-/// gives none).
-pub const DEFAULT_DECODE_SAMPLE: usize = 100;
-
 /// The most stored values a caller may ask one check to decode.
 pub const DECODE_SAMPLE_MAXIMUM: usize = 10_000;
 

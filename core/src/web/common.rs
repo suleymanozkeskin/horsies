@@ -65,8 +65,6 @@ pub(crate) enum ApiCode {
     RunAlreadyEnded,
     /// The state of the run does not allow the command.
     CommandNotAllowedInState,
-    /// Another command or the engine already set the state.
-    CommandRefused,
     /// The command id was used for another command.
     CommandIdReused,
     /// The record of the command id was deleted by retention.

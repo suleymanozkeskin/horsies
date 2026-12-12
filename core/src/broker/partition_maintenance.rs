@@ -55,22 +55,6 @@ pub async fn admit_id_ranges(
     catalog::admit_id_ranges(tx, log, range_ids, deadline).await
 }
 
-/// Admits one or more `range_id` values inside a [`tokio_postgres::Transaction`].
-pub async fn admit_id_ranges_in_pg_tx(
-    tx: &tokio_postgres::Transaction<'_>,
-    range_ids: &[i32],
-) -> Result<Vec<i32>, HistoryError> {
-    catalog::admit_id_ranges_in_pg_tx(tx, range_ids).await
-}
-
-/// Admits one or more `range_id` values directly on a [`tokio_postgres::Client`].
-pub async fn admit_id_ranges_on_client(
-    client: &tokio_postgres::Client,
-    range_ids: &[i32],
-) -> Result<Vec<i32>, HistoryError> {
-    catalog::admit_id_ranges_on_client(client, range_ids).await
-}
-
 /// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
@@ -80,28 +64,6 @@ pub async fn lookup_range_for_id(
     deadline: WorkDeadline,
 ) -> Result<Option<PartitionRangeRow>, HistoryError> {
     catalog::lookup_range_for_id(pool, log, retention_class_id, id, deadline).await
-}
-
-/// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`
-/// inside `tx`.
-pub async fn lookup_range_for_id_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    retention_class_id: i16,
-    id: Uuid,
-    deadline: WorkDeadline,
-) -> Result<Option<PartitionRangeRow>, HistoryError> {
-    catalog::lookup_range_for_id_in(tx, log, retention_class_id, id, deadline).await
-}
-
-/// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`
-/// on a [`tokio_postgres::Client`].
-pub async fn lookup_range_for_id_on_client(
-    client: &tokio_postgres::Client,
-    retention_class_id: i16,
-    id: Uuid,
-) -> Result<Option<PartitionRangeRow>, HistoryError> {
-    catalog::lookup_range_for_id_on_client(client, retention_class_id, id).await
 }
 
 /// Resolves the retention absence reason for `(retention_class_id, id)`.

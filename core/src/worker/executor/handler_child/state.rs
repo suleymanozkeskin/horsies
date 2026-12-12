@@ -1,16 +1,12 @@
-//! The state of the handler child of a worker, and its form in the
-//! `telemetry` column of a worker snapshot. Pure: no I/O.
+//! The state of the handler child of a worker. Pure: no I/O.
 
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
-use serde_json::{json, Value};
+use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::{BootFailureCause, LossCause};
-
-const TELEMETRY_PART_DOWN: &str = "down";
 
 /// The state of the handler child of a worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,56 +102,6 @@ impl HandlerChildView {
             Ok(Ok(settled)) => settled.clone(),
             Ok(Err(_)) | Err(_) => self.state(),
         }
-    }
-}
-
-/// The state of the handler child, as the `handler_child` member of the
-/// `telemetry` column of a worker snapshot: `{"state": "off"}`,
-/// `{"state": "starting"}`, `{"state": "up", "pid": ..}`, or
-/// `{"state": "down", "cause": .., "detail": .., "down_since": ..,
-/// "next": ..}`. Pure.
-pub fn handler_child_json(state: &HandlerChildState) -> Value {
-    match state {
-        HandlerChildState::Off => json!({ "state": "off" }),
-        HandlerChildState::Starting => json!({ "state": "starting" }),
-        HandlerChildState::Up { pid } => json!({ "state": "up", "pid": pid.get() }),
-        HandlerChildState::Down(down) => json!({
-            "state": TELEMETRY_PART_DOWN,
-            "cause": cause_json(down.cause),
-            "detail": down.detail,
-            "down_since": down.since.to_rfc3339_opts(SecondsFormat::Micros, false),
-            "next": next_json(down.next),
-        }),
-    }
-}
-
-/// `{"kind": "boot_failed", "boot": ..}` (with `errno` for a resource
-/// shortage), `{"kind": "start_hook_failed"}`, or
-/// `{"kind": "lost", "loss": ..}`. Pure.
-fn cause_json(cause: HandlerDownCause) -> Value {
-    match cause {
-        HandlerDownCause::BootFailed(BootFailureCause::ResourceShortage(errno)) => json!({
-            "kind": "boot_failed",
-            "boot": "resource_shortage",
-            "errno": errno.as_str(),
-        }),
-        HandlerDownCause::BootFailed(boot) => {
-            json!({ "kind": "boot_failed", "boot": boot_cause_name(boot) })
-        }
-        HandlerDownCause::StartHookFailed => json!({ "kind": "start_hook_failed" }),
-        HandlerDownCause::Lost(loss) => json!({ "kind": "lost", "loss": loss_name(loss) }),
-    }
-}
-
-/// `{"kind": "boots_again", "after_ms": ..}` or `{"kind": "stays_down"}`.
-/// Pure.
-fn next_json(next: AfterDown) -> Value {
-    match next {
-        AfterDown::BootsAgainAfter(wait) => json!({
-            "kind": "boots_again",
-            "after_ms": u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
-        }),
-        AfterDown::StaysDown => json!({ "kind": "stays_down" }),
     }
 }
 

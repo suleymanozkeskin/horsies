@@ -12,11 +12,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use super::{RunningEndpoint, TELEMETRY_PART_DOWN};
+use super::RunningEndpoint;
 use crate::telemetry::endpoint::{
     bind_endpoint, metrics_response, serve_endpoint, ENDPOINT_REQUEST_TIMEOUT,
 };
@@ -67,31 +67,6 @@ impl ListenEndpoint {
     pub(crate) fn state(&self) -> EndpointState {
         self.state.read()
     }
-
-    /// The endpoint member of the `telemetry` column
-    /// ([`super::telemetry_json`]). Pure apart from the read of the state.
-    pub(crate) fn state_json(&self) -> serde_json::Value {
-        let host = self.address.host();
-        let port = self.address.port();
-        match self.state() {
-            EndpointState::Binding => {
-                serde_json::json!({ "state": "binding", "host": host, "port": port })
-            }
-            EndpointState::Serving { local } => serde_json::json!({
-                "state": "serving",
-                "host": host,
-                "port": port,
-                "local_address": local.to_string(),
-            }),
-            EndpointState::Down(down) => serde_json::json!({
-                "state": TELEMETRY_PART_DOWN,
-                "host": host,
-                "port": port,
-                "cause": down.cause.json(),
-                "down_since": down.since.to_rfc3339_opts(SecondsFormat::Micros, false),
-            }),
-        }
-    }
 }
 
 /// The state of the endpoint, as the snapshot of its worker shows it.
@@ -128,28 +103,6 @@ pub(crate) enum EndpointDownCause {
     ThreadRefused { detail: String },
     /// The runtime of the endpoint thread did not build. Not retried.
     RuntimeRefused { detail: String },
-}
-
-impl EndpointDownCause {
-    /// The `cause` member of a down endpoint. Pure.
-    fn json(&self) -> serde_json::Value {
-        match self {
-            Self::BindFailed {
-                detail,
-                failed_binds,
-            } => serde_json::json!({
-                "kind": "bind_failed",
-                "detail": detail,
-                "failed_binds": failed_binds.get(),
-            }),
-            Self::ThreadRefused { detail } => {
-                serde_json::json!({ "kind": "thread_refused", "detail": detail })
-            }
-            Self::RuntimeRefused { detail } => {
-                serde_json::json!({ "kind": "runtime_refused", "detail": detail })
-            }
-        }
-    }
 }
 
 /// The state of an endpoint, shared by its thread and the snapshot loop.

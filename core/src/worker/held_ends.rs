@@ -525,11 +525,6 @@ impl HeldEnd {
         self.subject
     }
 
-    /// The bytes that the end charges.
-    pub fn bytes(&self) -> ByteSize {
-        self.bytes
-    }
-
     /// The telemetry of the worker, for the points of the end path.
     pub fn telemetry(&self) -> &WorkerTelemetry {
         self.ends.telemetry()

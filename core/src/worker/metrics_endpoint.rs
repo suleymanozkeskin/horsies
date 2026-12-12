@@ -21,7 +21,6 @@ use std::time::Duration;
 #[cfg(feature = "metrics-endpoint")]
 use std::sync::Arc;
 
-use crate::worker::executor::handler_child::{handler_child_json, HandlerChildState};
 use crate::worker::worker_state::TelemetryState;
 
 #[cfg(feature = "metrics-endpoint")]
@@ -119,53 +118,4 @@ impl RunningEndpoint {
             Self::Thread(thread) => thread.stop().await,
         }
     }
-}
-
-/// The `state` of a telemetry part that is down, in the `telemetry` column:
-/// the endpoint member and the handler child member write it, and the fleet
-/// read counts it (`horsies.fleet.workers.telemetry_down`).
-pub(crate) const TELEMETRY_PART_DOWN: &str = "down";
-
-/// The `telemetry` column of a worker snapshot: the state of the metrics
-/// endpoint (`endpoint`) and of the handler child (`handler_child`,
-/// [`handler_child_json`]) of the worker. The snapshot writer adds the
-/// task children whose RSS was unreadable (`children_rss`,
-/// `worker_state::children_rss_json`) to [`telemetry_members`]. Pure.
-///
-/// The `endpoint` member:
-///
-/// - `{"endpoint": {"state": "off"}}`: no `--metrics-listen`.
-/// - `{"endpoint": {"state": "binding", "host": .., "port": ..}}`: the first
-///   bind has not answered.
-/// - `{"endpoint": {"state": "serving", "host": .., "port": ..,
-///   "local_address": "IP:PORT"}}`.
-/// - `{"endpoint": {"state": "down", "host": .., "port": .., "cause": {"kind":
-///   "bind_failed" | "thread_refused" | "runtime_refused", "detail": ..},
-///   "down_since": RFC 3339}}`; a `bind_failed` cause also has
-///   `failed_binds`, the failed binds in a row.
-#[cfg(test)]
-pub(crate) fn telemetry_json(
-    endpoint: &WorkerEndpoint,
-    handler_child: &HandlerChildState,
-) -> serde_json::Value {
-    serde_json::Value::Object(telemetry_members(endpoint, handler_child))
-}
-
-/// The members `endpoint` and `handler_child` of `telemetry_json`. Pure.
-pub(crate) fn telemetry_members(
-    endpoint: &WorkerEndpoint,
-    handler_child: &HandlerChildState,
-) -> serde_json::Map<String, serde_json::Value> {
-    let endpoint = match endpoint {
-        WorkerEndpoint::NoMetricsEndpoint => serde_json::json!({ "state": "off" }),
-        #[cfg(feature = "metrics-endpoint")]
-        WorkerEndpoint::Listen(endpoint) => endpoint.state_json(),
-    };
-    let mut members = serde_json::Map::new();
-    let _absent = members.insert("endpoint".to_owned(), endpoint);
-    let _absent = members.insert(
-        "handler_child".to_owned(),
-        handler_child_json(handler_child),
-    );
-    members
 }

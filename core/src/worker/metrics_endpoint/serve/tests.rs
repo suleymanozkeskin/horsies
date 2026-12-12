@@ -15,7 +15,7 @@ use crate::worker::executor::handler_child::HandlerChildState;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::{ChildLayout, PoolBoard, SlotPhase};
 use crate::worker::liveness::LivenessState;
-use crate::worker::metrics_endpoint::{telemetry_json, WorkerEndpoint};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::probes::ServingFacts;
 use tokio_util::sync::CancellationToken;
 
@@ -207,15 +207,6 @@ async fn a_port_in_use_is_down_with_its_cause_then_serves_once_free() {
         }
         other => panic!("expected a failed bind, got {other:?}"),
     }
-    let column = telemetry_json(
-        &WorkerEndpoint::Listen(Arc::clone(&endpoint)),
-        &HandlerChildState::Off,
-    );
-    assert_eq!(column["endpoint"]["state"], "down");
-    assert_eq!(column["endpoint"]["host"], "127.0.0.1");
-    assert_eq!(column["endpoint"]["port"], port);
-    assert_eq!(column["endpoint"]["cause"]["kind"], "bind_failed");
-
     // The port is free: the next bind of the backoff takes it.
     drop(held);
     wait_for_state(&endpoint, |state| {
@@ -225,45 +216,15 @@ async fn a_port_in_use_is_down_with_its_cause_then_serves_once_free() {
     let (head, body) = answer(port, "GET", "/livez").await;
     assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
     assert_eq!(body, "live: the worker starts\n");
-    let column = telemetry_json(
-        &WorkerEndpoint::Listen(Arc::clone(&endpoint)),
-        &HandlerChildState::Off,
-    );
-    assert_eq!(column["endpoint"]["state"], "serving");
-    assert_eq!(
-        column["endpoint"]["local_address"],
-        format!("127.0.0.1:{port}")
-    );
-
     tokio::time::timeout(TEST_WAIT_BOUND, thread.stop())
         .await
         .expect("the thread stops in time");
 }
 
 #[test]
-fn the_telemetry_column_names_each_endpoint_state() {
-    assert_eq!(
-        telemetry_json(&WorkerEndpoint::NoMetricsEndpoint, &HandlerChildState::Off),
-        serde_json::json!({
-            "endpoint": { "state": "off" },
-            "handler_child": { "state": "off" },
-        })
-    );
-
+fn a_second_failure_of_the_endpoint_keeps_the_time_of_the_first() {
     let endpoint = loopback_endpoint(9100);
-    let listen = || {
-        telemetry_json(
-            &WorkerEndpoint::Listen(Arc::clone(&endpoint)),
-            &HandlerChildState::Off,
-        )
-    };
-    assert_eq!(
-        listen(),
-        serde_json::json!({
-            "endpoint": { "state": "binding", "host": "127.0.0.1", "port": 9100 },
-            "handler_child": { "state": "off" },
-        })
-    );
+    assert_eq!(endpoint.state(), EndpointState::Binding);
 
     let first = DateTime::parse_from_rfc3339("2026-11-19T10:00:00Z")
         .expect("a valid time")
@@ -285,64 +246,17 @@ fn the_telemetry_column_names_each_endpoint_state() {
         later,
     );
     assert_eq!(
-        listen(),
-        serde_json::json!({
-            "endpoint": {
-                "state": "down",
-                "host": "127.0.0.1",
-                "port": 9100,
-                "cause": {
-                    "kind": "bind_failed",
-                    "detail": "could not bind the metrics endpoint to 127.0.0.1:9100: in use",
-                    "failed_binds": 2,
-                },
-                "down_since": "2026-11-19T10:00:00.000000+00:00",
+        endpoint.state(),
+        EndpointState::Down(EndpointDown {
+            cause: EndpointDownCause::BindFailed {
+                detail: "could not bind the metrics endpoint to 127.0.0.1:9100: in use".to_owned(),
+                failed_binds: NonZeroU32::MIN.saturating_add(1),
             },
-            "handler_child": { "state": "off" },
+            since: first,
         })
     );
 
-    endpoint
-        .state
-        .serve(SocketAddr::from((Ipv4Addr::LOCALHOST, 9100)));
-    assert_eq!(
-        listen(),
-        serde_json::json!({
-            "endpoint": {
-                "state": "serving",
-                "host": "127.0.0.1",
-                "port": 9100,
-                "local_address": "127.0.0.1:9100",
-            },
-            "handler_child": { "state": "off" },
-        })
-    );
-
-    for (cause, kind) in [
-        (
-            EndpointDownCause::ThreadRefused {
-                detail: "no thread".to_owned(),
-            },
-            "thread_refused",
-        ),
-        (
-            EndpointDownCause::RuntimeRefused {
-                detail: "no runtime".to_owned(),
-            },
-            "runtime_refused",
-        ),
-    ] {
-        let refused = loopback_endpoint(9100);
-        refused.state.down(cause, first);
-        let column = telemetry_json(
-            &WorkerEndpoint::Listen(Arc::clone(&refused)),
-            &HandlerChildState::Off,
-        );
-        assert_eq!(column["endpoint"]["state"], "down");
-        assert_eq!(column["endpoint"]["cause"]["kind"], kind);
-        assert_eq!(
-            column["endpoint"]["down_since"],
-            "2026-11-19T10:00:00.000000+00:00"
-        );
-    }
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 9100));
+    endpoint.state.serve(local);
+    assert_eq!(endpoint.state(), EndpointState::Serving { local });
 }

@@ -22,10 +22,6 @@ pub const MAX_EVENT_TASK_NAME_CHARS: usize = 255;
 /// least one byte, so every queue name fits in an event.
 pub const MAX_EVENT_QUEUE_NAME_CHARS: usize = MAX_QUEUE_NAME_BYTES;
 
-/// The most characters of a custom error code that an event carries. A longer
-/// code is [`AttemptErrorCode::CustomOverBound`].
-pub const MAX_EVENT_CUSTOM_CODE_CHARS: usize = 128;
-
 /// The most characters of a stored trace carrier that an event carries: the
 /// byte bound of the stored text. A character has at least one byte, so every
 /// stored carrier fits in an event.
@@ -53,10 +49,6 @@ pub type TaskName = BoundedText<MAX_EVENT_TASK_NAME_CHARS>;
 
 /// The name of a queue.
 pub type QueueName = BoundedText<MAX_EVENT_QUEUE_NAME_CHARS>;
-
-/// The text of a custom error code, at most [`MAX_EVENT_CUSTOM_CODE_CHARS`]
-/// characters.
-pub type CustomCodeText = BoundedText<MAX_EVENT_CUSTOM_CODE_CHARS>;
 
 /// The text of a stored trace carrier, at most
 /// [`MAX_EVENT_TRACE_CARRIER_CHARS`] characters.

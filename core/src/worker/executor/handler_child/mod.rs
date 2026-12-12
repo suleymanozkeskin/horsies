@@ -65,9 +65,9 @@ pub use span_sender::{WorkerDecidedEnd, WorkerEndedSpans};
 #[cfg(test)]
 pub use spans::{no_spans, SpanLink, SpanOffer};
 pub use spans::{span_link, SpanQueue};
-pub use state::{handler_child_json, HandlerChildState, HandlerChildView};
 #[cfg(test)]
 pub use state::{AfterDown, HandlerChildDown, HandlerDownCause};
+pub use state::{HandlerChildState, HandlerChildView};
 
 /// The longest wait for the ready frame of one boot of the handler child.
 /// The worker waits at most this long for its first ready frame before the

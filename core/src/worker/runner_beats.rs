@@ -43,9 +43,11 @@ use crate::db::{
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
+#[cfg(test)]
+use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
     compute_seat_occupant_lease, write_worker_beat, BeatOutcome, EndPathStop, EndPathStopSeen,
-    LivenessGate, LivenessState, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
+    LivenessState, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
     SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::reconnect_flush::LockRegains;
@@ -561,16 +563,13 @@ impl WorkerBeatRuntime {
     }
 
     /// Returns a lock-free [`LivenessGate`] sharing this runtime's state.
+    #[cfg(test)]
     pub fn gate(&self) -> LivenessGate {
         self.liveness.gate()
     }
 
-    /// Returns the shared [`LivenessState`].
-    pub fn liveness(&self) -> &LivenessState {
-        &self.liveness
-    }
-
     /// Wakes the beat writer to send a beat immediately.
+    #[cfg(test)]
     pub fn trigger_beat_now(&self) {
         self.writer_wake.notify_one();
     }

@@ -67,10 +67,6 @@ pub(crate) struct SchemaStatus {
 }
 
 impl SchemaStatus {
-    pub(crate) const fn compatible(self) -> bool {
-        matches!(self.state, SchemaState::Match)
-    }
-
     const fn of(state: SchemaState, version: Option<i64>) -> Self {
         Self {
             state,

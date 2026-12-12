@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::board::PoolBoard;
 #[cfg(test)]
 use super::board::SlotPhase;
+#[cfg(test)]
 use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SharedSlotService;
@@ -262,6 +263,7 @@ impl Placer {
     /// runs or may still run: the runs of every child, open, closing or
     /// draining, the runs of children whose exit is not seen yet, and the
     /// tasks that wait for a seat.
+    #[cfg(test)]
     fn taken(&self) -> PoolTaken {
         let held = || {
             self.loads
@@ -776,6 +778,7 @@ impl SharedPool {
     /// it or, when the child leaves, until the child's exit is seen; and
     /// each task that waits for a seat. The claim counts these seats as
     /// taken, whatever the database counts, and takes no row of these tasks.
+    #[cfg(test)]
     pub(crate) fn taken(&self) -> PoolTaken {
         lock(&self.shared.placer).taken()
     }

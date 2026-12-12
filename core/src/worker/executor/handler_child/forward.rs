@@ -293,11 +293,6 @@ impl ParentTap {
         })
     }
 
-    /// The groups that the tap dropped at its bound since it started.
-    pub fn dropped_groups(&self) -> u64 {
-        self.tap.dropped_groups()
-    }
-
     /// Stop the pump after one last pass over the groups that the tap holds.
     /// Call it after the last commit of the parent.
     pub async fn stop(mut self) {

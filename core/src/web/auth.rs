@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{Extensions, HeaderMap, Request};
+use axum::http::{Extensions, Request};
 
 pub const INTENT_HEADER: &str = "X-Horsies-Intent";
 pub const INTENT_VALUE: &str = "action";
@@ -14,16 +14,12 @@ pub(crate) const NOT_AUTHORIZED: &str = "Not authorized.";
 /// The request facts that a guard passes to the policy.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WebRequest<'a> {
-    /// Read by the header policy of the router tests.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) headers: &'a HeaderMap,
     pub(crate) extensions: &'a Extensions,
 }
 
 impl<'a> WebRequest<'a> {
     pub(crate) fn from_request(request: &'a Request<Body>) -> Self {
         Self {
-            headers: request.headers(),
             extensions: request.extensions(),
         }
     }

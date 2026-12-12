@@ -1,7 +1,7 @@
 //! The two values that let a statement run without a deadline.
 //!
-//! [`crate::db::PooledConnection::run_schema_change`] is the only run of the
-//! core that has no deadline: a migration text can run for as long as its
+//! [`crate::db::PooledConnection::run_schema_change_in_transaction`] is the only
+//! run of the core that has no deadline: a migration text can run for as long as its
 //! tables are large. It takes a [`SchemaChange`] and an
 //! [`InstallLockHeld`]. Both have private fields and a constructor that is
 //! visible only inside [`crate::broker::migrations`], so no other code can

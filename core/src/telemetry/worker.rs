@@ -27,7 +27,7 @@ use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::core::task::Execution;
-use crate::events::{AnyEvent, EventTypeName, UnionEvent, WorkerIdText};
+use crate::events::{AnyEvent, EventTypeName, UnionEvent};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
@@ -134,20 +134,15 @@ pub struct TelemetryOn {
     registry: Arc<Registry>,
     metrics: PointMetrics,
     events: EventRoute,
-    /// The id of the worker, from the worker facts of `registry`: the
-    /// `AttemptEnded` of an attempt that the worker ended carries it.
-    worker_id: WorkerIdText,
 }
 
-/// The worker id of the worker facts of `registry`. A worker id fits the
-/// `claimed_by_worker_id` column, so the cut keeps every id of a worker
-/// that claims whole.
+/// Checks that `registry` carries the worker facts of a worker process.
 ///
 /// Errors: [`HandleRefused::NoWorkerFacts`] for a registry of a process
 /// that is not a worker. Pure.
-fn worker_id_of(registry: &Registry) -> Result<WorkerIdText, HandleRefused> {
+fn require_worker_facts(registry: &Registry) -> Result<(), HandleRefused> {
     match &registry.labels().process {
-        ProcessFacts::Worker(facts) => Ok(WorkerIdText::cut(&facts.worker_id)),
+        ProcessFacts::Worker(_) => Ok(()),
         ProcessFacts::NotAWorker => Err(HandleRefused::NoWorkerFacts),
     }
 }
@@ -279,9 +274,9 @@ impl TelemetryOn {
     /// ([`HandleRefused::NoWorkerFacts`]): a registry that
     /// [`Registry::for_worker`] did not build. Nothing is changed.
     pub fn metrics_only(registry: Arc<Registry>) -> Result<Self, HandleRefused> {
+        require_worker_facts(&registry)?;
         Ok(Self {
             metrics: PointMetrics::of(&registry)?,
-            worker_id: worker_id_of(&registry)?,
             registry,
             events: EventRoute::NoHandlerChild,
         })
@@ -300,13 +295,12 @@ impl TelemetryOn {
     ) -> Result<(Self, EventQueue), HandleRefused> {
         let dropped = registry.counter(MetricId::EventsDropped)?;
         let metrics = PointMetrics::of(&registry)?;
-        let worker_id = worker_id_of(&registry)?;
+        require_worker_facts(&registry)?;
         let (link, queue) = event_link(capacity, dropped, sent);
         let on = Self {
             registry,
             metrics,
             events: EventRoute::HandlerChildLink(link),
-            worker_id,
         };
         Ok((on, queue))
     }

@@ -343,7 +343,6 @@ impl PoolDeadlines {
             }
         }
     }
-
     fn worker_parent_work_deadline_within(&self, budget_left: Duration) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(budget_left)),
@@ -929,49 +928,6 @@ impl CorePool {
         self.deadlines.worker_parent_work_deadline()
     }
 
-    /// The deadline of a unit of the worker parent that starts now with
-    /// `budget_left` of the time budget of the work it is part of, before
-    /// its checkout: the deadline of [`CorePool::worker_parent_work_deadline`],
-    /// or `budget_left` when that is shorter. The units of deferred child
-    /// starts in recovery use it
-    /// (`workflow_engine::steps::start_deferred_child_starts`).
-    pub(crate) fn worker_parent_work_deadline_within(&self, budget_left: Duration) -> WorkDeadline {
-        self.deadlines
-            .worker_parent_work_deadline_within(budget_left)
-    }
-
-    /// The bound of the deadline of a unit of the worker parent
-    /// ([`CorePool::worker_parent_work_deadline`]): the runner heartbeat
-    /// interval on a worker pool, the caller-work bound on a pool without
-    /// worker loops.
-    pub(crate) fn worker_parent_work_bound(&self) -> Duration {
-        self.deadlines.worker_parent_work_bound()
-    }
-
-    /// The deadline of one send of the durable end path that starts now,
-    /// before its checkout: one runner heartbeat interval on a worker pool,
-    /// the caller-work deadline on a pool without worker loops.
-    pub(crate) fn end_write_deadline(&self) -> WorkDeadline {
-        self.deadlines.end_write_deadline()
-    }
-
-    /// The bound of the end-write deadline of a send with no span cut: the
-    /// runner heartbeat interval on a worker pool, the caller-work bound on
-    /// a pool without worker loops. A send with less time left in its span
-    /// gets that time ([`CorePool::end_write_deadline_within`]).
-    pub(crate) fn end_write_bound(&self) -> Duration {
-        self.deadlines.end_write_bound()
-    }
-
-    /// The deadline of one send of a worker's end write that starts now with
-    /// `span_left` of its end-write span, before its checkout: the runner
-    /// heartbeat interval or `span_left`, whichever is shorter, on a worker
-    /// pool; the caller-work deadline, cut to `span_left`, on a pool without
-    /// worker loops.
-    pub(crate) fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
-        self.deadlines.end_write_deadline_within(span_left)
-    }
-
     /// The deadline of the creation of one partition leaf that starts now,
     /// before its checkout: `lock_steps` lock waits of `lock_wait` each (the
     /// leaf function waits for its locks in sequence and answers `BUSY` at
@@ -984,18 +940,6 @@ impl CorePool {
         lock_steps: NonZeroU32,
     ) -> WorkDeadline {
         self.deadlines.leaf_creation_deadline(lock_wait, lock_steps)
-    }
-
-    /// The bound of [`CorePool::leaf_creation_deadline`]: `lock_steps` lock
-    /// waits of `lock_wait` each, then the work bound of the pool.
-    pub(crate) fn leaf_creation_bound(
-        &self,
-        lock_wait: Duration,
-        lock_steps: NonZeroU32,
-    ) -> Duration {
-        self.deadlines
-            .leaf_creation_bound(lock_wait, lock_steps)
-            .unit()
     }
 
     /// The size of the pool and its reserve.
@@ -1434,35 +1378,9 @@ impl PooledConnection {
         self.settle(name, outcome)
     }
 
-    /// Runs one schema change in autocommit (simple query protocol, no
-    /// parameters) with no deadline: with
-    /// [`PooledConnection::run_schema_change_in_transaction`], the only run of
-    /// the core that has none. An index build (`CREATE INDEX CONCURRENTLY`,
-    /// which no transaction block may hold) runs as long as the table needs,
-    /// and first waits, with no bound, for every older transaction of other
-    /// sessions. The lock proof means that the install lock is held, so no
-    /// other installer waits on it unbounded. Only the connection's own bounds
-    /// (TCP user timeout and keepalives) end a lost connection. A caller that
-    /// drops the run before its reply (a stop request) sends a cancel request
-    /// ([`CancelOnDrop`]).
-    ///
-    /// The session `statement_timeout` applies: the installer sets it to 0
-    /// around the run and restores it after, so that a role or database
-    /// default does not cancel the build.
-    ///
-    /// Errors: the three outcomes of a statement.
-    pub(crate) async fn run_schema_change(
-        &mut self,
-        change: &SchemaChange<'_>,
-        _lock: &InstallLockHeld,
-    ) -> Result<(), StatementFailure> {
-        let script = change.script();
-        self.run_unbounded(script.name(), script.sql()).await
-    }
-
     /// Runs one schema change inside the open transaction of this connection
-    /// (a migration text, a step of an index swap), as
-    /// [`PooledConnection::run_schema_change`]. The same simple query first
+    /// (a migration text, a step of an index swap), with no deadline: the only run
+    /// of the core that has none. The simple query first
     /// sets `statement_timeout` to 0 for the rest of the transaction
     /// ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), so a role or database
     /// default does not cancel the change. PostgreSQL 13 and later time each
@@ -1909,7 +1827,7 @@ fn log_cancel_on_drop(statement: &'static str, outcome: &CancelRequestOutcome) {
 
 /// The bound of one run, with what a cancel needs.
 enum Bounding {
-    /// No deadline: [`PooledConnection::run_schema_change`] only. Its caller
+    /// No deadline: [`PooledConnection::run_schema_change_in_transaction`] only. Its caller
     /// holds a [`CancelOnDrop`] for the time of the run.
     Unbounded,
     /// After `left` the core sends a cancel request, then waits

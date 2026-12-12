@@ -286,45 +286,6 @@ pub async fn admit_id_ranges(
     Ok(not_open)
 }
 
-/// Calls `horsies_id_range_admit($1::integer[])` directly on a
-/// [`tokio_postgres::Transaction`].
-pub async fn admit_id_ranges_in_pg_tx(
-    tx: &tokio_postgres::Transaction<'_>,
-    range_ids: &[i32],
-) -> Result<Vec<i32>, HistoryError> {
-    if range_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let row = tx
-        .query_one(ADMIT_ID_RANGES.sql(), &[&range_ids])
-        .await
-        .map_err(|error| {
-            HistoryError::contract(format!("horsies_id_range_admit failed: {error}"))
-        })?;
-    let not_open: Vec<i32> = column(&row, &ADMIT_ID_RANGES, "not_open")?;
-    Ok(not_open)
-}
-
-/// Calls `horsies_id_range_admit($1::integer[])` directly on a
-/// [`tokio_postgres::Client`] (useful when the caller manages its own
-/// transaction with `BEGIN` / `COMMIT`).
-pub async fn admit_id_ranges_on_client(
-    client: &tokio_postgres::Client,
-    range_ids: &[i32],
-) -> Result<Vec<i32>, HistoryError> {
-    if range_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let row = client
-        .query_one(ADMIT_ID_RANGES.sql(), &[&range_ids])
-        .await
-        .map_err(|error| {
-            HistoryError::contract(format!("horsies_id_range_admit failed: {error}"))
-        })?;
-    let not_open: Vec<i32> = column(&row, &ADMIT_ID_RANGES, "not_open")?;
-    Ok(not_open)
-}
-
 /// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
@@ -342,43 +303,6 @@ pub async fn lookup_range_for_id(
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     first_row(rows)
         .map(|row| decode_partition_range_row(&row, &LOOKUP_RANGE_FOR_ID))
-        .transpose()
-}
-
-/// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`
-/// inside an open transaction.
-pub async fn lookup_range_for_id_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    retention_class_id: i16,
-    id: Uuid,
-    deadline: WorkDeadline,
-) -> Result<Option<PartitionRangeRow>, HistoryError> {
-    let bound = LOOKUP_RANGE_FOR_ID
-        .bind()
-        .value(&retention_class_id)
-        .value(&id)
-        .finish();
-    let rows = query_in(tx, log, &bound, deadline).await?;
-    first_row(rows)
-        .map(|row| decode_partition_range_row(&row, &LOOKUP_RANGE_FOR_ID))
-        .transpose()
-}
-
-/// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`
-/// on a raw [`tokio_postgres::Client`].
-pub async fn lookup_range_for_id_on_client(
-    client: &tokio_postgres::Client,
-    retention_class_id: i16,
-    id: Uuid,
-) -> Result<Option<PartitionRangeRow>, HistoryError> {
-    let row = client
-        .query_opt(LOOKUP_RANGE_FOR_ID.sql(), &[&retention_class_id, &id])
-        .await
-        .map_err(|error| {
-            HistoryError::contract(format!("partition range lookup failed: {error}"))
-        })?;
-    row.map(|row| decode_partition_range_row(&row, &LOOKUP_RANGE_FOR_ID))
         .transpose()
 }
 

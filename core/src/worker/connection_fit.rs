@@ -75,9 +75,6 @@ or the parent pool max_size (pool=ParentPool(max_size=PoolSize(connections=N))),
 max_connections, or send pooled connections through a transaction pooler \
 (pgbouncer_transaction_mode=True)";
 
-const LIMIT_UNREADABLE_HELP: &str = "the worker profiles were not compared with \
-max_connections; check that the role can run current_setting('max_connections')";
-
 /// Server connection capacity and reserved slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerConnectionLimit {
@@ -650,14 +647,6 @@ pub fn worker_connection_errors(
             },
         )
         .collect()
-}
-
-/// Builds the error reported when the server connection limit could not be read. Pure.
-pub fn connection_limit_unreadable_error(cause: &ConnectionLimitUnreadable) -> HorsiesError {
-    HorsiesError::new("the server connection limit could not be read")
-        .with_code(HorsiesErrorCode::CheckWorkerConnections)
-        .with_note(cause.to_string())
-        .with_help(LIMIT_UNREADABLE_HELP)
 }
 
 /// Connection fit outcome read at worker boot.

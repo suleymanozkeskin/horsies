@@ -1000,14 +1000,14 @@ async fn send_wake_up(
         }
     };
     let sent = generation.channel.send(&frame).await;
-    after_wake_up_send(generation, sent, WakeUpFrames::Run { workflow_run_id }).await;
+    after_wake_up_send(generation, sent, WakeUpFrames::Run).await;
 }
 
 /// The wake-up frames that the slot sent to its child.
 #[derive(Debug, Clone, Copy)]
 enum WakeUpFrames {
-    /// The run frame of the wake-up of `workflow_run_id`.
-    Run { workflow_run_id: uuid::Uuid },
+    /// The run frame of a wake-up.
+    Run,
     /// The linger signals that the worker routed.
     LingerSignals,
     /// The cancels of the worker's stop.

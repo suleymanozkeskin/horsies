@@ -602,45 +602,16 @@ impl LivenessGate {
         self.0.is_claim_allowed()
     }
 
-    /// Immediately closes the claim gate so no further claims can start.
-    pub fn close_claim_gate(&self) {
-        self.0.close_claim_gate();
-    }
-
-    /// Records an operator drain request, closing the claim gate and cancelling
-    /// the drain token. Returns `true` on the first transition into drain.
-    pub fn mark_drain_requested(&self, requested_at: DateTime<Utc>) -> bool {
-        self.0.mark_drain_requested(requested_at)
-    }
-
     /// Returns the observed operator drain request timestamp, if any.
+    #[cfg(test)]
     pub fn drain_requested_at(&self) -> Option<DateTime<Utc>> {
         self.0.drain_requested_at()
     }
 
-    /// Returns a clone of the graceful drain [`CancellationToken`].
-    pub fn drain_token(&self) -> CancellationToken {
-        self.0.drain_token()
-    }
-
-    /// Local monotonic instant at which the last committed beat was sent.
-    pub fn last_committed_beat_sent_at(&self) -> Instant {
-        self.0.last_committed_beat_sent_at()
-    }
-
     /// Allocates the next strictly increasing `beat_count` value.
+    #[cfg(test)]
     pub fn next_beat_count(&self) -> i64 {
         self.0.next_beat_count()
-    }
-
-    /// Returns the most recently allocated `beat_count`.
-    pub fn current_beat_count(&self) -> i64 {
-        self.0.current_beat_count()
-    }
-
-    /// Marks that a reaper declared this worker dead and closes the claim gate.
-    pub fn mark_declared_dead(&self) {
-        self.0.mark_declared_dead();
     }
 
     /// Whether a beat observed zero rows (`BeatOutcome::DeclaredDead`).

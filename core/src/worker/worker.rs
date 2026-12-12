@@ -53,7 +53,7 @@ use crate::worker::liveness::EndPathStop;
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
     ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationVerdict,
-    RecordedIncident, WakeUpOccupantFacts,
+    WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
     run_reaper_pass, ReaperPassContext, ReaperPassError, ReaperPassMemory, ReaperPassOptions,
@@ -201,9 +201,9 @@ pub struct ChildExitInput<'a> {
 pub enum IncidentRecord {
     /// The exit owes no incident: fewer than 2 shared suspects.
     NotOwed,
-    Recorded(RecordedIncident),
+    Recorded,
     /// The record failed; the ends were written all the same.
-    NotWritten(ProbationError),
+    NotWritten,
 }
 
 /// Outcome of settling a dead or killed child process via
@@ -746,7 +746,7 @@ impl WorkerCoordinator {
         };
         match record_child_process_incident(&self.main_pool, self.log, self.worker_id, draft).await
         {
-            Ok(recorded) => IncidentRecord::Recorded(recorded),
+            Ok(_recorded) => IncidentRecord::Recorded,
             Err(error) => {
                 tracing::error!(
                     worker_id = self.worker_id,
@@ -756,7 +756,7 @@ impl WorkerCoordinator {
                      their ends are written",
                     draft.suspect_count
                 );
-                IncidentRecord::NotWritten(error)
+                IncidentRecord::NotWritten
             }
         }
     }
@@ -1537,7 +1537,7 @@ mod tests {
                 loss: "Worker child lost: child died: killed by signal 11",
             })
             .await;
-        assert!(matches!(exit_settle.incident, IncidentRecord::Recorded(_)));
+        assert!(matches!(exit_settle.incident, IncidentRecord::Recorded));
         assert_eq!(exit_settle.outcomes.len(), 2);
         // The coordinator returns the end that it decided for each occupant,
         // for the span of the attempt.
@@ -1841,7 +1841,7 @@ mod tests {
                 loss: "Worker child lost: child died: killed by signal 11",
             })
             .await;
-        assert!(matches!(settled.incident, IncidentRecord::Recorded(_)));
+        assert!(matches!(settled.incident, IncidentRecord::Recorded));
         assert_eq!(settled.wake_up_outcomes.len(), 2);
         for (_, settlement) in &settled.wake_up_outcomes {
             assert_eq!(

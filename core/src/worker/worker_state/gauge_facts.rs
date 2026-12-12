@@ -1,7 +1,7 @@
 //! Pure gauge and summary derivations from typed worker state snapshots and
 //! child process facts.
 
-use super::{ChildMode, ChildProcessFact, ChildState, WorkerStateRow, WorkerStateSnapshot};
+use super::{ChildMode, ChildProcessFact, ChildState, WorkerStateRow};
 use crate::worker::executor::protocol::ProcessId;
 
 /// Counts partitioned by the three execution modes.
@@ -139,15 +139,6 @@ pub fn children_rss_of(readings: &[ChildRssReading]) -> ChildrenRss {
             bytes: summed_bytes,
             unreadable,
         }
-    }
-}
-
-/// Declared seat counts of a worker snapshot by execution mode.
-pub fn seats_of_snapshot(snapshot: &WorkerStateSnapshot) -> ClassCounts {
-    ClassCounts {
-        isolated: u32::try_from(snapshot.seats_isolated).unwrap_or(0),
-        shared_async: u32::try_from(snapshot.seats_shared_async).unwrap_or(0),
-        shared_thread: u32::try_from(snapshot.seats_shared_thread).unwrap_or(0),
     }
 }
 

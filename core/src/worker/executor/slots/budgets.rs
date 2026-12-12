@@ -119,6 +119,7 @@ impl FreeCapacity {
 /// child or a seat, and a child that may still run the code of an ended run
 /// because its exit is not seen yet), and the ids of the tasks that a child
 /// of the pool runs or may still run.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PoolTaken {
     pub(crate) taken: u32,

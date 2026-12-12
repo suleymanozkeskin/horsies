@@ -66,12 +66,6 @@ pub(crate) fn i32_at(data: &[u8], from: usize) -> Option<i32> {
     let bytes: [u8; 4] = data.get(from..from.checked_add(4)?)?.try_into().ok()?;
     Some(i32::from_be_bytes(bytes))
 }
-
-pub(crate) fn i16_at(data: &[u8], from: usize) -> Option<i16> {
-    let bytes: [u8; 2] = data.get(from..from.checked_add(2)?)?.try_into().ok()?;
-    Some(i16::from_be_bytes(bytes))
-}
-
 pub(crate) fn time_at(data: &[u8], from: usize) -> Option<DateTime<Utc>> {
     let bytes: [u8; 8] = data.get(from..from.checked_add(8)?)?.try_into().ok()?;
     crate::feed::packed::time_of_stored(i64::from_be_bytes(bytes))
