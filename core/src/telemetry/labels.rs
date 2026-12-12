@@ -18,6 +18,7 @@
 
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{BuiltInCode, CodeCatalog, CodeEnum, SeatEndCode};
+use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::{Execution, TaskAttemptOutcome, TaskSendErrorCode, UNDECLARED_LABEL};
 
@@ -52,6 +53,7 @@ pub enum LabelName {
     Source,
     ResendCause,
     Bound,
+    Kind,
 }
 
 impl LabelName {
@@ -86,6 +88,7 @@ impl LabelName {
             Self::Source => "source",
             Self::ResendCause => "cause",
             Self::Bound => "bound",
+            Self::Kind => "kind",
         }
     }
 
@@ -122,6 +125,7 @@ impl LabelName {
             Self::Source => "horsies.relay.source",
             Self::ResendCause => "horsies.finalize.resend_cause",
             Self::Bound => "horsies.finalize.bound",
+            Self::Kind => "horsies.feed.kind",
         }
     }
 }
@@ -640,7 +644,7 @@ closed_label! {
     /// What a reaper pass changed (the `action` label of
     /// `horsies.recovery.rows`): one value per kind of row that a pass
     /// moves, so each count is exact.
-    ReaperAction, 18 {
+    ReaperAction, 22 {
         WorkerDeclaredDead => "worker_declared_dead",
         WorkerReaped => "worker_reaped",
         DeadWorkerClaimReleased => "dead_worker_claim_released",
@@ -660,111 +664,10 @@ closed_label! {
         LimitWaiterPromoted => "limit_waiter_promoted",
         IdleLimitKeySwept => "idle_limit_key_swept",
         ChangeWaiterWoken => "change_waiter_woken",
-    }
-}
-
-/// One step of a reaper pass of the 0.8 reaper gate machinery, in the order of the pass. No metric
-/// carries it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecoveryStep {
-    /// The tasks of workers whose liveness lock stays free.
-    OwnerGone,
-    /// The requeue of stale CLAIMED rows.
-    StaleClaimedRequeue,
-    /// The audit of orphaned workflow tasks.
-    OrphanTaskAudit,
-    /// The recovery of stale RUNNING rows.
-    StaleRunningRecovery,
-    /// The expiry of PENDING rows past `good_until`.
-    PendingExpiry,
-    /// The recovery of stuck workflows.
-    WorkflowRecovery,
-    /// The recovery of pending phase-2 workflow work.
-    Phase2Recovery,
-    /// The delete of old worker-state and workflow rows.
-    RetentionCleanup,
-    /// The delete of the liveness rows of ended workers.
-    EndedWorkerRows,
-    /// The cancel of paused workflows past their age policy.
-    PausedWorkflowExpiry,
-    /// The creation of the history and heartbeat partitions ahead.
-    PartitionCoverage,
-    /// The delete of expired idempotency key reservations.
-    KeyReservationCleanup,
-    /// The removal of expired partitions.
-    PartitionPruning,
-}
-
-impl RecoveryStep {
-    pub const ALL: [Self; 13] = [
-        Self::OwnerGone,
-        Self::StaleClaimedRequeue,
-        Self::OrphanTaskAudit,
-        Self::StaleRunningRecovery,
-        Self::PendingExpiry,
-        Self::WorkflowRecovery,
-        Self::Phase2Recovery,
-        Self::RetentionCleanup,
-        Self::EndedWorkerRows,
-        Self::PausedWorkflowExpiry,
-        Self::PartitionCoverage,
-        Self::KeyReservationCleanup,
-        Self::PartitionPruning,
-    ];
-
-    /// The label value, also the step name of the log lines.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OwnerGone => "owner_gone",
-            Self::StaleClaimedRequeue => "stale_claimed_requeue",
-            Self::OrphanTaskAudit => "orphan_task_audit",
-            Self::StaleRunningRecovery => "stale_running_recovery",
-            Self::PendingExpiry => "pending_expiry",
-            Self::WorkflowRecovery => "workflow_recovery",
-            Self::Phase2Recovery => "phase2_recovery",
-            Self::RetentionCleanup => "retention_cleanup",
-            Self::EndedWorkerRows => "ended_worker_rows",
-            Self::PausedWorkflowExpiry => "paused_workflow_expiry",
-            Self::PartitionCoverage => "partition_coverage",
-            Self::KeyReservationCleanup => "key_reservation_cleanup",
-            Self::PartitionPruning => "partition_pruning",
-        }
-    }
-}
-
-impl LabelValue for RecoveryStep {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
-        "owner_gone",
-        "stale_claimed_requeue",
-        "orphan_task_audit",
-        "stale_running_recovery",
-        "pending_expiry",
-        "workflow_recovery",
-        "phase2_recovery",
-        "retention_cleanup",
-        "ended_worker_rows",
-        "paused_workflow_expiry",
-        "partition_coverage",
-        "key_reservation_cleanup",
-        "partition_pruning",
-    ])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::OwnerGone => 0,
-            Self::StaleClaimedRequeue => 1,
-            Self::OrphanTaskAudit => 2,
-            Self::StaleRunningRecovery => 3,
-            Self::PendingExpiry => 4,
-            Self::WorkflowRecovery => 5,
-            Self::Phase2Recovery => 6,
-            Self::RetentionCleanup => 7,
-            Self::EndedWorkerRows => 8,
-            Self::PausedWorkflowExpiry => 9,
-            Self::PartitionCoverage => 10,
-            Self::KeyReservationCleanup => 11,
-            Self::PartitionPruning => 12,
-        }
+        PurgedWorkflowRuns => "purged_workflow_runs",
+        PurgedWorkflowOwnedTaskRuns => "purged_workflow_owned_task_runs",
+        PurgedPlainTaskRuns => "purged_plain_task_runs",
+        PurgedFactRows => "purged_fact_rows",
     }
 }
 
@@ -819,6 +722,28 @@ impl LabelValue for SeatEndCode {
 
     fn position(self) -> u32 {
         index_in(&SeatEndCode::ALL, self)
+    }
+}
+
+/// The `kind` label of `horsies.feed.events`: the kind of a feed event that the
+/// sequencer moved. The texts are the names of the kinds of the feed
+/// (design 6.6), in code order.
+impl LabelValue for FeedEventKind {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
+        "TASK_RUN_SENT",
+        "TASK_RUN_ENDED",
+        "ATTEMPT_SUPERSEDED",
+        "WORKFLOW_RUN_STARTED",
+        "SIGNAL_RECEIVED",
+        "SIGNAL_CONSUMED",
+        "WAKE_UP_ENDED",
+        "WORKFLOW_RUN_EVENT",
+        "CHILD_PROCESS_INCIDENT",
+        "SCHEDULE_FIRE_REFUSED",
+    ])]);
+
+    fn position(self) -> u32 {
+        index_in(&FeedEventKind::ALL, self)
     }
 }
 
@@ -1129,7 +1054,6 @@ mod tests {
         assert_positions(&ReleaseReason::ALL);
         assert_positions(&ReplaceReason::ALL);
         assert_positions(&RecoveryAction::ALL);
-        assert_positions(&RecoveryStep::ALL);
         assert_positions(&PassFailure::ALL);
         assert_positions(&ReaperAction::ALL);
         assert_positions(&WakeUpUnwrittenCause::ALL);
@@ -1138,6 +1062,7 @@ mod tests {
         assert_positions(&ResendCause::ALL);
         assert_positions(&HeldEndBound::ALL);
         assert_positions(&SeatEndCode::ALL);
+        assert_positions(&FeedEventKind::ALL);
         assert_positions(&ScheduleRefusalCause::ALL);
         assert_positions(&ClaimPassResult::ALL);
         assert_positions(&MemoryProcess::ALL);
@@ -1170,9 +1095,6 @@ mod tests {
             TaskAttemptOutcome::Cancelled,
         ] {
             assert_eq!(text_of(outcome), outcome.to_string());
-        }
-        for step in RecoveryStep::ALL {
-            assert_eq!(text_of(step), step.as_str());
         }
         for id in MetricId::ALL {
             assert_eq!(text_of(id), id.spec().name);

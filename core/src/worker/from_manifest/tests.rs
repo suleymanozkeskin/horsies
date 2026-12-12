@@ -515,6 +515,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         priority: 50,
         claims: 1,
         suspect_count: 0,
+        due_at: at,
         claimed_at: at,
         begun_at: at,
         lease_until: at,

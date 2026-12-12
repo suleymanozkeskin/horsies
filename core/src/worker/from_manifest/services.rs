@@ -37,6 +37,7 @@ use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::{
     spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
@@ -62,7 +63,8 @@ pub(super) enum SchedulerRun {
 }
 
 impl SchedulerRun {
-    /// The scheduler of `plan` on the main pool of `pools`.
+    /// The scheduler of `plan` on the main pool of `pools`, counting its
+    /// refused fires in `telemetry`.
     ///
     /// Errors: [`SchedulerConfigError`] when the settings are outside the
     /// bounds of the service.
@@ -70,6 +72,7 @@ impl SchedulerRun {
         plan: SchedulerPlan,
         pools: &Arc<OpenPools>,
         log: StatementLog,
+        telemetry: &WorkerTelemetry,
     ) -> Result<Self, SchedulerConfigError> {
         match plan {
             SchedulerPlan::NoScheduler => Ok(Self::NoScheduler),
@@ -80,7 +83,7 @@ impl SchedulerRun {
                 config,
                 SchedulerStop::new(),
             )
-            .map(Self::Scheduler),
+            .map(|service| Self::Scheduler(service.with_telemetry(telemetry.clone()))),
         }
     }
 

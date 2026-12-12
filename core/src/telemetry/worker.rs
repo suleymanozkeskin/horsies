@@ -28,6 +28,7 @@ use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::SeatEndCode;
 use crate::core::task::Execution;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent, WorkerIdText};
+use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
@@ -40,6 +41,9 @@ use crate::telemetry::registry::{
 use crate::TaskAttemptOutcome;
 
 mod end_points;
+mod feed_points;
+#[cfg(test)]
+mod feed_tests;
 mod points;
 mod recovery_points;
 mod slot_points;
@@ -48,6 +52,8 @@ mod snapshot_points;
 mod tests;
 mod workflow_points;
 
+pub(crate) use feed_points::{FeedKindCounts, PinnedReading};
+pub(crate) use points::QueueWaitFacts;
 pub(crate) use snapshot_points::SeatsInUse;
 
 /// The most events that wait in the event queue of a worker. An offer to a
@@ -188,6 +194,12 @@ struct PointMetrics {
     slots_down: Gauge<(Execution,)>,
     memory_rss: Gauge<(MemoryProcess,)>,
     pool_oversized_evictions: Counter<()>,
+    feed_events: Counter<(FeedEventKind,)>,
+    feed_sequencer_groups: Counter<()>,
+    feed_sequencer_stalled_for: Gauge<()>,
+    feed_pending_groups: Gauge<()>,
+    retention_pinned_ranges: Gauge<()>,
+    retention_pinned_oldest_open_age: Gauge<()>,
 }
 
 impl PointMetrics {
@@ -227,6 +239,13 @@ impl PointMetrics {
             slots_down: registry.gauge(MetricId::SlotsDown)?,
             memory_rss: registry.gauge(MetricId::MemoryRss)?,
             pool_oversized_evictions: registry.counter(MetricId::PoolOversizedEvictions)?,
+            feed_events: registry.counter(MetricId::FeedEvents)?,
+            feed_sequencer_groups: registry.counter(MetricId::FeedSequencerGroups)?,
+            feed_sequencer_stalled_for: registry.gauge(MetricId::FeedSequencerStalledFor)?,
+            feed_pending_groups: registry.gauge(MetricId::FeedPendingGroups)?,
+            retention_pinned_ranges: registry.gauge(MetricId::RetentionPinnedRanges)?,
+            retention_pinned_oldest_open_age: registry
+                .gauge(MetricId::RetentionPinnedOldestOpenAge)?,
         })
     }
 }

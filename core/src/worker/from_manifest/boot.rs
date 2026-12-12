@@ -630,6 +630,8 @@ pub(crate) struct ServingParts {
     /// The attempts that the worker claims ahead of its free seats.
     pub(super) claim_ahead: u32,
     pub(super) scheduler: SchedulerRun,
+    /// The loop that sequences the pending feed groups.
+    pub(super) feed_sequencer: super::feed_sequencer::FeedSequencerLoop,
     pub(super) router: StopNoticeRouter,
     pub(super) notices: ServingNotices,
     pub(super) drain_timeout: Duration,
@@ -791,8 +793,13 @@ async fn boot_serving(
     )
     .await
     .map_err(WorkerStartRefused::PartitionCoverage)?;
-    let scheduler = SchedulerRun::of_plan(context.plan.scheduler, context.pools, context.log)
-        .map_err(WorkerStartRefused::Scheduler)?;
+    let scheduler = SchedulerRun::of_plan(
+        context.plan.scheduler,
+        context.pools,
+        context.log,
+        &context.telemetry.telemetry,
+    )
+    .map_err(WorkerStartRefused::Scheduler)?;
     let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
     let (relays, notices) = start_relays_and_notices(context, &setup).await?;
     log_boot_step(BootStep::Children);
@@ -920,6 +927,12 @@ fn serving_parts_of(
         claim_plan: setup.plan,
         claim_ahead: context.plan.prefetch_buffer,
         scheduler: running.scheduler,
+        feed_sequencer: super::feed_sequencer::FeedSequencerLoop {
+            pool: context.pools.pools().main_shared(),
+            log: context.log,
+            pump: Arc::clone(context.pools),
+            telemetry: context.telemetry.telemetry.clone(),
+        },
         router: running.router,
         notices: running.notices,
         drain_timeout: profile.drain_timeout.get(),

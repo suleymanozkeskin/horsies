@@ -234,3 +234,23 @@ tests:
             exp_annotations:
               summary: "A worker quarantined a workflow run in the last 10 minutes."
               description: "A quarantined run waits for an operator. The history of the run names the reason."
+
+  - name: HorsiesFeedSequencerStalled fires once for the workers that all see the stall, and stays quiet while the sequencer moves
+    interval: 1m
+    input_series:
+      - series: 'horsies_feed_sequencer_stalled_for_seconds{job="horsies-worker", instance="worker-1:9464"}'
+        values: '0 0 90 120 150 180 210 240'
+      - series: 'horsies_feed_sequencer_stalled_for_seconds{job="horsies-worker", instance="worker-2:9464"}'
+        values: '0 0 91 121 151 181 211 241'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HorsiesFeedSequencerStalled
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: HorsiesFeedSequencerStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "The oldest pending feed group has waited 2m 31s to be sequenced."
+              description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."

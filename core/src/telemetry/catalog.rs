@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::SeatEndCode;
+use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     ClaimPassResult, DeclaredSource, EventDropCause, FleetQuery, FleetWorkerState, HeldEndBound,
     LabelName, LabelValue, LabelValues, LiveTaskStatus, LiveWorkflowStatus, MemoryProcess,
@@ -227,6 +228,12 @@ pub enum MetricId {
     ClaimPasses,
     MemoryRss,
     PoolOversizedEvictions,
+    FeedEvents,
+    FeedSequencerGroups,
+    FeedSequencerStalledFor,
+    FeedPendingGroups,
+    RetentionPinnedRanges,
+    RetentionPinnedOldestOpenAge,
     EventsDropped,
     SeriesDropped,
     HandlerErrors,
@@ -253,7 +260,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 58] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -284,6 +291,12 @@ impl MetricId {
         Self::ClaimPasses,
         Self::MemoryRss,
         Self::PoolOversizedEvictions,
+        Self::FeedEvents,
+        Self::FeedSequencerGroups,
+        Self::FeedSequencerStalledFor,
+        Self::FeedPendingGroups,
+        Self::RetentionPinnedRanges,
+        Self::RetentionPinnedOldestOpenAge,
         Self::EventsDropped,
         Self::SeriesDropped,
         Self::HandlerErrors,
@@ -341,6 +354,12 @@ impl MetricId {
             Self::ClaimPasses => &CLAIM_PASSES,
             Self::MemoryRss => &MEMORY_RSS,
             Self::PoolOversizedEvictions => &POOL_OVERSIZED_EVICTIONS,
+            Self::FeedEvents => &FEED_EVENTS,
+            Self::FeedSequencerGroups => &FEED_SEQUENCER_GROUPS,
+            Self::FeedSequencerStalledFor => &FEED_SEQUENCER_STALLED_FOR,
+            Self::FeedPendingGroups => &FEED_PENDING_GROUPS,
+            Self::RetentionPinnedRanges => &RETENTION_PINNED_RANGES,
+            Self::RetentionPinnedOldestOpenAge => &RETENTION_PINNED_OLDEST_OPEN_AGE,
             Self::EventsDropped => &EVENTS_DROPPED,
             Self::SeriesDropped => &SERIES_DROPPED,
             Self::HandlerErrors => &HANDLER_ERRORS,
@@ -726,6 +745,63 @@ static POOL_OVERSIZED_EVICTIONS: MetricSpec = MetricSpec {
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
     help: "Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.",
+    labels: &[],
+};
+
+static FEED_EVENTS: MetricSpec = MetricSpec {
+    name: "horsies.feed.events",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Feed events that the sequencer of this worker moved into the feed, by kind. Only the sequencer that holds the sequencer lock moves events, so the sum over the workers is each event once.",
+    labels: &[LabelSpec {
+        name: LabelName::Kind,
+        values: <FeedEventKind as LabelValue>::VALUES,
+    }],
+};
+
+static FEED_SEQUENCER_GROUPS: MetricSpec = MetricSpec {
+    name: "horsies.feed.sequencer.groups",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Groups of feed events (one per writing statement) that the sequencer of this worker moved into the feed.",
+    labels: &[],
+};
+
+static FEED_SEQUENCER_STALLED_FOR: MetricSpec = MetricSpec {
+    name: "horsies.feed.sequencer.stalled_for",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Seconds,
+    recorder: Recorder::Worker,
+    help: "Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.",
+    labels: &[],
+};
+
+static FEED_PENDING_GROUPS: MetricSpec = MetricSpec {
+    name: "horsies.feed.pending.groups",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Feed groups that wait to be sequenced at the last read of this worker; the count stops at 100000.",
+    labels: &[],
+};
+
+static RETENTION_PINNED_RANGES: MetricSpec = MetricSpec {
+    name: "horsies.retention.pinned.ranges",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Id ranges that an open run keeps past the period of their retention class, at the last read of this worker.",
+    labels: &[],
+};
+
+static RETENTION_PINNED_OLDEST_OPEN_AGE: MetricSpec = MetricSpec {
+    name: "horsies.retention.pinned.oldest_open_age",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Seconds,
+    recorder: Recorder::Worker,
+    help: "Age of the oldest open run that pins a range, from the time in its id; 0 when no range is pinned by an open run.",
     labels: &[],
 };
 

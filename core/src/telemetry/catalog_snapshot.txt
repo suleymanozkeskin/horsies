@@ -108,7 +108,7 @@ horsies.recovery.rows
   unit: 1
   recorder: worker
   help: Rows that a reaper pass of the worker changed, by action.
-  label action (horsies.recovery.action): "worker_declared_dead" "worker_reaped" "dead_worker_claim_released" "claim_lease_expired" "task_run_expired_before_attempt" "task_run_expired_while_queue_paused" "task_run_expired_waiting_for_place" "workflow_run_expired_waiting_for_place" "workflow_run_cancelled_by_end_window_waiting_for_place" "arrival_admitted" "arrival_queued" "arrival_refused" "workflow_arrival_admitted" "workflow_arrival_queued" "workflow_arrival_refused" "limit_waiter_promoted" "idle_limit_key_swept" "change_waiter_woken"
+  label action (horsies.recovery.action): "worker_declared_dead" "worker_reaped" "dead_worker_claim_released" "claim_lease_expired" "task_run_expired_before_attempt" "task_run_expired_while_queue_paused" "task_run_expired_waiting_for_place" "workflow_run_expired_waiting_for_place" "workflow_run_cancelled_by_end_window_waiting_for_place" "arrival_admitted" "arrival_queued" "arrival_refused" "workflow_arrival_admitted" "workflow_arrival_queued" "workflow_arrival_refused" "limit_waiter_promoted" "idle_limit_key_swept" "change_waiter_woken" "purged_workflow_runs" "purged_workflow_owned_task_runs" "purged_plain_task_runs" "purged_fact_rows"
 horsies.recovery.pass.failures
   prometheus: horsies_recovery_pass_failures_total
   kind: counter
@@ -223,6 +223,43 @@ horsies.db.pool.oversized_evictions
   unit: 1
   recorder: worker
   help: Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
+horsies.feed.events
+  prometheus: horsies_feed_events_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Feed events that the sequencer of this worker moved into the feed, by kind. Only the sequencer that holds the sequencer lock moves events, so the sum over the workers is each event once.
+  label kind (horsies.feed.kind): "TASK_RUN_SENT" "TASK_RUN_ENDED" "ATTEMPT_SUPERSEDED" "WORKFLOW_RUN_STARTED" "SIGNAL_RECEIVED" "SIGNAL_CONSUMED" "WAKE_UP_ENDED" "WORKFLOW_RUN_EVENT" "CHILD_PROCESS_INCIDENT" "SCHEDULE_FIRE_REFUSED"
+horsies.feed.sequencer.groups
+  prometheus: horsies_feed_sequencer_groups_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Groups of feed events (one per writing statement) that the sequencer of this worker moved into the feed.
+horsies.feed.sequencer.stalled_for
+  prometheus: horsies_feed_sequencer_stalled_for_seconds
+  kind: gauge
+  unit: s
+  recorder: worker
+  help: Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.
+horsies.feed.pending.groups
+  prometheus: horsies_feed_pending_groups
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Feed groups that wait to be sequenced at the last read of this worker; the count stops at 100000.
+horsies.retention.pinned.ranges
+  prometheus: horsies_retention_pinned_ranges
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Id ranges that an open run keeps past the period of their retention class, at the last read of this worker.
+horsies.retention.pinned.oldest_open_age
+  prometheus: horsies_retention_pinned_oldest_open_age_seconds
+  kind: gauge
+  unit: s
+  recorder: worker
+  help: Age of the oldest open run that pins a range, from the time in its id; 0 when no range is pinned by an open run.
 horsies.telemetry.events.dropped
   prometheus: horsies_telemetry_events_dropped_total
   kind: counter
@@ -236,7 +273,7 @@ horsies.telemetry.series.dropped
   unit: 1
   recorder: worker
   help: Samples that were dropped because their metric holds its greatest number of series, by metric.
-  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.finalize.retries" "horsies.finalize.held_bytes" "horsies.finalize.held_ends" "horsies.finalize.held_ends.refused" "horsies.finalize.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.spans.worker_ended.read_failures" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.queue.tasks" "horsies.queue.pending.more_than" "horsies.queue.oldest_pending.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.schema.version" "horsies.exporter.collect.duration" "horsies.exporter.collect.errors" "horsies.exporter.collect.failed"
+  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.finalize.retries" "horsies.finalize.held_bytes" "horsies.finalize.held_ends" "horsies.finalize.held_ends.refused" "horsies.finalize.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.spans.worker_ended.read_failures" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.queue.tasks" "horsies.queue.pending.more_than" "horsies.queue.oldest_pending.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.schema.version" "horsies.exporter.collect.duration" "horsies.exporter.collect.errors" "horsies.exporter.collect.failed"
 horsies.telemetry.handler.errors
   prometheus: horsies_telemetry_handler_errors_total
   kind: counter

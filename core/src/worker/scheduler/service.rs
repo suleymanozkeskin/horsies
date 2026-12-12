@@ -23,6 +23,8 @@ use crate::broker::schedules::{
 use crate::core::config::schedule::DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS;
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
+use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::scheduler::refusals::{count_refused_fires, RefusedFire};
 use crate::worker::scheduler::state::{
     read_due_schedules, DueScheduleCursor, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
 };
@@ -182,6 +184,26 @@ pub(crate) async fn run_scheduler_tick(
     notice_pump: Option<&Arc<OpenPools>>,
     config: &SchedulerConfig,
 ) -> Result<SchedulerTickReport, BrokerError> {
+    run_scheduler_tick_with_refusals(pool, log, notice_pump, config)
+        .await
+        .map(|tick| tick.report)
+}
+
+/// What one scheduler tick did, with each fire that it refused.
+pub(crate) struct TickWithRefusals {
+    pub(crate) report: SchedulerTickReport,
+    pub(crate) refused: Vec<RefusedFire>,
+}
+
+/// [`run_scheduler_tick`], and the refused fires of the tick in the order
+/// that the tick met them.
+pub(crate) async fn run_scheduler_tick_with_refusals(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    config: &SchedulerConfig,
+) -> Result<TickWithRefusals, BrokerError> {
+    let mut refused = Vec::new();
     let mut report = SchedulerTickReport::default();
     let mut cursor: Option<DueScheduleCursor> = None;
 
@@ -227,7 +249,13 @@ pub(crate) async fn run_scheduler_tick(
                         match slot {
                             FireSlotOutcome::Fired { .. } => report.slots_fired += 1,
                             FireSlotOutcome::AlreadyFired { .. } => report.slots_already_fired += 1,
-                            FireSlotOutcome::Refused { .. } => report.slots_refused += 1,
+                            FireSlotOutcome::Refused { cause, .. } => {
+                                report.slots_refused += 1;
+                                refused.push(RefusedFire {
+                                    schedule_name_id: entry.schedule_name_id,
+                                    cause,
+                                });
+                            }
                         }
                     }
                 }
@@ -255,7 +283,7 @@ pub(crate) async fn run_scheduler_tick(
         }
     }
 
-    Ok(report)
+    Ok(TickWithRefusals { report, refused })
 }
 
 /// Long-running 0.9.0 scheduler loop wrapping [`run_scheduler_tick`] and
@@ -266,6 +294,7 @@ pub struct SchedulerService {
     notice_pump: Arc<OpenPools>,
     config: SchedulerConfig,
     stop: SchedulerStop,
+    telemetry: WorkerTelemetry,
 }
 
 impl SchedulerService {
@@ -283,7 +312,15 @@ impl SchedulerService {
             notice_pump,
             config,
             stop,
+            telemetry: WorkerTelemetry::Off,
         })
+    }
+
+    /// The service with `telemetry`: each fire that a tick refused counts
+    /// under its schedule and cause.
+    pub(crate) fn with_telemetry(mut self, telemetry: WorkerTelemetry) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     pub const fn config(&self) -> &SchedulerConfig {
@@ -305,7 +342,15 @@ impl SchedulerService {
 
     /// Run one bounded scheduler tick.
     pub async fn tick(&self) -> Result<SchedulerTickReport, BrokerError> {
-        run_scheduler_tick(&self.pool, self.log, Some(&self.notice_pump), &self.config).await
+        let tick = run_scheduler_tick_with_refusals(
+            &self.pool,
+            self.log,
+            Some(&self.notice_pump),
+            &self.config,
+        )
+        .await?;
+        count_refused_fires(&self.pool, self.log, &self.telemetry, &tick.refused).await;
+        Ok(tick.report)
     }
 
     /// Run the scheduler loop until [`SchedulerStop::stop`] is signaled.

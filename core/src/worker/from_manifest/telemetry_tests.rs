@@ -113,6 +113,22 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
         ))
     })
     .await;
+
+    // The same attempt is a feed event of each end, moved by the feed
+    // sequencer loop of the worker, and its queue wait is observed.
+    until("the feed events and the queue wait in the metrics", END_WAIT, || async {
+        let (_head, text) = get(port, "/metrics").await;
+        text.contains("horsies_feed_events_total{kind=\"TASK_RUN_SENT\"} 1")
+            && text.contains("horsies_feed_events_total{kind=\"TASK_RUN_ENDED\"} 1")
+            && text.contains("horsies_task_queue_duration_seconds_count{queue=\"default\",execution=\"ISOLATED\"} 1")
+    })
+    .await;
+    let (_head, text) = get(port, "/metrics").await;
+    assert!(
+        text.contains("horsies_feed_sequencer_groups_total "),
+        "{text}"
+    );
+    assert!(text.contains("horsies_retention_pinned_ranges 0"), "{text}");
     pool.close();
 
     let _stopped = worker.stop().await;

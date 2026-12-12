@@ -118,6 +118,15 @@ groups:
           summary: "A reaper pass stopped at a failure in {{ $labels.step }}."
           description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
 
+      - alert: HorsiesFeedSequencerStalled
+        expr: max(horsies_feed_sequencer_stalled_for_seconds) > 60
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The oldest pending feed group has waited {{ $value | humanizeDuration }} to be sequenced."
+          description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
+
       - alert: HorsiesSeriesDropped
         expr: sum by (metric) (increase(horsies_telemetry_series_dropped_total[1h])) > 0
         labels:
