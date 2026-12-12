@@ -1,0 +1,392 @@
+//! The defects of the core: a programmer defect or a failure that no
+//! catalog names.
+//!
+//! A defect is never returned. The core raises it as a panic payload
+//! ([`HorsiesDefect::raise`]), and a binding converts the payload at its one
+//! edge ([`defect_of_panic`]). Each cause is a variant of the closed
+//! [`DefectCause`], so a host renders the generated text and holds no copy of it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::any::Any;
+use std::fmt;
+
+use crate::catalog::CodeEnum;
+use crate::core::history::rerun::SqlStateCode;
+use crate::operations::CallName;
+use crate::refusal::code::RefusalCode;
+use crate::refusal::subject::RegisteredName;
+use crate::refusal::text::BoundedText;
+
+/// The part of the core that detected a defect that no call names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CoreComponent {
+    /// The shared steps of a call.
+    Dispatch,
+    /// The conversion of an error into a refusal.
+    Conversion,
+    /// The client handle: its connect, its guards and its close.
+    ClientHandle,
+    /// The runtime of the process.
+    ProcessRuntime,
+    /// The context of a durable wake-up.
+    DurableContext,
+    /// The child host.
+    ChildHost,
+    /// A callback into the host language.
+    HostCallback,
+    /// The test runtime.
+    TestRuntime,
+}
+
+/// Where a defect was detected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefectSubject {
+    /// A call of the public API.
+    Call(CallName),
+    /// A definition, by its registered name.
+    Definition(RegisteredName),
+    /// A part of the core.
+    Component(CoreComponent),
+}
+
+impl DefectSubject {
+    /// The text of the subject, as v9 `HorsiesDefect.subject`. Pure.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Call(call) => call.wire_value().to_owned(),
+            Self::Definition(name) => name.as_str().to_owned(),
+            Self::Component(component) => component_text(*component).to_owned(),
+        }
+    }
+}
+
+const fn component_text(component: CoreComponent) -> &'static str {
+    match component {
+        CoreComponent::Dispatch => "dispatch",
+        CoreComponent::Conversion => "conversion",
+        CoreComponent::ClientHandle => "client handle",
+        CoreComponent::ProcessRuntime => "process runtime",
+        CoreComponent::DurableContext => "durable context",
+        CoreComponent::ChildHost => "child host",
+        CoreComponent::HostCallback => "host callback",
+        CoreComponent::TestRuntime => "test runtime",
+    }
+}
+
+/// The path of the member of a call metadata that does not fit: at most
+/// [`HOST_TEXT_MAXIMUM_BYTES`](crate::refusal::text::HOST_TEXT_MAXIMUM_BYTES) bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WirePath(BoundedText);
+
+impl WirePath {
+    /// The path `path`, cut to its bound. Pure.
+    pub fn new(path: &str) -> Self {
+        Self(BoundedText::new(path))
+    }
+
+    /// The path text.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// The SQLSTATE that the database classification does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnclassifiedSqlState {
+    /// A well-formed code that no classification names.
+    Code(SqlStateCode),
+    /// A code that is not five digits or uppercase letters.
+    CodeMalformed,
+}
+
+impl fmt::Display for UnclassifiedSqlState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Code(code) => write!(formatter, "{code}"),
+            Self::CodeMalformed => formatter.write_str("a malformed code"),
+        }
+    }
+}
+
+/// What a stored value or a row broke: one variant per reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredWhat {
+    /// A row of a core statement does not have the shape of its reader.
+    RowShape,
+    /// A stored JSON text does not read back.
+    SerializedJson,
+    /// A task status text is outside the closed statuses.
+    TaskStatusText,
+    /// An execution class text is outside the closed classes.
+    ExecutionClassText,
+    /// A workflow node holds a status outside the closed statuses.
+    WorkflowNodeStatus,
+    /// The client family column does not decode.
+    ClientFamilyColumn,
+    /// The installation row does not decode.
+    InstallationRow,
+}
+
+/// The core invariants that a broken path can break: one variant per
+/// invariant, never free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContractDefect {
+    /// A terminalization statement broke its wire contract.
+    TerminalizationContract,
+    /// A staged history row broke its read contract.
+    HistoryReadContract,
+    /// A claim, release or settle row broke its row contract.
+    ClaimContract,
+    /// A claim argument is outside the range of the claim function.
+    InvalidClaimArgument,
+    /// A connect step of a worker ran on the path of an app.
+    ConnectStepNotOfAnApp,
+    /// A 0.8 broker error reached a v9 call that never makes it.
+    OldBrokerVariant,
+    /// The database settings were refused at a connect, after the check of the
+    /// client passed them.
+    SettingsRefusedAfterCheck,
+    /// The URL of a pool does not keep a transaction (statement pooling).
+    StatementPooledUrl,
+    /// A statement ran on a transaction that an earlier statement aborted.
+    StatementOnAbortedTransaction,
+    /// A read call met the answer "outcome unknown", which only a write gives.
+    ReadAnsweredOutcomeUnknown,
+    /// The fault seam of a test runtime changed the type of the answer of an operation.
+    FaultSeamChangedAnswer,
+}
+
+/// A programmer defect or a failure that no catalog names. Never returned:
+/// raised as a panic payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HorsiesDefect {
+    pub subject: DefectSubject,
+    pub cause: DefectCause,
+}
+
+/// The closed causes of a defect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefectCause {
+    /// The app was called inside a worker child process; a body uses its attempt or its context.
+    AppCallInsideWorkerChildProcess,
+    /// A blocking client call was made on a thread that runs an event loop.
+    BlockingClientOnEventLoop,
+    /// A client call was made inside a host callback that the core waits for; the call could wait for itself.
+    ClientCallInsideHostCallback,
+    /// The client was used after it was closed.
+    ClientUsedAfterClose,
+    /// The client was closed while a call was in flight.
+    ClientClosedDuringCall,
+    /// The database answered with a SQLSTATE that horsies does not classify.
+    UnrecognizedSqlState { sqlstate: UnclassifiedSqlState },
+    /// A stored value or a row broke the contract that the core reads it with.
+    StoredValueCorrupt { what: StoredWhat },
+    /// A core invariant is broken.
+    ContractBroken { what: ContractDefect },
+    /// A call answered a refusal code that its v9 union does not hold.
+    RefusalOutsideCallContract { code: RefusalCode },
+    /// The call metadata does not have the shape of its operation.
+    CallShapeRefused { path: WirePath },
+    /// The process forked after the core started its runtime.
+    ProcessForkedAfterRuntimeStart,
+    /// The operating system refused the threads of the core runtime.
+    ProcessRuntimeStartRefused,
+    /// The lost reply of this call cannot be armed in a test runtime.
+    LostReplyNotArmable,
+    /// A notice handler was registered on a client that has no worker.
+    NoticeHandlerWithoutWorker,
+    /// A notice handler was registered after serve started.
+    NoticeHandlerAfterServeStarted,
+    /// A durable context call was made while another context call runs.
+    DurableContextCallWhileAnotherRuns,
+    /// A body ended with the suspend token, and no suspend was armed.
+    SuspendTokenWithoutSuspend,
+    /// An inline step wrote output, and an inline step has no output stream.
+    AttemptOutputInInlineStep,
+    /// An inline step published a value, and an inline step has no queue entry to publish for.
+    AttemptPublishInInlineStep,
+    /// A graph node value was used outside the input of a node.
+    NodeValueUsedOutsideInput,
+    /// A body returned a declared error that its error union does not hold.
+    DeclaredErrorNotInUnion,
+    /// A host callback did not return within its bound.
+    HostCallbackTimedOut,
+    /// The test runtime could not recover after a crash.
+    TestRuntimeRecoveryFailed,
+    /// The core panicked with a payload that is not a horsies defect.
+    CorePanicked { message: BoundedText },
+}
+
+/// The catalog of the defect causes, as the variant names of [`DefectCause`].
+/// The code generators render it for the hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "refusal", values = "equal_text")]
+pub enum DefectCauseCode {
+    /// The app was called inside a worker child process; a body uses its attempt or its context.
+    AppCallInsideWorkerChildProcess,
+    /// A blocking client call was made on a thread that runs an event loop.
+    BlockingClientOnEventLoop,
+    /// A client call was made inside a host callback that the core waits for; the call could wait for itself.
+    ClientCallInsideHostCallback,
+    /// The client was used after it was closed.
+    ClientUsedAfterClose,
+    /// The client was closed while a call was in flight.
+    ClientClosedDuringCall,
+    /// The database answered with a SQLSTATE that horsies does not classify.
+    UnrecognizedSqlState,
+    /// A stored value or a row broke the contract that the core reads it with.
+    StoredValueCorrupt,
+    /// A core invariant is broken.
+    ContractBroken,
+    /// A call answered a refusal code that its v9 union does not hold.
+    RefusalOutsideCallContract,
+    /// The call metadata does not have the shape of its operation.
+    CallShapeRefused,
+    /// The process forked after the core started its runtime.
+    ProcessForkedAfterRuntimeStart,
+    /// The operating system refused the threads of the core runtime.
+    ProcessRuntimeStartRefused,
+    /// The lost reply of this call cannot be armed in a test runtime.
+    LostReplyNotArmable,
+    /// A notice handler was registered on a client that has no worker.
+    NoticeHandlerWithoutWorker,
+    /// A notice handler was registered after serve started.
+    NoticeHandlerAfterServeStarted,
+    /// A durable context call was made while another context call runs.
+    DurableContextCallWhileAnotherRuns,
+    /// A body ended with the suspend token, and no suspend was armed.
+    SuspendTokenWithoutSuspend,
+    /// An inline step wrote output, and an inline step has no output stream.
+    AttemptOutputInInlineStep,
+    /// An inline step published a value, and an inline step has no queue entry to publish for.
+    AttemptPublishInInlineStep,
+    /// A graph node value was used outside the input of a node.
+    NodeValueUsedOutsideInput,
+    /// A body returned a declared error that its error union does not hold.
+    DeclaredErrorNotInUnion,
+    /// A host callback did not return within its bound.
+    HostCallbackTimedOut,
+    /// The test runtime could not recover after a crash.
+    TestRuntimeRecoveryFailed,
+    /// The core panicked with a payload that is not a horsies defect.
+    CorePanicked,
+}
+
+impl DefectCause {
+    /// The catalog member of this cause. Pure.
+    pub const fn code(&self) -> DefectCauseCode {
+        match self {
+            Self::AppCallInsideWorkerChildProcess => {
+                DefectCauseCode::AppCallInsideWorkerChildProcess
+            }
+            Self::BlockingClientOnEventLoop => DefectCauseCode::BlockingClientOnEventLoop,
+            Self::ClientCallInsideHostCallback => DefectCauseCode::ClientCallInsideHostCallback,
+            Self::ClientUsedAfterClose => DefectCauseCode::ClientUsedAfterClose,
+            Self::ClientClosedDuringCall => DefectCauseCode::ClientClosedDuringCall,
+            Self::UnrecognizedSqlState { .. } => DefectCauseCode::UnrecognizedSqlState,
+            Self::StoredValueCorrupt { .. } => DefectCauseCode::StoredValueCorrupt,
+            Self::ContractBroken { .. } => DefectCauseCode::ContractBroken,
+            Self::RefusalOutsideCallContract { .. } => DefectCauseCode::RefusalOutsideCallContract,
+            Self::CallShapeRefused { .. } => DefectCauseCode::CallShapeRefused,
+            Self::ProcessForkedAfterRuntimeStart => DefectCauseCode::ProcessForkedAfterRuntimeStart,
+            Self::ProcessRuntimeStartRefused => DefectCauseCode::ProcessRuntimeStartRefused,
+            Self::LostReplyNotArmable => DefectCauseCode::LostReplyNotArmable,
+            Self::NoticeHandlerWithoutWorker => DefectCauseCode::NoticeHandlerWithoutWorker,
+            Self::NoticeHandlerAfterServeStarted => DefectCauseCode::NoticeHandlerAfterServeStarted,
+            Self::DurableContextCallWhileAnotherRuns => {
+                DefectCauseCode::DurableContextCallWhileAnotherRuns
+            }
+            Self::SuspendTokenWithoutSuspend => DefectCauseCode::SuspendTokenWithoutSuspend,
+            Self::AttemptOutputInInlineStep => DefectCauseCode::AttemptOutputInInlineStep,
+            Self::AttemptPublishInInlineStep => DefectCauseCode::AttemptPublishInInlineStep,
+            Self::NodeValueUsedOutsideInput => DefectCauseCode::NodeValueUsedOutsideInput,
+            Self::DeclaredErrorNotInUnion => DefectCauseCode::DeclaredErrorNotInUnion,
+            Self::HostCallbackTimedOut => DefectCauseCode::HostCallbackTimedOut,
+            Self::TestRuntimeRecoveryFailed => DefectCauseCode::TestRuntimeRecoveryFailed,
+            Self::CorePanicked { .. } => DefectCauseCode::CorePanicked,
+        }
+    }
+
+    /// The text of the cause, as v9 `HorsiesDefect.cause`. Pure.
+    pub fn text(&self) -> String {
+        match self {
+            Self::AppCallInsideWorkerChildProcess => "the app was called inside a worker child process; a body uses its attempt or its context".to_owned(),
+            Self::BlockingClientOnEventLoop => "a blocking client call was made on a thread that runs an event loop".to_owned(),
+            Self::ClientCallInsideHostCallback => "a client call was made inside a host callback that the core waits for; the call could wait for itself".to_owned(),
+            Self::ClientUsedAfterClose => "the client was used after it was closed".to_owned(),
+            Self::ClientClosedDuringCall => "the client was closed while a call was in flight".to_owned(),
+            Self::UnrecognizedSqlState { sqlstate } => format!("the database answered with a SQLSTATE that horsies does not classify: {sqlstate}"),
+            Self::StoredValueCorrupt { what } => format!("a stored value or a row broke the contract that the core reads it with: {what:?}"),
+            Self::ContractBroken { what } => format!("a core invariant is broken: {what:?}"),
+            Self::RefusalOutsideCallContract { code } => format!("a call answered a refusal code that its v9 union does not hold: {code:?}"),
+            Self::CallShapeRefused { path } => format!("the call metadata does not have the shape of its operation: {}", path.as_str()),
+            Self::ProcessForkedAfterRuntimeStart => "the process forked after the core started its runtime".to_owned(),
+            Self::ProcessRuntimeStartRefused => "the operating system refused the threads of the core runtime".to_owned(),
+            Self::LostReplyNotArmable => "the lost reply of this call cannot be armed in a test runtime".to_owned(),
+            Self::NoticeHandlerWithoutWorker => "a notice handler was registered on a client that has no worker".to_owned(),
+            Self::NoticeHandlerAfterServeStarted => "a notice handler was registered after serve started".to_owned(),
+            Self::DurableContextCallWhileAnotherRuns => "a durable context call was made while another context call runs".to_owned(),
+            Self::SuspendTokenWithoutSuspend => "a body ended with the suspend token, and no suspend was armed".to_owned(),
+            Self::AttemptOutputInInlineStep => "an inline step wrote output, and an inline step has no output stream".to_owned(),
+            Self::AttemptPublishInInlineStep => "an inline step published a value, and an inline step has no queue entry to publish for".to_owned(),
+            Self::NodeValueUsedOutsideInput => "a graph node value was used outside the input of a node".to_owned(),
+            Self::DeclaredErrorNotInUnion => "a body returned a declared error that its error union does not hold".to_owned(),
+            Self::HostCallbackTimedOut => "a host callback did not return within its bound".to_owned(),
+            Self::TestRuntimeRecoveryFailed => "the test runtime could not recover after a crash".to_owned(),
+            Self::CorePanicked { message } => format!("the core panicked with a payload that is not a horsies defect: {}", message.as_str()),
+        }
+    }
+}
+
+impl fmt::Display for HorsiesDefect {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "horsies defect at {}: {}",
+            self.subject.text(),
+            self.cause.text()
+        )
+    }
+}
+
+impl std::error::Error for HorsiesDefect {}
+
+impl HorsiesDefect {
+    /// Raises the defect as a panic payload. A binding converts the payload
+    /// with [`defect_of_panic`]; the Rust client lets it unwind.
+    pub fn raise(self) -> ! {
+        std::panic::panic_any(self)
+    }
+}
+
+/// The defect of a panic payload, at the edge of a binding. A
+/// [`HorsiesDefect`] payload is returned as it is; a text payload becomes
+/// [`DefectCause::CorePanicked`] with the text cut to its bound; any other
+/// payload becomes one with a fixed text. `subject` is where the panic
+/// crossed the edge. Pure.
+pub fn defect_of_panic(payload: Box<dyn Any + Send>, subject: DefectSubject) -> HorsiesDefect {
+    let payload = match payload.downcast::<HorsiesDefect>() {
+        Ok(defect) => return *defect,
+        Err(other) => other,
+    };
+    let message = match (
+        payload.downcast_ref::<&str>(),
+        payload.downcast_ref::<String>(),
+    ) {
+        (Some(text), _) => BoundedText::new(text),
+        (None, Some(text)) => BoundedText::new(text),
+        (None, None) => BoundedText::new("the panic payload is not text"),
+    };
+    HorsiesDefect {
+        subject,
+        cause: DefectCause::CorePanicked { message },
+    }
+}

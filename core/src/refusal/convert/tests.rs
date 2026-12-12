@@ -1,0 +1,745 @@
+//! Tests of the conversions: the database failure rule on each SQLSTATE
+//! classification, each statement access and each repair of a lost reply, and
+//! one case for each variant of the shared error enums.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use tokio_postgres::error::DbError;
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::client_family::{
+    ClientFamily, FamilyCheckFailure, FamilyMismatch, RecordedFamily,
+};
+use crate::broker::connect::ProcessConnectError;
+use crate::broker::core_rows::RowDecodeError;
+use crate::broker::error::InstallLockFailure;
+use crate::broker::installation::InstallationQueryFailure;
+use crate::broker::migrations::SchemaInstallError;
+use crate::broker::pools::PoolSettingsError;
+use crate::broker::process_listener::SessionCheckFailure;
+use crate::broker::{BrokerError, EnqueueRefusal};
+use crate::catalog::{DeployCode, TransientCode};
+use crate::core::config::PostgresConfigError;
+use crate::core::history::errors::HistoryError;
+use crate::db::{
+    parse_connection_url, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure,
+    ConnectPlanError, ConnectionEnvironment, EnvironmentError, NotSentCause, PoolRole,
+    PoolSizingError, RefusalCause, StatementFailure, UnknownOutcomeCause, UrlError,
+};
+use crate::operations::{
+    CallName, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
+};
+use crate::process_runtime::{OsErrorCode, ProcessRuntimeRefusal};
+use crate::refusal::convert::database::database_failure;
+use crate::refusal::{
+    BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
+    HorsiesDefect, RefusalKind, RunId, StoredWhat, TaskRunId, UnclassifiedSqlState,
+};
+use crate::SendPart;
+
+fn record() -> LostCallRecord {
+    LostCallRecord::new(
+        CallName::Send,
+        BoundedRunIds::new(vec![RunId::Task(TaskRunId::new(Uuid::nil()))]).expect("one id"),
+        LostCallText::new("text".to_owned()).expect("a short text"),
+    )
+}
+
+fn site(access: StatementAccess, lost_reply: LostReplyRepair) -> CallSite {
+    CallSite {
+        call: CallName::Send,
+        access,
+        lost_reply,
+    }
+}
+
+fn write_site() -> CallSite {
+    site(StatementAccess::Writes, LostReplyRepair::Repeat(record()))
+}
+
+async fn server_error(code: &str) -> DbError {
+    crate::test_support::raised_server_error(code, "test refusal").await
+}
+
+async fn refused(code: &str) -> StatementFailure {
+    StatementFailure::StatementRefused {
+        statement: "test_statement",
+        cause: RefusalCause::Server(Box::new(server_error(code).await)),
+    }
+}
+
+fn reply_lost() -> StatementFailure {
+    StatementFailure::OutcomeUnknown {
+        statement: "test_statement",
+        cause: UnknownOutcomeCause::NoReplyWithinBound {
+            bound: Duration::from_secs(1),
+            grace: Duration::from_secs(1),
+            cancel: CancelRequestOutcome::Sent,
+        },
+    }
+}
+
+fn not_sent(cause: NotSentCause) -> StatementFailure {
+    StatementFailure::NotSent {
+        statement: "test_statement",
+        cause,
+    }
+}
+
+fn kind_of(failure: &Failure) -> &RefusalKind {
+    match failure {
+        Failure::Refused { kind, .. } => kind,
+        Failure::Defect(defect) => panic!("expected a refusal, met {defect:?}"),
+    }
+}
+
+fn defect_cause(failure: Failure) -> DefectCause {
+    match failure {
+        Failure::Defect(HorsiesDefect { cause, .. }) => cause,
+        Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
+    }
+}
+
+fn contract(what: ContractDefect) -> DefectCause {
+    DefectCause::ContractBroken { what }
+}
+
+#[tokio::test]
+async fn a_refused_transient_sqlstate_is_a_transient_refusal_on_a_read_and_on_a_write() {
+    let failure = refused("40001").await;
+    for access in [StatementAccess::ReadOnly, StatementAccess::Writes] {
+        let answer = database_failure(&failure, &site(access, LostReplyRepair::ReadOnly));
+        assert_eq!(
+            kind_of(&answer),
+            &RefusalKind::Transient(TransientCode::DatabaseTransactionConflict)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_deploy_sqlstate_is_a_deploy_refusal() {
+    let failure = refused("42501").await;
+    let answer = database_failure(&failure, &write_site());
+    assert_eq!(
+        kind_of(&answer),
+        &RefusalKind::Deploy(DeployCode::DatabasePermissionDenied)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_statement_on_the_callers_transaction_is_a_failed_caller_transaction_with_its_code(
+) {
+    let caller = site(
+        StatementAccess::CallerTransaction,
+        LostReplyRepair::ReadOnly,
+    );
+    let transient = database_failure(&refused("40001").await, &caller);
+    assert_eq!(
+        kind_of(&transient),
+        &RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(TransientCode::DatabaseTransactionConflict)
+        }
+    );
+    let deploy = database_failure(&refused("42501").await, &caller);
+    assert_eq!(
+        kind_of(&deploy),
+        &RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Deploy(DeployCode::DatabasePermissionDenied)
+        }
+    );
+}
+
+#[test]
+fn a_lost_reply_of_a_write_is_answered_by_how_the_call_is_repaired() {
+    let repeat = database_failure(&reply_lost(), &write_site());
+    assert_eq!(
+        kind_of(&repeat),
+        &RefusalKind::OutcomeUnknown {
+            lost_call: record()
+        }
+    );
+    let again = database_failure(
+        &reply_lost(),
+        &site(StatementAccess::Writes, LostReplyRepair::CallAgain),
+    );
+    assert_eq!(kind_of(&again), &RefusalKind::OutcomeUnknownCallAgain);
+}
+
+#[test]
+fn a_write_that_is_repaired_as_a_read_and_loses_its_reply_is_a_defect() {
+    let answer = database_failure(
+        &reply_lost(),
+        &site(StatementAccess::Writes, LostReplyRepair::ReadOnly),
+    );
+    assert_eq!(
+        defect_cause(answer),
+        contract(ContractDefect::ReadAnsweredOutcomeUnknown)
+    );
+}
+
+#[test]
+fn a_lost_reply_of_a_read_is_a_lost_connection() {
+    let answer = database_failure(
+        &reply_lost(),
+        &site(StatementAccess::ReadOnly, LostReplyRepair::ReadOnly),
+    );
+    assert_eq!(
+        kind_of(&answer),
+        &RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+}
+
+#[test]
+fn a_lost_reply_on_the_callers_transaction_is_a_failed_caller_transaction_with_a_lost_connection() {
+    let answer = database_failure(
+        &reply_lost(),
+        &site(
+            StatementAccess::CallerTransaction,
+            LostReplyRepair::ReadOnly,
+        ),
+    );
+    assert_eq!(
+        kind_of(&answer),
+        &RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(TransientCode::DatabaseConnectionLost)
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_the_server_ended_after_the_send_is_classified_by_its_sqlstate() {
+    let failure = StatementFailure::OutcomeUnknown {
+        statement: "test_statement",
+        cause: UnknownOutcomeCause::SessionTerminated(Box::new(server_error("57P01").await)),
+    };
+    let answer = database_failure(&failure, &write_site());
+    assert_eq!(
+        kind_of(&answer),
+        &RefusalKind::Transient(TransientCode::DatabaseServerUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn a_sqlstate_that_no_classification_knows_is_a_defect() {
+    let answer = database_failure(&refused("P0001").await, &write_site());
+    let DefectCause::UnrecognizedSqlState {
+        sqlstate: UnclassifiedSqlState::Code(code),
+    } = defect_cause(answer)
+    else {
+        panic!("the cause is an unrecognized SQLSTATE");
+    };
+    assert_eq!(code.as_str(), "P0001");
+}
+
+#[test]
+fn a_statement_that_never_reached_the_server_never_answers_outcome_unknown() {
+    for cause in [
+        NotSentCause::ConnectionClosed,
+        NotSentCause::ConnectionDiscarded,
+    ] {
+        let answer = database_failure(&not_sent(cause), &write_site());
+        assert_eq!(
+            kind_of(&answer),
+            &RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+        );
+    }
+}
+
+fn masked_url() -> crate::db::MaskedUrl {
+    parse_connection_url(
+        "postgresql://user@host.example/db",
+        &ConnectionEnvironment::isolated(),
+    )
+    .expect("a plain URL parses")
+    .masked_url()
+    .clone()
+}
+
+#[test]
+fn a_checkout_failure_has_the_cause_that_it_names() {
+    let timed_out = database_failure(
+        &not_sent(NotSentCause::Checkout(CheckoutFailure::TimedOut {
+            role: PoolRole::Main,
+            waited: Duration::from_secs(1),
+        })),
+        &write_site(),
+    );
+    assert_eq!(
+        kind_of(&timed_out),
+        &RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut)
+    );
+    let unreachable = database_failure(
+        &not_sent(NotSentCause::Checkout(CheckoutFailure::ConnectFailed {
+            role: PoolRole::Main,
+            cause: Box::new(ConnectError {
+                masked_url: masked_url(),
+                cause: ConnectFailure::TimedOut {
+                    bound: Duration::from_secs(1),
+                },
+            }),
+        })),
+        &write_site(),
+    );
+    assert_eq!(
+        kind_of(&unreachable),
+        &RefusalKind::Transient(TransientCode::DatabaseUnreachable)
+    );
+    let closed = database_failure(
+        &not_sent(NotSentCause::Checkout(CheckoutFailure::PoolClosed {
+            role: PoolRole::Main,
+        })),
+        &write_site(),
+    );
+    assert_eq!(defect_cause(closed), DefectCause::ClientUsedAfterClose);
+    let pooled = database_failure(
+        &not_sent(NotSentCause::Checkout(
+            CheckoutFailure::StatementPooledUrl {
+                masked_url: masked_url(),
+            },
+        )),
+        &write_site(),
+    );
+    assert_eq!(
+        defect_cause(pooled),
+        contract(ContractDefect::StatementPooledUrl)
+    );
+}
+
+#[test]
+fn a_statement_on_an_aborted_transaction_is_a_defect() {
+    let answer = database_failure(
+        &not_sent(NotSentCause::TransactionAborted {
+            failed_statement: "earlier",
+        }),
+        &write_site(),
+    );
+    assert_eq!(
+        defect_cause(answer),
+        contract(ContractDefect::StatementOnAbortedTransaction)
+    );
+}
+
+#[tokio::test]
+async fn every_row_decode_error_is_a_corrupt_row() {
+    let database = crate::test_support::TestDatabase::create_empty().await;
+    let row = database
+        .client()
+        .query_one("SELECT 1::int4 AS a", &[])
+        .await
+        .expect("read a row");
+    let column_error = row.try_get::<_, String>("a").expect_err("a is not text");
+    database.drop().await;
+    let cases = [
+        RowDecodeError::NoRow { statement: "s" },
+        RowDecodeError::Shape {
+            statement: "s",
+            reason: "r".to_owned(),
+        },
+        RowDecodeError::Column {
+            statement: "s",
+            column: "a",
+            cause: column_error,
+        },
+    ];
+    for case in cases {
+        let answer = case.failure(&write_site());
+        assert_eq!(
+            defect_cause(answer),
+            DefectCause::StoredValueCorrupt {
+                what: StoredWhat::RowShape
+            }
+        );
+    }
+}
+
+#[test]
+fn each_install_lock_failure_has_its_own_transient_code() {
+    let waited = InstallLockFailure::WaitBoundReached {
+        waited: Duration::from_secs(1),
+    }
+    .failure(&write_site());
+    assert_eq!(
+        kind_of(&waited),
+        &RefusalKind::Transient(TransientCode::DatabaseLockWaitTimedOut)
+    );
+    let lost = InstallLockFailure::OwnershipLost.failure(&write_site());
+    assert_eq!(
+        kind_of(&lost),
+        &RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+}
+
+#[test]
+fn a_pool_setting_that_a_file_or_the_environment_hides_is_unreadable_and_the_rest_is_a_defect() {
+    let unreadable = RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable);
+    let environment =
+        PoolSettingsError::Environment(EnvironmentError::NotUnicode { name: "PGPASSWORD" });
+    let plan = PoolSettingsError::Plan {
+        role: PoolRole::Main,
+        cause: ConnectPlanError::ProcessUser {
+            cause: "no user".to_owned(),
+        },
+    };
+    for error in [environment, plan] {
+        let answer = error.failure(&write_site());
+        assert_eq!(kind_of(&answer), &unreadable);
+    }
+    let url = PoolSettingsError::Url {
+        role: PoolRole::Main,
+        cause: UrlError::NotAUrl,
+    };
+    let sizing = PoolSettingsError::Sizing {
+        role: PoolRole::Main,
+        cause: PoolSizingError::SizeZero,
+    };
+    for error in [url, sizing] {
+        let answer = error.failure(&write_site());
+        assert_eq!(
+            defect_cause(answer),
+            contract(ContractDefect::SettingsRefusedAfterCheck)
+        );
+    }
+}
+
+#[test]
+fn each_process_runtime_refusal_has_its_own_defect() {
+    let forked = ProcessRuntimeRefusal::ForkedAfterStart {
+        core_pid: 1,
+        this_pid: 2,
+    }
+    .failure(&write_site());
+    assert_eq!(
+        defect_cause(forked),
+        DefectCause::ProcessForkedAfterRuntimeStart
+    );
+    let start = ProcessRuntimeRefusal::StartFailed {
+        cause: "no threads".to_owned(),
+        os_error: OsErrorCode::NotAnOsError,
+    }
+    .failure(&write_site());
+    assert_eq!(defect_cause(start), DefectCause::ProcessRuntimeStartRefused);
+}
+
+fn closed_statement() -> StatementFailure {
+    not_sent(NotSentCause::ConnectionClosed)
+}
+
+type BrokerCase = (BrokerError, Result<RefusalKind, DefectCause>);
+
+fn stored(what: StoredWhat) -> Result<RefusalKind, DefectCause> {
+    Err(DefectCause::StoredValueCorrupt { what })
+}
+
+fn defect_of(what: ContractDefect) -> Result<RefusalKind, DefectCause> {
+    Err(contract(what))
+}
+
+fn transient(code: TransientCode) -> Result<RefusalKind, DefectCause> {
+    Ok(RefusalKind::Transient(code))
+}
+
+fn deploy(code: DeployCode) -> Result<RefusalKind, DefectCause> {
+    Ok(RefusalKind::Deploy(code))
+}
+
+fn broker_cases_of_the_database() -> Vec<BrokerCase> {
+    vec![
+        (
+            BrokerError::Statement(closed_statement()),
+            transient(TransientCode::DatabaseConnectionLost),
+        ),
+        (
+            BrokerError::ConnectionFailed("down".to_owned()),
+            transient(TransientCode::DatabaseUnreachable),
+        ),
+        (
+            BrokerError::InstallLock(InstallLockFailure::OwnershipLost),
+            transient(TransientCode::DatabaseConnectionLost),
+        ),
+        (
+            BrokerError::ClientFamilyMismatch {
+                stored: RecordedFamily::Recorded(ClientFamily::Python),
+                own: ClientFamily::Rust,
+            },
+            deploy(DeployCode::DatabaseOfOtherClientFamily),
+        ),
+        (
+            BrokerError::SchemaRefused(crate::SchemaRefusal::SchemaNewer { stored: 2, own: 1 }),
+            deploy(DeployCode::DatabaseSchemaNewerThanClient),
+        ),
+        (
+            BrokerError::PoolSettings(PoolSettingsError::Plan {
+                role: PoolRole::Main,
+                cause: ConnectPlanError::ProcessUser {
+                    cause: "no user".to_owned(),
+                },
+            }),
+            deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
+        ),
+        (
+            BrokerError::InvalidConnectionSettings(PostgresConfigError::InvalidUrlScheme(
+                "http".to_owned(),
+            )),
+            defect_of(ContractDefect::SettingsRefusedAfterCheck),
+        ),
+    ]
+}
+
+fn broker_cases_of_stored_data() -> Vec<BrokerCase> {
+    let serialization = serde_json::from_str::<u8>("x").expect_err("not a number");
+    vec![
+        (
+            BrokerError::RowDecode(RowDecodeError::NoRow { statement: "s" }),
+            stored(StoredWhat::RowShape),
+        ),
+        (
+            BrokerError::Serialization(serialization),
+            stored(StoredWhat::SerializedJson),
+        ),
+        (
+            BrokerError::InvalidStatus("x".to_owned()),
+            stored(StoredWhat::TaskStatusText),
+        ),
+        (
+            BrokerError::InvalidExecutionClass("x".to_owned()),
+            stored(StoredWhat::ExecutionClassText),
+        ),
+        (
+            BrokerError::InvalidWorkflowNodeStatus,
+            stored(StoredWhat::WorkflowNodeStatus),
+        ),
+    ]
+}
+
+fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
+    vec![
+        (
+            BrokerError::TerminalizationContract("x".to_owned()),
+            defect_of(ContractDefect::TerminalizationContract),
+        ),
+        (
+            BrokerError::HistoryReadContract("x".to_owned()),
+            defect_of(ContractDefect::HistoryReadContract),
+        ),
+        (
+            BrokerError::ClaimContract("x".to_owned()),
+            defect_of(ContractDefect::ClaimContract),
+        ),
+        (
+            BrokerError::InvalidClaimArgument("x".to_owned()),
+            defect_of(ContractDefect::InvalidClaimArgument),
+        ),
+        (
+            BrokerError::ProcessRuntime(ProcessRuntimeRefusal::ForkedAfterStart {
+                core_pid: 1,
+                this_pid: 2,
+            }),
+            Err(DefectCause::ProcessForkedAfterRuntimeStart),
+        ),
+        (
+            BrokerError::ListenerClosed,
+            Err(DefectCause::ClientUsedAfterClose),
+        ),
+    ]
+}
+
+fn broker_cases_of_old_variants() -> Vec<BrokerCase> {
+    let old = || defect_of(ContractDefect::OldBrokerVariant);
+    vec![
+        (
+            BrokerError::PayloadMismatch {
+                task_id: Uuid::nil(),
+            },
+            old(),
+        ),
+        (
+            BrokerError::EnqueueConflictUnverifiable {
+                task_id: Uuid::nil(),
+                task_name: "t".to_owned(),
+            },
+            old(),
+        ),
+        (
+            BrokerError::IdempotencyKeyConflict {
+                task_name: "t".to_owned(),
+                task_id: Uuid::nil(),
+            },
+            old(),
+        ),
+        (
+            BrokerError::EnqueueContract(EnqueueRefusal::by_rule(SendPart::Input, "r".to_owned())),
+            old(),
+        ),
+        (
+            BrokerError::RetentionClassKey(crate::RetentionClassKeyRefused {
+                key: "k".to_owned(),
+            }),
+            old(),
+        ),
+        (BrokerError::IncompleteTaskHistoryCutover, old()),
+        (
+            BrokerError::InstallCoverage(HistoryError::Statement(closed_statement())),
+            old(),
+        ),
+    ]
+}
+
+#[test]
+fn every_broker_error_variant_has_its_failure() {
+    let cases: Vec<BrokerCase> = [
+        broker_cases_of_the_database(),
+        broker_cases_of_stored_data(),
+        broker_cases_of_contracts_and_the_process(),
+        broker_cases_of_old_variants(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert_eq!(cases.len(), 25);
+    for (error, expected) in cases {
+        let text = error.to_string();
+        let answer = error.failure(&write_site());
+        match expected {
+            Ok(kind) => assert_eq!(kind_of(&answer), &kind, "{text}"),
+            Err(cause) => assert_eq!(defect_cause(answer), cause, "{text}"),
+        }
+    }
+}
+
+type ConnectCase = (ProcessConnectError, Result<RefusalKind, DefectCause>);
+
+fn connect_cases_of_the_settings_and_the_steps() -> Vec<ConnectCase> {
+    let not_a_step = || defect_of(ContractDefect::ConnectStepNotOfAnApp);
+    vec![
+        (
+            ProcessConnectError::SettingsRefused(PostgresConfigError::InvalidUrlScheme(
+                "http".to_owned(),
+            )),
+            defect_of(ContractDefect::SettingsRefusedAfterCheck),
+        ),
+        (
+            ProcessConnectError::PoolSettings(PoolSettingsError::Environment(
+                EnvironmentError::NotUnicode { name: "PGPASSWORD" },
+            )),
+            deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
+        ),
+        (
+            ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
+                stored: ClientFamily::Python,
+                own: ClientFamily::Rust,
+            }),
+            not_a_step(),
+        ),
+        (
+            ProcessConnectError::SessionCheck(SessionCheckFailure::SessionPool(closed_statement())),
+            not_a_step(),
+        ),
+    ]
+}
+
+fn connect_cases_of_the_database() -> Vec<ConnectCase> {
+    let family = FamilyMismatch {
+        stored: ClientFamily::Python,
+        own: ClientFamily::Rust,
+    };
+    vec![
+        (
+            ProcessConnectError::FamilyRefused(family),
+            deploy(DeployCode::DatabaseOfOtherClientFamily),
+        ),
+        (
+            ProcessConnectError::NoClientFamily,
+            deploy(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            ProcessConnectError::SchemaMissing,
+            deploy(DeployCode::DatabaseSchemaObjectMissing),
+        ),
+        (
+            ProcessConnectError::InstallLockWaitExpired {
+                waited: Duration::from_secs(1),
+            },
+            transient(TransientCode::DatabaseLockWaitTimedOut),
+        ),
+        (
+            ProcessConnectError::FamilyReadFailed(
+                FamilyCheckFailure::Statement(closed_statement()),
+            ),
+            transient(TransientCode::DatabaseConnectionLost),
+        ),
+        (
+            ProcessConnectError::InstallationReadFailed(InstallationQueryFailure::Statement(
+                closed_statement(),
+            )),
+            transient(TransientCode::DatabaseConnectionLost),
+        ),
+        (
+            ProcessConnectError::InstallationNotRecorded,
+            deploy(DeployCode::DatabaseSchemaObjectMissing),
+        ),
+        (
+            ProcessConnectError::NoInstallationTable,
+            deploy(DeployCode::DatabaseSchemaObjectMissing),
+        ),
+    ]
+}
+
+#[test]
+fn every_process_connect_error_variant_has_its_failure() {
+    let cases: Vec<ConnectCase> = [
+        connect_cases_of_the_settings_and_the_steps(),
+        connect_cases_of_the_database(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert_eq!(cases.len(), 12);
+    for (error, expected) in cases {
+        let text = error.to_string();
+        let answer = error.failure(&write_site());
+        match expected {
+            Ok(kind) => assert_eq!(kind_of(&answer), &kind, "{text}"),
+            Err(cause) => assert_eq!(defect_cause(answer), cause, "{text}"),
+        }
+    }
+}
+
+#[test]
+fn the_family_check_and_installation_failures_have_their_own_stored_defects() {
+    let family =
+        FamilyCheckFailure::FamilyColumnUndecodable(RowDecodeError::NoRow { statement: "s" })
+            .failure(&write_site());
+    assert_eq!(
+        defect_cause(family),
+        DefectCause::StoredValueCorrupt {
+            what: StoredWhat::ClientFamilyColumn
+        }
+    );
+    let installation =
+        InstallationQueryFailure::RowUndecodable(RowDecodeError::NoRow { statement: "s" })
+            .failure(&write_site());
+    assert_eq!(
+        defect_cause(installation),
+        DefectCause::StoredValueCorrupt {
+            what: StoredWhat::InstallationRow
+        }
+    );
+    let unreadable = FamilyCheckFailure::PoolsNotReopened(PoolSettingsError::Environment(
+        EnvironmentError::NotUnicode { name: "PGPASSWORD" },
+    ))
+    .failure(&write_site());
+    assert_eq!(
+        kind_of(&unreadable),
+        &RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable)
+    );
+}

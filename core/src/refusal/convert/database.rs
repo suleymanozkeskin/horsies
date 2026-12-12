@@ -1,0 +1,245 @@
+//! The database failure rule: how a failed statement becomes a [`Failure`].
+//!
+//! One function, [`database_failure`], serves every call that runs a
+//! statement. The rule:
+//! - a statement that never reached the server (`NotSent`) wrote nothing, so
+//!   its answer never is "outcome unknown";
+//! - a statement that the server refused wrote nothing;
+//! - a statement whose reply was lost may have committed: the answer follows
+//!   how the call is repaired ([`LostReplyRepair`]);
+//! - on the caller's transaction, a failed statement is
+//!   [`RefusalKind::CallerTransactionFailed`] with the code that names why.
+//!
+//! The SQLSTATE of the failure decides the code ([`classify_transient_or_deploy`]).
+//! A SQLSTATE that the classification does not know is a defect.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::catalog::{DeployCode, TransientCode};
+use crate::core::history::rerun::SqlStateCode;
+use crate::db::{
+    classify_transient_or_deploy, CheckoutFailure, ConnectFailure, NotSentCause,
+    PoolingCheckFailure, SqlStateClassification, StatementFailure, UnknownOutcomeCause,
+};
+use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
+use crate::process_runtime::ProcessRuntimeRefusal;
+use crate::refusal::convert::{Failure, RefusalOf};
+use crate::refusal::{
+    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
+    RefusalKind, UnclassifiedSqlState,
+};
+
+/// What the database answered, as far as the call can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach<'a> {
+    /// The statement was never sent or the server refused it: nothing was
+    /// written, and the SQLSTATE (if the server gave one) says why.
+    NothingWritten(Option<&'a str>),
+    /// The statement was sent and its reply is lost or ended the session: it
+    /// may have committed.
+    MayHaveWritten(Option<&'a str>),
+}
+
+/// The failure of `failure` at `site`: the one database failure rule. Pure.
+pub(crate) fn database_failure(failure: &StatementFailure, site: &CallSite) -> Failure {
+    let detail = failure.to_string();
+    match failure {
+        StatementFailure::NotSent { cause, .. } => not_sent_failure(cause, site, &detail),
+        StatementFailure::StatementRefused { cause, .. } => classified(
+            Reach::NothingWritten(Some(cause.server_error().code().code())),
+            site,
+            &detail,
+        ),
+        StatementFailure::OutcomeUnknown { cause, .. } => {
+            let sqlstate = match cause {
+                UnknownOutcomeCause::SessionTerminated(error) => Some(error.code().code()),
+                UnknownOutcomeCause::ConnectionLost(_)
+                | UnknownOutcomeCause::DriverFailed(_)
+                | UnknownOutcomeCause::NoReplyWithinBound { .. }
+                | UnknownOutcomeCause::ReplicationWaitCancelled => None,
+            };
+            classified(Reach::MayHaveWritten(sqlstate), site, &detail)
+        }
+    }
+}
+
+/// The failure of a statement that never reached the server.
+fn not_sent_failure(cause: &NotSentCause, site: &CallSite, detail: &str) -> Failure {
+    match cause {
+        NotSentCause::Checkout(checkout) => checkout_failure(checkout, site, detail),
+        NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded => {
+            transient(TransientCode::DatabaseConnectionLost, site, detail)
+        }
+        NotSentCause::PrepareFailed(error) => classified(
+            Reach::NothingWritten(error.as_db_error().map(|server| server.code().code())),
+            site,
+            detail,
+        ),
+        NotSentCause::TransactionAborted { .. } => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::StatementOnAbortedTransaction,
+            },
+            CoreComponent::Conversion,
+        ),
+    }
+}
+
+/// The failure of a checkout from a pool.
+fn checkout_failure(checkout: &CheckoutFailure, site: &CallSite, detail: &str) -> Failure {
+    match checkout {
+        CheckoutFailure::TimedOut { .. } => {
+            transient(TransientCode::DatabasePoolWaitTimedOut, site, detail)
+        }
+        CheckoutFailure::ConnectFailed { cause, .. } => connect_failure(&cause.cause, site, detail),
+        CheckoutFailure::PoolClosed { .. } => defect(
+            DefectCause::ClientUsedAfterClose,
+            CoreComponent::ClientHandle,
+        ),
+        CheckoutFailure::StatementPooledUrl { .. } => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::StatementPooledUrl,
+            },
+            CoreComponent::Conversion,
+        ),
+        CheckoutFailure::PoolingCheckFailed { cause, .. } => match cause {
+            PoolingCheckFailure::SelectFailed(error) => classified(
+                Reach::NothingWritten(error.as_db_error().map(|server| server.code().code())),
+                site,
+                detail,
+            ),
+            PoolingCheckFailure::ConnectionLost(_) => {
+                transient(TransientCode::DatabaseConnectionLost, site, detail)
+            }
+            PoolingCheckFailure::TimedOut { .. } => {
+                transient(TransientCode::DatabasePoolWaitTimedOut, site, detail)
+            }
+        },
+    }
+}
+
+/// The failure of a connection attempt that a checkout made.
+fn connect_failure(cause: &ConnectFailure, site: &CallSite, detail: &str) -> Failure {
+    match cause {
+        ConnectFailure::TimedOut { .. } | ConnectFailure::TransportFailed(_) => {
+            transient(TransientCode::DatabaseUnreachable, site, detail)
+        }
+        ConnectFailure::ServerRefused(error) => classified(
+            Reach::NothingWritten(Some(error.code().code())),
+            site,
+            detail,
+        ),
+        ConnectFailure::SessionSetupFailed { error, .. } => match error.as_db_error() {
+            Some(server) => classified(
+                Reach::NothingWritten(Some(server.code().code())),
+                site,
+                detail,
+            ),
+            None => transient(TransientCode::DatabaseUnreachable, site, detail),
+        },
+        ConnectFailure::RuntimeUnavailable(refusal) => match refusal {
+            ProcessRuntimeRefusal::StartFailed { .. } => defect(
+                DefectCause::ProcessRuntimeStartRefused,
+                CoreComponent::ProcessRuntime,
+            ),
+            ProcessRuntimeRefusal::ForkedAfterStart { .. } => defect(
+                DefectCause::ProcessForkedAfterRuntimeStart,
+                CoreComponent::ProcessRuntime,
+            ),
+        },
+    }
+}
+
+/// The failure of a classified SQLSTATE at `site`.
+fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
+    let (sqlstate, may_have_written) = match reach {
+        Reach::NothingWritten(sqlstate) => (sqlstate, false),
+        Reach::MayHaveWritten(sqlstate) => (sqlstate, true),
+    };
+    let reads_as_read = match (site.access, may_have_written) {
+        (StatementAccess::ReadOnly | StatementAccess::CallerTransaction, _) => true,
+        (StatementAccess::Writes, false) => true,
+        (StatementAccess::Writes, true) => false,
+    };
+    match classify_transient_or_deploy(sqlstate, reads_as_read) {
+        SqlStateClassification::Transient(code) => transient(code, site, detail),
+        SqlStateClassification::Deploy(code) => deploy(code, site, detail),
+        SqlStateClassification::OutcomeUnknown => outcome_unknown(site, detail),
+        SqlStateClassification::Unrecognized => unrecognized(sqlstate),
+    }
+}
+
+/// A transient refusal at `site`.
+fn transient(code: TransientCode, site: &CallSite, detail: &str) -> Failure {
+    let kind = match site.access {
+        StatementAccess::CallerTransaction => RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(code),
+        },
+        StatementAccess::ReadOnly | StatementAccess::Writes => RefusalKind::Transient(code),
+    };
+    Failure::refused(kind, detail)
+}
+
+/// A deploy refusal at `site`.
+fn deploy(code: DeployCode, site: &CallSite, detail: &str) -> Failure {
+    let kind = match site.access {
+        StatementAccess::CallerTransaction => RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Deploy(code),
+        },
+        StatementAccess::ReadOnly | StatementAccess::Writes => RefusalKind::Deploy(code),
+    };
+    Failure::refused(kind, detail)
+}
+
+/// The refusal of a write whose reply is lost, by how the call is repaired.
+fn outcome_unknown(site: &CallSite, detail: &str) -> Failure {
+    match &site.lost_reply {
+        LostReplyRepair::Repeat(record) => Failure::refused(
+            RefusalKind::OutcomeUnknown {
+                lost_call: record.clone(),
+            },
+            detail,
+        ),
+        LostReplyRepair::CallAgain => {
+            Failure::refused(RefusalKind::OutcomeUnknownCallAgain, detail)
+        }
+        LostReplyRepair::ReadOnly => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::ReadAnsweredOutcomeUnknown,
+            },
+            CoreComponent::Conversion,
+        ),
+    }
+}
+
+/// The defect of a SQLSTATE that no classification knows.
+fn unrecognized(sqlstate: Option<&str>) -> Failure {
+    let sqlstate = match sqlstate.map(SqlStateCode::parse) {
+        Some(Ok(code)) => UnclassifiedSqlState::Code(code),
+        Some(Err(_)) | None => UnclassifiedSqlState::CodeMalformed,
+    };
+    defect(
+        DefectCause::UnrecognizedSqlState { sqlstate },
+        CoreComponent::Conversion,
+    )
+}
+
+/// A defect failure of `cause` at the part `component`.
+pub(crate) fn defect(cause: DefectCause, component: CoreComponent) -> Failure {
+    Failure::Defect(HorsiesDefect {
+        subject: DefectSubject::Component(component),
+        cause,
+    })
+}
+
+impl RefusalOf for StatementFailure {
+    fn failure(self, site: &CallSite) -> Failure {
+        database_failure(&self, site)
+    }
+}

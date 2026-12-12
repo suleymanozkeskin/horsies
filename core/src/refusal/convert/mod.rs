@@ -1,0 +1,58 @@
+//! The conversion of a core error into a [`Failure`].
+//!
+//! One trait, one exhaustive implementation per error type: [`RefusalOf`].
+//! A variant that only a defect can make is a [`Failure::Defect`]. The
+//! implementations of this package are the shared ones: the database failure
+//! rule ([`database::database_failure`]), [`BrokerError`], [`StatementFailure`],
+//! [`RowDecodeError`] and [`ProcessConnectError`]. The error types of each
+//! operation family are converted where the family is built.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+pub mod broker_error;
+pub mod connect;
+pub mod database;
+
+#[cfg(test)]
+mod tests;
+
+use crate::operations::CallSite;
+use crate::refusal::{HorsiesDefect, RefusalDetail, RefusalKind};
+
+/// Why a call did not answer: it was refused, or it met a defect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The call was refused. The kind and the detail say why; the subject is
+    /// added by the dispatch that knows the call and its target.
+    Refused {
+        kind: RefusalKind,
+        detail: RefusalDetail,
+    },
+    /// The call met a defect. It is raised, never returned to a client.
+    Defect(HorsiesDefect),
+}
+
+impl Failure {
+    /// A refusal of `kind` with the detail `detail`. Pure.
+    pub fn refused(kind: RefusalKind, detail: &str) -> Self {
+        Self::Refused {
+            kind,
+            detail: RefusalDetail::new(detail),
+        }
+    }
+}
+
+/// An error that a call can end with, and its one conversion.
+pub trait RefusalOf {
+    /// The failure of this error at `site`. Exhaustive over the variants: a
+    /// variant that only a defect can make is [`Failure::Defect`], and no
+    /// variant is left to a catch-all arm. Pure.
+    fn failure(self, site: &CallSite) -> Failure;
+}
