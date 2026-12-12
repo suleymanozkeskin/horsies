@@ -352,3 +352,28 @@ async fn a_graph_run_that_fails_by_its_end_join_ends_with_the_failure_cause_end_
     );
     h.teardown().await;
 }
+
+#[tokio::test]
+async fn a_graph_run_that_completes_with_no_ending_ends_with_no_cause() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("done")));
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _report = h.drive_until_quiescent(None, 30).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
+    assert_eq!(
+        end_in_the_feed(&h, run).await,
+        (RunEndKind::Completed, WorkflowRunEndCause::NoCause)
+    );
+    h.teardown().await;
+}
