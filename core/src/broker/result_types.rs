@@ -556,6 +556,7 @@ impl DatabaseOperationError {
             | BrokerError::HistoryReadContract(_)
             | BrokerError::InvalidClaimArgument(_)
             | BrokerError::ClaimContract(_)
+            | BrokerError::EndingCauseMissing { .. }
             | BrokerError::Statement(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
