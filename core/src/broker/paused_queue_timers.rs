@@ -1,0 +1,330 @@
+//! The pass for a workflow run whose timer passed while its due wake-up waited
+//! on a paused queue.
+//!
+//! The workflow run deadline and the end window are timers of the run. A due
+//! wake-up that waits on a paused queue cannot begin, so the begin of a wake-up
+//! cannot act on the timer. This pass enters the ending of such a run with the
+//! cause of the paused queue: cause 17 for the deadline, cause 2 for the end
+//! window. The wake-up entry stays in the queue; the run drains its ending in
+//! the wake-up that begins after the queue resumes.
+//!
+//! "Waited on a paused queue" is the fact that the deadline pass of task runs
+//! reads: a row of `horsies_queue_pauses` for the queue of the entry's route,
+//! read in the statement that selects the entry, with no lock on the pause row.
+//! A pause that commits after that statement's snapshot gives the cause of an
+//! unpaused queue, when the begin of the wake-up enters the ending.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+
+/// The name of the statement that locks the run row of its leaf.
+const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
+
+static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
+    "paused_queue_timers_scan",
+    "SELECT e.workflow_run_id, e.retention_class_id \
+     FROM horsies.horsies_wake_up_queue e \
+     JOIN horsies.horsies_workflow_runs r \
+       ON r.id = e.workflow_run_id AND r.retention_class_id = e.retention_class_id \
+     WHERE e.state = 1 \
+       AND e.due_at <= horsies.horsies_now() \
+       AND r.state IN (1, 2, 3, 6) \
+       AND least(r.deadline, r.end_window_ends_at) <= horsies.horsies_now() \
+       AND EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             JOIN horsies.horsies_claim_routes cr ON cr.queue_id = qp.queue_id \
+             WHERE cr.route_id = e.route_id \
+       ) \
+     ORDER BY e.due_at, e.workflow_run_id \
+     LIMIT $1",
+    &[ParameterType::Int4],
+);
+
+static ACQUIRE_WORKFLOW_RUN_LOCK: TypedStatement = TypedStatement::new(
+    "paused_queue_timers_acquire_run_lock",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
+static LOCK_PAUSED_ENTRY: TypedStatement = TypedStatement::new(
+    "paused_queue_timers_lock_entry",
+    "SELECT e.workflow_run_id \
+     FROM horsies.horsies_wake_up_queue e \
+     WHERE e.workflow_run_id = $1 \
+       AND e.state = 1 \
+       AND e.due_at <= horsies.horsies_now() \
+       AND EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             JOIN horsies.horsies_claim_routes cr ON cr.queue_id = qp.queue_id \
+             WHERE cr.route_id = e.route_id \
+       ) \
+     FOR UPDATE OF e",
+    &[ParameterType::Uuid],
+);
+
+static ENTER_ENDING: TypedStatement = TypedStatement::new(
+    "paused_queue_timers_enter_ending",
+    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+    ],
+);
+
+/// Counts of one [`run_paused_queue_timer_pass`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PausedQueueTimerReport {
+    /// Runs that entered ending by the end window (cause 2).
+    pub entered_ending_by_end_window: usize,
+    /// Runs that entered ending by the workflow run deadline (cause 17).
+    pub entered_ending_by_deadline: usize,
+    /// Scanned candidates that no longer qualified when locked: the queue
+    /// resumed, the run changed state, or the wake-up left its entry.
+    pub skipped: usize,
+}
+
+/// The timer of a run that passed, and so the cause of its ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassedTimer {
+    EndWindow,
+    Deadline,
+}
+
+impl PassedTimer {
+    /// The earlier timer decides; the end window wins a tie (the rule of the
+    /// begin of a wake-up). `None` when the run has neither timer.
+    pub(crate) fn earlier_of(
+        deadline: Option<DateTime<Utc>>,
+        end_window_ends_at: Option<DateTime<Utc>>,
+    ) -> Option<Self> {
+        match (deadline, end_window_ends_at) {
+            (None, None) => None,
+            (Some(_), None) => Some(Self::Deadline),
+            (None, Some(_)) => Some(Self::EndWindow),
+            (Some(deadline), Some(end_window)) if end_window <= deadline => Some(Self::EndWindow),
+            (Some(_), Some(_)) => Some(Self::Deadline),
+        }
+    }
+
+    const fn intended_end(self) -> WorkflowRunState {
+        match self {
+            Self::EndWindow => WorkflowRunState::Cancelled,
+            Self::Deadline => WorkflowRunState::Expired,
+        }
+    }
+
+    const fn cause(self) -> WorkflowStateChangeCause {
+        match self {
+            Self::EndWindow => WorkflowStateChangeCause::EndingByEndWindowWhileQueuePaused,
+            Self::Deadline => WorkflowStateChangeCause::EndingByDeadlineWhileQueuePaused,
+        }
+    }
+}
+
+/// What the locked run row says about its timers.
+struct LockedRunTimers {
+    state: i16,
+    deadline: Option<DateTime<Utc>>,
+    end_window_ends_at: Option<DateTime<Utc>>,
+    timer_passed: bool,
+}
+
+/// How one candidate ended.
+enum CandidateOutcome {
+    Entered(PassedTimer),
+    Skipped,
+}
+
+/// Enters the ending of up to `batch_size` runs whose timer passed while their
+/// due wake-up waited on a paused queue.
+///
+/// Each run is settled in its own transaction, in the lock order of the
+/// engine: the run row, the workflow run lock, the wake-up entry. The pass
+/// takes no run limit key lock: entering ending releases no place. It
+/// writes the state change event and its feed event through
+/// `horsies_enter_workflow_ending`. It does not end the run and does not
+/// touch the wake-up entry.
+///
+/// A failure leaves the runs of the earlier transactions entered and the run of
+/// the failed transaction unchanged. A rerun of the pass finds the rest.
+pub async fn run_paused_queue_timer_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+) -> Result<PausedQueueTimerReport, BrokerError> {
+    if batch_size <= 0 {
+        return Ok(PausedQueueTimerReport::default());
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &SCAN_PAUSED_QUEUE_TIMERS, deadline).await?;
+    let scan = SCAN_PAUSED_QUEUE_TIMERS.bind().value(&batch_size).finish();
+    let scanned = query_on(&mut conn, log, &scan, deadline).await?;
+    let mut candidates: Vec<(Uuid, i16)> = Vec::with_capacity(scanned.len());
+    for row in &scanned {
+        let run: Uuid = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "workflow_run_id")?;
+        let class: i16 = column(row, &SCAN_PAUSED_QUEUE_TIMERS, "retention_class_id")?;
+        candidates.push((run, class));
+    }
+
+    let mut report = PausedQueueTimerReport::default();
+    for (run, class) in candidates {
+        match settle_candidate(pool, &mut conn, log, run, class).await? {
+            CandidateOutcome::Entered(PassedTimer::EndWindow) => {
+                report.entered_ending_by_end_window += 1;
+            }
+            CandidateOutcome::Entered(PassedTimer::Deadline) => {
+                report.entered_ending_by_deadline += 1;
+            }
+            CandidateOutcome::Skipped => report.skipped += 1,
+        }
+    }
+    Ok(report)
+}
+
+async fn settle_candidate(
+    pool: &CorePool,
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    run: Uuid,
+    class: i16,
+) -> Result<CandidateOutcome, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let classes = load_retention_classes_in(&mut tx, log, &[class], deadline).await?;
+    let Some(&meta) = classes.get(&class) else {
+        roll_back(tx, deadline).await?;
+        return Ok(CandidateOutcome::Skipped);
+    };
+    let leaf = retention_leaf_name("horsies_workflow_runs", run, class, meta)?;
+    let leaf_sql = format!(
+        "SELECT state, deadline, end_window_ends_at, \
+                coalesce(least(deadline, end_window_ends_at) <= horsies.horsies_now(), false) AS timer_passed \
+         FROM horsies.{leaf} \
+         WHERE id = $1 AND retention_class_id = $2 \
+         FOR UPDATE"
+    );
+    let rows = match query_unnamed_in(
+        &mut tx,
+        log,
+        LOCK_RUN_LEAF_STATEMENT,
+        &leaf_sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&run, &class],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            roll_back(tx, deadline).await?;
+            return Ok(CandidateOutcome::Skipped);
+        }
+        Err(failure) => return Err(BrokerError::Statement(failure)),
+    };
+    let Some(row) = first_row(rows) else {
+        roll_back(tx, deadline).await?;
+        return Ok(CandidateOutcome::Skipped);
+    };
+    let timers = decode_locked_run(&row)?;
+
+    let ns = LOCK_NS_WORKFLOW_RUN;
+    let lock = ACQUIRE_WORKFLOW_RUN_LOCK
+        .bind()
+        .value(&ns)
+        .value(&run)
+        .finish();
+    let _ = query_in(&mut tx, log, &lock, deadline).await?;
+    let entry = LOCK_PAUSED_ENTRY.bind().value(&run).finish();
+    let entry_rows = query_in(&mut tx, log, &entry, deadline).await?;
+
+    let passed = PassedTimer::earlier_of(timers.deadline, timers.end_window_ends_at);
+    let enterable = matches!(timers.state, 1 | 2 | 3 | 6);
+    let (Some(passed), true, false, true) = (
+        passed,
+        enterable,
+        entry_rows.is_empty(),
+        timers.timer_passed,
+    ) else {
+        roll_back(tx, deadline).await?;
+        return Ok(CandidateOutcome::Skipped);
+    };
+
+    let intended_end = passed.intended_end().to_db_code();
+    let task_policy = EndingTaskPolicy::IncludeRunning.to_db_code();
+    let cause = passed.cause().to_db_code();
+    let enter = ENTER_ENDING
+        .bind()
+        .value(&run)
+        .value(&class)
+        .value(&intended_end)
+        .value(&task_policy)
+        .value(&cause)
+        .finish();
+    let status_rows = query_in(&mut tx, log, &enter, deadline).await?;
+    let status_row = first_row(status_rows).ok_or(RowDecodeError::NoRow {
+        statement: ENTER_ENDING.name(),
+    })?;
+    let status: String = column(&status_row, &ENTER_ENDING, "status")?;
+    match status.as_str() {
+        "ENDING" => {
+            tx.commit(deadline).await?;
+            Ok(CandidateOutcome::Entered(passed))
+        }
+        "RUN_ABSENT" | "ALREADY_ENDED" | "ALREADY_ENDING" | "POLICY_WIDENED" => {
+            roll_back(tx, deadline).await?;
+            Ok(CandidateOutcome::Skipped)
+        }
+        other => {
+            roll_back(tx, deadline).await?;
+            Err(BrokerError::TerminalizationContract(format!(
+                "horsies_enter_workflow_ending for run {run} answered {other:?}, which is no \
+                 answer of its contract"
+            )))
+        }
+    }
+}
+
+/// Reads one column of the locked run row of the leaf statement.
+fn leaf_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row tokio_postgres::Row,
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: LOCK_RUN_LEAF_STATEMENT,
+        column,
+        cause,
+    })
+}
+
+fn decode_locked_run(row: &tokio_postgres::Row) -> Result<LockedRunTimers, RowDecodeError> {
+    Ok(LockedRunTimers {
+        state: leaf_column(row, "state")?,
+        deadline: leaf_column(row, "deadline")?,
+        end_window_ends_at: leaf_column(row, "end_window_ends_at")?,
+        timer_passed: leaf_column(row, "timer_passed")?,
+    })
+}

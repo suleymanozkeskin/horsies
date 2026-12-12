@@ -32,6 +32,8 @@ pub mod inline_step;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 mod origin;
+#[cfg(test)]
+mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub mod replay;
 #[cfg(test)]
