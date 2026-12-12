@@ -867,6 +867,7 @@ pub enum InvalidCallCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
+    TestDatabaseInUse,
     DurationOverMaximum,
     TimeZonePresent,
     TextOfAnotherList,
@@ -882,7 +883,7 @@ pub enum InvalidCallCode {
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -904,6 +905,7 @@ impl InvalidCallCode {
         Self::NotAFireTimeOfPattern,
         Self::WorkerConfigMissing,
         Self::TestDatabaseIsProduction,
+        Self::TestDatabaseInUse,
         Self::DurationOverMaximum,
         Self::TimeZonePresent,
         Self::TextOfAnotherList,
@@ -941,6 +943,7 @@ impl InvalidCallCode {
             Self::NotAFireTimeOfPattern => "NOT_A_FIRE_TIME_OF_PATTERN",
             Self::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             Self::TestDatabaseIsProduction => "TEST_DATABASE_IS_PRODUCTION",
+            Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DurationOverMaximum => "DURATION_OVER_MAXIMUM",
             Self::TimeZonePresent => "TIME_ZONE_PRESENT",
             Self::TextOfAnotherList => "TEXT_OF_ANOTHER_LIST",
@@ -979,6 +982,7 @@ impl InvalidCallCode {
             "NOT_A_FIRE_TIME_OF_PATTERN" => Some(Self::NotAFireTimeOfPattern),
             "WORKER_CONFIG_MISSING" => Some(Self::WorkerConfigMissing),
             "TEST_DATABASE_IS_PRODUCTION" => Some(Self::TestDatabaseIsProduction),
+            "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DURATION_OVER_MAXIMUM" => Some(Self::DurationOverMaximum),
             "TIME_ZONE_PRESENT" => Some(Self::TimeZonePresent),
             "TEXT_OF_ANOTHER_LIST" => Some(Self::TextOfAnotherList),
@@ -2699,7 +2703,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 33);
-        assert_eq!(InvalidCallCode::ALL.len(), 33);
+        assert_eq!(InvalidCallCode::ALL.len(), 34);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

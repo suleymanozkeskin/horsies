@@ -10,19 +10,30 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use uuid::Uuid;
 
 use super::health::{
     build_health_report, decide_ending_runs, decide_feed_reader_lag, decide_feed_sequencer_lag,
     decide_future_id_ranges, decide_pinned_ranges, decide_schema, decide_task_body_missing,
     feed_sequencer_stall_limit, read_health, ClassHorizonFacts, EndingRunFacts, EndingScan,
-    FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthCheckName, HealthFacts,
-    HealthInputs, HealthStatus, PinnedRangeFacts, RetentionHealthFacts, SchemaFacts,
-    ENDING_RUN_DRAIN_LIMIT, END_WINDOW_OVERDUE_GRACE, FEED_READER_LAG_FAILING_PERCENT,
-    PINNED_RANGES_FAILING_COUNT,
+    FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthCheck, HealthCheckName,
+    HealthFacts, HealthInputs, HealthReadSettings, HealthReport, HealthStatus, OldestOpenRun,
+    PinnedRangeFacts, RetentionHealthFacts, SchemaFacts, ENDING_RUN_DRAIN_LIMIT,
+    END_WINDOW_OVERDUE_GRACE, FEED_READER_LAG_FAILING_PERCENT, PINNED_RANGES_FAILING_COUNT,
 };
+use super::health_facts::{feed_facts, FeedSequencerWatch};
 use super::worker_facts::WorkerFactsRead;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::worker_state_read_tests::{insert_snapshot, Snapshot};
+use crate::core::history::purge::test_fixture::PinnedLeaf;
+use crate::feed::health::{FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact};
+use crate::feed::packed::FeedEventKind;
+use crate::feed::position::FeedPosition;
+use crate::feed::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
+use crate::feed::sequencer::{sequence_once, SequenceBatch};
+use crate::feed::support::{event_of, write_group};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn passing_inputs() -> HealthInputs {
@@ -132,7 +143,7 @@ fn the_sequencer_stall_rule_fails_at_the_limit_with_groups_pending() {
 fn the_pinned_range_check_fails_at_its_count() {
     let pinned = |ranges| PinnedRangeFacts::Pinned {
         ranges,
-        oldest_open_run_age: Duration::from_secs(86_400),
+        oldest_open_run: OldestOpenRun::Age(Duration::from_secs(86_400)),
     };
     assert_eq!(
         decide_pinned_ranges(&PinnedRangeFacts::NonePinned).status,
@@ -145,6 +156,17 @@ fn the_pinned_range_check_fails_at_its_count() {
     let failing = decide_pinned_ranges(&pinned(PINNED_RANGES_FAILING_COUNT));
     assert_eq!(failing.status, HealthStatus::Failing);
     assert!(failing.detail.contains("86400 s old"), "{}", failing.detail);
+    let none_open = decide_pinned_ranges(&PinnedRangeFacts::Pinned {
+        ranges: 1,
+        oldest_open_run: OldestOpenRun::NoneOpen,
+    });
+    assert!(
+        none_open
+            .detail
+            .contains("no pinned range holds an open run"),
+        "{}",
+        none_open.detail
+    );
 }
 
 fn ending(longest: Option<u64>, overdue: u64, scan: EndingScan) -> EndingRunFacts {
@@ -209,6 +231,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
             reported: Vec::new(),
             not_yet_reported: Vec::new(),
         },
+        child_exits: Vec::new(),
         ending: ending(None, 0, EndingScan::Complete),
         inputs: passing_inputs(),
     });
@@ -231,13 +254,225 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
         .all(|check| check.status == HealthStatus::Passing));
 }
 
-/// The report on a migrated database reads the schema, the workers and the
-/// ending runs; the database time is a time of the database clock.
+fn settings(watch: &FeedSequencerWatch, ranges_required: u32) -> HealthReadSettings<'_> {
+    HealthReadSettings {
+        sequencer_watch: watch,
+        ranges_required,
+    }
+}
+
+fn pending_group(oldest_xact_id: Option<i64>, groups: i64) -> PendingSnapshot {
+    PendingSnapshot {
+        groups: PendingGroups::Exactly(groups),
+        oldest_pending_xact_id: oldest_xact_id,
+    }
+}
+
+/// The watch keeps the instant a group was first seen while it stays the
+/// oldest pending group; another oldest group or an empty table restarts it.
+#[test]
+fn the_watch_measures_how_long_the_same_oldest_group_has_waited() {
+    let watch = FeedSequencerWatch::new();
+    let start = Instant::now();
+    let waited = |facts: FeedSequencerFacts| match facts {
+        FeedSequencerFacts::Pending { oldest_waited, .. } => oldest_waited,
+        FeedSequencerFacts::NothingPending => panic!("a group is pending"),
+    };
+    let first = watch.observe(&pending_group(Some(7), 2), start);
+    assert_eq!(waited(first), Duration::ZERO, "the first sight");
+    let later = start + Duration::from_secs(30);
+    let same = watch.observe(&pending_group(Some(7), 3), later);
+    assert_eq!(waited(same), Duration::from_secs(30), "the same group");
+    let moved = watch.observe(&pending_group(Some(9), 1), later + Duration::from_secs(1));
+    assert_eq!(waited(moved), Duration::ZERO, "another oldest group");
+    let empty = watch.observe(&pending_group(None, 0), later + Duration::from_secs(2));
+    assert_eq!(empty, FeedSequencerFacts::NothingPending);
+    let again = watch.observe(&pending_group(Some(9), 1), later + Duration::from_secs(40));
+    assert_eq!(
+        waited(again),
+        Duration::ZERO,
+        "an empty read forgets the group"
+    );
+}
+
+/// A reader that saved the next position `n` has read the groups below
+/// `n`: the groups it still has to read run from `n` to the last group.
+#[test]
+fn a_reader_is_behind_by_the_groups_from_its_saved_position_to_the_last_group() {
+    let lag = |last: i64, saved: i64| FeedLagFacts {
+        pending: pending_group(None, 0),
+        current_position: FeedPosition::from_stored(last).expect("a position"),
+        newest_sequenced_at: None,
+        readers: vec![ReaderLagFact {
+            name: "audit".to_owned(),
+            next_position: saved,
+            moved_at: chrono::Utc::now(),
+            position_age: Duration::from_secs(3),
+            max_lag: Duration::from_secs(60),
+        }],
+        readers_truncated: false,
+    };
+    let behind = |last, saved| {
+        feed_facts(
+            &lag(last, saved),
+            &FeedSequencerWatch::new(),
+            Instant::now(),
+        )
+        .readers[0]
+            .positions_behind
+    };
+    assert_eq!(behind(10, 11), 0, "the reader read the last group");
+    assert_eq!(behind(10, 4), 7, "groups 4 to 10 remain");
+    assert_eq!(behind(0, 1), 0, "an empty feed");
+    assert_eq!(
+        behind(3, 9),
+        0,
+        "a saved position past the head is not behind"
+    );
+}
+
+/// Writes the rows that the served read must find: a worker snapshot with a
+/// released task, a reader three groups behind whose position is old, and
+/// one more group that stays pending.
+async fn seed_workers_and_feed(fixture: &TaskSendFixture) {
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let queue = fixture.ids.queues["default"];
+    insert_snapshot(&client, &Snapshot::of(fixture.ids.worker_id), &[queue]).await;
+    for _ in 0..3 {
+        let event = event_of(
+            FeedEventKind::TaskRunSent,
+            Uuid::new_v4(),
+            chrono::Utc::now(),
+        );
+        write_group(&client, &[event]).await;
+    }
+    sequence_once(
+        &fixture.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        None,
+    )
+    .await
+    .expect("sequence the groups");
+    let name = FeedReaderName::parse("audit").expect("a name");
+    let lag = FeedMaxLag::new(Duration::from_secs(60)).expect("a lag");
+    register_reader(
+        &fixture.core,
+        StatementLog::Off,
+        &name,
+        FeedStart::Oldest,
+        lag,
+    )
+    .await
+    .expect("register the reader");
+    client
+        .batch_execute(
+            "UPDATE horsies.horsies_feed_readers SET moved_at = moved_at - interval '5 minutes'",
+        )
+        .await
+        .expect("age the reader");
+    let event = event_of(
+        FeedEventKind::TaskRunSent,
+        Uuid::new_v4(),
+        chrono::Utc::now(),
+    );
+    write_group(&client, &[event]).await;
+}
+
+fn check_named(report: &HealthReport, name: HealthCheckName) -> &HealthCheck {
+    report
+        .checks
+        .iter()
+        .find(|check| check.name == name)
+        .unwrap_or_else(|| panic!("check {name:?} in the report"))
+}
+
+/// The served read: the worker snapshot, the reader lag, the pending group
+/// and the horizon come from the rows of the database.
+#[tokio::test]
+async fn a_served_health_read_wires_the_workers_the_feed_and_the_horizon() {
+    let fixture = TaskSendFixture::new().await;
+    seed_workers_and_feed(&fixture).await;
+    let watch = FeedSequencerWatch::new();
+    let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 1_000))
+        .await
+        .expect("read the health");
+
+    let reader_lag = check_named(&report, HealthCheckName::FeedReaderLag);
+    assert_eq!(
+        reader_lag.status,
+        HealthStatus::Failing,
+        "{}",
+        reader_lag.detail
+    );
+    assert!(reader_lag
+        .detail
+        .contains("reader audit is 3 positions behind"));
+    let sequencer = check_named(&report, HealthCheckName::FeedSequencerLag);
+    assert_eq!(
+        sequencer.status,
+        HealthStatus::Passing,
+        "first sight of the group"
+    );
+    assert!(
+        sequencer.detail.starts_with("1 groups are pending"),
+        "{}",
+        sequencer.detail
+    );
+    let body = check_named(&report, HealthCheckName::TaskBodyMissing);
+    assert_eq!(body.status, HealthStatus::Failing, "{}", body.detail);
+    let horizon = check_named(&report, HealthCheckName::FutureIdRanges);
+    assert_eq!(horizon.status, HealthStatus::Failing, "{}", horizon.detail);
+    assert!(
+        horizon.detail.contains("of 1000 ranges ahead"),
+        "{}",
+        horizon.detail
+    );
+}
+
+/// The pinned ranges come from the retention read, with the age of the open
+/// run that pins one.
+#[tokio::test]
+async fn a_served_health_read_names_the_pinned_range_and_the_run_that_pins_it() {
+    let leaf = PinnedLeaf::new(1).await;
+    let watch = FeedSequencerWatch::new();
+    let report = read_health(&leaf.pool, StatementLog::Off, settings(&watch, 0))
+        .await
+        .expect("read the health");
+    let pinned = report
+        .checks
+        .iter()
+        .find(|check| check.name == HealthCheckName::PinnedRanges)
+        .expect("the pinned range check");
+    assert_eq!(pinned.status, HealthStatus::Passing, "{}", pinned.detail);
+    assert!(
+        pinned.detail.contains("ranges are pinned (limit 64)"),
+        "{}",
+        pinned.detail
+    );
+    assert!(
+        !pinned.detail.starts_with("0 "),
+        "at least one range is pinned: {}",
+        pinned.detail
+    );
+    assert!(
+        pinned
+            .detail
+            .contains("the oldest open run that pins one is"),
+        "{}",
+        pinned.detail
+    );
+    leaf.h.teardown().await;
+}
+
+/// The served health report on a database with no feed row and no worker
+/// snapshot passes its checks.
 #[tokio::test]
 async fn health_and_database_time() {
     let fixture = TaskSendFixture::new().await;
     let before = chrono::Utc::now();
-    let report = read_health(&fixture.core, StatementLog::Off, passing_inputs())
+    let watch = FeedSequencerWatch::new();
+    let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
         .await
         .expect("read the health");
     let after = chrono::Utc::now();
@@ -255,6 +490,7 @@ async fn health_and_database_time() {
         1,
         "the registered worker"
     );
+    assert!(report.child_exits.is_empty());
 
     let database_time = super::database_time(&fixture.core, StatementLog::Off)
         .await
@@ -263,10 +499,9 @@ async fn health_and_database_time() {
     assert!(database_time >= before - slack && database_time <= after + slack);
 }
 
-/// A declared-dead worker is listed with its state, and a feed that stalls
-/// and a stuck reader fail their checks in the same report.
+/// A declared-dead worker is listed with its state.
 #[tokio::test]
-async fn health_reports_dead_workers_and_the_facts_that_other_parts_read() {
+async fn health_lists_a_declared_dead_worker_with_its_state() {
     let fixture = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
@@ -276,36 +511,10 @@ async fn health_reports_dead_workers_and_the_facts_that_other_parts_read() {
         )
         .await
         .expect("declare the worker dead");
-    let mut inputs = passing_inputs();
-    inputs.feed = FeedHealthFacts {
-        sequencer: FeedSequencerFacts::Pending {
-            groups: 9,
-            oldest_waited: Duration::from_secs(60),
-        },
-        readers: vec![reader(5, 900, 1_000)],
-    };
-    inputs.retention.pinned = PinnedRangeFacts::Pinned {
-        ranges: 70,
-        oldest_open_run_age: Duration::from_secs(3_600),
-    };
-
-    let report = read_health(&fixture.core, StatementLog::Off, inputs)
+    let watch = FeedSequencerWatch::new();
+    let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
         .await
         .expect("read the health");
-    let failing: Vec<HealthCheckName> = report
-        .checks
-        .iter()
-        .filter(|check| check.status == HealthStatus::Failing)
-        .map(|check| check.name)
-        .collect();
-    assert_eq!(
-        failing,
-        [
-            HealthCheckName::FeedReaderLag,
-            HealthCheckName::FeedSequencerLag,
-            HealthCheckName::PinnedRanges
-        ]
-    );
     let silent = &report.workers.not_yet_reported[0];
     assert!(matches!(
         silent.state,

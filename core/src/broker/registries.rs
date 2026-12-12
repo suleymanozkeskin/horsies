@@ -619,6 +619,11 @@ pub struct RunLimitDeclaration {
     pub initial_max_open: i32,
     pub place_reuse_after: Option<Duration>,
     pub when_full: RunLimitWhenFull,
+    /// The top-level input field that keys the limit, for bindings of scope
+    /// [`RunLimitScope::InputField`]; `None` for a limit that no field keys.
+    /// Part of the limit's definition: a registration that finds another
+    /// value is refused.
+    pub key_field: Option<String>,
 }
 
 /// Binding from a task name or workflow version to a run limit and keying scope.
@@ -1274,6 +1279,9 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     let mut limit_names = HashSet::new();
     for limit in &req.run_limits {
         validate_non_empty_text("run limit name", &limit.name, REGISTRY_NAME_MAX_BYTES)?;
+        if let Some(field) = &limit.key_field {
+            validate_non_empty_text("run limit key field", field, REGISTRY_NAME_MAX_BYTES)?;
+        }
         if !(1..=RUN_LIMIT_MAXIMUM).contains(&limit.initial_max_open) {
             return Err(RegistrationError::InvalidDeclaration(format!(
                 "run limit `{}` initial_max_open {} out of range 1..={RUN_LIMIT_MAXIMUM}",
@@ -2514,7 +2522,8 @@ async fn register_worker_in_tx(
                             WHEN place_reuse_after IS NULL THEN NULL \
                             ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint \
                         END AS place_reuse_after_us, \
-                        when_full \
+                        when_full, \
+                        key_field \
                  FROM horsies.horsies_run_limits \
                  WHERE name = $1",
                 &[&limit.name],
@@ -2527,6 +2536,7 @@ async fn register_worker_in_tx(
                 let live_max_open: i32 = row.get(1);
                 let stored_reuse_us: Option<i64> = row.get(2);
                 let stored_when_full: i16 = row.get(3);
+                let stored_key_field: Option<String> = row.get(4);
 
                 if stored_reuse_us != declared_reuse_us {
                     return Err(RegistrationError::RunLimitDefinitionConflict {
@@ -2544,6 +2554,14 @@ async fn register_worker_in_tx(
                         declared: format!("{:?}", limit.when_full),
                     });
                 }
+                if stored_key_field != limit.key_field {
+                    return Err(RegistrationError::RunLimitDefinitionConflict {
+                        limit_name: limit.name.clone(),
+                        field: "key_field",
+                        stored: format!("{stored_key_field:?}"),
+                        declared: format!("{:?}", limit.key_field),
+                    });
+                }
                 if live_max_open != limit.initial_max_open {
                     ids.findings
                         .push(RegistrationFinding::RunLimitLiveMaxOpenDiffersFromSeed {
@@ -2558,13 +2576,13 @@ async fn register_worker_in_tx(
                 let new_id = next_int_id(tx, "horsies_run_limits", "run_limit_id").await?;
                 tx.execute(
                     "INSERT INTO horsies.horsies_run_limits ( \
-                         run_limit_id, max_open, place_reuse_after, when_full, name \
+                         run_limit_id, max_open, place_reuse_after, when_full, name, key_field \
                      ) VALUES ( \
                          $1, $2, \
                          CASE WHEN $3::bigint IS NULL THEN NULL \
                               ELSE ($3::bigint || ' microseconds')::interval \
                          END, \
-                         $4, $5 \
+                         $4, $5, $6 \
                      )",
                     &[
                         &new_id,
@@ -2572,6 +2590,7 @@ async fn register_worker_in_tx(
                         &declared_reuse_us,
                         &declared_when_full,
                         &limit.name,
+                        &limit.key_field,
                     ],
                 )
                 .await?;
@@ -2901,9 +2920,10 @@ async fn register_worker_in_tx(
                     "INSERT INTO horsies.horsies_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
-                         run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids \
+                         run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids, \
+                         registered_at \
                      ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
-                               $8, $10, NULL, $11)",
+                               $8, $10, NULL, $11, horsies.horsies_now())",
                     &[
                         &new_id,
                         &workflow_id,

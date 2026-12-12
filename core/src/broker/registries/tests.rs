@@ -246,6 +246,7 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
         initial_max_open: 2,
         place_reuse_after: Some(Duration::ZERO),
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     assert!(matches!(
         validate_registration_request(&req_zero),
@@ -258,6 +259,7 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
         initial_max_open: 2,
         place_reuse_after: Some(Duration::from_nanos(500)),
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     assert!(matches!(
         validate_registration_request(&req_sub_us),
@@ -351,12 +353,14 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 initial_max_open: 10,
                 place_reuse_after: Some(Duration::from_secs(5)),
                 when_full: RunLimitWhenFull::Wait,
+                key_field: None,
             },
             RunLimitDeclaration {
                 name: "lim.refuse".to_owned(),
                 initial_max_open: 3,
                 place_reuse_after: None,
                 when_full: RunLimitWhenFull::Refuse,
+                key_field: None,
             },
         ],
         tasks: vec![
@@ -836,12 +840,14 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
         initial_max_open: 10,
         place_reuse_after: Some(Duration::from_secs(5)),
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     base.run_limits.push(RunLimitDeclaration {
         name: "lim.b".to_owned(),
         initial_max_open: 4,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Refuse,
+        key_field: None,
     });
     let mut limited_task = queued_task("task.lim", "default", ExecutionMode::Isolated);
     limited_task.run_limit = Some(RunLimitBinding {
@@ -1248,18 +1254,21 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         initial_max_open: 5,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.beta".to_owned(),
         initial_max_open: 5,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.tree".to_owned(),
         initial_max_open: 5,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     let mut task_alpha = queued_task("task.alpha", "default", ExecutionMode::Isolated);
     task_alpha.run_limit = Some(RunLimitBinding {
@@ -1401,12 +1410,14 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         initial_max_open: 4,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     req1.run_limits.push(RunLimitDeclaration {
         name: "lim.src_b".to_owned(),
         initial_max_open: 4,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     let mut task_a = queued_task("task.src_a", "default", ExecutionMode::Isolated);
     task_a.run_limit = Some(RunLimitBinding {
@@ -1482,6 +1493,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         initial_max_open: 2,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     req_x1
         .workflows
@@ -1572,12 +1584,14 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
         initial_max_open: 3,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.c2".to_owned(),
         initial_max_open: 3,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     seed.workflows
         .push(simple_workflow("wf.c1", WorkflowForm::DurableFunction));
@@ -1906,6 +1920,7 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
         initial_max_open: 2,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     let live_ids = register_worker(&mut client, &live_req).await.unwrap();
 
@@ -1966,6 +1981,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
         initial_max_open: 4,
         place_reuse_after: Some(weekly_reuse),
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     });
     let mut task = queued_task("task.long_bounds", "default", ExecutionMode::Isolated);
     task.run_limit = Some(RunLimitBinding {
@@ -2231,6 +2247,7 @@ fn cycle_limit(name: &str) -> RunLimitDeclaration {
         initial_max_open: 4,
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
+        key_field: None,
     }
 }
 
@@ -2435,5 +2452,100 @@ async fn a_takeover_by_a_dead_or_unknown_worker_is_refused_with_its_own_cause() 
     assert!(
         matches!(absent, RegistrationError::WorkerNotRegistered { worker_id } if worker_id == unknown),
         "{absent:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_refused() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut request = empty_request("key-field-worker");
+    request.queues.push(uncapped_queue("default", 50));
+    request.run_limits.push(RunLimitDeclaration {
+        name: "lim.keyed".to_owned(),
+        initial_max_open: 2,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+        key_field: Some("tenant".to_owned()),
+    });
+    register_worker(&mut client, &request).await.unwrap();
+    let stored: Option<String> = client
+        .query_one(
+            "SELECT key_field FROM horsies.horsies_run_limits WHERE name = 'lim.keyed'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored.as_deref(), Some("tenant"));
+
+    register_worker(&mut client, &request)
+        .await
+        .expect("the same declaration registers again");
+
+    let mut another_field = request.clone();
+    another_field.run_limits[0].key_field = Some("org".to_owned());
+    assert!(matches!(
+        register_worker(&mut client, &another_field).await,
+        Err(RegistrationError::RunLimitDefinitionConflict {
+            field: "key_field",
+            ..
+        })
+    ));
+    let mut no_field = request.clone();
+    no_field.run_limits[0].key_field = None;
+    assert!(matches!(
+        register_worker(&mut client, &no_field).await,
+        Err(RegistrationError::RunLimitDefinitionConflict {
+            field: "key_field",
+            ..
+        })
+    ));
+    let mut empty_field = request.clone();
+    empty_field.run_limits[0].key_field = Some(String::new());
+    assert!(matches!(
+        register_worker(&mut client, &empty_field).await,
+        Err(RegistrationError::InvalidDeclaration(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut request = empty_request("registered-at-worker");
+    request.queues.push(uncapped_queue("default", 50));
+    request
+        .workflows
+        .push(simple_workflow("wf.timed", WorkflowForm::Graph));
+    request.workflow_versions.push(simple_version(
+        "wf.timed",
+        1,
+        "default",
+        ExecutionMode::SharedAsync,
+    ));
+    register_worker(&mut client, &request).await.unwrap();
+    let read = |client: Client| async move {
+        client
+            .query_one(
+                "SELECT registered_at FROM horsies.horsies_workflow_versions",
+                &[],
+            )
+            .await
+            .unwrap()
+    };
+    let first = read(db.connect().await).await;
+    let first_at: chrono::DateTime<chrono::Utc> = first.get("registered_at");
+    let age = chrono::Utc::now() - first_at;
+    assert!(
+        age >= chrono::TimeDelta::seconds(-5) && age <= chrono::TimeDelta::seconds(300),
+        "the registration time is the time of the registration, got {first_at}"
+    );
+    register_worker(&mut client, &request).await.unwrap();
+    let second = read(db.connect().await).await;
+    assert_eq!(
+        second.get::<_, chrono::DateTime<chrono::Utc>>("registered_at"),
+        first_at,
+        "a repeated registration does not change the time"
     );
 }

@@ -78,6 +78,7 @@ fn limit(
         initial_max_open: places,
         place_reuse_after: reuse,
         when_full,
+        key_field: None,
     }
 }
 

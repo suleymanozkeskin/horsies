@@ -101,16 +101,46 @@ pub enum LimitKeyFilter {
     EveryKey,
     /// The one key of a limit that has no key field.
     WholeLimit,
-    /// The key of a limit keyed by a top-level input field: the field name
-    /// and the plain canonical bytes of its value.
-    InputField {
-        field_name: String,
-        canonical_field_bytes: Vec<u8>,
-    },
+    /// The key of a limit keyed by a top-level input field: the value of the
+    /// field. The core reads the field name that the limit declared and
+    /// makes the key digest from the name and the value.
+    InputValue(LimitKeyValue),
     /// The runs created by this run (a limit keyed by the creating run).
     CreatingRun(Uuid),
     /// The runs created outside any run (the same limit).
     CreatedByNoRun,
+}
+
+/// The value of the input field that keys a limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitKeyValue {
+    /// A text key. Its plain canonical bytes are the compact JSON string.
+    Text(String),
+    /// An integer key. Its plain canonical bytes are the decimal digits.
+    Int(i64),
+}
+
+impl LimitKeyValue {
+    /// The plain canonical bytes of the value, as the writer of a keyed run
+    /// makes them before any value codec.
+    ///
+    /// Errors: [`CanonicalKeyError`] when the text cannot be written as a
+    /// JSON string.
+    fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalKeyError> {
+        match self {
+            Self::Text(text) => serde_json::to_vec(text).map_err(|cause| CanonicalKeyError {
+                cause: cause.to_string(),
+            }),
+            Self::Int(number) => Ok(number.to_string().into_bytes()),
+        }
+    }
+}
+
+/// The text of a key value has no JSON form.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the limit key text cannot be written as a JSON string: {cause}")]
+pub struct CanonicalKeyError {
+    cause: String,
 }
 
 /// Which members of a key a list reads.
@@ -246,29 +276,79 @@ pub enum LimitRunsRead {
     NoSuchLimit {
         name: String,
     },
+    /// The limit declared no key field, so a key value names no key of it.
+    LimitHasNoKeyField {
+        name: String,
+    },
 }
 
-/// The digest of the key that `key` names for the limit `limit_name`.
-fn key_digest_of(limit_name: &str, key: &LimitKeyFilter) -> Option<Uuid> {
+/// Why [`list_limit_runs`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum LimitRunsError {
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+    #[error(transparent)]
+    KeyValue(#[from] CanonicalKeyError),
+}
+
+static READ_KEY_FIELD: TypedStatement = TypedStatement::new(
+    "ops_read_limit_key_field",
+    "SELECT key_field FROM horsies.horsies_run_limits WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+/// What the key filter names for one limit.
+enum KeyDigest {
+    /// Every key: no digest filter.
+    EveryKey,
+    /// The one digest.
+    One(Uuid),
+    /// The limit declared no key field.
+    NoKeyField,
+    /// No limit has the name.
+    NoSuchLimit,
+}
+
+/// The digest of the key that `key` names for the limit `limit_name`. The
+/// key field of the limit is read only for an input value key.
+async fn key_digest_of(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: crate::db::WorkDeadline,
+    limit_name: &str,
+    key: &LimitKeyFilter,
+) -> Result<KeyDigest, LimitRunsError> {
     match key {
-        LimitKeyFilter::EveryKey => None,
-        LimitKeyFilter::WholeLimit => Some(whole_limit_key_digest(limit_name)),
-        LimitKeyFilter::InputField {
-            field_name,
-            canonical_field_bytes,
-        } => Some(input_field_limit_key_digest(
-            limit_name,
-            field_name,
-            canonical_field_bytes,
-        )),
-        LimitKeyFilter::CreatingRun(run) => Some(creating_run_limit_key_digest(*run)),
-        LimitKeyFilter::CreatedByNoRun => Some(no_creating_run_limit_key_digest()),
+        LimitKeyFilter::EveryKey => Ok(KeyDigest::EveryKey),
+        LimitKeyFilter::WholeLimit => Ok(KeyDigest::One(whole_limit_key_digest(limit_name))),
+        LimitKeyFilter::CreatingRun(run) => Ok(KeyDigest::One(creating_run_limit_key_digest(*run))),
+        LimitKeyFilter::CreatedByNoRun => Ok(KeyDigest::One(no_creating_run_limit_key_digest())),
+        LimitKeyFilter::InputValue(value) => {
+            let name = limit_name.to_owned();
+            let read = READ_KEY_FIELD.bind().value(&name).finish();
+            let rows = query_on(conn, log, &read, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            let Some(row) = rows.first() else {
+                return Ok(KeyDigest::NoSuchLimit);
+            };
+            let field: Option<String> =
+                column(row, &READ_KEY_FIELD, "key_field").map_err(BrokerError::from)?;
+            match field {
+                None => Ok(KeyDigest::NoKeyField),
+                Some(field) => Ok(KeyDigest::One(input_field_limit_key_digest(
+                    limit_name,
+                    &field,
+                    &value.canonical_bytes()?,
+                ))),
+            }
+        }
     }
 }
 
 /// Reads one page of the holders and waiters of a run limit.
 ///
-/// Errors: [`BrokerError`]. Writes nothing.
+/// Errors: [`LimitRunsError`]. Writes nothing.
 ///
 /// A holder or waiter whose run row is absent is a row that does not decode
 /// (its name is NULL).
@@ -276,8 +356,38 @@ pub async fn list_limit_runs(
     pool: &CorePool,
     log: StatementLog,
     request: &LimitRunsRequest,
+) -> Result<LimitRunsRead, LimitRunsError> {
+    let deadline = pool.caller_work_deadline();
+    let statement = &LIST_LIMIT_RUNS;
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let digest =
+        match key_digest_of(&mut conn, log, deadline, &request.limit_name, &request.key).await? {
+            KeyDigest::EveryKey => None,
+            KeyDigest::One(digest) => Some(digest),
+            KeyDigest::NoKeyField => {
+                return Ok(LimitRunsRead::LimitHasNoKeyField {
+                    name: request.limit_name.clone(),
+                });
+            }
+            KeyDigest::NoSuchLimit => {
+                return Ok(LimitRunsRead::NoSuchLimit {
+                    name: request.limit_name.clone(),
+                });
+            }
+        };
+    Ok(read_page(&mut conn, log, deadline, request, digest).await?)
+}
+
+/// Reads the page of `request` at the key digest `digest` (`None`: every
+/// key).
+async fn read_page(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: crate::db::WorkDeadline,
+    request: &LimitRunsRequest,
+    digest: Option<Uuid>,
 ) -> Result<LimitRunsRead, BrokerError> {
-    let digest = key_digest_of(&request.limit_name, &request.key);
+    let statement = &LIST_LIMIT_RUNS;
     let role = request.role.map(|role| match role {
         LimitRole::HoldsPlace => 1_i16,
         LimitRole::WaitsForPlace => 2_i16,
@@ -288,9 +398,6 @@ pub async fn list_limit_runs(
     };
     let limit = i64::try_from(request.size + 1)
         .unwrap_or_else(|_| panic!("page size {} passes i64", request.size));
-    let deadline = pool.caller_work_deadline();
-    let statement = &LIST_LIMIT_RUNS;
-    let mut conn = checkout_batch(pool, statement, deadline).await?;
     let bound = statement
         .bind()
         .value(&request.limit_name)
@@ -301,7 +408,7 @@ pub async fn list_limit_runs(
         .value(&after_ord)
         .value(&limit)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = query_on(conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or(RowDecodeError::Shape {
         statement: statement.name(),
         reason: "no feed counter row: the feed was never seeded".to_owned(),

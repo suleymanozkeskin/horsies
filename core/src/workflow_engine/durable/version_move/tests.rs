@@ -62,6 +62,7 @@ async fn fixture() -> GraphTestHarness {
             initial_max_open: 4,
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Wait,
+            key_field: None,
         })
         .with_workflow(durable("dur.mv", 1))
         .with_workflow(durable("dur.mv", 2))

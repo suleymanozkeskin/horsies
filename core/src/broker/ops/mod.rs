@@ -6,8 +6,10 @@
 //! row and one command row.
 
 pub mod check_live;
+pub mod child_exits;
 pub mod drain;
 pub mod health;
+pub mod health_facts;
 pub mod limits;
 pub mod list_runs;
 pub mod registered;
@@ -18,6 +20,8 @@ pub mod worker_facts;
 /// this time come from one clock.
 pub use crate::workflow_engine::quarantine::list::read_database_time as database_time;
 
+#[cfg(test)]
+mod child_exits_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]

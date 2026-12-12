@@ -312,6 +312,7 @@ async fn a_run_limit_of_less_than_one_place_is_refused() {
             initial_max_open: places,
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
         };
         let request = minimal_request(vec![version_one()], vec![limit]);
         let refused = register_worker(&mut client, &request).await;

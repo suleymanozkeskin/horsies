@@ -4,9 +4,9 @@
 //! (`decide_*`); a decision names no clock and reads nothing. The reads that
 //! this module owns ([`read_health`]) fill the facts of the schema, the
 //! workers and the ending runs. The facts of the event feed and of the
-//! retention ranges come from the caller as one [`HealthInputs`], so the
-//! decisions and their constants stay here and the reads stay with the
-//! modules that own those tables.
+//! retention ranges come from [`super::health_facts`], which reads them with
+//! the modules that own those tables; the decisions and their constants stay
+//! here.
 //!
 //! Every constant that decides a check is named below with the reason of its
 //! value.
@@ -22,6 +22,8 @@
 
 use std::time::Duration;
 
+use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
+use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
 use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
@@ -99,10 +101,14 @@ pub struct HealthCheck {
     pub detail: String,
 }
 
-/// The health report: the worker facts and the seven checks.
+/// The health report: the worker facts, how the child processes of the
+/// workers ended, and the seven checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthReport {
     pub workers: WorkerFactsRead,
+    /// The stored child process incidents of the workers, by worker and
+    /// exit kind.
+    pub child_exits: Vec<WorkerChildExits>,
     /// Every [`HealthCheckName`] once, in its order.
     pub checks: Vec<HealthCheck>,
 }
@@ -150,15 +156,24 @@ pub struct FeedHealthFacts {
     pub readers: Vec<FeedReaderFacts>,
 }
 
+/// The age of the oldest open run that pins a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldestOpenRun {
+    /// No pinned range holds an open run at the read: the close pass closes
+    /// the ranges at its next pass.
+    NoneOpen,
+    Age(Duration),
+}
+
 /// The pinned ranges of the retention classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedRangeFacts {
     NonePinned,
     /// `ranges` ranges are pinned; the oldest open run that pins one is
-    /// `oldest_open_run_age` old.
+    /// `oldest_open_run` old.
     Pinned {
         ranges: u32,
-        oldest_open_run_age: Duration,
+        oldest_open_run: OldestOpenRun,
     },
 }
 
@@ -367,16 +382,25 @@ pub fn decide_pinned_ranges(facts: &PinnedRangeFacts) -> HealthCheck {
         ),
         PinnedRangeFacts::Pinned {
             ranges,
-            oldest_open_run_age,
-        } => verdict(
-            *ranges >= PINNED_RANGES_FAILING_COUNT,
-            HealthCheckName::PinnedRanges,
-            format!(
-                "{ranges} ranges are pinned (limit {PINNED_RANGES_FAILING_COUNT}); the oldest \
-                 open run that pins one is {} s old",
-                oldest_open_run_age.as_secs()
-            ),
-        ),
+            oldest_open_run,
+        } => {
+            let oldest = match oldest_open_run {
+                OldestOpenRun::NoneOpen => "no pinned range holds an open run".to_owned(),
+                OldestOpenRun::Age(age) => {
+                    format!(
+                        "the oldest open run that pins one is {} s old",
+                        age.as_secs()
+                    )
+                }
+            };
+            verdict(
+                *ranges >= PINNED_RANGES_FAILING_COUNT,
+                HealthCheckName::PinnedRanges,
+                format!(
+                    "{ranges} ranges are pinned (limit {PINNED_RANGES_FAILING_COUNT}); {oldest}"
+                ),
+            )
+        }
     }
 }
 
@@ -413,6 +437,7 @@ pub fn decide_ending_runs(facts: &EndingRunFacts) -> HealthCheck {
 pub struct HealthFacts {
     pub schema: SchemaFacts,
     pub workers: WorkerFactsRead,
+    pub child_exits: Vec<WorkerChildExits>,
     pub ending: EndingRunFacts,
     pub inputs: HealthInputs,
 }
@@ -431,6 +456,7 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
     ];
     HealthReport {
         workers: facts.workers,
+        child_exits: facts.child_exits,
         checks,
     }
 }
@@ -473,24 +499,48 @@ pub enum HealthReadError {
     #[error(transparent)]
     Workers(#[from] WorkerFactsError),
     #[error(transparent)]
+    ChildExits(#[from] ChildExitsError),
+    #[error(transparent)]
+    Inputs(#[from] HealthInputsError),
+    #[error(transparent)]
     Broker(#[from] BrokerError),
 }
 
-/// Reads the facts of the schema and the ending runs, reads the worker
-/// facts, and decides the seven checks with `inputs`. Writes nothing.
+/// What a health read needs beyond the database.
+#[derive(Debug, Clone, Copy)]
+pub struct HealthReadSettings<'watch> {
+    /// The memory of the sequencer's first-seen times. The caller keeps one
+    /// for as long as it reads health: the check compares a pending group
+    /// with the read that saw it first.
+    pub sequencer_watch: &'watch FeedSequencerWatch,
+    /// The ranges that each period class must have ahead (the lead of the
+    /// coverage pass).
+    pub ranges_required: u32,
+}
+
+/// Reads the facts of the schema, the workers, the child process exits, the
+/// ending runs, the event feed and the retention ranges, and decides the
+/// seven checks. Writes nothing.
+///
+/// A first read of a `sequencer_watch` sees a pending group for the first
+/// time, so its waiting time is 0: the sequencer check fails only after a
+/// group stays pending across reads for the stall limit.
 ///
 /// Errors: [`HealthReadError`]; no partial report is returned.
 pub async fn read_health(
     pool: &CorePool,
     log: StatementLog,
-    inputs: HealthInputs,
+    settings: HealthReadSettings<'_>,
 ) -> Result<HealthReport, HealthReadError> {
     let schema = read_schema_facts(pool, log).await?;
     let workers = read_worker_facts(pool, log).await?;
+    let child_exits = read_child_exits(pool, log).await?;
     let ending = read_ending_facts(pool, log).await?;
+    let inputs = read_health_inputs(pool, log, &settings).await?;
     Ok(build_health_report(HealthFacts {
         schema,
         workers,
+        child_exits,
         ending,
         inputs,
     }))

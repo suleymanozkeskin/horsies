@@ -74,6 +74,7 @@ async fn held_fixture() -> GraphTestHarness {
             initial_max_open: 1,
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
         });
     GraphTestHarness::new(cfg).await
 }
