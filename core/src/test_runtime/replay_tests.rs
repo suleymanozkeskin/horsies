@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::replay_test::{ReplayReport, ReplayTestError, REPLAY_RUNS_MAXIMUM};
+use super::replay_test::{read_only_url, ReplayReport, ReplayTestError, REPLAY_RUNS_MAXIMUM};
 use super::tests::{
     code_with, idle, runtime_on, start_flow, workflow_state, ReplayVariant, REPLAY_FLOW,
     REPLAY_FLOW_TWO, SLEEP_LENGTH,
@@ -83,6 +83,21 @@ async fn replay_test_zero_side_effects_and_grouped_diff() {
         replay(&runtime, 100).await.clean(),
         "the recorded code replays clean"
     );
+    // A run that has recorded no step yet: its first call is a new step.
+    // The replay stops there; it does not write the step.
+    let _unstarted = start_flow(&runtime, REPLAY_FLOW).await;
+    let before_new_step = snapshot(&database).await;
+    let at_new_step = replay(&runtime, 100).await;
+    assert!(
+        at_new_step.clean(),
+        "a new step is no difference and no failure: {at_new_step:?}"
+    );
+    assert_eq!(at_new_step.tested, 7);
+    assert_eq!(
+        snapshot(&database).await,
+        before_new_step,
+        "the replay wrote no new step"
+    );
     runtime.deploy(code_with(ReplayVariant::Reordered, ReplayVariant::Recorded));
     let before = snapshot(&database).await;
     let report = replay(&runtime, 100).await;
@@ -91,7 +106,7 @@ async fn replay_test_zero_side_effects_and_grouped_diff() {
         before,
         "the replay wrote nothing"
     );
-    assert_eq!(report.tested, 6);
+    assert_eq!(report.tested, 7);
     assert_eq!(report.not_tested, 0);
     assert_eq!(
         report.groups.len(),
@@ -111,6 +126,23 @@ async fn replay_test_zero_side_effects_and_grouped_diff() {
     assert_eq!(sampled(&report), expected);
     assert!(!report.clean());
     runtime.close().await.expect("close");
+}
+
+/// Every session of the replay pool refuses a write: the URL of the pool
+/// carries the read only option.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_of_the_replay_pool_refuses_a_write() {
+    let database = TestDatabase::create_empty().await;
+    let client = crate::test_support::connect(&read_only_url(database.url())).await;
+    let refused = client
+        .batch_execute("CREATE TABLE public.horsies_replay_write_probe (x integer)")
+        .await
+        .expect_err("a write on a read only session");
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION),
+        "{refused}"
+    );
 }
 
 /// A changed step input and a journal mismatch are two groups.

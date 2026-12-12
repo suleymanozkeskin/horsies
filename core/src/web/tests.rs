@@ -132,6 +132,16 @@ async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_aga
     assert_eq!(first_body["code"], "DATABASE_UNAVAILABLE");
     assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(second_body["code"], "DATABASE_UNAVAILABLE");
+    // The schema gate answers: the probe of the schema could not read. The
+    // answer of the pools that cannot open has the same code and another
+    // detail text.
+    for body in [&first_body, &second_body] {
+        let detail = body["detail"].as_str().expect("a detail text");
+        assert!(
+            detail.contains("did not answer the schema probe"),
+            "the answer of the schema gate: {detail}"
+        );
+    }
 }
 
 #[tokio::test]

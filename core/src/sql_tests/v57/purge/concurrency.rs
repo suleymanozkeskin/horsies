@@ -33,7 +33,10 @@ use crate::core::history::purge::test_fixture::{
 use crate::core::history::purge::{PurgeOptions, RangePurgeOutcome};
 
 /// An open run whose wake-up holds its run lock does not slow the purge: the
-/// purge never names an open tree, and takes no lock on it.
+/// purge never names an open tree, and takes no lock on it. The promise is
+/// that the open tree is no candidate at all: it is not counted as kept, it
+/// is read by no check, and it stays whole. (The try lock of the run lock
+/// of an ended tree is the promise of the signal test below.)
 #[tokio::test]
 async fn the_wake_up_lock_of_an_open_tree_does_not_make_the_purge_wait() {
     let leaf = PinnedLeaf::new(2).await;
@@ -53,6 +56,16 @@ async fn the_wake_up_lock_of_an_open_tree_does_not_make_the_purge_wait() {
     })
     .await;
     assert_eq!(purged_counts(&outcomes).trees, 2, "{outcomes:?}");
+    assert_eq!(
+        purged_counts(&outcomes).kept,
+        0,
+        "the open tree is no candidate of the purge: {outcomes:?}"
+    );
+    let pinning_members = members_of(leaf.client(), leaf.pinning).await;
+    assert!(
+        rows_of(leaf.client(), &pinning_members).await > 0,
+        "the open tree stays whole"
+    );
     holder.batch_execute("COMMIT").await.expect("commit");
     leaf.h.teardown().await;
 }

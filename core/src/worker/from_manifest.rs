@@ -101,6 +101,8 @@ mod serve;
 #[cfg(test)]
 mod serve_tests;
 mod services;
+#[cfg(test)]
+mod settle_call_site_tests;
 mod snapshots;
 mod supervision;
 #[cfg(test)]

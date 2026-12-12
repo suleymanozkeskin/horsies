@@ -92,6 +92,42 @@ async fn holders_list_first_then_waiters_in_arrival_order() {
         .collect();
     assert_eq!(waiter_ids, sent[2..], "waiters in the order they arrived");
     assert!(all.next.is_none());
+
+    // Three keys, each with one holder and one waiter. A page of three holds
+    // the three holders and the next page the three waiters: the order
+    // applies before the page is cut, not only in the output of the page.
+    for key in [&br#""acme""#[..], &br#""globex""#[..], &br#""initech""#[..]] {
+        send_keyed(&fixture, key, "holder").await;
+    }
+    for key in [&br#""acme""#[..], &br#""globex""#[..], &br#""initech""#[..]] {
+        send_keyed(&fixture, key, "waiter").await;
+    }
+    let page_of_three = |cursor| {
+        LimitRunsRequest::new("wait_per_field", LimitKeyFilter::EveryKey, None, 3, cursor)
+            .expect("a valid request")
+    };
+
+    let first = page(&fixture, &page_of_three(None)).await;
+    assert_eq!(first.runs.len(), 3);
+    assert!(
+        first
+            .runs
+            .iter()
+            .all(|run| matches!(run.standing, LimitStanding::HoldsPlace { .. })),
+        "the first page holds the three holders"
+    );
+    let cursor = first.next.expect("a next page");
+    let parsed =
+        super::limits::LimitRunsCursor::parse(&cursor.to_text().expect("text")).expect("parse");
+    let second = page(&fixture, &page_of_three(Some(parsed))).await;
+    assert_eq!(second.runs.len(), 3);
+    assert!(
+        second
+            .runs
+            .iter()
+            .all(|run| matches!(run.standing, LimitStanding::WaitsForPlace { .. })),
+        "the second page holds the three waiters"
+    );
 }
 
 #[tokio::test]

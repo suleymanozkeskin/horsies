@@ -29,9 +29,9 @@ use crate::events::{encode_event, AnyEvent, FeedNotice};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, test_producer_manifest, BodyScope, ChildApp, ChildLogSetup,
-    ChildMode, ChildStartHook, ChildWorkflows, DurableBody, DurableBodyFuture, EndedSpanScope,
-    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreWatch,
-    CHILD_MODE_ARGUMENT,
+    ChildMode, ChildStartHook, ChildWorkflows, DurableBody, DurableBodyFuture, EndedAttempt,
+    EndedSpanMaker, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError,
+    HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::workflow_engine::durable::{
@@ -252,7 +252,7 @@ fn test_app() -> ChildApp {
         handler_child: HandlerChildApp {
             handlers: recording_handlers(),
             start_hook: ChildStartHook::NoHook,
-            ended_spans: EndedSpanScope::NoSpans,
+            ended_spans: EndedSpanScope::MakeSpans(Arc::new(RecordingSpanMaker)),
         },
         event_loop: EventLoopWatch::RuntimeOnly,
         exit: ProcessExit::Standard,
@@ -278,6 +278,54 @@ pub(super) fn recorded_handler_events(pid_directory: &Path) -> Vec<String> {
     match std::fs::read_to_string(handler_events_path(pid_directory)) {
         Ok(text) => text.lines().map(str::to_owned).collect(),
         Err(_absent) => Vec::new(),
+    }
+}
+
+/// The file in the pid directory where the span maker of the test child
+/// records the attempts that the worker ended, one on each line.
+const HANDLER_SPANS_FILE: &str = "handler-spans.log";
+
+/// The attempts that the span maker of the test child recorded in
+/// `pid_directory`: `<task id> <seat end> <error code>` on each line, in
+/// order. Empty when none was recorded.
+pub(super) fn recorded_handler_spans(pid_directory: &Path) -> Vec<String> {
+    match std::fs::read_to_string(pid_directory.join(HANDLER_SPANS_FILE)) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(_absent) => Vec::new(),
+    }
+}
+
+/// The span maker of the test child: it appends the task id, the seat end
+/// and the error code of each attempt that the worker ended to
+/// [`HANDLER_SPANS_FILE`] of the pid directory. The handler child makes no
+/// span unless the worker's manifest asks for the spans of the attempts that
+/// it ends.
+struct RecordingSpanMaker;
+
+impl EndedSpanMaker for RecordingSpanMaker {
+    fn make(&self, attempt: &EndedAttempt<'_>) {
+        use std::io::Write;
+        let arguments: Vec<OsString> = std::env::args_os().collect();
+        let Some(at) = arguments
+            .iter()
+            .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
+        else {
+            panic!("the child has no pid directory argument");
+        };
+        let path = Path::new(&arguments[at + 1]).join(HANDLER_SPANS_FILE);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap_or_else(|error| panic!("open {}: {error}", path.display()));
+        writeln!(
+            file,
+            "{} {} {}",
+            attempt.task_id,
+            attempt.seat_end.as_str(),
+            attempt.error_code.as_str()
+        )
+        .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
     }
 }
 

@@ -2515,26 +2515,39 @@ async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
     let mut client = db.connect().await;
     let mut request = empty_request("registered-at-worker");
     request.queues.push(uncapped_queue("default", 50));
+    request.tasks.push(queued_task(
+        "task.hooked",
+        "default",
+        ExecutionMode::Isolated,
+    ));
     request
         .workflows
         .push(simple_workflow("wf.timed", WorkflowForm::Graph));
-    request.workflow_versions.push(simple_version(
-        "wf.timed",
-        1,
-        "default",
-        ExecutionMode::SharedAsync,
-    ));
+    // A version with a run hook is written by the insert and then by the
+    // update that attaches its hook targets: both writes leave the time of
+    // the registration in `registered_at`.
+    let mut version = simple_version("wf.timed", 1, "default", ExecutionMode::SharedAsync);
+    version.run_hooks.push(HookTargetSpec::Task {
+        task_name: "task.hooked".to_owned(),
+        deadline: EndHookDeadline::AfterEnd(Duration::from_secs(60)),
+    });
+    request.workflow_versions.push(version);
     register_worker(&mut client, &request).await.unwrap();
     let read = |client: Client| async move {
         client
             .query_one(
-                "SELECT registered_at FROM horsies.horsies_workflow_versions",
+                "SELECT registered_at, hook_target_ids IS NOT NULL AS hooked \
+                 FROM horsies.horsies_workflow_versions",
                 &[],
             )
             .await
             .unwrap()
     };
     let first = read(db.connect().await).await;
+    assert!(
+        first.get::<_, bool>("hooked"),
+        "the version holds its hook targets"
+    );
     let first_at: chrono::DateTime<chrono::Utc> = first.get("registered_at");
     let age = chrono::Utc::now() - first_at;
     assert!(

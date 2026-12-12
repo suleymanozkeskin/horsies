@@ -656,7 +656,12 @@ async fn an_idle_stream_window_ends_with_its_retry_and_no_group() {
         .expect("an id")
         .to_owned();
 
-    let (status, _, body) = get_text(&handler, &format!("/api/events?after={position}")).await;
+    let (status, _, body) = tokio::time::timeout(
+        Duration::from_secs(20),
+        get_text(&handler, &format!("/api/events?after={position}")),
+    )
+    .await
+    .expect("an idle window ends at its wait limit");
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.starts_with("retry: 1000\n"), "{body}");
