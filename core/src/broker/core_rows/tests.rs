@@ -77,3 +77,82 @@ fn echo_off_logs_no_statement() {
 
     assert_eq!(capture.events(), Vec::<CapturedEvent>::new());
 }
+
+// ---------------------------------------------------------------------------
+// The rollback of a transaction that a failed statement left behind
+// ---------------------------------------------------------------------------
+
+static ROLLBACK_PROBE: TypedStatement = TypedStatement::new(
+    "rollback_probe",
+    "SELECT 1::int4 AS one",
+    &[],
+);
+
+static REFUSED_STATEMENT: TypedStatement = TypedStatement::new(
+    "rollback_refused_statement",
+    "SELECT (1 / ($1::int4 - 1))::int4",
+    &[ParameterType::Int4],
+);
+
+/// A statement with a deadline that has passed is not sent: the transaction
+/// is broken and its connection discarded. The rollback answers `Ok`, as
+/// every error branch of a broker unit of work expects, and does not panic.
+#[tokio::test]
+async fn a_rollback_after_a_statement_that_was_not_sent_answers_ok_and_commits_nothing() {
+    use crate::db::{IsolationLevel, WorkDeadline};
+    let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
+    let deadline = fixture.core.caller_work_deadline();
+    let mut conn = checkout_batch(&fixture.core, &ROLLBACK_PROBE, deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let passed = WorkDeadline::caller_work(std::time::Duration::ZERO);
+    let failed = query_in(&mut tx, StatementLog::Off, &ROLLBACK_PROBE.bind().finish(), passed).await;
+    assert!(
+        matches!(failed, Err(StatementFailure::NotSent { .. })),
+        "{failed:?}"
+    );
+    let rolled_back = roll_back(tx, deadline).await;
+    assert!(rolled_back.is_ok(), "{rolled_back:?}");
+}
+
+/// A statement that the server refuses aborts the transaction. The rollback
+/// ends it with a `ROLLBACK`, and the connection serves the next unit of work.
+#[tokio::test]
+async fn a_rollback_after_a_statement_that_the_server_refused_keeps_the_connection() {
+    use crate::db::IsolationLevel;
+    let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
+    let deadline = fixture.core.caller_work_deadline();
+    let mut conn = checkout_batch(&fixture.core, &REFUSED_STATEMENT, deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let one = 1_i32;
+    let failed = query_in(
+        &mut tx,
+        StatementLog::Off,
+        &REFUSED_STATEMENT.bind().value(&one).finish(),
+        deadline,
+    )
+    .await;
+    assert!(
+        matches!(failed, Err(StatementFailure::StatementRefused { .. })),
+        "{failed:?}"
+    );
+    roll_back(tx, deadline).await.expect("the rollback ends the aborted transaction");
+    let mut next = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("the connection runs the next transaction");
+    let rows = query_in(&mut next, StatementLog::Off, &ROLLBACK_PROBE.bind().finish(), deadline)
+        .await
+        .expect("the probe runs");
+    assert_eq!(rows.len(), 1);
+    roll_back(next, deadline).await.expect("rollback");
+}
