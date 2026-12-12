@@ -45,6 +45,22 @@ pub(crate) enum ApiCode {
     ObjectNotFound,
     /// The schedule was removed.
     ScheduleWasRemoved,
+    /// The retention leaf that holds the end does not exist yet.
+    RetentionLeafMissing,
+    /// An unblock of a run that is in no quarantine.
+    NotQuarantined,
+    /// An unblock that names a quarantine that is not the current one.
+    QuarantineNotCurrent,
+    /// A run commanded itself.
+    CommandOnOwnRun,
+    /// A version move of a graph run.
+    VersionMoveOfGraphRun,
+    /// A version move to a version that no worker registered.
+    VersionNotRegistered,
+    /// A version move to a version with other run limit facts.
+    VersionMoveChangesRunLimit,
+    /// A version move that would drop a buffered signal.
+    VersionMoveDropsBufferedSignal,
     /// The run ended before the command applied.
     RunAlreadyEnded,
     /// The state of the run does not allow the command.

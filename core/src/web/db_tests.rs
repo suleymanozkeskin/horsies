@@ -76,6 +76,26 @@ async fn get_as(
     (parts.status, body)
 }
 
+const BOTH: AccessGrant = AccessGrant {
+    view: Verdict::Allowed,
+    act: Verdict::Allowed,
+};
+
+async fn cancel(handler: &WebHandler, id: Uuid) -> (StatusCode, serde_json::Value) {
+    let request = RequestParts {
+        method: Method::POST,
+        path: format!("/api/tasks/{id}/cancel"),
+        raw_query: None,
+        intent_header: Some(super::INTENT_VALUE.to_owned()),
+        content_type: Some("application/json".to_owned()),
+        body: Bytes::from(r#"{"reason":"operator stop","scope":"STOP_IF_RUNNING"}"#),
+        base_path: String::new(),
+    };
+    let parts = handler.handle(request, BOTH).await;
+    let body = serde_json::from_slice(&parts.body).unwrap_or(serde_json::Value::Null);
+    (parts.status, body)
+}
+
 async fn send_plain_task(fx: &TaskSendFixture) -> Uuid {
     let item = TaskSendItem::new(
         "plain_task",
@@ -279,4 +299,40 @@ async fn a_cold_failure_of_the_schema_probe_is_not_kept() {
         .await
         .expect("count");
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn cancel_ended_run_returns_409_run_already_ended() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let id = send_plain_task(&fx).await;
+    fx.end_task_run_completed(id, fx.period_14d_class).await;
+
+    let (status, body) = cancel(&handler, id).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "RUN_ALREADY_ENDED");
+}
+
+#[tokio::test]
+async fn concurrent_409() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let id = send_plain_task(&fx).await;
+
+    let (first, second) = tokio::join!(cancel(&handler, id), cancel(&handler, id));
+
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{first:?} {second:?}"
+    );
+    let refused = if first.0 == StatusCode::CONFLICT {
+        &first.1
+    } else {
+        &second.1
+    };
+    assert_eq!(refused["code"], "RUN_ALREADY_ENDED");
 }

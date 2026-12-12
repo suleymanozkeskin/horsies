@@ -181,3 +181,98 @@ async fn the_page_is_served_with_no_verdict_and_names_its_mount() {
     let page = String::from_utf8(parts.body.to_vec()).expect("the page is text");
     assert!(page.contains("<base href=\"/ops/\">"), "{page}");
 }
+
+fn post_request(path: &str, intent: bool, body: &str) -> RequestParts {
+    RequestParts {
+        method: Method::POST,
+        path: path.to_owned(),
+        raw_query: None,
+        intent_header: intent.then(|| super::INTENT_VALUE.to_owned()),
+        content_type: Some("application/json".to_owned()),
+        body: Bytes::from(body.to_owned()),
+        base_path: String::new(),
+    }
+}
+
+const CANCEL_PATH: &str = "/api/tasks/0190a3c0-0000-7000-8000-000000000001/cancel";
+const CANCEL_BODY: &str = r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#;
+
+#[tokio::test]
+async fn action_guard_order_and_intent_check() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let both = AccessGrant {
+        view: Verdict::Allowed,
+        act: Verdict::Allowed,
+    };
+    let no_act = AccessGrant {
+        view: Verdict::Allowed,
+        act: Verdict::Refused,
+    };
+    let no_view = AccessGrant {
+        view: Verdict::Refused,
+        act: Verdict::NotAsked,
+    };
+
+    let (act_status, act_body) = answer(
+        &handler,
+        post_request(CANCEL_PATH, true, CANCEL_BODY),
+        no_act,
+    )
+    .await;
+    let (view_status, view_body) = answer(
+        &handler,
+        post_request(CANCEL_PATH, true, CANCEL_BODY),
+        no_view,
+    )
+    .await;
+    let (intent_status, intent_body) = answer(
+        &handler,
+        post_request(CANCEL_PATH, false, CANCEL_BODY),
+        both,
+    )
+    .await;
+    let (gate_status, gate_body) =
+        answer(&handler, post_request(CANCEL_PATH, true, CANCEL_BODY), both).await;
+
+    assert_eq!(
+        (act_status, act_body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("NOT_AUTHORIZED"))
+    );
+    assert_eq!(
+        (view_status, view_body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("NOT_AUTHORIZED"))
+    );
+    assert_eq!(
+        (intent_status, intent_body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("INTENT_HEADER_MISSING"))
+    );
+    // Past the three guards, the schema gate answers: the database is down.
+    assert_eq!(
+        (gate_status, gate_body["code"].as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("DATABASE_UNAVAILABLE")
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_action_is_refused_while_actions_are_disabled() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Disabled);
+    let view_only = AccessGrant {
+        view: Verdict::Allowed,
+        act: Verdict::NotAsked,
+    };
+
+    let (status, body) = answer(
+        &handler,
+        post_request(CANCEL_PATH, true, CANCEL_BODY),
+        view_only,
+    )
+    .await;
+
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("NOT_AUTHORIZED"))
+    );
+}

@@ -5,6 +5,9 @@ import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
+import { CommandButton } from '@/components/views/command-button';
+import { useMeta } from '@/hooks/use-meta';
+import { commandWorkflow } from '@/services/api';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Drawing, STEP_KEY, StepStrip } from '@/components/views/marks';
@@ -106,12 +109,18 @@ export function WorkflowDetailPanel({ runId }: { runId: string }): ReactNode {
 
 function WorkflowDetailBody({ detail }: { detail: WorkflowDetail }): ReactNode {
   const { run, steps } = detail;
+  const { meta } = useMeta();
+  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
+  const allowed = (command: string): boolean => canAct && run.allowed_commands.includes(command);
   return (
     <section className="content-surface flex flex-col gap-3 rounded-xl p-4" aria-label="Workflow run detail">
       <header className="flex flex-wrap items-center gap-3">
         <h2 className="font-mono text-base font-semibold">{run.workflow_name}</h2>
         <StateChip state={run.state} hint="The state of the run." />
         <ShortId id={run.workflow_run_id} />
+        <CommandButton label="Pause" hint="Nothing new starts; running work finishes." enabled={allowed('PAUSE')} send={reason => commandWorkflow(run.workflow_run_id, 'pause', reason, null)} refreshKeys={['workflow', 'workflows']} />
+        <CommandButton label="Resume" hint="Resume a paused or quarantined run." enabled={allowed('RESUME')} send={reason => commandWorkflow(run.workflow_run_id, 'resume', reason, null)} refreshKeys={['workflow', 'workflows']} />
+        <CommandButton label="Cancel" hint="End the run as cancelled." enabled={allowed('CANCEL')} send={reason => commandWorkflow(run.workflow_run_id, 'cancel', reason, null)} refreshKeys={['workflow', 'workflows']} />
       </header>
       <Facts run={run} />
       {steps.length > 0 && (

@@ -146,7 +146,7 @@ describe('the schedules view', () => {
 
     expect(await screen.findByText('nightly_report')).toBeTruthy();
     expect(screen.getByText('paused')).toBeTruthy();
-    expect(calledUrls(server)[0]).toContain('owner=DATA');
+    expect(calledUrls(server).some(url => url.includes('owner=DATA'))).toBe(true);
   });
 });
 

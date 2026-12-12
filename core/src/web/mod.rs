@@ -6,6 +6,7 @@
 mod app;
 mod auth;
 mod codec;
+mod commands;
 mod common;
 mod handler;
 mod routes;

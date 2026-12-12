@@ -4,6 +4,9 @@ import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
+import { CommandButton } from '@/components/views/command-button';
+import { useMeta } from '@/hooks/use-meta';
+import { cancelTask } from '@/services/api';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ATTEMPT_KEY, AttemptStrip, Drawing } from '@/components/views/marks';
@@ -91,6 +94,8 @@ export function TaskDetailPanel({ taskRunId }: { taskRunId: string }): ReactNode
 
 function TaskDetailBody({ detail }: { detail: TaskDetail }): ReactNode {
   const { run, attempts, published_values } = detail;
+  const { meta } = useMeta();
+  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const state = run.lifecycle.kind === 'live' ? run.lifecycle.state_code : 'ENDED';
   return (
     <section className="content-surface flex flex-col gap-3 rounded-xl p-4" aria-label="Task run detail">
@@ -101,6 +106,15 @@ function TaskDetailBody({ detail }: { detail: TaskDetail }): ReactNode {
           <StateChip state={run.lifecycle.outcome} hint="How the run ended." />
         )}
         <ShortId id={run.task_run_id} />
+        {run.lifecycle.kind === 'live' && (
+          <CommandButton
+            label="Cancel run"
+            hint="Cancel this task run. A running body is asked to stop."
+            enabled={canAct && run.workflow_run_id === null}
+            send={reason => cancelTask(run.task_run_id, reason)}
+            refreshKeys={['task', 'tasks']}
+          />
+        )}
       </header>
       {run.lifecycle.kind === 'live' ? (
         <LiveFacts live={run.lifecycle} />

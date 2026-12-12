@@ -23,7 +23,10 @@ use serde::Serialize;
 
 use crate::broker::pools::{CoreHandle, OpenPools};
 
-use super::auth::{WebAuthorizationPolicy, WebRequest, NOT_AUTHORIZED};
+use super::auth::{
+    WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
+};
+use super::commands;
 use super::common::{ApiCode, ApiError};
 use super::handler::Actions;
 use super::routes;
@@ -131,7 +134,9 @@ pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
         .route("/meta", get(read_meta))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));
-    let api = read_routes.fallback(api_not_found);
+    let action_routes = commands::action_router()
+        .route_layer(middleware::from_fn_with_state(state.clone(), action_guard));
+    let api = read_routes.merge(action_routes).fallback(api_not_found);
     Router::new()
         .nest("/api", api)
         .route("/", get(serve_spa))
@@ -152,6 +157,35 @@ async fn view_guard(State(state): State<WebState>, request: Request, next: Next)
         true => next.run(request).await,
         false => ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED).into_response(),
     }
+}
+
+/// The guard of an action route, in order: the view verdict, the act verdict
+/// (refused while the deployment turned actions off), the intent header. The
+/// schema gate follows in the route (`WebState::open`).
+async fn action_guard(State(state): State<WebState>, request: Request, next: Next) -> Response {
+    let policy = &state.authorization_policy;
+    if !policy.can_view(WebRequest::from_request(&request)).await {
+        return ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED).into_response();
+    }
+    let acts = match state.actions {
+        Actions::Enabled => policy.can_act(WebRequest::from_request(&request)).await,
+        Actions::Disabled => false,
+    };
+    if !acts {
+        return ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED).into_response();
+    }
+    let intent = request
+        .headers()
+        .get(INTENT_HEADER)
+        .and_then(|value| value.to_str().ok());
+    if intent != Some(INTENT_VALUE) {
+        return ApiError::forbidden(
+            ApiCode::IntentHeaderMissing,
+            format!("missing the header {INTENT_HEADER}: {INTENT_VALUE}"),
+        )
+        .into_response();
+    }
+    next.run(request).await
 }
 
 fn base_path(request: &Request<Body>, api_route: bool) -> String {
@@ -203,7 +237,10 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
             .trace_link
             .template_text()
             .map(str::to_owned),
-        commands: &[],
+        commands: match state.actions {
+            Actions::Enabled => commands::SERVED_COMMANDS,
+            Actions::Disabled => &[],
+        },
     })
     .into_response()
 }

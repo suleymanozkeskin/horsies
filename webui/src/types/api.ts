@@ -376,3 +376,11 @@ export interface ErrorBody {
   code: string;
   detail: string;
 }
+
+/** The answer of an operator command. */
+export interface CommandAnswer {
+  command_id: string;
+  outcome: string;
+  at: Instant | null;
+  state: WorkflowRunState | null;
+}

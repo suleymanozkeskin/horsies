@@ -3,6 +3,9 @@
 
 import { useState, type ReactNode } from 'react';
 
+import { CommandButton } from '@/components/views/command-button';
+import { useMeta } from '@/hooks/use-meta';
+import { commandSchedule } from '@/services/api';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ListStates, StateChip } from '@/components/views/shared';
@@ -15,6 +18,8 @@ type OwnerFilter = 'DATA' | 'CODE' | '';
 
 export function SchedulesView(): ReactNode {
   const [owner, setOwner] = useState<OwnerFilter>('DATA');
+  const { meta } = useMeta();
+  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const pages = usePages<DataSchedule>(
     'schedules',
     { owner: owner === '' ? null : owner, size: 100 },
@@ -55,6 +60,7 @@ export function SchedulesView(): ReactNode {
               <TableHead>last fire</TableHead>
               <TableHead>fires</TableHead>
               <TableHead>skipped</TableHead>
+              <TableHead>command</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -80,6 +86,17 @@ export function SchedulesView(): ReactNode {
                 <TableCell>{formatRelative(schedule.last_fire_at)}</TableCell>
                 <TableCell>{schedule.fire_count}</TableCell>
                 <TableCell>{schedule.skipped_since_fire}</TableCell>
+                <TableCell>
+                  <CommandButton
+                    label={schedule.firing_state === 'PAUSED' ? 'Resume' : 'Pause'}
+                    hint="Pause or resume the firing of this schedule."
+                    enabled={canAct}
+                    send={reason =>
+                      commandSchedule(schedule.name, schedule.firing_state === 'PAUSED' ? 'resume' : 'pause', reason)
+                    }
+                    refreshKeys={['schedules']}
+                  />
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

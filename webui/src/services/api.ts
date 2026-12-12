@@ -43,3 +43,36 @@ export const listPausedQueues = (): Promise<PausedQueue[]> =>
 
 export const listWorkers = (params: QueryParams): Promise<WorkerFactsRead> =>
   apiGet<WorkerFactsRead>('/workers', params);
+
+// ---- operator commands ----
+
+import { apiPost } from '@/lib/http';
+import type { CommandAnswer } from '@/types/api';
+
+/** The path of a command, by the name `/api/meta` lists. */
+export const cancelTask = (id: string, reason: string): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/tasks/${encodeURIComponent(id)}/cancel`, {
+    reason,
+    scope: 'STOP_IF_RUNNING',
+  });
+
+export type WorkflowCommandName = 'pause' | 'resume' | 'cancel' | 'fail' | 'unblock';
+
+export const commandWorkflow = (
+  id: string,
+  name: WorkflowCommandName,
+  reason: string,
+  quarantineId: number | null
+): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, {
+    reason,
+    ...(name === 'cancel' || name === 'fail' ? { running_steps: 'WAITING_OR_CLAIMED_ONLY' } : {}),
+    ...(name === 'unblock' && quarantineId !== null ? { quarantine_id: quarantineId } : {}),
+  });
+
+export const commandSchedule = (
+  name: string,
+  command: 'pause' | 'resume',
+  reason: string
+): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/schedules/${encodeURIComponent(name)}/${command}`, { reason });

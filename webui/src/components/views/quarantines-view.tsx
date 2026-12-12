@@ -2,6 +2,9 @@
 
 import type { ReactNode } from 'react';
 
+import { CommandButton } from '@/components/views/command-button';
+import { useMeta } from '@/hooks/use-meta';
+import { commandWorkflow } from '@/services/api';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Hint } from '@/components/ui/hint';
@@ -54,6 +57,8 @@ function ReasonBars({ entries }: { entries: Quarantine[] }): ReactNode {
 }
 
 export function QuarantinesView(): ReactNode {
+  const { meta } = useMeta();
+  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const pages = usePages<Quarantine>('quarantines', { size: 100 }, listQuarantines);
   return (
     <div className="flex flex-col gap-4">
@@ -81,6 +86,7 @@ export function QuarantinesView(): ReactNode {
               <TableHead>reason</TableHead>
               <TableHead>since</TableHead>
               <TableHead>detail</TableHead>
+              <TableHead>command</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -99,6 +105,17 @@ export function QuarantinesView(): ReactNode {
                 <TableCell title={formatTime(entry.since)}>{formatRelative(entry.since)}</TableCell>
                 <TableCell className="max-w-md truncate">
                   <Hint text={entry.detail}>{entry.detail}</Hint>
+                </TableCell>
+                <TableCell>
+                  <CommandButton
+                    label="Unblock"
+                    hint="Lift this quarantine after its cause is fixed."
+                    enabled={canAct}
+                    send={reason =>
+                      commandWorkflow(entry.workflow_run_id, 'unblock', reason, entry.quarantine_id)
+                    }
+                    refreshKeys={['quarantines']}
+                  />
                 </TableCell>
               </TableRow>
             ))}
