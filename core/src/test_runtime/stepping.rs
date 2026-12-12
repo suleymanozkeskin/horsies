@@ -3,10 +3,11 @@
 //!
 //! A step runs, in this order, and ends at the first that did work:
 //! 1. the recovery turn of the coordinator (the reaper, the lease, deadline
-//!    and arrival passes, the relay of held commands);
-//! 2. the due wake-up of a workflow run (claim, begin, the durable or graph
+//!    and arrival passes, the relay of held commands, the purge);
+//! 2. one sequencer pass of the feed (it did work when it moved a group);
+//! 3. the due wake-up of a workflow run (claim, begin, the durable or graph
 //!    engine);
-//! 3. the due attempt of a task (claim, begin, the stand-in body, the end).
+//! 4. the due attempt of a task (claim, begin, the stand-in body, the end).
 
 #![deny(
     clippy::too_many_lines,
@@ -29,20 +30,18 @@ use super::bodies::{
 };
 use super::crash::{crash_pending, crash_site};
 use super::{CrashPoint, Worker};
+use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{ExecutionMode, SegmentLimit, WorkflowForm};
 use crate::catalog::SeatEndCode;
 use crate::core::value_codec::NoValueCodec;
-use crate::events::RunTrace;
-use crate::telemetry::trace_carrier::StoredTraceId;
+use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::dispatch::RetryPlacement;
 use crate::worker::executor::slots::outcome::{compute_retry_delay, ReadEnd};
-use crate::worker::executor::slots::{
-    ClaimedTask, ExecutionClass, RetryFacts, Settlement, TaskOrigin,
-};
+use crate::worker::executor::slots::{ClaimedTask, Settlement};
+use crate::worker::from_manifest::claimed::claimed_task_of;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker::probation::{ChildExitTrigger, ChildOccupantFacts};
-use crate::worker::retry::read_stored_options;
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, WorkerCoordinatorError};
 use crate::workflow_engine::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
 use crate::workflow_engine::hooks::HookTargetCache;
@@ -148,10 +147,36 @@ impl Stepper<'_> {
         if self.recovery_turn().await? == StepWork::Ran {
             return Ok(StepWork::Ran);
         }
+        if self.sequencer_turn().await? == StepWork::Ran {
+            return Ok(StepWork::Ran);
+        }
         if self.wake_up_turn().await? == StepWork::Ran {
             return Ok(StepWork::Ran);
         }
         self.attempt_turn().await
+    }
+
+    /// One sequencer pass: moves the pending groups of the feed, as the
+    /// sequencer loop of a worker does.
+    async fn sequencer_turn(&self) -> Result<StepWork, StepError> {
+        let outcome = sequence_once(
+            &self.worker.pool,
+            StatementLog::Off,
+            SequenceBatch::DESIGN,
+            Some(&self.worker.pools),
+        )
+        .await
+        .map_err(|error| StepError::Engine {
+            stage: "feed sequencer pass",
+            cause: error.to_string(),
+            retryable: false,
+        })?;
+        Ok(match outcome {
+            SequencerOutcome::Moved { .. } => StepWork::Ran,
+            SequencerOutcome::NothingPending
+            | SequencerOutcome::AnotherSequencerRuns
+            | SequencerOutcome::CounterRowMissing => StepWork::NothingDue,
+        })
     }
 
     async fn recovery_turn(&self) -> Result<StepWork, StepError> {
@@ -469,54 +494,6 @@ fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
             error_message: error_message.unwrap_or_default(),
             error_data,
             retry_placement: RetryPlacement::SameClass,
-        },
-    }
-}
-
-/// The claimed task of `attempt`. Pure.
-fn claimed_task_of(
-    attempt: &PreparedBegunAttempt,
-    queue_names: &std::collections::HashMap<i16, String>,
-) -> ClaimedTask {
-    let queue_name = match queue_names.get(&attempt.queue_id) {
-        Some(name) => name.clone(),
-        None => panic!(
-            "the begun attempt of task run {} names queue id {}, which the runtime did not register",
-            attempt.task_run_id, attempt.queue_id
-        ),
-    };
-    ClaimedTask {
-        task_id: attempt.task_run_id,
-        task_name: attempt.task_name.clone(),
-        queue_name,
-        claimed_at: attempt.claimed_at,
-        claim_generation: attempt.claim_generation,
-        begun_at: attempt.begun_at,
-        retention_class_id: attempt.retention_class_id,
-        origin: attempt.origin,
-        execution: match attempt.execution_mode {
-            ExecutionMode::Isolated => ExecutionClass::Isolated,
-            ExecutionMode::SharedAsync => ExecutionClass::SharedAsync,
-            ExecutionMode::SharedThread => ExecutionClass::SharedThread,
-        },
-        task_origin: match attempt.workflow_run_id {
-            Some(_) => TaskOrigin::GraphNode,
-            None => TaskOrigin::Plain,
-        },
-        retry: RetryFacts {
-            retry_count: i32::from(attempt.attempt) - 1,
-            max_retries: i32::from(attempt.max_attempts) - 1,
-        },
-        options: match std::str::from_utf8(&attempt.options_encoded) {
-            Ok(text) => read_stored_options(Some(text)),
-            Err(refused) => crate::worker::retry::StoredOptions::Unreadable {
-                reason: format!("stored task_options are not UTF-8 text: {refused}"),
-            },
-        },
-        trace: RunTrace::NoCarrier,
-        trace_id: match attempt.trace_id {
-            Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
-            None => StoredTraceId::NoTraceId,
         },
     }
 }

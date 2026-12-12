@@ -397,6 +397,14 @@ pub const LOCK_NS_FEED_SEQUENCER: i32 = 1_213_354_831;
 /// applies an outbox row, and never waited for.
 pub const LOCK_NS_APP_OUTBOX_RELAY: i32 = 1_213_354_832;
 
+/// Advisory lock namespace for the partition DDL lock (`0x48525351`); the
+/// second key is `hashtext(<relation name>)`. Tried and never waited for: the
+/// creation of a leaf, of a class partition or of a feed leaf takes it on the
+/// relation it creates (transaction lock), and the concurrent detach of a
+/// leaf takes it on the parent of the leaf (session lock), because the server
+/// allows one pending detach for each parent.
+pub const LOCK_NS_PARTITION_DDL: i32 = 1_213_354_833;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,9 +456,10 @@ mod tests {
             LOCK_NS_APP_OUTBOX_CALL,
             LOCK_NS_FEED_SEQUENCER,
             LOCK_NS_APP_OUTBOX_RELAY,
+            LOCK_NS_PARTITION_DDL,
         ];
         assert_eq!(namespaces[0], 0x4852_5347);
-        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_5350);
+        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_5351);
         for pair in namespaces.windows(2) {
             assert_eq!(pair[1], pair[0] + 1);
         }

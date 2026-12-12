@@ -13,7 +13,7 @@
 //!   same database is refused ([`TestRuntimeError::DatabaseInUse`]).
 //! - A database that holds a production schema is refused
 //!   ([`TestRuntimeError::DatabaseIsProduction`]); a leftover test schema
-//!   (the marker table `horsies_test_clock`) that no runtime holds is dropped.
+//!   (the marker comment of the schema) that no runtime holds is dropped.
 //! - [`TestRuntime::close`] drops the schema `horsies`.
 
 #![deny(
@@ -31,9 +31,14 @@ mod clock;
 mod connection;
 mod crash;
 mod engine;
+mod feed_calls;
+#[cfg(test)]
+mod feed_tests;
 mod guard;
 mod recovery;
 pub mod replay_test;
+#[cfg(test)]
+mod retention_tests;
 mod stepping;
 
 use std::future::{Future, IntoFuture};
@@ -46,11 +51,16 @@ pub use bodies::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, DurableBody,
     RuntimeEnvironment, StandInFailure, StandInResult, StandIns, WorkflowCode,
 };
+use calls::LostReplyForm;
 pub use calls::{CallError, CallName, LoseReplyRefused};
 pub(crate) use clock::INSTALL_TEST_CLOCK_SQL;
+use clock::TEST_SCHEMA_MARKER;
 pub use clock::{ClockError, TestClock};
 pub(crate) use crash::{crash_site, is_crash_payload};
 pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
+pub use feed_calls::{
+    FeedGroupRead, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, FeedWindowRead,
+};
 pub use stepping::StepError;
 
 use connection::{plan_of, DirectConnection};
@@ -511,7 +521,8 @@ impl TestRuntime {
             answer
         })
         .await;
-        self.call_answer(call, outcome).await
+        self.call_answer_of(call, LostReplyForm::RepeatFindsApplied, outcome)
+            .await
     }
 
     /// Starts one workflow. As [`TestRuntime::send_task`], for
@@ -550,7 +561,8 @@ impl TestRuntime {
             answer
         })
         .await;
-        self.call_answer(call, outcome).await
+        self.call_answer_of(call, LostReplyForm::RepeatFindsApplied, outcome)
+            .await
     }
 
     /// A run id whose birth time is the test clock's time, so a send after a
@@ -577,9 +589,10 @@ impl TestRuntime {
 
     /// The answer of a wrapped call: a crash recovers the runtime, an armed
     /// lost reply for `call` replaces the answer of a committed call.
-    async fn call_answer<T>(
+    async fn call_answer_of<T>(
         &self,
         call: CallName,
+        form: LostReplyForm,
         outcome: Result<Result<T, String>, CrashUnwind>,
     ) -> Result<T, CallError> {
         match outcome {
@@ -594,9 +607,14 @@ impl TestRuntime {
                 })
             }
             Ok(Err(cause)) => Err(CallError::Refused { call, cause }),
-            Ok(Ok(answer)) => match self.take_lost_reply(call) {
-                true => Err(CallError::OutcomeUnknown { call }),
-                false => Ok(answer),
+            Ok(Ok(answer)) => match (self.take_lost_reply(call), form) {
+                (true, LostReplyForm::RepeatFindsApplied) => {
+                    Err(CallError::OutcomeUnknown { call })
+                }
+                (true, LostReplyForm::CallAgain) => {
+                    Err(CallError::OutcomeUnknownCallAgain { call })
+                }
+                (false, LostReplyForm::RepeatFindsApplied | LostReplyForm::CallAgain) => Ok(answer),
             },
         }
     }
@@ -740,6 +758,7 @@ async fn install_test_schema(
         }
         SchemaState::Absent | SchemaState::Empty => {}
     }
+    mark_test_schema(&direct).await?;
     let control = CoreHandle::open(
         &PostgresConfig::from_database_url(url),
         PoolProfile::Producer,
@@ -763,6 +782,22 @@ async fn install_test_schema(
         .await
         .map_err(|error| TestRuntimeError::ClockInstall(error.to_string()))?;
     Ok(control)
+}
+
+/// Creates the schema `horsies` when it is absent and sets its marker
+/// comment, in one statement batch (one transaction): the install that
+/// follows applies the chain into this empty schema, so no crash leaves an
+/// installed schema without the marker.
+async fn mark_test_schema(direct: &DirectConnection) -> Result<(), TestRuntimeError> {
+    let batch = format!(
+        "CREATE SCHEMA IF NOT EXISTS {HORSIES_SCHEMA}; \
+         COMMENT ON SCHEMA {HORSIES_SCHEMA} IS '{TEST_SCHEMA_MARKER}'"
+    );
+    direct
+        .client()
+        .batch_execute(&batch)
+        .await
+        .map_err(|error| TestRuntimeError::Install(format!("the marker of the schema: {error}")))
 }
 
 async fn boot_worker(

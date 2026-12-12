@@ -1143,8 +1143,8 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
 use std::sync::Arc;
 
+use crate::core::defaults::LOCK_NS_PARTITION_DDL;
 use crate::core::history::names::FEED_EVENTS;
-use crate::core::history::partitions::ddl_lock::LOCK_NS_PARTITION_DDL;
 use crate::core::history::periods::uuid_utc_date;
 use crate::core::history::purge::test_fixture::purged_class_of;
 use crate::core::history::purge::{run_purge_pass, PurgeOptions};
@@ -1243,7 +1243,7 @@ async fn a_leaf_creation_that_another_session_holds_is_left_to_it_and_made_at_th
     assert!(relation_exists(&fx.pool, leaf.as_str()).await);
 }
 
-/// A detach that another session runs is left to it: the drop pass writes
+/// A detach that another session runs on the same parent is left to it: the drop pass writes
 /// the held outcome and no detach, and the pass after finishes the drop.
 #[tokio::test]
 async fn a_detach_that_another_session_holds_is_left_to_it_and_dropped_at_the_next_pass() {
@@ -1258,7 +1258,8 @@ async fn a_detach_that_another_session_holds_is_left_to_it_and_dropped_at_the_ne
     fx.advance_clock(15 * DAY).await;
 
     let leaf = period_leaf_name("horsies_task_runs", class, lower_date).expect("a leaf name");
-    let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
+    let parent = class_partition_name("horsies_task_runs", class).expect("a class partition name");
+    let holder = hold_ddl_lock(fx.pool.url(), parent.as_str()).await;
     let held = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
         .await
         .expect("a drop pass");
@@ -1485,4 +1486,129 @@ async fn forever_class_never_pruned() {
     .await
     .expect("count the ranges");
     assert_eq!(ranges, 0, "a forever class has no range row");
+}
+
+// ---------------------------------------------------------------------------
+// One pending detach for each parent.
+// ---------------------------------------------------------------------------
+
+/// The server allows one pending `DETACH ... CONCURRENTLY` for each parent:
+/// while a leaf of a class partition waits for an old transaction, the detach
+/// of any other leaf of the same class partition fails with SQLSTATE `55000`.
+/// The detach lock is on the parent, and a worker that holds it finishes the
+/// pending detach of another leaf before it detaches its own. Two workers run
+/// the drop pass over two ranges of one class: the first leaves a leaf
+/// pending under an open reader, the second drops the other range while the
+/// first leaf is still pending, and two passes at once end clean.
+#[tokio::test]
+async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_workers_end_clean() {
+    let pool = crate::test_support::migrated_pool().await;
+    let first_worker = session_core_pool_for_test_url(pool.url(), 4);
+    let second_worker = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let older = covered_task_range(&first_worker, 1, Utc::now() - ChronoDuration::days(6)).await;
+    let newer = covered_task_range(&first_worker, 1, Utc::now() - ChronoDuration::days(5)).await;
+    let closed = close_eligible_ranges(&first_worker, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close past ranges");
+    assert_eq!(closed.closed_count(), 2, "{closed:?}");
+    sql::query(
+        "UPDATE horsies.horsies_partition_ranges \
+         SET closed_at = horsies.horsies_now() - interval '2 days' \
+         WHERE range_id IN ($1, $2)",
+    )
+    .bind(older.range_id)
+    .bind(newer.range_id)
+    .execute(&pool)
+    .await
+    .expect("expire both ranges");
+    let table = TASK_FACT_TABLES[0].table_name;
+    let older_leaf = period_leaf_name(table, 1, older.lower_date).unwrap();
+    let newer_leaf = period_leaf_name(table, 1, newer.lower_date).unwrap();
+
+    // The first worker detaches the older range under an open reader: its
+    // first leaf stays pending. Only this range is a candidate of the pass.
+    let reader = crate::test_support::connect(pool.url()).await;
+    reader.batch_execute("BEGIN").await.expect("begin reader");
+    let _count: i64 = reader
+        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .await
+        .expect("read horsies_task_runs")
+        .get(0);
+    let short = DropOptions {
+        detach_lock_timeout_ms: 150,
+        max_ranges_per_pass: Some(1),
+        ..DropOptions::default()
+    };
+    let deferred = drop_expired_ranges(&first_worker, StatementLog::Off, &short)
+        .await
+        .expect("the first worker's pass under the open reader");
+    assert_eq!(
+        deferred.fact_outcomes,
+        vec![RangeDropOutcome::DetachDeferred {
+            range_id: older.range_id,
+            retention_class_id: 1,
+            pending_leaf: older_leaf.as_str().to_owned(),
+        }]
+    );
+    reader.batch_execute("COMMIT").await.expect("commit reader");
+    drop(reader);
+
+    // Take the older range out of the next pass: its leaf stays pending.
+    sql::query("UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE range_id = $1")
+        .bind(older.range_id)
+        .execute(&pool)
+        .await
+        .expect("hold the older range back");
+
+    // The second worker drops the newer range while the older leaf is pending.
+    let second = drop_expired_ranges(&second_worker, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("the second worker's pass");
+    assert_eq!(
+        second.fact_outcomes,
+        vec![RangeDropOutcome::Dropped {
+            range_id: newer.range_id,
+            retention_class_id: 1,
+            leaves_dropped: 5,
+        }],
+        "the newer range detaches although the older leaf was pending"
+    );
+    assert!(!relation_exists(&pool, newer_leaf.as_str()).await);
+
+    // Both ranges are candidates again; two passes run at once.
+    sql::query("UPDATE horsies.horsies_partition_ranges SET state = 3 WHERE range_id = $1")
+        .bind(older.range_id)
+        .execute(&pool)
+        .await
+        .expect("make the older range a candidate again");
+    let options = DropOptions::default();
+    let (left, right) = tokio::join!(
+        drop_expired_ranges(&first_worker, StatementLog::Off, &options),
+        drop_expired_ranges(&second_worker, StatementLog::Off, &options),
+    );
+    left.expect("the first worker's concurrent pass");
+    right.expect("the second worker's concurrent pass");
+    let later = drop_expired_ranges(&first_worker, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("a pass after the concurrent passes");
+    assert!(
+        later
+            .fact_outcomes
+            .iter()
+            .all(|outcome| !matches!(outcome, RangeDropOutcome::DetachDeferred { .. })),
+        "{later:?}"
+    );
+    assert!(!relation_exists(&pool, older_leaf.as_str()).await);
+    let dropped: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE range_id IN ($1, $2) AND state = 4",
+    )
+    .bind(older.range_id)
+    .bind(newer.range_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count the dropped ranges");
+    assert_eq!(dropped, 2);
+    first_worker.close();
+    second_worker.close();
 }

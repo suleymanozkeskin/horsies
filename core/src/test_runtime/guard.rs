@@ -7,8 +7,8 @@
 //!   ([`GuardRefusal::InUse`]). The server releases the lock when the
 //!   holder's session ends, so a runtime that died leaves no lock.
 //! - The state of the schema `horsies` ([`SchemaState`]) decides what the
-//!   runtime does with the database: a schema with no marker table
-//!   (`horsies_test_clock`) and at least one relation is a production
+//!   runtime does with the database: a schema with at least one relation
+//!   and without the marker comment ([`TEST_SCHEMA_MARKER`]) is a production
 //!   schema and is refused ([`GuardRefusal::IsProduction`]); a marked
 //!   schema that no runtime holds is a leftover test schema and is dropped
 //!   before the runtime installs its own.
@@ -25,7 +25,7 @@
 use tokio_postgres::types::ToSql;
 use tokio_postgres::Row;
 
-use super::clock::TEST_CLOCK_TABLE;
+use super::clock::TEST_SCHEMA_MARKER;
 use super::connection::DirectConnection;
 use crate::db::{ConnectPlan, LockSession, LockStatement, SessionLockFailure, HORSIES_SCHEMA};
 
@@ -71,9 +71,9 @@ pub(crate) enum SchemaState {
     Absent,
     /// The schema exists and holds no relation.
     Empty,
-    /// The schema holds the marker table of a test runtime.
+    /// The schema carries the marker comment of a test runtime.
     TestSchema,
-    /// The schema holds relations and no marker table.
+    /// The schema holds relations and has no marker comment.
     ProductionSchema,
 }
 
@@ -82,8 +82,8 @@ pub(crate) enum SchemaState {
 pub enum GuardRefusal {
     /// The database holds a production schema.
     #[error(
-        "the database holds a production schema `{HORSIES_SCHEMA}` (it has no `{TEST_CLOCK_TABLE}` \
-         marker table): a test runtime never touches it"
+        "the database holds a production schema `{HORSIES_SCHEMA}` (its comment is not \
+         `{TEST_SCHEMA_MARKER}`): a test runtime never touches it"
     )]
     IsProduction,
     /// Another live runtime holds the database.
@@ -130,11 +130,11 @@ pub(crate) async fn read_schema_state(
         .query_one(
             "SELECT \
                EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS schema_exists, \
-               EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                       WHERE n.nspname = $1 AND c.relname = $2) AS marked, \
+               coalesce((SELECT obj_description(n.oid, 'pg_namespace') = $2 \
+                         FROM pg_namespace n WHERE n.nspname = $1), false) AS marked, \
                EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                        WHERE n.nspname = $1) AS has_relations",
-            &[&HORSIES_SCHEMA, &TEST_CLOCK_TABLE],
+            &[&HORSIES_SCHEMA, &TEST_SCHEMA_MARKER],
         )
         .await
         .map_err(|error| GuardRefusal::Failed {

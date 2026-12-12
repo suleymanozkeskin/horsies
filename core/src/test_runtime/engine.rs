@@ -42,6 +42,7 @@ use crate::db::{ConnectPlan, CorePool, LoopWork};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::executor::slots::OutcomeWriter;
+use crate::worker::from_manifest::claimed::QueueNames;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
 use crate::worker::liveness::LivenessState;
@@ -121,7 +122,7 @@ pub(crate) struct Worker {
     pub(crate) coordinator: Arc<WorkerCoordinator>,
     pub(crate) writer: OutcomeWriter,
     pub(crate) ids: RegisteredIds,
-    pub(crate) queue_names: HashMap<i16, String>,
+    pub(crate) queue_names: QueueNames,
     pub(crate) stop: CancellationToken,
 }
 
@@ -152,11 +153,7 @@ impl Worker {
             inputs.wake_up_crash_limit,
         )
         .map_err(|error| WorkerBootRefused::WakeUpPolicy(error.to_string()))?;
-        let queue_names = ids
-            .queues
-            .iter()
-            .map(|(name, id)| (*id, name.clone()))
-            .collect();
+        let queue_names = QueueNames::of_registered(&ids.queues);
         let (coordinator, writer) = coordinator_of(&pools, &ids, inputs, policy);
         Ok(Worker {
             _handle: handle,
@@ -381,9 +378,15 @@ fn coordinator_of(
 
 /// The passes of one recovery turn of a test runtime: every pass but the
 /// partition maintenance, which the runtime runs on a clock move.
+///
+/// The purge runs at every turn (`purge_every` is zero): a test moves the
+/// clock and expects the purge of the ranges that the move made due. Its
+/// report is in the report of the turn, and a turn whose purge changed a
+/// row counts as a step that ran.
 fn reaper_options() -> ReaperPassOptions {
     ReaperPassOptions {
         run_partition_maintenance: false,
+        purge_every: Duration::ZERO,
         ..ReaperPassOptions::default()
     }
 }

@@ -41,7 +41,7 @@ use crate::core::history::outcomes::{
 };
 use crate::core::history::partitions::catalog::{
     checkout_maintenance, decode_family, feed_counter_exists, inspect_leaf_attachment_on,
-    relation_exists_in, unnamed_column, LeafAttachState,
+    pending_detach_leaves_of_parent_on, relation_exists_in, unnamed_column, LeafAttachState,
 };
 use crate::core::history::partitions::ddl_lock::{
     release_ddl_session_lock_on, try_ddl_session_lock_on, DdlLockAnswer,
@@ -695,10 +695,8 @@ async fn detach_leaves(
                 leaves_finalized += usize::from(finalized);
                 detached_leaves.push((class_partition, leaf));
             }
-            LeafDetach::Deferred => {
-                return Ok(LeavesDetached::Deferred {
-                    pending_leaf: leaf.as_str().to_owned(),
-                });
+            LeafDetach::Deferred { pending_leaf } => {
+                return Ok(LeavesDetached::Deferred { pending_leaf });
             }
             LeafDetach::HeldByAnotherWorker => return Ok(LeavesDetached::HeldByAnotherWorker),
         }
@@ -931,10 +929,10 @@ async fn detach_and_drop_feed_leaf(
     let finalized = match step {
         LeafDetach::Gone | LeafDetach::AlreadyDetached => false,
         LeafDetach::Detached { finalized } => finalized,
-        LeafDetach::Deferred => {
+        LeafDetach::Deferred { pending_leaf } => {
             return Ok(FeedLeafDropOutcome::DetachDeferred {
                 lower_position,
-                leaf_name: leaf.as_str().to_owned(),
+                leaf_name: pending_leaf,
             });
         }
         LeafDetach::HeldByAnotherWorker => {
@@ -972,7 +970,7 @@ async fn detach_and_drop_feed_leaf(
 }
 
 /// What the detach of one leaf under its lock did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum LeafDetach {
     /// The leaf does not exist.
     Gone,
@@ -981,17 +979,22 @@ enum LeafDetach {
     /// This call detached the leaf (`finalized`: by finishing a pending
     /// detach).
     Detached { finalized: bool },
-    /// The detach hit the session lock timeout and stays pending for the
-    /// next pass.
-    Deferred,
-    /// Another session holds the DDL lock of the leaf; nothing ran.
+    /// A detach hit the session lock timeout and stays pending for the next
+    /// pass. `pending_leaf` is the leaf that stays pending: the leaf of this
+    /// call, or another leaf of the same parent that had to finish first.
+    Deferred { pending_leaf: String },
+    /// Another session holds the DDL lock of the parent; nothing ran.
     HeldByAnotherWorker,
 }
 
-/// Detaches `leaf` from `parent` under the tried session DDL lock of `leaf`.
-/// The attachment is read after the lock is held, so the statement fits the
-/// state that no other worker can change meanwhile: a leaf that another
-/// worker detached already is not detached again.
+/// Detaches `leaf` from `parent` under the tried session DDL lock of
+/// `parent`. The server allows one pending detach for each parent, so the
+/// lock covers the parent and not the leaf: two leaves of one parent never
+/// detach at the same time. The attachment is read after the lock is held,
+/// so the statement fits the state that no other worker can change
+/// meanwhile: a leaf that another worker detached already is not detached
+/// again, and a pending detach of another leaf of the parent is finished
+/// before this leaf detaches.
 async fn detach_leaf_under_lock(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -1004,7 +1007,7 @@ async fn detach_leaf_under_lock(
             Duration::from_millis(lock_timeout_ms),
         ))
     };
-    match try_ddl_session_lock_on(conn, log, leaf.as_str(), lock_bound()).await {
+    match try_ddl_session_lock_on(conn, log, parent.as_str(), lock_bound()).await {
         Ok(DdlLockAnswer::Held) => {}
         Ok(DdlLockAnswer::HeldByAnotherSession) => return Ok(LeafDetach::HeldByAnotherWorker),
         Err(error) => {
@@ -1013,7 +1016,7 @@ async fn detach_leaf_under_lock(
         }
     }
     let outcome = detach_inspected_leaf(conn, log, parent, leaf, lock_timeout_ms).await;
-    release_ddl_session_lock_on(conn, log, leaf.as_str(), lock_bound()).await;
+    release_ddl_session_lock_on(conn, log, parent.as_str(), lock_bound()).await;
     outcome
 }
 
@@ -1033,6 +1036,28 @@ async fn detach_inspected_leaf(
         LeafAttachState::Detached => return Ok(LeafDetach::AlreadyDetached),
         LeafAttachState::Attached { detach_pending, .. } => detach_pending,
     };
+    if let Some(other_leaf) = other_pending_leaf(
+        conn,
+        log,
+        parent,
+        leaf,
+        inspect_deadline_of(lock_timeout_ms),
+    )
+    .await?
+    {
+        let finish_other = PartitionDdl::DetachFinalize {
+            parent: parent.clone(),
+            leaf: other_leaf.clone(),
+        };
+        match run_detach_with_lock_timeout(conn, log, &finish_other, lock_timeout_ms).await? {
+            DetachStepOutcome::Detached => {}
+            DetachStepOutcome::Deferred => {
+                return Ok(LeafDetach::Deferred {
+                    pending_leaf: other_leaf.as_str().to_owned(),
+                })
+            }
+        }
+    }
     let ddl = match detach_pending {
         true => PartitionDdl::DetachFinalize {
             parent: parent.clone(),
@@ -1047,8 +1072,37 @@ async fn detach_inspected_leaf(
         DetachStepOutcome::Detached => Ok(LeafDetach::Detached {
             finalized: detach_pending,
         }),
-        DetachStepOutcome::Deferred => Ok(LeafDetach::Deferred),
+        DetachStepOutcome::Deferred => Ok(LeafDetach::Deferred {
+            pending_leaf: leaf.as_str().to_owned(),
+        }),
     }
+}
+
+fn inspect_deadline_of(lock_timeout_ms: u64) -> WorkDeadline {
+    WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
+        Duration::from_millis(lock_timeout_ms),
+    ))
+}
+
+/// The leaf of `parent`, other than `leaf`, whose concurrent detach is
+/// pending. The caller holds the DDL lock of `parent`, so only a session
+/// that took the lock before can have left it.
+async fn other_pending_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    parent: &SqlIdentifier,
+    leaf: &SqlIdentifier,
+    deadline: WorkDeadline,
+) -> Result<Option<SqlIdentifier>, HistoryError> {
+    let pending = pending_detach_leaves_of_parent_on(conn, log, parent.as_str(), deadline).await?;
+    let other = pending.into_iter().find(|name| name != leaf.as_str());
+    other
+        .map(|name| {
+            SqlIdentifier::parse(&name).map_err(|error| {
+                HistoryError::contract(format!("invalid pending leaf identifier {name}: {error}"))
+            })
+        })
+        .transpose()
 }
 
 /// Runs `DETACH PARTITION ... CONCURRENTLY` or `FINALIZE` in autocommit under
@@ -1096,14 +1150,8 @@ async fn run_detach_with_lock_timeout(
         Ok(()) => Ok(DetachStepOutcome::Detached),
         Err(StatementFailure::StatementRefused { cause, .. })
             if *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE
-                || *cause.server_error().code() == SqlState::QUERY_CANCELED
-                || (matches!(ddl, PartitionDdl::DetachConcurrently { .. })
-                    && *cause.server_error().code()
-                        == SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE) =>
+                || *cause.server_error().code() == SqlState::QUERY_CANCELED =>
         {
-            // `55000` on a concurrent detach: a session outside this worker's
-            // DDL lock (an older release) has the same detach pending; the
-            // next pass finishes it.
             Ok(DetachStepOutcome::Deferred)
         }
         Err(failure) => Err(HistoryError::Statement(failure)),

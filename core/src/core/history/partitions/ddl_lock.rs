@@ -8,12 +8,15 @@
 //! again.
 //!
 //! - A DDL that runs in a transaction (a leaf creation, a feed leaf creation)
-//!   takes a transaction lock ([`try_ddl_lock_in`]): the commit or the
+//!   takes a transaction lock on the relation that it creates ([`try_ddl_lock_in`]): the commit or the
 //!   rollback of the transaction ends it.
 //! - `DETACH PARTITION ... CONCURRENTLY` cannot run in a transaction block,
 //!   so no transaction lock can span it. A detach takes a session lock on
 //!   the connection that runs it ([`try_ddl_session_lock_on`]) and releases
-//!   it after the statement ([`release_ddl_session_lock_on`]). A connection
+//!   it after the statement ([`release_ddl_session_lock_on`]). The lock is on
+//!   the parent of the leaf, not on the leaf: the server allows one pending
+//!   detach for each parent, so two leaves of one parent must not detach at
+//!   the same time. A connection
 //!   that fails to release is discarded, which ends its session and the lock.
 //!
 //! Correctness does not depend on the lock: the server arbitrates two
@@ -32,13 +35,9 @@
 )]
 
 use crate::broker::core_rows::{column, one_row, query_in, query_on, StatementLog};
+use crate::core::defaults::LOCK_NS_PARTITION_DDL;
 use crate::core::history::errors::HistoryError;
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
-
-/// The advisory lock namespace of the partition DDL lock (`0x48525351`); the
-/// second key is `hashtext(<relation name>)`. The next free namespace after
-/// the namespaces of `crate::core::defaults`.
-pub(crate) const LOCK_NS_PARTITION_DDL: i32 = 1_213_354_833;
 
 /// What a try of the partition DDL lock answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

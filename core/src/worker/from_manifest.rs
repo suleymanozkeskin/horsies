@@ -59,7 +59,7 @@
 mod attempt_confirmations;
 mod boot;
 mod child_exits;
-mod claimed;
+pub(crate) mod claimed;
 mod claimed_ahead;
 #[cfg(test)]
 mod claimed_ahead_tests;

@@ -112,6 +112,18 @@ static INSPECT_LEAF_ATTACHMENT: TypedStatement = TypedStatement::new(
     &[ParameterType::Text, ParameterType::Text],
 );
 
+static PENDING_DETACH_LEAVES_OF_PARENT: TypedStatement = TypedStatement::new(
+    "partition_pending_detach_leaves_of_parent",
+    "SELECT c.relname::text AS leaf_name \
+     FROM pg_class p \
+     JOIN pg_namespace n ON n.oid = p.relnamespace \
+     JOIN pg_inherits i ON i.inhparent = p.oid \
+     JOIN pg_class c ON c.oid = i.inhrelid \
+     WHERE n.nspname = $2 AND p.relname = $1 AND i.inhdetachpending \
+     ORDER BY c.relname",
+    &[ParameterType::Text, ParameterType::Text],
+);
+
 static HAS_CONSTRAINT: TypedStatement = TypedStatement::new(
     "partition_has_constraint",
     "SELECT EXISTS ( \
@@ -461,6 +473,35 @@ pub(crate) async fn inspect_leaf_attachment_in(
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     decode_leaf_attach_state(rows)
+}
+
+/// Reads the leaves of `parent` whose concurrent detach is pending, in name
+/// order. The server allows one pending detach for each parent: while one
+/// leaf is pending, `DETACH ... CONCURRENTLY` of any other leaf of the same
+/// parent fails with SQLSTATE `55000`.
+pub(crate) async fn pending_detach_leaves_of_parent_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    parent_name: &str,
+    deadline: WorkDeadline,
+) -> Result<Vec<String>, HistoryError> {
+    let name = parent_name.to_owned();
+    let schema = HORSIES_SCHEMA;
+    let bound = PENDING_DETACH_LEAVES_OF_PARENT
+        .bind()
+        .value(&name)
+        .value(&schema)
+        .finish();
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(column::<String>(
+                row,
+                &PENDING_DETACH_LEAVES_OF_PARENT,
+                "leaf_name",
+            )?)
+        })
+        .collect()
 }
 
 fn decode_leaf_attach_state(rows: Vec<Row>) -> Result<LeafAttachState, HistoryError> {
