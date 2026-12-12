@@ -27,8 +27,6 @@ pub mod failure_cause;
 pub mod log_targets;
 pub mod manifest;
 pub mod manifest_schema;
-// Deferred to observability phase
-// pub mod monitoring;
 pub mod process_exit;
 pub mod process_runtime;
 pub mod scheduler_manifest;
@@ -39,9 +37,8 @@ mod stored_form_vectors;
 pub mod telemetry;
 #[cfg(test)]
 pub(crate) mod test_support;
-// Deferred to observability phase
-// #[cfg(feature = "web")]
-// pub mod web;
+#[cfg(feature = "web")]
+pub mod web;
 pub(crate) mod worker;
 pub mod worker_manifest;
 pub(crate) mod workflow_engine;

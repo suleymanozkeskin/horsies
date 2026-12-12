@@ -332,26 +332,3 @@
   mix-blend-mode: overlay;
   opacity: var(--mesh-grain-opacity);
 }
-
-/* The DAG canvas draws its own chrome; keep it on the token palette. The
-   xyflow dist stylesheet arrives in the route-split chunk AFTER this file,
-   so equal-specificity rule overrides lose by order — its own theming
-   variables cannot, because the dist rules consume them. */
-.react-flow {
-  --xy-controls-button-background-color: transparent;
-  --xy-controls-button-background-color-hover: var(--surface-hover);
-  --xy-controls-button-border-color: var(--hairline);
-  --xy-controls-button-color: var(--foreground);
-  --xy-controls-button-color-hover: var(--foreground);
-  --xy-controls-box-shadow: var(--liquid-rim), var(--liquid-glow),
-    var(--liquid-drop);
-}
-
-/* The zoom controls are navigation glass: a vertical capsule. The dist sets
-   no fill, filter or radius on the cluster, so this rule wins regardless of
-   load order; its shadow comes through the variable above. */
-.react-flow__controls {
-  @apply liquid-glass;
-  overflow: hidden;
-  border-radius: 9999px;
-}

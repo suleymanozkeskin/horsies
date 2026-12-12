@@ -1,10 +1,9 @@
 // Application chrome and the boot-time gates.
 //
-// Five conditions stop the UI before any surface renders: the viewer is not
-// authorized, /api/meta is unreachable, the database has no horsies schema, it
-// holds a horsies 0.x schema, or its schema state could not be determined at
-// all. A schema mismatch is not a stop — it degrades the whole UI to read-only
-// with a persistent banner.
+// Four conditions stop the UI before any surface renders: the viewer is not
+// authorized, /api/meta is unreachable, the database has no horsies schema, or
+// its schema state could not be determined at all. A schema mismatch refuses
+// every read, so it stops the UI too, with the versions in words.
 //
 // Layout: a static backdrop fills the viewport. The top bar sits on it as
 // glass capsules (brand, page switch, status). Every page renders in one
@@ -16,27 +15,26 @@ import type { ReactNode } from 'react';
 import { AlertTriangle, Database, DatabaseZap, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
-import { CapabilityProvider } from '@/actions/capability';
 import logoUrl from '@/assets/horsies-logo.svg';
-import { ErrorState } from '@/components/monitoring/states';
+import { ErrorState } from '@/components/views/error-state';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
-import { useLiveMode } from '@/events/live-provider';
 import { useMeta } from '@/hooks/use-meta';
 import { ApiError } from '@/lib/http';
 import {
+  mismatchMessage,
   NO_SCHEMA_MESSAGE,
   SCHEMA_UNREACHABLE_MESSAGE,
-  ZERO_X_SCHEMA_MESSAGE,
-  schemaBannerMessage,
-  schemaState,
-  type BannerSchemaState,
+  shellGate,
 } from '@/lib/schema-state';
-import type { MonitoringMeta } from '@/types/meta';
+import type { Meta } from '@/types/api';
 
 const NAV = [
   { to: '/', label: 'Tasks' },
-  { to: '/workflows', label: 'Workflows' },
+  { to: '/workflows', label: 'Durable functions' },
+  { to: '/quarantines', label: 'Quarantines' },
+  { to: '/run-limits', label: 'Run limits' },
+  { to: '/schedules', label: 'Schedules' },
   { to: '/workers', label: 'Workers' },
 ] as const;
 
@@ -72,58 +70,6 @@ function FullScreen({
   );
 }
 
-/** Read-only banner shown for the whole session while the schema mismatches. */
-function SchemaBanner({
-  meta,
-  state,
-}: {
-  meta: MonitoringMeta;
-  state: BannerSchemaState;
-}): ReactNode {
-  return (
-    <div
-      role="status"
-      className="flex shrink-0 items-center gap-2 border-b px-(--shell-pad-inline) py-2 text-sm"
-      style={{
-        borderColor: 'var(--warning-dark)',
-        background: 'var(--warning-bg)',
-      }}
-    >
-      <AlertTriangle
-        className="size-4 shrink-0"
-        style={{ color: 'var(--warning-dark)' }}
-        aria-hidden
-      />
-      <span>{schemaBannerMessage(meta, state)}</span>
-    </div>
-  );
-}
-
-function LiveIndicator(): ReactNode {
-  const mode = useLiveMode();
-  return (
-    <span
-      className="flex items-center gap-1.5 px-2 text-xs font-medium"
-      title={
-        mode === 'events'
-          ? 'Live updates are streaming from the server.'
-          : 'The event stream is disconnected; falling back to interval polling.'
-      }
-    >
-      <span
-        className="size-2 shrink-0 rounded-full"
-        style={{
-          background: mode === 'events' ? 'var(--success)' : 'var(--warning-dark)',
-        }}
-        aria-hidden
-      />
-      <span className="max-sm:sr-only">
-        {mode === 'events' ? 'live' : 'polling'}
-      </span>
-    </span>
-  );
-}
-
 /** The top bar: three capsules on the backdrop. */
 function TopBar({ version }: { version: string }): ReactNode {
   return (
@@ -156,7 +102,6 @@ function TopBar({ version }: { version: string }): ReactNode {
         </Capsule>
       </nav>
       <Capsule className="ml-auto pl-2">
-        <LiveIndicator />
         <CapsuleSeparator className="max-sm:hidden" />
         <span className="px-1 font-mono text-xs font-medium max-sm:hidden">
           v{version}
@@ -167,6 +112,34 @@ function TopBar({ version }: { version: string }): ReactNode {
   );
 }
 
+/** The boot screens: the verdict that stops the UI, or `null` when it opens. */
+function gateScreen(meta: Meta): ReactNode {
+  switch (shellGate(meta)) {
+    case 'open':
+      return null;
+    case 'unknown':
+      // Checked before `absent`: an unreachable database must never be
+      // reported as an uninitialized one.
+      return (
+        <FullScreen icon={DatabaseZap} title="Database unreachable">
+          <p className="text-sm text-muted-foreground">{SCHEMA_UNREACHABLE_MESSAGE}</p>
+        </FullScreen>
+      );
+    case 'absent':
+      return (
+        <FullScreen icon={Database} title="No horsies schema">
+          <p className="text-sm text-muted-foreground">{NO_SCHEMA_MESSAGE}</p>
+        </FullScreen>
+      );
+    case 'mismatch':
+      return (
+        <FullScreen icon={AlertTriangle} title="Schema version differs">
+          <p className="text-sm text-muted-foreground">{mismatchMessage(meta)}</p>
+        </FullScreen>
+      );
+  }
+}
+
 export function AppShell(): ReactNode {
   const { meta, isLoading, error, refetch } = useMeta();
 
@@ -174,7 +147,7 @@ export function AppShell(): ReactNode {
     return (
       <FullScreen icon={ShieldOff} title="Not authorized">
         <p className="text-sm text-muted-foreground">
-          This deployment did not authorize you to view monitoring data.
+          This deployment did not authorize you to view this data.
         </p>
       </FullScreen>
     );
@@ -182,11 +155,11 @@ export function AppShell(): ReactNode {
 
   if (error !== null && error !== undefined) {
     return (
-      <FullScreen icon={AlertTriangle} title="Could not reach the monitoring API">
+      <FullScreen icon={AlertTriangle} title="Could not reach the web API">
         <ErrorState
           message={
             error instanceof ApiError
-              ? (error.detail ?? `HTTP ${error.status}`)
+              ? `${error.code ?? `HTTP ${error.status}`}: ${error.detail ?? 'no detail'}`
               : 'The request could not be sent.'
           }
           onRetry={refetch}
@@ -199,48 +172,22 @@ export function AppShell(): ReactNode {
     return (
       <FullScreen icon={Database} title="Loading">
         <p className="text-sm text-muted-foreground">
-          {isLoading ? 'Contacting the monitoring API…' : 'No data.'}
+          {isLoading ? 'Contacting the web API…' : 'No data.'}
         </p>
       </FullScreen>
     );
   }
 
-  // Checked before `absent`: an unreachable database must never be reported as
-  // an uninitialized one, which would tell an operator to initialize a database
-  // that is merely down.
-  if (schemaState(meta) === 'unknown') {
-    return (
-      <FullScreen icon={DatabaseZap} title="Database unreachable">
-        <p className="text-sm text-muted-foreground">
-          {SCHEMA_UNREACHABLE_MESSAGE}
-        </p>
-      </FullScreen>
-    );
+  const gate = gateScreen(meta);
+  if (gate !== null) {
+    return gate;
   }
 
-  if (schemaState(meta) === 'absent') {
-    return (
-      <FullScreen icon={Database} title="No horsies schema">
-        <p className="text-sm text-muted-foreground">{NO_SCHEMA_MESSAGE}</p>
-      </FullScreen>
-    );
-  }
-
-  if (schemaState(meta) === 'zero_x') {
-    return (
-      <FullScreen icon={Database} title="horsies 0.x schema">
-        <p className="text-sm text-muted-foreground">{ZERO_X_SCHEMA_MESSAGE}</p>
-      </FullScreen>
-    );
-  }
-
-  const state = schemaState(meta);
   return (
-    <CapabilityProvider meta={meta}>
+    <>
       <Backdrop />
       <TopBar version={meta.horsies_version} />
       <div className="window-surface fixed inset-x-(--shell-gap) top-(--shell-header) bottom-(--shell-gap) flex flex-col overflow-hidden rounded-2xl">
-        {state === 'mismatch' && <SchemaBanner meta={meta} state={state} />}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--shell-pad-inline) py-(--shell-pad-block)">
             <Outlet />
@@ -253,6 +200,6 @@ export function AppShell(): ReactNode {
           />
         </div>
       </div>
-    </CapabilityProvider>
+    </>
   );
 }

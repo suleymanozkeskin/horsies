@@ -9,7 +9,6 @@ use std::sync::Arc;
 use include_dir::{include_dir, Dir};
 use percent_encoding::percent_decode_str;
 
-use super::events::python_json_text;
 use super::trace_link::TraceLink;
 
 static EMBEDDED_UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/webui-dist");
@@ -20,7 +19,7 @@ pub const ASSETS_MISSING_DETAIL: &str = "horsies web UI assets are not built. \
 /// The settings of the page. `trace_link` is the link of a task's trace id
 /// in the task detail, which `/api/meta` reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MonitoringUiConfig {
+pub struct WebUiConfig {
     pub custom_css_url: Option<String>,
     pub trace_link: TraceLink,
 }
@@ -156,16 +155,44 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
     }
 }
 
-/// The runtime config object of the page as Python's `json.dumps` writes it
-/// with its defaults:
-/// `{"basePath": ..., "apiBase": ...}`, a space after each `:` and `,`, and
-/// each text escaped to ASCII. Pure.
+/// The runtime config object of the page: `{"basePath": ..., "apiBase": ...}`
+/// with each text escaped to ASCII (a character above U+007E is written as
+/// `\uXXXX`), so the object is safe inside a `<script>` element. Pure.
 pub(crate) fn runtime_config_json(base_path: &str, api_base: &str) -> String {
     format!(
         "{{\"basePath\": {}, \"apiBase\": {}}}",
-        python_json_text(base_path),
-        python_json_text(api_base),
+        ascii_json_text(base_path),
+        ascii_json_text(api_base),
     )
+}
+
+/// A JSON text literal with `"` and `\\` escaped, the control characters by
+/// their short escapes, and every character outside U+0020 to U+007E as
+/// `\uXXXX` (lowercase hex, a surrogate pair above U+FFFF). Pure.
+pub(crate) fn ascii_json_text(text: &str) -> String {
+    let mut written = String::with_capacity(text.len() + 2);
+    written.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => written.push_str("\\\""),
+            '\\' => written.push_str("\\\\"),
+            '\n' => written.push_str("\\n"),
+            '\r' => written.push_str("\\r"),
+            '\t' => written.push_str("\\t"),
+            '\u{08}' => written.push_str("\\b"),
+            '\u{0c}' => written.push_str("\\f"),
+            '<' | '>' | '&' => written.push_str(&format!("\\u{:04x}", u32::from(character))),
+            ' '..='~' => written.push(character),
+            other => {
+                let mut units = [0_u16; 2];
+                for unit in other.encode_utf16(&mut units) {
+                    written.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    written.push('"');
+    written
 }
 
 fn head_close_position(index_html: &str) -> Option<usize> {
