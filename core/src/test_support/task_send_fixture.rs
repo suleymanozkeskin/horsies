@@ -19,25 +19,8 @@ use crate::core::history::commands::CoverageOptions;
 use crate::db::CorePool;
 use crate::test_support::sql::{self, TestPool};
 
-/// Replaces `horsies_now()` and `horsies_clock_timestamp()` with the server
-/// clock plus a forward offset, which `horsies_test_clock_advance(interval)`
-/// moves. Install it before the first statement that reads the clock.
-pub(crate) const INSTALL_TEST_CLOCK_SQL: &str = "\
-CREATE TABLE horsies.horsies_test_clock ( \
-    only_row boolean NOT NULL, \
-    offset_by interval NOT NULL, \
-    CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
-    CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
-    CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
-); \
-INSERT INTO horsies.horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
-    AS 'SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
-    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-CREATE FUNCTION horsies.horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
-    UPDATE horsies.horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
-$$;";
+/// The SQL of the test clock lives with the test runtime that owns it.
+pub(crate) use crate::test_runtime::INSTALL_TEST_CLOCK_SQL;
 
 pub(crate) struct TaskSendFixture {
     pub(crate) pool: TestPool,

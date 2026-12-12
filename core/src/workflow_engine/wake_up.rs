@@ -32,6 +32,7 @@ use crate::broker::expiry_and_orphans::{run_wake_up_deadline_pass, run_workflow_
 use crate::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MS, DEFAULT_WAKE_UP_TIME_LIMIT_MS, DEFAULT_WAKE_UP_TIME_SLICE_MS,
 };
+use crate::test_runtime::{crash_site, CrashPoint};
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
@@ -617,7 +618,9 @@ async fn invoke_release_wake_up(
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_WAKE_UP)?;
     let status: String = column(&row, &CALL_RELEASE_WAKE_UP, "status")?;
+    crash_site(CrashPoint::BeforeWakeUpSliceCommit);
     tx.commit(deadline).await?;
+    crash_site(CrashPoint::AfterWakeUpSliceCommit);
     decode_release_outcome(&status)
 }
 

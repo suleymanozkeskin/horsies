@@ -1,0 +1,224 @@
+//! The crash plan of a test runtime: where the next pass of the engine dies.
+//!
+//! The engine reads the plan at the named sites ([`crash_site`]), one site
+//! for each [`CrashPoint`]. The plan is a task-local value: a task that no
+//! runtime started has none, and a site then costs one task-local read. The
+//! crash unwinds with the typed payload [`CrashUnwind`], raised with
+//! `resume_unwind` (no panic hook runs). The runtime catches it at the step
+//! boundary ([`run_with_plan`]); every other panic goes on unwinding.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::future::Future;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+
+/// Where the next run of the engine dies, as a process crash would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrashPoint {
+    AfterSendCommit,
+    AfterClaimCommit,
+    AfterBeginCommit,
+    ChildProcessDiesInBody,
+    BeforeEndCommit,
+    AfterEndCommit,
+    AfterWakeUpClaimCommit,
+    AfterWakeUpBeginCommit,
+    BeforeWakeUpSliceCommit,
+    AfterWakeUpSliceCommit,
+    /// After the workflow run's step frontier commits.
+    AfterFrontierCommit,
+    BeforeDatabaseStepCommit,
+    AfterQuarantineCommit,
+    /// After the run's end commits and before local notice delivery.
+    AfterRunEndBeforeNotice,
+}
+
+impl CrashPoint {
+    /// Every crash point, in the order of the declaration.
+    pub const ALL: [CrashPoint; 14] = [
+        CrashPoint::AfterSendCommit,
+        CrashPoint::AfterClaimCommit,
+        CrashPoint::AfterBeginCommit,
+        CrashPoint::ChildProcessDiesInBody,
+        CrashPoint::BeforeEndCommit,
+        CrashPoint::AfterEndCommit,
+        CrashPoint::AfterWakeUpClaimCommit,
+        CrashPoint::AfterWakeUpBeginCommit,
+        CrashPoint::BeforeWakeUpSliceCommit,
+        CrashPoint::AfterWakeUpSliceCommit,
+        CrashPoint::AfterFrontierCommit,
+        CrashPoint::BeforeDatabaseStepCommit,
+        CrashPoint::AfterQuarantineCommit,
+        CrashPoint::AfterRunEndBeforeNotice,
+    ];
+}
+
+/// The payload of the unwind that a crash raises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrashUnwind {
+    pub point: CrashPoint,
+}
+
+/// The point that the next pass dies at, shared between the runtime and the
+/// tasks that run the engine for it. At most one point is armed.
+#[derive(Debug, Clone, Default)]
+pub struct CrashPlan {
+    armed: Arc<Mutex<Option<CrashPoint>>>,
+}
+
+impl CrashPlan {
+    /// A plan with no point armed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Arms `point`; an earlier armed point is replaced.
+    pub fn arm(&self, point: CrashPoint) {
+        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some(point);
+    }
+
+    /// The armed point, if any.
+    pub fn armed(&self) -> Option<CrashPoint> {
+        *self.armed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Disarms the plan when `point` is armed; true when it was.
+    fn take_if(&self, point: CrashPoint) -> bool {
+        let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
+        match *armed == Some(point) {
+            true => {
+                *armed = None;
+                true
+            }
+            false => false,
+        }
+    }
+}
+
+tokio::task_local! {
+    static CRASH_PLAN: CrashPlan;
+}
+
+/// The site of `point` in the engine: when the plan of the running task
+/// has `point` armed, it disarms the plan and unwinds with [`CrashUnwind`].
+/// With no plan (any task that no test runtime runs), it does nothing.
+pub(crate) fn crash_site(point: CrashPoint) {
+    let fired = CRASH_PLAN
+        .try_with(|plan| plan.take_if(point))
+        .unwrap_or(false);
+    if fired {
+        resume_unwind(Box::new(CrashUnwind { point }));
+    }
+}
+
+/// Whether `point` is armed in the plan of the running task; when it is,
+/// the plan is disarmed. For a point whose crash is no unwind of the
+/// engine: the death of a child process, which the worker settles.
+pub(crate) fn crash_pending(point: CrashPoint) -> bool {
+    CRASH_PLAN
+        .try_with(|plan| plan.take_if(point))
+        .unwrap_or(false)
+}
+
+/// Runs `future` with `plan` as the crash plan of its task. A crash ends it
+/// with `Err(CrashUnwind)`; any other panic goes on unwinding.
+pub(crate) async fn run_with_plan<F: Future>(
+    plan: CrashPlan,
+    future: F,
+) -> Result<F::Output, CrashUnwind> {
+    CRASH_PLAN
+        .scope(
+            plan,
+            CatchCrash {
+                future: Box::pin(future),
+            },
+        )
+        .await
+}
+
+/// A future whose crash unwind is caught in the poll that raised it.
+struct CatchCrash<F: Future> {
+    future: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for CatchCrash<F> {
+    type Output = Result<F::Output, CrashUnwind>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let future = self.future.as_mut();
+        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => match payload.downcast::<CrashUnwind>() {
+                Ok(crash) => Poll::Ready(Err(*crash)),
+                Err(other) => resume_unwind(other),
+            },
+        }
+    }
+}
+
+/// Whether `payload` is the unwind of a crash.
+pub(crate) fn is_crash_payload(payload: &(dyn std::any::Any + Send)) -> bool {
+    payload.is::<CrashUnwind>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A site with no plan does nothing; a site of the armed point unwinds
+    /// once, and the plan is disarmed after it.
+    #[tokio::test]
+    async fn an_armed_site_unwinds_once_and_an_unarmed_site_does_nothing() {
+        crash_site(CrashPoint::AfterClaimCommit);
+        let plan = CrashPlan::new();
+        plan.arm(CrashPoint::AfterBeginCommit);
+        let other = run_with_plan(plan.clone(), async {
+            crash_site(CrashPoint::AfterClaimCommit);
+            5_u32
+        })
+        .await;
+        assert_eq!(other, Ok(5));
+        assert_eq!(plan.armed(), Some(CrashPoint::AfterBeginCommit));
+        let crashed = run_with_plan(plan.clone(), async {
+            crash_site(CrashPoint::AfterBeginCommit);
+            5_u32
+        })
+        .await;
+        assert_eq!(
+            crashed,
+            Err(CrashUnwind {
+                point: CrashPoint::AfterBeginCommit
+            })
+        );
+        assert_eq!(plan.armed(), None);
+    }
+
+    /// Every other panic goes on unwinding past the crash catch.
+    #[tokio::test]
+    async fn a_panic_that_is_no_crash_is_not_caught() {
+        let outcome = tokio::spawn(async {
+            run_with_plan(CrashPlan::new(), async {
+                if std::hint::black_box(true) {
+                    resume_unwind(Box::new("a defect"));
+                }
+            })
+            .await
+        })
+        .await;
+        let Err(joined) = outcome else {
+            panic!("the defect was swallowed");
+        };
+        assert!(joined.is_panic());
+    }
+}

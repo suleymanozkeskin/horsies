@@ -60,6 +60,7 @@ use crate::core::value_codec::{
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
     SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
@@ -129,6 +130,7 @@ use crate::workflow_engine::wake_up::{
     YieldWakeUpRequest,
 };
 
+pub(crate) mod dry_replay;
 mod phase1;
 use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, Phase1Input, Phase1Output, Phase1Result,
@@ -1017,6 +1019,10 @@ pub struct DurableContext {
     pub(super) hook_targets: Arc<HookTargetCache>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
+    /// A replay test: the body runs over the recorded journal only. The
+    /// first call that would write a new step ends the replay (a suspend),
+    /// and nothing is written.
+    pub(super) dry_replay: bool,
     /// Who made the run.
     origin: WorkflowRunOrigin,
     /// Who made the root run of the run's tree (the run's own origin for a
@@ -1548,6 +1554,7 @@ impl DurableContext {
         match result {
             Ok((step_row, outcome_row, notice)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
+                crash_site(CrashPoint::AfterFrontierCommit);
                 if notice {
                     self.note_owed_notices();
                 }
@@ -2172,6 +2179,7 @@ impl DurableContext {
         match result {
             Ok((step_row, outcome_row, notice)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
+                crash_site(CrashPoint::AfterFrontierCommit);
                 if notice {
                     self.note_owed_notices();
                 }
@@ -3876,11 +3884,37 @@ impl DurableContext {
         op: &DurableReplayOp,
     ) -> Result<ReplayDecision, DurableBodyError> {
         let advanced = self.cursor.advance(op);
+        if self.dry_replay {
+            return self.advance_dry_replay(advanced);
+        }
         match self.version_move {
             MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await,
             MoveReplay::OwnVersion | MoveReplay::Moved => {
                 advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))
             }
+        }
+    }
+
+    /// The advance of a replay test: a recorded step is replayed, a
+    /// mismatch is the difference, and the first call beyond the journal
+    /// suspends the body before anything is written.
+    fn advance_dry_replay(
+        &mut self,
+        advanced: Result<ReplayDecision, ReplayMismatch>,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        match advanced {
+            Ok(ReplayDecision::NewStep { step_seq }) => {
+                let signal = DurableSuspendSignal {
+                    step_seq,
+                    wake_up_generation: self.begun.claim_generation,
+                    reason: DurableSuspendReason::WaitingOnStep,
+                    next_due_at: None,
+                };
+                self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
+            }
+            Ok(replayed @ ReplayDecision::Replayed(_)) => Ok(replayed),
+            Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
         }
     }
 
@@ -4660,6 +4694,7 @@ where
         emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
         version_move: MoveReplay::of_begun(begun),
+        dry_replay: false,
         origin,
         root_origin,
     };
@@ -5839,6 +5874,7 @@ async fn finish_end_durable_run(
         }
     };
     tx.commit(deadline).await.map_err(BrokerError::from)?;
+    crash_site(CrashPoint::AfterRunEndBeforeNotice);
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);
     }
@@ -5895,6 +5931,7 @@ async fn quarantine_durable_run(
     };
     let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
     tx.commit(deadline).await.map_err(BrokerError::from)?;
+    crash_site(CrashPoint::AfterQuarantineCommit);
     if let Some(open_pools) = notice_pump {
         NoticePump::poke(open_pools);
     }

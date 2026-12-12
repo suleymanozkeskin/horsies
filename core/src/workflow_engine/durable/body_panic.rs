@@ -46,6 +46,11 @@ impl Future for CaughtBody<'_> {
         let body = self.body.as_mut();
         match std::panic::catch_unwind(AssertUnwindSafe(|| body.poll(cx))) {
             Ok(polled) => polled,
+            // A crash of a test runtime is no panic of the body: it goes on
+            // unwinding to the step boundary of the runtime.
+            Err(payload) if crate::test_runtime::is_crash_payload(payload.as_ref()) => {
+                std::panic::resume_unwind(payload)
+            }
             Err(payload) => Poll::Ready(Err(DurableBodyError::Quarantine(body_panicked(
                 payload.as_ref(),
             )))),

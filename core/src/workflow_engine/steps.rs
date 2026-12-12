@@ -56,6 +56,7 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
 };
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_end_join_not_met_envelope, encode_plain_null_bytes,
     encode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail, UpstreamStepOutcome,
@@ -1083,6 +1084,7 @@ pub async fn execute_graph_wake_up(
             {
                 Ok(res) => {
                     tx.commit(deadline).await?;
+                    crash_site(CrashPoint::AfterFrontierCommit);
                     res
                 }
                 Err(err) => {
@@ -1143,6 +1145,7 @@ pub async fn execute_graph_wake_up(
         {
             Ok(res) => {
                 tx.commit(deadline).await?;
+                crash_site(CrashPoint::AfterFrontierCommit);
                 res
             }
             Err(err) => {
@@ -3641,6 +3644,7 @@ async fn finish_end_workflow_run(
         }
     };
     tx.commit(deadline).await?;
+    crash_site(CrashPoint::AfterRunEndBeforeNotice);
 
     match written {
         WorkflowRunEndWrite::Ended { ended_at, .. } => {
@@ -3693,6 +3697,7 @@ async fn quarantine_run(
     };
     let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
     tx.commit(deadline).await?;
+    crash_site(CrashPoint::AfterQuarantineCommit);
     match written {
         QuarantineWrite::Quarantined(current) | QuarantineWrite::AlreadyQuarantined(current) => {
             if let Some(open_pools) = notice_pump {

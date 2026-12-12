@@ -46,6 +46,7 @@ use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, ValueCodecError};
 use crate::db::CorePool;
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
@@ -310,6 +311,9 @@ pub(crate) async fn run_claim_and_begin_pass(
     }
 
     let claim = claim_attempts(pool, log, request).await?;
+    if !claim.claimed.is_empty() {
+        crash_site(CrashPoint::AfterClaimCommit);
+    }
     let mut outcome = ClaimPassOutcome {
         worker_live: claim.worker_live,
         cluster_permits_exhausted: claim.cluster_permits_exhausted,
@@ -475,6 +479,9 @@ async fn begin_and_route(
         .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
     let begun_batch = begin_attempt_batch(pool, log, worker_id, &begin_items, drain).await?;
+    if !begin_items.is_empty() {
+        crash_site(CrashPoint::AfterBeginCommit);
+    }
     for item in ready {
         let id = item.read.claimed.task_run_id;
         match begun_batch.outcomes.get(&id) {
@@ -905,6 +912,9 @@ pub async fn run_wake_up_claim_and_begin_pass(
     }
 
     let claim = claim_wake_ups(pool, log, request).await?;
+    if !claim.claimed.is_empty() {
+        crash_site(CrashPoint::AfterWakeUpClaimCommit);
+    }
     let mut outcome = WakeUpClaimPassOutcome {
         worker_live: claim.worker_live,
         cluster_permits_exhausted: claim.cluster_permits_exhausted,
@@ -1021,6 +1031,7 @@ impl WakeUpBegins<'_> {
             },
         )
         .await?;
+        crash_site(CrashPoint::AfterWakeUpBeginCommit);
         self.note_begin(entry, begin_res, unserved_seen, outcome);
         Ok(())
     }
