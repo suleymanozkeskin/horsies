@@ -39,6 +39,7 @@ use super::support::{
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::{
@@ -46,6 +47,7 @@ use crate::broker::workflow_start::{
     PrepareWorkflowStartConfig, StartMode, StartWorkflowItemOutcome, WorkflowStartBatch,
     WorkflowStartItem,
 };
+use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::TaskSendItem;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::{CapturedEvent, LogCapture};
@@ -83,6 +85,14 @@ const POPULATION_RUNS: usize = 1_000;
 const POPULATION_SENDS: usize = 1_000;
 /// The step bound of a segment, above the population's sends.
 const POPULATION_SEGMENT_STEPS: i32 = 10_000;
+/// The most entries of the shared lock table that one workflow transaction
+/// takes. A transaction that names its own leaves takes far fewer.
+const WORKFLOW_TRANSACTION_LOCK_ENTRIES_MAXIMUM: i64 = 9;
+/// The future leaf widths that the signal send test adds to the run tables,
+/// so that a plan which locks every leaf takes many entries.
+const SIGNAL_SEND_LEAD_LEAVES: u16 = 30;
+/// The leaves that the run table must have in the signal send test.
+const SIGNAL_SEND_LEAVES_MINIMUM: i64 = 20;
 /// The statement log of the measured paths.
 const LOG: StatementLog = StatementLog::Info;
 /// The target of the statement events.
@@ -499,5 +509,74 @@ async fn the_workflow_paths_name_their_statements_and_lock_entries_and_each_stat
     let empty = fresh.db.connect().await;
     print_statements_and_plans(&statements, &empty, &observer).await;
     fresh.teardown().await;
+    h.teardown().await;
+}
+
+/// The shared lock table entries of the one transaction of `noted` that wrote
+/// the signal rows.
+fn signal_send_lock_entries(noted: &[super::support::NotedTransaction]) -> i64 {
+    let sends: Vec<i64> = noted
+        .iter()
+        .filter(|tx| {
+            tx.entries["written"].as_array().is_some_and(|written| {
+                written.iter().any(|table| {
+                    table
+                        .as_str()
+                        .is_some_and(|name| name.contains("horsies_workflow_run_signals_c"))
+                })
+            })
+        })
+        .filter_map(|tx| tx.entries["shared_table_entries"].as_i64())
+        .collect();
+    assert_eq!(
+        sends.len(),
+        1,
+        "one transaction sends the signal: {sends:?}"
+    );
+    sends[0]
+}
+
+#[tokio::test]
+async fn a_signal_send_takes_the_lock_entries_of_its_own_leaves_on_a_database_with_many_leaves() {
+    let h = census_harness().await;
+    let coverage = CoverageOptions {
+        lead_leaves: SIGNAL_SEND_LEAD_LEAVES,
+        ..CoverageOptions::default()
+    };
+    ensure_partition_coverage(&h.pool, StatementLog::Off, &coverage)
+        .await
+        .expect("add the leaves ahead");
+    let observer = h.db.connect().await;
+    let leaves: i64 = observer
+        .query_one(
+            "SELECT count(*) FROM pg_partition_tree('horsies.horsies_workflow_runs'::regclass) WHERE isleaf",
+            &[],
+        )
+        .await
+        .expect("count the leaves of the run table")
+        .get(0);
+    assert!(
+        leaves >= SIGNAL_SEND_LEAVES_MINIMUM,
+        "the run table has {leaves} leaves"
+    );
+    install_lock_census(&observer, &NOTED_TABLES).await;
+    let run = start(&h, DURABLE).await;
+    let first = durable_turn(&h).await;
+    assert!(
+        matches!(first, DurableTurnOutcome::Suspend { .. }),
+        "got {first:?}"
+    );
+    let before_send = database_clock(&observer).await;
+    signal_go(&h, run).await;
+    let sent: Vec<_> = noted_transactions(&observer)
+        .await
+        .into_iter()
+        .filter(|tx| tx.noted_at >= before_send)
+        .collect();
+    let entries = signal_send_lock_entries(&sent);
+    assert!(
+        entries <= WORKFLOW_TRANSACTION_LOCK_ENTRIES_MAXIMUM,
+        "the signal send takes {entries} entries of the shared lock table on {leaves} leaves"
+    );
     h.teardown().await;
 }
