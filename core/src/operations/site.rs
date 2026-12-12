@@ -1,0 +1,169 @@
+//! The facts that a call carries to its refusal: who calls, in which copy,
+//! how a lost reply is repaired, and what a statement may have written.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::repeat::TextFormKind;
+use crate::core::lifecycle::AttemptFence;
+use crate::operations::CallName;
+use crate::refusal::ids::{BoundedRunIds, TaskRunId, WorkflowRunId};
+use crate::workflow_engine::quarantine::WakeUpFence;
+
+/// The fence of an inline step of a workflow wake-up: the fence of the wake-up
+/// that runs the step and the two runs that the step names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineStepFence {
+    /// The wake-up that runs the inline step.
+    pub wake_up: WakeUpFence,
+    /// The workflow run of the wake-up.
+    pub workflow_run: WorkflowRunId,
+    /// The task run of the step.
+    pub step_task_run: TaskRunId,
+}
+
+/// Who makes a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallOrigin {
+    /// The app: no run is the caller.
+    App,
+    /// The body of a queued attempt, fenced by its claim.
+    Attempt(AttemptFence),
+    /// An inline step of a wake-up, fenced by the wake-up.
+    InlineStep(InlineStepFence),
+}
+
+/// Which copy of a call runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallCopy {
+    /// The first copy: the clock skew check of a new run id applies.
+    First,
+    /// A repeat of a lost call: its ids exist already, so the clock skew check
+    /// does not apply.
+    Repeat,
+}
+
+/// The facts of one run of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallMode {
+    pub origin: CallOrigin,
+    pub copy: CallCopy,
+}
+
+impl CallMode {
+    /// The first copy of a call of the app.
+    pub const FIRST_FROM_APP: CallMode = CallMode {
+        origin: CallOrigin::App,
+        copy: CallCopy::First,
+    };
+}
+
+/// What a statement of a call may write: it decides what a lost reply means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementAccess {
+    /// The statement writes nothing: a lost reply repeats safely.
+    ReadOnly,
+    /// The statement may write: a lost reply may hide a commit.
+    Writes,
+    /// The statement runs on the caller's transaction: nothing commits before
+    /// the caller commits, so it reads as a read.
+    CallerTransaction,
+}
+
+/// The text of a lost call: the text form that repairs it, at most the bound
+/// of its text form kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostCallText(String);
+
+/// Why a text is not a lost call text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a lost call text has at most {maximum} bytes; the text has {given}")]
+pub struct LostCallTextRefused {
+    pub given: usize,
+    pub maximum: usize,
+}
+
+impl LostCallText {
+    /// The lost call text `text`.
+    ///
+    /// Errors: [`LostCallTextRefused`] for a text above the bound of the
+    /// `OutcomeUnknown` text form.
+    pub fn new(text: String) -> Result<Self, LostCallTextRefused> {
+        let maximum = TextFormKind::OutcomeUnknown.max_bytes();
+        match text.len() > maximum {
+            true => Err(LostCallTextRefused {
+                given: text.len(),
+                maximum,
+            }),
+            false => Ok(Self(text)),
+        }
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What a lost call keeps for its repair: the call, the runs it may have
+/// created, and its text form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostCallRecord {
+    call: CallName,
+    new_runs: BoundedRunIds,
+    text: LostCallText,
+}
+
+impl LostCallRecord {
+    /// The record of the lost call `call`.
+    pub fn new(call: CallName, new_runs: BoundedRunIds, text: LostCallText) -> Self {
+        Self {
+            call,
+            new_runs,
+            text,
+        }
+    }
+
+    /// The call that was lost.
+    pub fn call(&self) -> CallName {
+        self.call
+    }
+
+    /// The runs that the lost call may have created (none for a command or a
+    /// signal).
+    pub fn new_runs(&self) -> &BoundedRunIds {
+        &self.new_runs
+    }
+
+    /// The text form of the lost call.
+    pub fn text(&self) -> &LostCallText {
+        &self.text
+    }
+}
+
+/// How the lost reply of an operation is repaired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LostReplyRepair {
+    /// The operation writes nothing. A lost reply is
+    /// `TransientError(DATABASE_CONNECTION_LOST)`.
+    ReadOnly,
+    /// The operation sets a value: the same call again repairs it.
+    CallAgain,
+    /// The operation creates or commands: `app.repeat` repairs it with this
+    /// record.
+    Repeat(LostCallRecord),
+}
+
+/// What a conversion knows of the call that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSite {
+    pub call: CallName,
+    pub access: StatementAccess,
+    pub lost_reply: LostReplyRepair,
+}

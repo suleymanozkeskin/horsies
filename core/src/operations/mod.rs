@@ -1,0 +1,37 @@
+//! The calls of the public API as typed operations.
+//!
+//! - [`CallName`]: the 62 call names of v9.
+//! - [`CoreOperation`], [`NoWaitOperation`], [`CallerOperation`](caller::CallerOperation):
+//!   the sealed operation traits.
+//! - [`dispatch`]: the shared steps of every call.
+//! - [`CallSite`], [`CallMode`], [`LostReplyRepair`]: what a call carries to
+//!   its refusal.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+pub mod call_name;
+pub mod caller;
+pub mod dispatch;
+pub mod operation;
+pub mod site;
+
+pub use call_name::CallName;
+pub(crate) use caller::dispatch_caller;
+pub use caller::CallerOperation;
+pub(crate) use dispatch::dispatch;
+pub(crate) use operation::sealed;
+pub use operation::{CoreOperation, NoWaitOperation, OperationFuture};
+pub use site::{
+    CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallRecord, LostCallText,
+    LostCallTextRefused, LostReplyRepair, StatementAccess,
+};
+
+#[cfg(test)]
+mod tests;
