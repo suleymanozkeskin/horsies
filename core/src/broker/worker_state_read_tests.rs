@@ -17,7 +17,9 @@ use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerFacts, WorkerFactsRead, WorkerStateOfRow,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::worker_state::{ChildMode, ChildState, TelemetryState};
+use crate::worker::worker_state::{
+    ChildMode, ChildState, HandlerChildSnapshotState, TelemetryState,
+};
 
 /// The columns of one snapshot that a test sets.
 pub(crate) struct Snapshot<'a> {
@@ -52,7 +54,7 @@ pub(crate) async fn insert_snapshot(
                  worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
                  pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
-                 child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
+                 child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
@@ -60,7 +62,7 @@ pub(crate) async fn insert_snapshot(
                  horsies.horsies_now(), 1000, 2000, \
                  4242, 500, $3, 1, 0, \
                  1, 2, 3, 1, \
-                 2, 1, 3, $4, \
+                 2, 1, 3, 1, $4, \
                  ARRAY[7001, 7002]::integer[], ARRAY[2, 3]::smallint[], ARRAY[1, 2]::smallint[], \
                  ARRAY[2, 1]::smallint[], ARRAY[0, 1]::smallint[], \
                  ARRAY[(SELECT min(task_name_id) FROM horsies.horsies_task_names)]::integer[], \
@@ -220,6 +222,7 @@ async fn a_worker_that_reported_reads_its_typed_facts() {
     );
     assert_eq!(snapshot.seats.total(), 6);
     assert_eq!(snapshot.telemetry, TelemetryState::Serving);
+    assert_eq!(snapshot.handler_child, HandlerChildSnapshotState::Off);
     assert_eq!(snapshot.queues, ["default"]);
     assert_eq!(snapshot.tasks_without_body_count, 1);
     assert_eq!(snapshot.tasks_without_body.len(), 1);
@@ -243,6 +246,35 @@ async fn a_worker_that_reported_reads_its_typed_facts() {
     );
     assert_eq!(snapshot.hostname, "snapshot-host");
     assert_eq!(snapshot.pid, 4242);
+}
+
+/// Each stage of the handler child reads back as its closed type; a code
+/// outside the stages is a stored fact that the read names.
+#[tokio::test]
+async fn the_worker_facts_read_each_stage_of_the_handler_child() {
+    let fixture = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let queue = fixture.ids.queues["default"];
+    let worker_id = fixture.ids.worker_id;
+    insert_snapshot(&client, &Snapshot::of(worker_id), &[queue]).await;
+    let stages = [
+        (1_i16, HandlerChildSnapshotState::Off),
+        (2, HandlerChildSnapshotState::Starting),
+        (3, HandlerChildSnapshotState::Up),
+        (4, HandlerChildSnapshotState::Down),
+    ];
+    for (code, stage) in stages {
+        client
+            .execute(
+                "UPDATE horsies.horsies_worker_states SET handler_child_state = $2 \
+                 WHERE worker_id = $1",
+                &[&worker_id, &code],
+            )
+            .await
+            .expect("set the stage of the handler child");
+        let read = facts_of(&fixture).await;
+        assert_eq!(fact_of(&read, worker_id).snapshot.handler_child, stage);
+    }
 }
 
 /// A live worker, a worker with a drain request and a declared-dead worker

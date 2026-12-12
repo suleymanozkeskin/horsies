@@ -31,8 +31,8 @@ use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::children::ChildLaunch;
 use crate::worker::executor::handler_child::{
     start_notice_forwarder, HandlerChildBounds, HandlerChildConfig, HandlerChildRun,
-    HandlerChildState, HandlerChildStopped, NoticeDecoder, NoticeForwarder, ParentTap,
-    HANDLER_CHILD_PROCESS_NAME, HANDLER_TASK_SEND_CONNECTIONS,
+    HandlerChildState, HandlerChildStopped, HandlerChildView, NoticeDecoder, NoticeForwarder,
+    ParentTap, HANDLER_CHILD_PROCESS_NAME, HANDLER_TASK_SEND_CONNECTIONS,
 };
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
@@ -215,6 +215,15 @@ impl HandlerChildParts {
                     );
                 }
             },
+        }
+    }
+
+    /// A read view of the state of the child: always off for a worker that
+    /// runs none.
+    pub(super) fn view(&self) -> HandlerChildView {
+        match self {
+            Self::NotRun => HandlerChildView::off(),
+            Self::Run(run) => run.view(),
         }
     }
 

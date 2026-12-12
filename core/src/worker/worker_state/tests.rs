@@ -86,6 +86,7 @@ fn base_snapshot(worker_id: i32) -> WorkerStateSnapshot {
         child_process_count: 0,
         tasks_without_body_count: 0,
         telemetry_state: TelemetryState::Serving,
+        handler_child_state: HandlerChildSnapshotState::Up,
         queue_ids: vec![1, 2, 3],
         children: vec![],
         tasks_without_body: vec![],
@@ -206,7 +207,7 @@ fn normalization_caps_lists_at_64_preserving_true_uncapped_totals() {
 }
 
 #[tokio::test]
-async fn write_and_read_latest_worker_states_round_trips_all_26_columns_and_caps_lists() {
+async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps_lists() {
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
@@ -276,6 +277,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_26_columns_and_caps
         child_process_count: 0,
         tasks_without_body_count: 0,
         telemetry_state: TelemetryState::Off,
+        handler_child_state: HandlerChildSnapshotState::Down,
         queue_ids: vec![],
         children: vec![],
         tasks_without_body: vec![],
@@ -320,6 +322,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_26_columns_and_caps
     assert_eq!(row1.tasks_without_body[0], 100);
     assert_eq!(row1.tasks_without_body[63], 163);
     assert_eq!(row1.telemetry_state, TelemetryState::Serving);
+    assert_eq!(row1.handler_child_state, HandlerChildSnapshotState::Up);
     assert_eq!(row1.queue_ids, vec![1, 2, 3]);
     assert_eq!(row1.hostname, "worker-node-01.internal");
     assert_eq!(row1.profile_name.as_deref(), Some("web-prod_1.0"));
@@ -346,6 +349,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_26_columns_and_caps
     assert_eq!(row2.children_memory_bytes, None);
     assert_eq!(row2.cpu_millicores, None);
     assert_eq!(row2.telemetry_state, TelemetryState::Off);
+    assert_eq!(row2.handler_child_state, HandlerChildSnapshotState::Down);
     assert!(row2.queue_ids.is_empty());
     assert!(row2.children.is_empty());
     assert!(row2.tasks_without_body.is_empty());

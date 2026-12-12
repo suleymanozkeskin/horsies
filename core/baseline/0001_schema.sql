@@ -2556,6 +2556,8 @@ CREATE TABLE horsies_worker_states (
     child_process_count integer NOT NULL, -- the total of the child process list
     tasks_without_body_count integer NOT NULL, -- the total of tasks_without_body
     telemetry_state smallint NOT NULL,    -- the metrics endpoint: 1 off, 2 binding, 3 serving, 4 down
+    handler_child_state smallint NOT NULL, -- the handler child process of the event handlers: 1 off, 2 starting, 3 up,
+                                           -- 4 down
     queue_ids smallint[] NOT NULL,        -- the queues that it serves (horsies_queues)
     child_pids integer[] NOT NULL,        -- the child process list, by position (at most MONITORING_LIST_CAP)
     child_modes smallint[] NOT NULL,      -- 2 shared async, 3 shared thread (1 isolated)
@@ -2575,6 +2577,7 @@ CREATE TABLE horsies_worker_states (
         AND (cpu_millicores IS NULL OR cpu_millicores >= 0)
     ),
     CONSTRAINT horsies_worker_states_telemetry_known CHECK (telemetry_state BETWEEN 1 AND 4),
+    CONSTRAINT horsies_worker_states_handler_child_known CHECK (handler_child_state BETWEEN 1 AND 4),
     CONSTRAINT horsies_worker_states_names CHECK (
         octet_length(hostname) BETWEEN 1 AND 255
         AND (profile_name IS NULL OR profile_name ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$')

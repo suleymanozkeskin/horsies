@@ -927,6 +927,7 @@ mod tests {
 
     use super::*;
     use crate::broker::ops::worker_facts::{SeatFacts, SnapshotFacts, WorkerFacts};
+    use crate::worker::worker_state::HandlerChildSnapshotState;
 
     fn answered<T>(value: T) -> QueryOutcome<T> {
         QueryOutcome::Answered {
@@ -966,6 +967,7 @@ mod tests {
                     down: seats_down,
                 },
                 telemetry: TelemetryState::Serving,
+                handler_child: HandlerChildSnapshotState::Off,
                 queues: queues.iter().map(|queue| (*queue).to_owned()).collect(),
                 tasks_without_body: Vec::new(),
                 tasks_without_body_count: 0,
