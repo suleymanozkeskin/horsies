@@ -431,6 +431,27 @@ pub async fn list_limit_runs(
     Ok(read_page(&mut conn, log, deadline, request, digest, required_scope).await?)
 }
 
+/// The refusal that a key needs when the limit has another scope than the key
+/// needs, or `None` when the scope fits. Pure.
+fn scope_refusal(
+    required_scope: RequiredScope,
+    limit_scope: i16,
+    limit_name: &str,
+) -> Option<LimitRunsRead> {
+    let name = limit_name.to_owned();
+    match (required_scope, limit_scope) {
+        (RequiredScope::CreatingRun, scope) if scope != CREATING_RUN_SCOPE_CODE => {
+            Some(LimitRunsRead::LimitNotKeyedByCreatingRun { name })
+        }
+        (RequiredScope::WholeLimit, scope) if scope != WHOLE_LIMIT_SCOPE_CODE => {
+            Some(LimitRunsRead::LimitNotKeyedByWholeLimit { name })
+        }
+        (RequiredScope::AnyScope | RequiredScope::CreatingRun | RequiredScope::WholeLimit, _) => {
+            None
+        }
+    }
+}
+
 /// Reads the page of `request` at the key digest `digest` (`None`: every
 /// key). `required_scope` is the scope that the key needs: a limit of another
 /// scope answers [`LimitRunsRead::LimitNotKeyedByCreatingRun`] or
@@ -476,18 +497,8 @@ async fn read_page(
         });
     }
     let limit_scope: i16 = column(first, statement, "limit_scope")?;
-    match (required_scope, limit_scope) {
-        (RequiredScope::CreatingRun, scope) if scope != CREATING_RUN_SCOPE_CODE => {
-            return Ok(LimitRunsRead::LimitNotKeyedByCreatingRun {
-                name: request.limit_name.clone(),
-            });
-        }
-        (RequiredScope::WholeLimit, scope) if scope != WHOLE_LIMIT_SCOPE_CODE => {
-            return Ok(LimitRunsRead::LimitNotKeyedByWholeLimit {
-                name: request.limit_name.clone(),
-            });
-        }
-        (RequiredScope::AnyScope | RequiredScope::CreatingRun | RequiredScope::WholeLimit, _) => {}
+    if let Some(refusal) = scope_refusal(required_scope, limit_scope, &request.limit_name) {
+        return Ok(refusal);
     }
     let position: i64 = column(first, statement, "feed_position")?;
     let mut runs = Vec::new();

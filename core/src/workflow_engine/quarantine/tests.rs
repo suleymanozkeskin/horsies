@@ -353,6 +353,19 @@ async fn a_reason_of_an_active_run_that_meets_a_paused_run_writes_nothing_and_an
     h.teardown().await;
 }
 
+/// The cause that the run row stores for the ending of `run`.
+async fn stored_ending_cause(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
+    crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT ending_cause FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the ending cause")
+        .get(0)
+}
+
 #[tokio::test]
 async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_ending_and_expired() {
     let h = harness().await;
@@ -415,17 +428,8 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
                 == Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code())
     });
     assert!(ending.is_some(), "the run entered ending by its deadline");
-    let stored_cause: Option<i16> = crate::test_support::connect(h.db.url())
-        .await
-        .query_one(
-            "SELECT ending_cause FROM horsies.horsies_workflow_runs WHERE id = $1",
-            &[&run],
-        )
-        .await
-        .expect("read the ending cause")
-        .get(0);
     assert_eq!(
-        stored_cause,
+        stored_ending_cause(&h, run).await,
         Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code()),
         "the begin of a wake-up of a quarantined run stores the cause that entered its ending"
     );
