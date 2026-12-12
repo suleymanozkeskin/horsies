@@ -603,6 +603,8 @@ const fn widen_to(transition: &Transition, stored: EndingTaskPolicy) -> EndingTa
 pub(crate) struct Swapped {
     pub applied_at: DateTime<Utc>,
     pub event_seq: i64,
+    /// The stored state of the run after the swap.
+    pub state_after: WorkflowRunState,
 }
 
 /// One value of a compare-and-swap's SET list.
@@ -766,6 +768,7 @@ async fn compare_and_swap_in(
     Ok(Swapped {
         applied_at: swap_value(&row, "applied_at")?,
         event_seq: swap_value(&row, "event_seq")?,
+        state_after: transition.state_after(),
     })
 }
 
@@ -904,16 +907,22 @@ pub(crate) async fn insert_command_event_in(
              INSERT INTO horsies.{} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, operator_reason \
              ) VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8) \
-             RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
+             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
          ) \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
                 horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
-                                   ev.seq, ev.at, ev.data, ev.operator_reason) \
+                                   ev.seq, ev.at, \
+                                   horsies.horsies_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint), \
+                                   ev.operator_reason) \
          FROM ev",
         target.leaves.events
     );
     let kind_code = kind.to_db_code();
+    let state_after_code: Option<i16> = match event {
+        TransitionEvent::StateChange(_) => Some(swapped.state_after.to_db_code()),
+        TransitionEvent::NoStateChange => None,
+    };
     let _event_rows = query_unnamed_in(
         tx,
         log,
@@ -928,6 +937,7 @@ pub(crate) async fn insert_command_event_in(
             ParameterType::Int2,
             ParameterType::Bytea,
             ParameterType::Text,
+            ParameterType::Int2,
         ],
         &[
             &command.target.workflow_run_id,
@@ -938,6 +948,7 @@ pub(crate) async fn insert_command_event_in(
             &command.target.retention_class_id,
             &data,
             &command.operator_reason,
+            &state_after_code,
         ],
         deadline,
     )

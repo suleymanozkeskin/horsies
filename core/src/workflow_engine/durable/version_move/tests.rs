@@ -243,6 +243,19 @@ async fn a_move_is_recorded_once_and_the_replay_that_matches_every_call_moves_th
         2,
         "the new code recorded its new step"
     );
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::VersionMoved {
+                    version: crate::feed::event::FeedField::Known(2),
+                    ..
+                }
+            )
+        )),
+        "the move names the version it moved to: {events:?}"
+    );
     h.teardown().await;
 }
 
@@ -280,6 +293,7 @@ async fn a_replay_that_differs_refuses_the_move_writes_nothing_of_it_and_the_old
     let old_code = turn(&h, records_two_times).await;
     assert!(matches!(old_code.outcome, DurableTurnOutcome::Yield { .. }));
     assert_eq!(count(&h, STEP_ROWS, run).await, 2);
+    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 

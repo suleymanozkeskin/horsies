@@ -177,6 +177,26 @@ fn reads_its_input(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     })
 }
 
+/// The start of a scheduled run packs its schedule and its fire time.
+async fn assert_the_start_packs_its_fire(h: &GraphTestHarness, fire_time: DateTime<Utc>) {
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::Started {
+                    origin: crate::feed::event::RunOrigin::ScheduledFire {
+                        schedule: crate::feed::event::FeedField::Known(name),
+                        fire_time: crate::feed::event::FeedField::Known(packed),
+                    },
+                    ..
+                }
+            ) if name == "nightly.durable" && *packed == fire_time
+        )),
+        "a scheduled start packs its schedule and its fire time: {events:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decodes_its_scheduled_input(
 ) {
@@ -197,7 +217,7 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
         (2, Some(schedule), Some(1), None)
     );
     assert!(facts.4.is_some_and(|skipped| skipped >= 0));
-
+    assert_the_start_packs_its_fire(&h, fire_time).await;
     let begun = h.begin_next_wake_up_of("dur.sched").await;
     let options = DurableRunOptions {
         codec: Arc::new(ContextKeyedCodec),

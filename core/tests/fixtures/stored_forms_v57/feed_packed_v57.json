@@ -67,19 +67,6 @@
       "hex": "00050198a1b2c3d47e5f8a6b7c8d9e0f1a2b0198a1b2c3d47e5f8a6b7c8d9e0f1a2c0001000000000000000000210003056bcbfcf24000000015656e642077696e646f773a2077696e6420646f776e"
     },
     {
-      "name": "kind_6_signal_consumed",
-      "kind": 6,
-      "subject": "0198a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
-      "other": null,
-      "code": 0,
-      "detail": 0,
-      "number": 33,
-      "at": "2026-12-12T10:11:12.123456Z",
-      "data_hex": "00000004",
-      "reason": null,
-      "hex": "00060198a1b2c3d47e5f8a6b7c8d9e0f1a2b000000000000000000000000000000000000000000000000000000210003056bcbfcf2400004000000040000"
-    },
-    {
       "name": "kind_7_wake_up_ended",
       "kind": 7,
       "subject": "0198a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",

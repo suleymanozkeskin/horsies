@@ -57,7 +57,7 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::catalog::QuarantineReason;
+use crate::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -1016,22 +1016,33 @@ pub(crate) async fn persist_durable_publish_in_tx(
     }
 }
 
+/// One workflow run event that a durable path writes: its kind, code, step,
+/// data and, for a state change, the stored state that the run has after it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DurableWorkflowEvent<'data> {
+    pub at: DateTime<Utc>,
+    pub kind: WorkflowEventKind,
+    pub code: Option<i16>,
+    pub step_seq: Option<i32>,
+    pub data: Option<&'data [u8]>,
+    /// The state after the event: `Some` exactly for a state change event.
+    pub state_after: Option<WorkflowRunState>,
+}
+
 /// Inserts a workflow event row and its paired `horsies_feed_pending` row
-/// atomically in the same SQL statement.
-#[allow(clippy::too_many_arguments)]
+/// atomically in the same SQL statement. The packed event carries the step and
+/// the state after the event in its trailer.
 pub(crate) async fn insert_durable_workflow_event_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     events_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    at: DateTime<Utc>,
-    kind: i16,
-    code: Option<i16>,
-    step_seq: Option<i32>,
-    data: Option<&[u8]>,
+    run: (Uuid, i16),
+    event: &DurableWorkflowEvent<'_>,
     deadline: WorkDeadline,
 ) -> Result<i64, BrokerError> {
+    let (workflow_run_id, retention_class_id) = run;
+    let kind = event.kind.to_db_code();
+    let state_after: Option<i16> = event.state_after.map(WorkflowRunState::to_db_code);
     let sql = format!(
         "WITH ins AS ( \
              INSERT INTO horsies.{events_leaf} ( \
@@ -1039,7 +1050,7 @@ pub(crate) async fn insert_durable_workflow_event_in(
              ) VALUES ( \
                  $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
              ) \
-             RETURNING workflow_run_id, seq, kind, code, at, data \
+             RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
          ), \
          feed AS ( \
              INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
@@ -1055,7 +1066,7 @@ pub(crate) async fn insert_durable_workflow_event_in(
                      ins.code, \
                      ins.seq, \
                      ins.at, \
-                     ins.data, \
+                     horsies.horsies_feed_workflow_event_data(ins.data, ins.step_seq, $8::smallint), \
                      NULL::text \
                  ) \
              FROM ins \
@@ -1075,15 +1086,17 @@ pub(crate) async fn insert_durable_workflow_event_in(
             ParameterType::Int2,
             ParameterType::Int2,
             ParameterType::Bytea,
+            ParameterType::Int2,
         ],
         &[
             &workflow_run_id,
-            &at,
-            &step_seq,
+            &event.at,
+            &event.step_seq,
             &kind,
-            &code,
+            &event.code,
             &retention_class_id,
-            &data,
+            &event.data,
+            &state_after,
         ],
         deadline,
     )

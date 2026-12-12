@@ -87,6 +87,7 @@ fn each_lineage_writes_its_origin_and_only_its_own_columns() {
         fired_by: 2,
         fire_command_id: Some(Uuid::from_u128(11)),
         skipped_before: 4,
+        fire_time: chrono::DateTime::UNIX_EPOCH,
     };
     let durable = StartLineage::StartedByDurableRun {
         started_by_workflow_run_id: run,

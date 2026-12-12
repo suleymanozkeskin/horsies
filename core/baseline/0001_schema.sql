@@ -2146,7 +2146,7 @@ CREATE TABLE horsies_workflow_run_wake_ups (
 -- with no row of its own: a state change, a non-task step change, an operator command, a dropped duplicate inbox
 -- item, a released child step. A quarantine (states 3, 5 and 6) writes one typed event: kind "quarantined", code =
 -- the quarantine reason, data = the ids and codes of the reason's detail with a count for each list, never a message,
--- a stack or a list that can pass 1,024 bytes; its seq is the quarantine id (quarantine_event_seq), and the feed form
+-- a stack or a list that can pass 1,018 bytes; its seq is the quarantine id (quarantine_event_seq), and the feed form
 -- carries it. The full detail is quarantine_detail on the run row. A pause writes one event whose seq is
 -- pause_event_seq: by the parent it names the parent in data. An operator command that changes a state writes the
 -- state change event of its cause with the command id in data; a cancel that changes only the policy of an ending
@@ -2174,7 +2174,7 @@ CREATE TABLE horsies_workflow_run_events (
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),
-    CONSTRAINT horsies_workflow_run_events_data_length CHECK (octet_length(data) <= 1024),
+    CONSTRAINT horsies_workflow_run_events_data_length CHECK (octet_length(data) <= 1018),
     CONSTRAINT horsies_workflow_run_events_reason_length CHECK (octet_length(operator_reason) <= 1024)
 ) PARTITION BY LIST (retention_class_id);
 
@@ -2261,6 +2261,17 @@ CREATE FUNCTION horsies_feed_event(p_kind smallint, p_subject uuid, p_other uuid
               || int2send(coalesce(octet_length(p_data), 0)::smallint) || coalesce(p_data, ''::bytea)
               || int2send(coalesce(octet_length(p_reason), 0)::smallint) || coalesce(convert_to(p_reason, 'UTF8'), ''::bytea) $$;
 
+-- The data of a kind 8 packed event: the data of the stored workflow run event (up to 1,018 bytes), then a trailer of
+-- 6 bytes: the step present (1 byte, 0 or 1), the step (int4; 0 when absent), the workflow run state after the event
+-- (1 byte: the stored state 1 to 10 for a state change event, 0 for every other event). Every writer of a kind 8
+-- event passes its data through this function.
+CREATE FUNCTION horsies_feed_workflow_event_data(p_data bytea, p_step_seq integer, p_state_after smallint) RETURNS bytea
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$ SELECT coalesce(p_data, ''::bytea)
+              || CASE WHEN p_step_seq IS NULL THEN '\x00'::bytea ELSE '\x01'::bytea END
+              || int4send(coalesce(p_step_seq, 0))
+              || set_byte('\x00'::bytea, 0, coalesce(p_state_after, 0::smallint)::integer) $$;
+
 -- One group of feed events: the events that one statement of one transaction wrote, packed into one bytea in the
 -- writing statement's order. Feed event kinds (the closed list; one per fact of 's feed sources, and )
 --   1 task run sent (subject the task run; other the owning or sending workflow run; code the origin; detail the
@@ -2298,6 +2309,9 @@ CREATE TABLE horsies_feed_counter (
     CONSTRAINT horsies_feed_counter_positions CHECK (next_position >= 1 AND dropped_below BETWEEN 1 AND next_position)
 ) WITH (fillfactor = 50);
 CREATE UNIQUE INDEX horsies_feed_counter_one_row ON horsies_feed_counter ((true));
+-- The install writes the one row: the first group takes position 1, and no group written before a registration is
+-- lost to a missing row.
+INSERT INTO horsies_feed_counter (next_position, dropped_below) VALUES (1, 1);
 
 -- One sequenced group: the pending row with its position. Partitioned by RANGE (position); the partition manager
 -- keeps FEED_LEAVES_AHEAD empty leaves ahead of the counter (plain tables with their range CHECK, then attached, as

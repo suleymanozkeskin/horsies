@@ -285,6 +285,16 @@ pub const FEED_POSITION_SAVE_INTERVAL_SECS: u64 = 10;
 /// Minimum `max_lag` duration for a registered feed reader in seconds (1 minute).
 pub const FEED_READER_MIN_LAG_SECS: u64 = 60;
 
+/// The notification channel on which the feed sequencer rings its doorbell: one
+/// notice per sequencer transaction that moved groups; the payload is the last
+/// position of the transaction.
+pub const FEED_DOORBELL_CHANNEL: &str = "horsies_feed_sequenced";
+
+/// The most events that one window of a feed read holds (the API bound). A
+/// window holds whole groups, and a group holds at most this many events, so
+/// the first group of a window always fits.
+pub const FEED_PAGE_EVENTS_MAXIMUM: usize = 1_000;
+
 // ---------------------------------------------------------------------------
 // Worker liveness, wake-up budgets & monitoring
 // ---------------------------------------------------------------------------

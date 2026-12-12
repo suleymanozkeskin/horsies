@@ -272,7 +272,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              sent_by_workflow_run_id, sent_by_step_seq \
          ) \
          ORDER BY u.id \
-         RETURNING id, origin, invocation, task_name_id, sent_at \
+         RETURNING id, origin, invocation, task_name_id, sent_at, schedule_name_id, \
+                   rerun_of_task_run_id, sent_by_workflow_run_id, sent_by_step_seq \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -283,17 +284,22 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              horsies.horsies_feed_event( \
                  1::smallint, \
                  i.id, \
-                 NULL::uuid, \
+                 i.sent_by_workflow_run_id, \
                  i.origin, \
                  i.invocation, \
                  i.task_name_id::bigint, \
                  i.sent_at, \
-                 NULL::bytea, \
+                 CASE i.origin \
+                     WHEN 2 THEN int4send(i.schedule_name_id) || timestamptz_send(f.fire_time) \
+                     WHEN 3 THEN uuid_send(i.rerun_of_task_run_id) \
+                     WHEN 7 THEN int4send(i.sent_by_step_seq) \
+                 END, \
                  NULL::text \
              ), \
              ''::bytea ORDER BY i.id \
          ) \
      FROM inserted i \
+     JOIN unnest($1::uuid[], $29::timestamptz[]) AS f(id, fire_time) ON f.id = i.id \
      HAVING count(*) > 0",
     &[
         ParameterType::UuidArray,
@@ -324,6 +330,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::UuidArray,
         ParameterType::Int4Array,
+        ParameterType::TimestamptzArray,
     ],
 );
 
@@ -436,6 +443,8 @@ pub struct ScheduleFireLineage {
     pub fire_command_id: Option<Uuid>,
     /// Number of schedule fire times skipped before this fire (`>= 0`).
     pub skipped_before: i32,
+    /// The slot time of the fire (the schedule's due time, not the time of the write).
+    pub fire_time: DateTime<Utc>,
 }
 
 /// Provenance attached when an enqueued task run is sent by a durable
@@ -2030,6 +2039,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let mut tr_skipped_befores = Vec::with_capacity(n);
     let mut tr_sent_by_runs = Vec::with_capacity(n);
     let mut tr_sent_by_steps = Vec::with_capacity(n);
+    let mut tr_fire_times: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(n);
 
     let mut aq_ids = Vec::with_capacity(n);
     let mut aq_limit_keys = Vec::with_capacity(n);
@@ -2132,6 +2142,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         tr_fired_bys.push(fired_by);
         tr_fire_command_ids.push(fire_command_id);
         tr_skipped_befores.push(skipped_before);
+        tr_fire_times.push(match lineage {
+            Some(SendTaskLineage::ScheduleFire(sf)) => Some(sf.fire_time),
+            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::SentByDurableRun(_)) | None => None,
+        });
 
         aq_ids.push(item.task_run_id);
         aq_limit_keys.push(meta.limit_key_digest);
@@ -2193,6 +2207,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             .value(&tr_skipped_befores)
             .value(&tr_sent_by_runs)
             .value(&tr_sent_by_steps)
+            .value(&tr_fire_times)
             .finish(),
         deadline,
     )
@@ -2484,6 +2499,7 @@ mod tests {
         assert_eq!(events.len(), 58);
         assert_eq!(&events[0..2], &1_i16.to_be_bytes());
         assert_eq!(&events[2..18], task_run_id.as_bytes());
+        let _typed = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
 
         // Verify owed notice on horsies_route_<route_id>.
         let expected_channel = format!("horsies_route_{route_id}");

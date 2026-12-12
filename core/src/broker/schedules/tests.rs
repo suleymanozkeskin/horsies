@@ -944,6 +944,20 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         Some(fire_cmd)
     );
     assert_eq!(tr_row.get::<_, Option<i32>>("skipped_before"), Some(0));
+    let events = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
+                origin: crate::feed::event::RunOrigin::ScheduledFire {
+                    schedule: crate::feed::event::FeedField::Known(name),
+                    fire_time: crate::feed::event::FeedField::Known(packed),
+                },
+                ..
+            }) if name == "manual.sched" && *packed == slot1
+        )),
+        "a scheduled fire packs its schedule and its fire time: {events:?}"
+    );
 
     let op_row = sql::query(
         "SELECT kind, answer, subject_number, octet_length(answer_detail) AS detail_len \

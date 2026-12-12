@@ -539,14 +539,19 @@ fn insert_signal_sql(signals_leaf: &str) -> String {
                  $9, $10, $11, $12, $13 \
              ) \
              RETURNING workflow_run_id, sent_by_workflow_run_id, accept_answer, signal_seq, \
-                       arrived_at \
+                       arrived_at, signal_name_id \
          ), feed AS ( \
              INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
              SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                     1::smallint, \
                     horsies.horsies_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
                         ins.accept_answer, NULL::smallint, ins.signal_seq, ins.arrived_at, \
-                        NULL::bytea, $14::text) \
+                        int4send(ins.signal_name_id) || coalesce(CASE WHEN $14::text IS NOT NULL THEN \
+                            timestamptz_send((SELECT w.end_window_ends_at \
+                                              FROM horsies.horsies_workflow_runs w \
+                                              WHERE w.id = ins.workflow_run_id \
+                                                AND w.retention_class_id = $10)) END, ''::bytea), \
+                        $14::text) \
              FROM ins \
          ) \
          SELECT signal_seq FROM ins"

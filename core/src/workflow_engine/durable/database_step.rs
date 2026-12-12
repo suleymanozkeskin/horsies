@@ -138,7 +138,7 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              NULL, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
+         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -153,7 +153,7 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              ins.invocation, \
              ins.task_name_id::bigint, \
              ins.sent_at, \
-             NULL::bytea, \
+             int4send(ins.step_seq), \
              NULL::text \
          ) \
      FROM ins",

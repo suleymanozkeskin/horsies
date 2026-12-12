@@ -298,6 +298,7 @@ async fn a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input
     };
     assert_eq!(end.end, RunEndKind::Completed);
     assert_eq!(end.run, at(&h, run));
+    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -384,6 +385,7 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
     };
     assert_eq!(end.step_state, ResolvedStepState::Succeeded);
     assert!(matches!(end.outcome, ResolvedStepOutcome::Succeeded { .. }));
+    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -552,6 +554,7 @@ async fn a_hook_workflow_run_past_the_depth_bound_starts_nothing_and_writes_the_
         hook_workflow_runs(&h, run).await.first().map(|r| r.0),
         Some(32)
     );
+    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 

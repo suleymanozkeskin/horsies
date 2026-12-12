@@ -18,13 +18,16 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::pools::core_pool_for_test_url;
+use crate::core::defaults::FEED_DOORBELL_CHANNEL;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::db::{
     parse_connection_url, ChannelName, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     Listener, WakeSubscription, DEFAULT_SOCKET_SETTINGS,
 };
-use crate::feed::packed::{encode_event, FeedEventKind, PackedEvent};
-use crate::feed::FEED_DOORBELL_CHANNEL;
+use crate::feed::decode::{decode_event, needs_of, read_facts, NameCache};
+use crate::feed::event::FeedEvent;
+use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The task of the fixture that has no run limit.
@@ -157,4 +160,76 @@ pub(crate) async fn doorbell_subscription(url: &str) -> (Listener, WakeSubscript
         .await
         .expect("subscribe to the doorbell");
     (listener, subscription)
+}
+
+/// The packed events of every pending group of the database at `url`, in the
+/// order of their groups. A group that does not decode is a defect of the
+/// writer under test.
+pub(crate) async fn pending_packed_events(url: &str) -> Vec<PackedEvent> {
+    let client = crate::test_support::connect(url).await;
+    let rows = client
+        .query(
+            "SELECT event_count, events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            &[],
+        )
+        .await
+        .expect("read the pending groups");
+    rows.iter()
+        .flat_map(|row| {
+            let count: i16 = row.get("event_count");
+            let bytes: Vec<u8> = row.get("events");
+            decode_group(&bytes, count).expect("a pending group decodes")
+        })
+        .collect()
+}
+
+/// The typed events of every pending group of the database at `url`, with real
+/// registry reads. A packed event that does not decode is a defect of the
+/// writer under test.
+pub(crate) async fn pending_typed_events(url: &str) -> Vec<FeedEvent> {
+    let packed = pending_packed_events(url).await;
+    let pool = core_pool_for_test_url(url);
+    let facts = read_facts(
+        &pool,
+        crate::broker::core_rows::StatementLog::Off,
+        &NameCache::default(),
+        &needs_of(&packed),
+    )
+    .await
+    .expect("read the facts of the pending events");
+    packed
+        .iter()
+        .map(|event| {
+            decode_event(event, &facts)
+                .unwrap_or_else(|error| panic!("the writer wrote {event:?}: {error}"))
+        })
+        .collect()
+}
+
+/// Asserts that no field of `events` is absent: every field of the typed event
+/// is known. `named_gaps` lists the fields that have no packed source by
+/// design, each as it prints (`"detail: NotPacked"`); they are the only
+/// absences allowed.
+pub(crate) fn assert_every_field_known(events: &[FeedEvent], named_gaps: &[&str]) {
+    for event in events {
+        let mut printed = format!("{event:?}");
+        for gap in named_gaps {
+            printed = printed.replace(gap, "");
+        }
+        assert!(
+            !printed.contains("NotPacked") && !printed.contains("FactRowGone"),
+            "a field of the event is absent: {event:?}"
+        );
+    }
+}
+
+/// The typed events of every pending group of the database at `url`, after
+/// asserting that every field is known, except the fields that have no packed
+/// source by design: the detail of a quarantine and of a refused version move,
+/// which only their fact rows hold.
+pub(crate) async fn assert_pending_events_known(url: &str) -> Vec<FeedEvent> {
+    let events = pending_typed_events(url).await;
+    assert!(!events.is_empty(), "the writer under test wrote no event");
+    assert_every_field_known(&events, &["detail: NotPacked"]);
+    events
 }

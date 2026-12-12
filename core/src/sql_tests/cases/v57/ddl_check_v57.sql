@@ -3381,7 +3381,7 @@ SELECT ddl_case('L', 'L16 feed group: one event over maximum packed size (1,024-
     l_group(1, 8, 1024, 1025));
 SELECT ddl_case('L', 'L16 feed group: no column kinds (packed bytea = B replaces parallel arrays)', 'REFUSE undefined_column:kinds',
     $q$INSERT INTO horsies_feed_pending (kinds) VALUES ('{1}')$q$);
-SELECT ddl_case('L', 'L16 feed counter: the first row', 'ACCEPT', $q$INSERT INTO horsies_feed_counter VALUES (1, 1)$q$);
+SELECT ddl_case('L', 'L16 feed counter: the first row', 'ACCEPT', $q$INSERT INTO horsies_feed_counter VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING$q$);
 SELECT ddl_case('L', 'L16 feed counter: a second row', 'REFUSE horsies_feed_counter_one_row', $q$INSERT INTO horsies_feed_counter VALUES (1, 1)$q$);
 SELECT ddl_case('L', 'L16 feed counter: dropped_below above next_position', 'REFUSE horsies_feed_counter_positions',
     $q$UPDATE horsies_feed_counter SET dropped_below = 5, next_position = 4$q$);

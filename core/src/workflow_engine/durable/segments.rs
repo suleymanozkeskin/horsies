@@ -39,8 +39,8 @@ use crate::core::value_codec::{
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::durable::insert_durable_workflow_event_in;
 use crate::workflow_engine::durable::replay::ReplayMismatch;
+use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, WakeUpFence,
 };
@@ -461,17 +461,22 @@ async fn commit_new_segment_in_tx(
         let now_rows = query_in(tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
         if let Some(nrow) = now_rows.first() {
             let db_now: chrono::DateTime<chrono::Utc> = column(nrow, &READ_DB_NOW, "db_now")?;
+            let mut moved_data = Vec::with_capacity(8);
+            moved_data.extend_from_slice(&stored_ver_id.to_be_bytes());
+            moved_data.extend_from_slice(&target_version_id.to_be_bytes());
             let _ = insert_durable_workflow_event_in(
                 tx,
                 log,
                 events_leaf,
-                req.workflow_run_id,
-                req.retention_class_id,
-                db_now,
-                WorkflowEventKind::VersionMoved.to_db_code(),
-                None,
-                None,
-                None,
+                (req.workflow_run_id, req.retention_class_id),
+                &DurableWorkflowEvent {
+                    at: db_now,
+                    kind: WorkflowEventKind::VersionMoved,
+                    code: None,
+                    step_seq: None,
+                    data: Some(&moved_data),
+                    state_after: None,
+                },
                 deadline,
             )
             .await?;

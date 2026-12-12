@@ -211,6 +211,20 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
     )
     .await;
     assert_eq!(items, 1);
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::SignalAccepted {
+                    signal: crate::feed::event::FeedField::Known(name),
+                    delivery: crate::feed::event::SignalDelivery::Buffered,
+                    ..
+                }
+            ) if name == "approval"
+        )),
+        "the buffered signal names itself: {events:?}"
+    );
 }
 
 #[tokio::test]
@@ -324,6 +338,27 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
     )
     .await;
     assert_eq!(rows, 0);
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let consumed = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::feed::event::FeedEvent::WorkflowRun(
+                    crate::feed::event::WorkflowRunEvent::SignalConsumed {
+                        signal: crate::feed::event::FeedField::Known(_),
+                        signal_seq: crate::feed::event::FeedField::Known(_),
+                        step: crate::feed::event::FeedField::Known(_),
+                        ..
+                    }
+                )
+            )
+        })
+        .count();
+    assert_eq!(
+        consumed, 1,
+        "the graph consume writes the event of the durable consume: {events:?}"
+    );
 }
 
 fn end_command(h: &GraphTestHarness, run: Uuid, window: Duration) -> EndRequestCommand {
@@ -372,6 +407,19 @@ async fn request_end_sets_the_window_once_a_repeat_answers_already_applied_and_a
     )
     .await;
     assert_eq!(signals, 1);
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::EndRequested {
+                    window_ends_at: crate::feed::event::FeedField::Known(packed),
+                    ..
+                }
+            ) if *packed == window_ends_at
+        )),
+        "the end request packs the end of its window: {events:?}"
+    );
 }
 
 #[tokio::test]
@@ -492,6 +540,20 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
     assert_eq!(
         not_consumed, 1,
         "the second signal is recorded as not consumed at the end"
+    );
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::SignalConsumed {
+                    signal: crate::feed::event::FeedField::Known(name),
+                    step: crate::feed::event::FeedField::Known(_),
+                    ..
+                }
+            ) if name == "approval"
+        )),
+        "the durable consume packs its signal and its step: {events:?}"
     );
 }
 

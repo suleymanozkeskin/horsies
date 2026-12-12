@@ -43,7 +43,7 @@ use crate::broker::terminalization::{
 use crate::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, DeployCode, InvalidCallCode, QuarantineReason,
-    WorkflowOrigin, WorkflowRunState,
+    WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
 };
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
@@ -62,6 +62,7 @@ use crate::workflow_engine::args_merge::{
     encode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail, UpstreamStepOutcome,
 };
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
+use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, load_graph_shape_in, persist_and_lock_graph_shape_in,
     validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape, GraphBlueprint,
@@ -1275,16 +1276,24 @@ async fn apply_stage2_commands_in(
             run_leaf.replacen("horsies_workflow_runs", "horsies_workflow_run_events", 1);
         // Cause 3: paused by the parent; cause 5: resumed by the parent.
         let cause: i16 = if state == 2 { 3 } else { 5 };
-        let ev_seq = insert_workflow_event_in(
+        let state_after = if state == 2 {
+            WorkflowRunState::Paused
+        } else {
+            WorkflowRunState::Active
+        };
+        let ev_seq = insert_durable_workflow_event_in(
             tx,
             log,
             &event_leaf,
-            begun.workflow_run_id,
-            begun.retention_class_id,
-            db_now,
-            1,
-            Some(cause),
-            None,
+            (begun.workflow_run_id, begun.retention_class_id),
+            &DurableWorkflowEvent {
+                at: db_now,
+                kind: WorkflowEventKind::StateChange,
+                code: Some(cause),
+                step_seq: None,
+                data: None,
+                state_after: Some(state_after),
+            },
             deadline,
         )
         .await?;
@@ -1995,16 +2004,19 @@ async fn execute_stage1_slice_in(
                         "horsies_workflow_run_events",
                         1,
                     );
-                    let ev_seq = insert_workflow_event_in(
+                    let ev_seq = insert_durable_workflow_event_in(
                         tx,
                         log,
                         &event_leaf,
-                        begun.workflow_run_id,
-                        begun.retention_class_id,
-                        db_now,
-                        1,
-                        Some(pause_code),
-                        None,
+                        (begun.workflow_run_id, begun.retention_class_id),
+                        &DurableWorkflowEvent {
+                            at: db_now,
+                            kind: WorkflowEventKind::StateChange,
+                            code: Some(pause_code),
+                            step_seq: None,
+                            data: None,
+                            state_after: Some(WorkflowRunState::Paused),
+                        },
                         deadline,
                     )
                     .await?;
@@ -2068,16 +2080,19 @@ async fn execute_stage1_slice_in(
                         "horsies_workflow_run_events",
                         1,
                     );
-                    let _ = insert_workflow_event_in(
+                    let _ = insert_durable_workflow_event_in(
                         tx,
                         log,
                         &event_leaf,
-                        begun.workflow_run_id,
-                        begun.retention_class_id,
-                        db_now,
-                        1,
-                        Some(resume_code),
-                        None,
+                        (begun.workflow_run_id, begun.retention_class_id),
+                        &DurableWorkflowEvent {
+                            at: db_now,
+                            kind: WorkflowEventKind::StateChange,
+                            code: Some(resume_code),
+                            step_seq: None,
+                            data: None,
+                            state_after: Some(WorkflowRunState::Active),
+                        },
                         deadline,
                     )
                     .await?;
@@ -4550,79 +4565,6 @@ async fn upsert_published_value_in(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_workflow_event_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    event_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    at: DateTime<Utc>,
-    kind: i16,
-    code: Option<i16>,
-    step_seq: Option<i32>,
-    deadline: WorkDeadline,
-) -> Result<i64, BrokerError> {
-    let sql = format!(
-        "WITH ev AS ( \
-             INSERT INTO horsies.{event_leaf} ( \
-                 workflow_run_id, seq, at, step_seq, kind, code, \
-                 retention_class_id, data, operator_reason \
-             ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, \
-                 $6, NULL, NULL \
-             ) \
-             RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
-         ), \
-         feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT \
-                 pg_current_xact_id()::text::bigint, \
-                 nextval('horsies.horsies_feed_pending_seq'), \
-                 1::smallint, \
-                 horsies.horsies_feed_event( \
-                     8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
-                     ev.seq, ev.at, ev.data, ev.operator_reason \
-                 ) \
-             FROM ev \
-         ) \
-         SELECT seq FROM ev"
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        "graph_steps_insert_event_with_feed",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int2,
-        ],
-        &[
-            &workflow_run_id,
-            &at,
-            &step_seq,
-            &kind,
-            &code,
-            &retention_class_id,
-        ],
-        deadline,
-    )
-    .await?;
-    let row = first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract("event insert returned no row".to_owned())
-    })?;
-    let seq: i64 = row.try_get("seq").map_err(|cause| RowDecodeError::Column {
-        statement: "graph_steps_insert_event_with_feed",
-        column: "seq",
-        cause,
-    })?;
-    Ok(seq)
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn record_immediate_step_failure_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -5226,7 +5168,7 @@ async fn try_match_graph_signal_in(
            AND signal_seq = $2 \
            AND retention_class_id = $3 \
            AND consumed_by_step_seq IS NULL \
-         RETURNING signal_seq"
+         RETURNING signal_seq, signal_name_id, dedup_digest"
     );
     let updated_rows = query_unnamed_in(
         tx,
@@ -5248,9 +5190,23 @@ async fn try_match_graph_signal_in(
         deadline,
     )
     .await?;
-    if updated_rows.is_empty() {
+    let Some(consumed_row) = first_row(updated_rows) else {
         return Ok(None);
-    }
+    };
+    record_signal_consumed_event_in(
+        tx,
+        log,
+        signals_leaf,
+        &ConsumedGraphSignal {
+            workflow_run_id,
+            retention_class_id,
+            step_seq,
+            at: db_now,
+        },
+        &consumed_row,
+        deadline,
+    )
+    .await?;
 
     let _ = execute_in(
         tx,
@@ -5308,6 +5264,71 @@ async fn try_match_graph_signal_in(
     }
 
     Ok(Some(step_seq))
+}
+
+/// The facts of the step that consumes a buffered signal of a graph run.
+struct ConsumedGraphSignal {
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    step_seq: i32,
+    at: DateTime<Utc>,
+}
+
+/// Writes the workflow run event of a consumed signal (event kind 11) and its
+/// feed event, as the durable path does: the data holds the signal name id,
+/// the dedup digest and the signal seq. `consumed_row` is the row that the
+/// consuming update returned.
+async fn record_signal_consumed_event_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    signals_leaf: &str,
+    consumed: &ConsumedGraphSignal,
+    consumed_row: &tokio_postgres::Row,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let name_id: i32 = consumed_row
+        .try_get("signal_name_id")
+        .map_err(|cause| signal_row_column_error("signal_name_id", cause))?;
+    let dedup: Uuid = consumed_row
+        .try_get("dedup_digest")
+        .map_err(|cause| signal_row_column_error("dedup_digest", cause))?;
+    let signal_seq: i64 = consumed_row
+        .try_get("signal_seq")
+        .map_err(|cause| signal_row_column_error("signal_seq", cause))?;
+    let mut data = Vec::with_capacity(28);
+    data.extend_from_slice(&name_id.to_be_bytes());
+    data.extend_from_slice(dedup.as_bytes());
+    data.extend_from_slice(&signal_seq.to_be_bytes());
+    let event_leaf = signals_leaf.replacen(
+        "horsies_workflow_run_signals",
+        "horsies_workflow_run_events",
+        1,
+    );
+    let _event_seq = insert_durable_workflow_event_in(
+        tx,
+        log,
+        &event_leaf,
+        (consumed.workflow_run_id, consumed.retention_class_id),
+        &DurableWorkflowEvent {
+            at: consumed.at,
+            kind: WorkflowEventKind::SignalConsumed,
+            code: None,
+            step_seq: Some(consumed.step_seq),
+            data: Some(&data),
+            state_after: None,
+        },
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+fn signal_row_column_error(column: &'static str, cause: tokio_postgres::Error) -> RowDecodeError {
+    RowDecodeError::Column {
+        statement: "graph_steps_consume_signal",
+        column,
+        cause,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5431,7 +5452,7 @@ async fn try_consume_buffered_signal_in(
            AND signal_seq = $2 \
            AND retention_class_id = $3 \
            AND consumed_by_step_seq IS NULL \
-         RETURNING signal_seq"
+         RETURNING signal_seq, signal_name_id, dedup_digest"
     );
     let updated_rows = query_unnamed_in(
         tx,
@@ -5453,9 +5474,23 @@ async fn try_consume_buffered_signal_in(
         deadline,
     )
     .await?;
-    if updated_rows.is_empty() {
+    let Some(consumed_row) = first_row(updated_rows) else {
         return Ok(false);
-    }
+    };
+    record_signal_consumed_event_in(
+        tx,
+        log,
+        signals_leaf,
+        &ConsumedGraphSignal {
+            workflow_run_id,
+            retention_class_id,
+            step_seq,
+            at: db_now,
+        },
+        &consumed_row,
+        deadline,
+    )
+    .await?;
 
     insert_step_outcome_in(
         tx,

@@ -38,17 +38,22 @@ fn group_of(events: &[PackedEvent]) -> Vec<u8> {
 }
 
 #[test]
-fn all_ten_kinds_round_trip_through_their_packed_bytes_in_order() {
+fn all_nine_kinds_round_trip_through_their_packed_bytes_in_order() {
     let events: Vec<PackedEvent> = FeedEventKind::ALL
         .iter()
         .map(|kind| sample(*kind))
         .collect();
-    let decoded = decode_group(&group_of(&events), 10).expect("a group of ten events");
+    let decoded = decode_group(&group_of(&events), 9).expect("a group of nine events");
     assert_eq!(decoded, events);
     for kind in FeedEventKind::ALL {
         assert_eq!(FeedEventKind::from_db_code(kind.to_db_code()), Some(kind));
     }
     assert_eq!(FeedEventKind::from_db_code(0), None);
+    assert_eq!(
+        FeedEventKind::from_db_code(6),
+        None,
+        "the code 6 is retired"
+    );
     assert_eq!(FeedEventKind::from_db_code(11), None);
 }
 
@@ -214,7 +219,7 @@ fn event_of_vector(vector: &Vector) -> PackedEvent {
 #[test]
 fn the_rust_encoder_and_decoder_agree_with_every_vector_of_the_file() {
     let vectors = vectors();
-    assert_eq!(vectors.len(), 13);
+    assert_eq!(vectors.len(), 12);
     for vector in &vectors {
         let event = event_of_vector(vector);
         let bytes = encode_event(&event).unwrap_or_else(|error| panic!("{}: {error}", vector.name));

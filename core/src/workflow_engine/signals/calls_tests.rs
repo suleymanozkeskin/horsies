@@ -999,6 +999,20 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
     assert!(
         matches!(seen[0], RecordedSend::Sent { task_run_id, .. } if task_run_id == recorded_run)
     );
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
+                origin: crate::feed::event::RunOrigin::SentByRun {
+                    run: crate::feed::event::FeedField::Known(run),
+                    step: crate::feed::event::FeedField::Known(Some(_)),
+                },
+                ..
+            }) if *run == sender
+        )),
+        "a recorded send packs its run and its step: {events:?}"
+    );
 }
 
 async fn starts_twice_then_waits(
@@ -1066,6 +1080,22 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
         panic!("expected a start and a key conflict, got {:?}", seen[0]);
     };
     assert_eq!(workflow_run_id, existing_run_id);
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::Started {
+                    origin: crate::feed::event::RunOrigin::SentByRun {
+                        run: crate::feed::event::FeedField::Known(run),
+                        step: crate::feed::event::FeedField::Known(Some(_)),
+                    },
+                    ..
+                }
+            ) if *run == starter
+        )),
+        "a recorded start packs its run and its step: {events:?}"
+    );
 }
 
 async fn reads_then_waits(

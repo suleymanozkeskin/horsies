@@ -10,9 +10,9 @@ use uuid::Uuid;
 use super::packed::{FeedEventKind, PackedEvent};
 use super::position::{FeedPosition, FeedPositionTextError};
 use super::reader::{
-    current_position, read_feed, register_reader, unregister_reader, Doorbell, FeedMaxLag,
-    FeedMaxLagError, FeedPositionSaves, FeedRead, FeedReadContext, FeedReadError, FeedReadRequest,
-    FeedReaderName, FeedReaderNameError, FeedRegisterError, FeedStart,
+    current_position, read_feed, read_feed_polling, register_reader, unregister_reader, Doorbell,
+    FeedMaxLag, FeedMaxLagError, FeedPositionSaves, FeedRead, FeedReadContext, FeedReadError,
+    FeedReadRequest, FeedReaderName, FeedReaderNameError, FeedRegisterError, FeedStart,
 };
 use super::sequencer::{sequence_once, SequenceBatch};
 use super::support::{doorbell_subscription, event_of, feed_fixture, write_group};
@@ -531,15 +531,20 @@ async fn a_read_wakes_at_the_doorbell_notice_of_a_sequencer_before_its_next_poll
         max_wait: Duration::from_secs(20),
     };
     let started = Instant::now();
-    let (read, ()) = tokio::join!(read_feed(&context, &request), async {
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        sequence(&fx).await;
-        send_every_owed_notice(&fx.pool).await;
-    });
+    // The poll interval is longer than the wait: only the notice can wake the
+    // read before its wait ends.
+    let (read, ()) = tokio::join!(
+        read_feed_polling(&context, &request, Duration::from_secs(3_600)),
+        async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            sequence(&fx).await;
+            send_every_owed_notice(&fx.pool).await;
+        }
+    );
     assert!(matches!(read.expect("read"), FeedRead::Window { .. }));
     assert!(
         started.elapsed() < Duration::from_secs(5),
-        "the read waited for the notice, not the wait"
+        "the read woke at the notice, not at its poll or at the end of its wait"
     );
 }
 

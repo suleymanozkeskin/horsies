@@ -40,13 +40,15 @@ pub(crate) async fn write_hook_not_started_in(
                  $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, \
                  int2send($7), NULL \
              ) \
-             RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason \
+             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
          ), feed AS ( \
              INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
              SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                     1::smallint, \
                     horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
-                                       ev.code, ev.seq, ev.at, ev.data, ev.operator_reason) \
+                                       ev.code, ev.seq, ev.at, \
+                                       horsies.horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint), \
+                                       ev.operator_reason) \
              FROM ev \
          ) \
          SELECT seq FROM ev",

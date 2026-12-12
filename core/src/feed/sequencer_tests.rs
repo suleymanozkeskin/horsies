@@ -183,7 +183,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let before: i64 = observer
         .query_one(
             "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
-            &[&super::FEED_DOORBELL_CHANNEL],
+            &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
         .expect("count")
@@ -195,7 +195,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let payloads: Vec<String> = observer
         .query(
             "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = $1",
-            &[&super::FEED_DOORBELL_CHANNEL],
+            &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
         .expect("read the outbox")
@@ -215,7 +215,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let after: i64 = observer
         .query_one(
             "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
-            &[&super::FEED_DOORBELL_CHANNEL],
+            &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
         .expect("count")
@@ -286,4 +286,43 @@ async fn sequencing_until_idle_counts_the_moved_groups_and_stops_when_nothing_is
         idle.passes, 5,
         "four passes of up to 2, then one that finds none"
     );
+}
+
+#[tokio::test]
+async fn the_install_writes_the_counter_row_so_a_group_before_any_registration_is_sequenced() {
+    use crate::broker::client_family::ClientFamily;
+    use crate::broker::migrations::{install_schema_on, InstallLockPlan};
+    use crate::test_support::TestDatabase;
+
+    let database = TestDatabase::create_empty().await;
+    let pool = crate::broker::pools::core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install the baseline");
+    let client = database.client();
+    assert_eq!(
+        counter_next_position(client).await,
+        Some(1),
+        "the install holds the one counter row at position 1"
+    );
+    let dropped_below: i64 = client
+        .query_one(
+            "SELECT dropped_below FROM horsies.horsies_feed_counter",
+            &[],
+        )
+        .await
+        .expect("read the counter row")
+        .get(0);
+    assert_eq!(dropped_below, 1);
+    let answer: i32 = client
+        .query_one("SELECT horsies.horsies_feed_sequence(10)", &[])
+        .await
+        .expect("sequence an empty feed")
+        .get(0);
+    assert_eq!(answer, 0, "no pending group, and the row is not missing");
 }

@@ -567,6 +567,21 @@ async fn end_task_run_retry_writes_superseded_attempt_and_requeues_waiting_entry
         .unwrap();
     assert_eq!(replay_row.get::<_, String>(0), "ALREADY_APPLIED");
     assert_eq!(replay_row.get::<_, Option<i16>>(1), Some(2));
+    let events = crate::feed::support::assert_pending_events_known(database.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::TaskRun(
+                crate::feed::event::TaskRunEvent::AttemptSuperseded {
+                    code: crate::feed::event::FeedField::Known(
+                        crate::feed::event::AttemptFailureCode::BuiltIn(_)
+                    ),
+                    ..
+                }
+            )
+        )),
+        "a superseded attempt packs its failure code: {events:?}"
+    );
 }
 
 #[tokio::test]

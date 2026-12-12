@@ -67,7 +67,7 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
              $5, \
              $6 \
          ) \
-         RETURNING incident_id, at, execution_mode, exit_kind \
+         RETURNING incident_id, at, execution_mode, exit_kind, worker_id, exit_value, suspect_count \
      ), \
      fed AS ( \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
@@ -83,7 +83,8 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
                  i.exit_kind, \
                  i.incident_id, \
                  i.at, \
-                 NULL::bytea, \
+                 int4send(i.worker_id) || int4send(coalesce(i.exit_value, 0)) \
+                     || int2send(i.suspect_count), \
                  NULL::text \
              ) \
          FROM inc i \
@@ -1412,6 +1413,17 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(pending_count, 1);
+        let events = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [crate::feed::event::FeedEvent::ChildProcessIncident(incident)]
+                    if incident.worker_id == crate::feed::event::FeedField::Known(fx.ids.worker_id)
+                        && incident.exit_value == crate::feed::event::FeedField::Known(Some(11))
+                        && incident.suspect_count == crate::feed::event::FeedField::Known(2)
+            ),
+            "the incident packs its worker, its exit value and its suspect count: {events:?}"
+        );
     }
 
     #[test]
