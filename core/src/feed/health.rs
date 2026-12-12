@@ -1,0 +1,238 @@
+//! The lag facts of the feed, for the health read.
+//!
+//! The pending table has no time column, and the packed `at` is the fact time
+//! (for a refused fire, the fire time, which can be days old): neither gives
+//! the age of a pending group. The sequencer lag is therefore read by the
+//! stall rule: a group that is pending in one read and still pending after the
+//! sequencer interval has passed means the sequencer does not run. The rule is
+//! the pure function [`decide_sequencer_stall`] over two [`PendingSnapshot`]s.
+//!
+//! The reader lag is the age of the stored reader position against the
+//! reader's declared maximum lag.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+
+use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
+use crate::db::{
+    CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
+};
+use crate::feed::position::{FeedPosition, NegativePosition};
+
+/// The most pending groups that a health read counts.
+pub(crate) const PENDING_COUNT_CAP: i64 = 100_000;
+
+/// The most readers that a health read lists.
+pub(crate) const READER_LIST_CAP: i64 = 1_000;
+
+/// How many groups are pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingGroups {
+    Exactly(i64),
+    /// At least [`PENDING_COUNT_CAP`]: the count stopped there.
+    AtLeast(i64),
+}
+
+/// The pending state of the feed at one read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PendingSnapshot {
+    pub groups: PendingGroups,
+    /// The oldest writing transaction that has a pending group.
+    pub oldest_pending_xact_id: Option<i64>,
+}
+
+/// One registered reader and how far it lags.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReaderLagFact {
+    pub name: String,
+    /// The stored next position (it has read every group below it).
+    pub next_position: i64,
+    pub moved_at: DateTime<Utc>,
+    /// The age of the stored position at the read.
+    pub position_age: Duration,
+    pub max_lag: Duration,
+}
+
+impl ReaderLagFact {
+    /// Whether the stored position is older than the reader's maximum lag.
+    /// Pure.
+    pub(crate) fn is_past_max_lag(&self) -> bool {
+        self.position_age > self.max_lag
+    }
+}
+
+/// The lag facts of the feed at one read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FeedLagFacts {
+    pub pending: PendingSnapshot,
+    /// The position of the last group; 0: none was ever given.
+    pub current_position: FeedPosition,
+    pub newest_sequenced_at: Option<DateTime<Utc>>,
+    pub readers: Vec<ReaderLagFact>,
+    /// More readers exist than [`READER_LIST_CAP`].
+    pub readers_truncated: bool,
+}
+
+/// What two pending snapshots say about the sequencer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SequencerStall {
+    /// Nothing was pending at the first read.
+    NothingPending,
+    /// The oldest pending group of the first read moved.
+    Moving,
+    /// The oldest pending group of the first read is still pending.
+    Stalled,
+}
+
+/// The stall rule. `after` is read at least one sequencer interval after
+/// `before`. Pure.
+pub(crate) fn decide_sequencer_stall(
+    before: &PendingSnapshot,
+    after: &PendingSnapshot,
+) -> SequencerStall {
+    match (before.oldest_pending_xact_id, after.oldest_pending_xact_id) {
+        (None, _) => SequencerStall::NothingPending,
+        (Some(first), Some(still)) if still <= first => SequencerStall::Stalled,
+        (Some(_), Some(_) | None) => SequencerStall::Moving,
+    }
+}
+
+/// Why a lag read failed. A read has no effect.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FeedHealthError {
+    #[error("the feed lag read failed: {0}")]
+    Statement(#[source] StatementFailure),
+    #[error(transparent)]
+    Unreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    #[error(transparent)]
+    StoredPositionNegative(#[from] NegativePosition),
+}
+
+static READ_PENDING: TypedStatement = TypedStatement::new(
+    "feed_health_read_pending",
+    "SELECT (SELECT count(*) FROM (SELECT 1 FROM horsies.horsies_feed_pending LIMIT $1) p) AS groups, \
+            (SELECT min(xact_id) FROM horsies.horsies_feed_pending) AS oldest_xact_id",
+    &[ParameterType::Int8],
+);
+
+static READ_COUNTER_FACTS: TypedStatement = TypedStatement::new(
+    "feed_health_read_counter",
+    "SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS position, \
+            (SELECT e.sequenced_at FROM horsies.horsies_feed_events e \
+             WHERE e.position = (SELECT next_position - 1 FROM horsies.horsies_feed_counter)) \
+                AS newest_sequenced_at",
+    &[],
+);
+
+static READ_READERS: TypedStatement = TypedStatement::new(
+    "feed_health_read_readers",
+    "SELECT name, position, moved_at, \
+            extract(epoch FROM horsies.horsies_now() - moved_at)::float8 AS age_seconds, \
+            extract(epoch FROM max_lag)::float8 AS max_lag_seconds \
+     FROM horsies.horsies_feed_readers ORDER BY name LIMIT $1",
+    &[ParameterType::Int8],
+);
+
+async fn connection_for(
+    pool: &CorePool,
+    statement: &TypedStatement,
+) -> Result<(crate::db::PooledConnection, crate::db::WorkDeadline), FeedHealthError> {
+    let deadline = pool.caller_work_deadline();
+    let connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            FeedHealthError::Statement(StatementFailure::NotSent {
+                statement: statement.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    Ok((connection, deadline))
+}
+
+/// Reads the pending state of the feed. The counting is bounded by
+/// [`PENDING_COUNT_CAP`].
+///
+/// Errors: [`FeedHealthError`].
+pub(crate) async fn read_pending(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<PendingSnapshot, FeedHealthError> {
+    let (mut connection, deadline) = connection_for(pool, &READ_PENDING).await?;
+    let bound = READ_PENDING.bind().value(&PENDING_COUNT_CAP).finish();
+    let rows = query_on(&mut connection, log, &bound, deadline)
+        .await
+        .map_err(FeedHealthError::Statement)?;
+    let row = one_row(rows, &READ_PENDING)?;
+    let groups: i64 = column(&row, &READ_PENDING, "groups")?;
+    let oldest_pending_xact_id: Option<i64> = column(&row, &READ_PENDING, "oldest_xact_id")?;
+    Ok(PendingSnapshot {
+        groups: match groups >= PENDING_COUNT_CAP {
+            true => PendingGroups::AtLeast(PENDING_COUNT_CAP),
+            false => PendingGroups::Exactly(groups),
+        },
+        oldest_pending_xact_id,
+    })
+}
+
+fn seconds(value: f64) -> Duration {
+    Duration::try_from_secs_f64(value.max(0.0)).unwrap_or(Duration::MAX)
+}
+
+/// Reads the lag facts of the feed: the pending state, the current position
+/// and the lag of every registered reader.
+///
+/// Errors: [`FeedHealthError`].
+pub(crate) async fn read_lag_facts(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<FeedLagFacts, FeedHealthError> {
+    let pending = read_pending(pool, log).await?;
+    let (mut connection, deadline) = connection_for(pool, &READ_COUNTER_FACTS).await?;
+    let rows = query_on(
+        &mut connection,
+        log,
+        &READ_COUNTER_FACTS.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(FeedHealthError::Statement)?;
+    let row = one_row(rows, &READ_COUNTER_FACTS)?;
+    let position: i64 = column(&row, &READ_COUNTER_FACTS, "position")?;
+    let newest_sequenced_at: Option<DateTime<Utc>> =
+        column(&row, &READ_COUNTER_FACTS, "newest_sequenced_at")?;
+    let listed = READER_LIST_CAP + 1;
+    let bound = READ_READERS.bind().value(&listed).finish();
+    let reader_rows = query_on(&mut connection, log, &bound, deadline)
+        .await
+        .map_err(FeedHealthError::Statement)?;
+    let mut readers = Vec::with_capacity(reader_rows.len());
+    for reader in &reader_rows {
+        readers.push(ReaderLagFact {
+            name: column(reader, &READ_READERS, "name")?,
+            next_position: column(reader, &READ_READERS, "position")?,
+            moved_at: column(reader, &READ_READERS, "moved_at")?,
+            position_age: seconds(column(reader, &READ_READERS, "age_seconds")?),
+            max_lag: seconds(column(reader, &READ_READERS, "max_lag_seconds")?),
+        });
+    }
+    let readers_truncated = i64::try_from(readers.len()).is_ok_and(|count| count > READER_LIST_CAP);
+    readers.truncate(usize::try_from(READER_LIST_CAP).unwrap_or(usize::MAX));
+    Ok(FeedLagFacts {
+        pending,
+        current_position: FeedPosition::from_stored(position)?,
+        newest_sequenced_at,
+        readers,
+        readers_truncated,
+    })
+}

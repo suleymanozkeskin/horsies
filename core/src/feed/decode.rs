@@ -1,0 +1,1161 @@
+//! The decoder of a packed event into the typed event family, and the side
+//! reads that it needs.
+//!
+//! A packed event holds ids; the family holds names. The names come from
+//! registry reads (task, workflow version, schedule, error code, signal): a
+//! registry row is never deleted, so a name read cannot lose its row, and a
+//! name never changes (a process cache is safe). A fact that only a fact row
+//! holds and that this build does not read stays a [`FeedField`] with its
+//! reason. The one fact row read here is the child process incident row.
+//!
+//! The decode of one event is pure ([`decode_event`]). The reads of one window
+//! are batched: one statement per registry and one for the incidents, for the
+//! ids of the whole window.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::catalog::{
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
+    SeatEndCode, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowStateChangeCause,
+};
+use crate::db::{
+    CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
+};
+use crate::feed::event::{
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
+    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, RunOrigin,
+    ScheduleFireRefused, SignalDelivery, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
+    WorkflowRunEvent,
+};
+use crate::feed::layouts::{
+    i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
+};
+use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
+
+/// The reserved signal name of the end request of a durable function run.
+const END_REQUEST_SIGNAL: &str = crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
+
+/// Why a packed event does not decode. The event is refused; nothing is
+/// guessed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum EventDecodeError {
+    #[error("a {kind:?} event has no subject")]
+    MissingSubject { kind: FeedEventKind },
+    #[error("a {kind:?} event holds the {field} code {code}, which is not in its catalog")]
+    CodeNotInCatalog {
+        kind: FeedEventKind,
+        field: &'static str,
+        code: i64,
+    },
+    #[error("the {registry} id {id} has no registry row")]
+    NameNotRegistered { registry: &'static str, id: i64 },
+    #[error("a {kind:?} event holds {bytes} data bytes; its data is {expected}")]
+    DataShape {
+        kind: FeedEventKind,
+        expected: &'static str,
+        bytes: usize,
+    },
+    #[error("the end kind {end:?} names the code {text:?}, which is not in its catalog")]
+    EndCodeNotInCatalog { end: RunEndKind, text: String },
+    #[error("a {kind:?} event holds the number {value} for {field}, outside its range")]
+    NumberOutOfRange {
+        kind: FeedEventKind,
+        field: &'static str,
+        value: i64,
+    },
+}
+
+/// The names that a window of events needs, by registry.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Needs {
+    task_names: BTreeSet<i32>,
+    workflow_versions: BTreeSet<i32>,
+    schedule_names: BTreeSet<i32>,
+    error_codes: BTreeSet<i32>,
+    signal_names: BTreeSet<i32>,
+    incidents: BTreeSet<i64>,
+}
+
+/// The facts that the decode of a window reads: names by registry, and the
+/// incident rows.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct DecodeFacts {
+    pub task_names: HashMap<i32, String>,
+    pub workflow_versions: HashMap<i32, (String, u16)>,
+    pub schedule_names: HashMap<i32, String>,
+    pub error_codes: HashMap<i32, String>,
+    pub signal_names: HashMap<i32, String>,
+    pub incidents: HashMap<i64, IncidentRow>,
+}
+
+/// The scalar facts of one incident row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IncidentRow {
+    pub worker_id: i32,
+    pub exit_value: Option<i32>,
+    pub suspect_count: i16,
+}
+
+fn id32(number: i64) -> Option<i32> {
+    i32::try_from(number).ok()
+}
+
+/// The ids that the decode of `events` needs. Pure.
+pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEvent>) -> Needs {
+    let mut needs = Needs::default();
+    for event in events {
+        match event.kind {
+            FeedEventKind::TaskRunSent => {
+                needs.task_names.extend(id32(event.number));
+                if event.code == 2 {
+                    needs.schedule_names.extend(i32_at(&event.data, 0));
+                }
+            }
+            FeedEventKind::TaskRunEnded => {
+                needs
+                    .error_codes
+                    .extend(id32(event.number).filter(|id| *id != 0));
+            }
+            FeedEventKind::AttemptSuperseded => {
+                needs.error_codes.extend(i32_at(&event.data, 0));
+            }
+            FeedEventKind::WorkflowRunStarted => {
+                needs.workflow_versions.extend(id32(event.number));
+                if event.code == WorkflowOrigin::ScheduleFire.to_db_code() {
+                    needs.schedule_names.extend(i32_at(&event.data, 0));
+                }
+            }
+            FeedEventKind::ScheduleFireRefused => {
+                needs.schedule_names.extend(id32(event.number));
+            }
+            FeedEventKind::ChildProcessIncident => {
+                needs.incidents.insert(event.number);
+            }
+            FeedEventKind::SignalReceived | FeedEventKind::SignalConsumed => {
+                needs.signal_names.extend(i32_at(&event.data, 0));
+            }
+            FeedEventKind::WorkflowRunEvent => {
+                needs.signal_names.extend(consumed_signal_name_id(event));
+            }
+            FeedEventKind::WakeUpEnded => {}
+        }
+    }
+    needs
+}
+
+/// The signal name id of a kind 8 event of the kind "signal consumed" (its
+/// data starts with it). Pure.
+fn consumed_signal_name_id(event: &PackedEvent) -> Option<i32> {
+    let is_consumed = event.code == WorkflowEventKind::SignalConsumed.to_db_code();
+    let (body, _) = split_workflow_event_data(&event.data);
+    let name_id = i32_at(body, 0)?;
+    is_consumed.then_some(name_id)
+}
+
+// ---------------------------------------------------------------------------
+// The reads
+// ---------------------------------------------------------------------------
+
+/// Why the side reads of a window failed. Nothing changed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FactsReadError {
+    #[error("the side read of the feed failed: {0}")]
+    Statement(#[source] StatementFailure),
+    #[error(transparent)]
+    Unreadable(#[from] RowDecodeError),
+}
+
+static READ_TASK_NAMES: TypedStatement = TypedStatement::new(
+    "feed_decode_read_task_names",
+    "SELECT task_name_id AS id, name FROM horsies.horsies_task_names WHERE task_name_id = ANY($1)",
+    &[ParameterType::Int4Array],
+);
+static READ_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
+    "feed_decode_read_workflow_versions",
+    "SELECT v.workflow_version_id AS id, w.name, v.version \
+     FROM horsies.horsies_workflow_versions v \
+     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     WHERE v.workflow_version_id = ANY($1)",
+    &[ParameterType::Int4Array],
+);
+static READ_SCHEDULE_NAMES: TypedStatement = TypedStatement::new(
+    "feed_decode_read_schedule_names",
+    "SELECT schedule_name_id AS id, name FROM horsies.horsies_schedule_names \
+     WHERE schedule_name_id = ANY($1)",
+    &[ParameterType::Int4Array],
+);
+static READ_ERROR_CODES: TypedStatement = TypedStatement::new(
+    "feed_decode_read_error_codes",
+    "SELECT error_code_id AS id, code AS name FROM horsies.horsies_error_codes \
+     WHERE error_code_id = ANY($1)",
+    &[ParameterType::Int4Array],
+);
+static READ_SIGNAL_NAMES: TypedStatement = TypedStatement::new(
+    "feed_decode_read_signal_names",
+    "SELECT signal_name_id AS id, name FROM horsies.horsies_signal_names \
+     WHERE signal_name_id = ANY($1)",
+    &[ParameterType::Int4Array],
+);
+static READ_INCIDENTS: TypedStatement = TypedStatement::new(
+    "feed_decode_read_incidents",
+    "SELECT incident_id AS id, worker_id, exit_value, suspect_count \
+     FROM horsies.horsies_child_process_incidents WHERE incident_id = ANY($1)",
+    &[ParameterType::Int8Array],
+);
+
+/// The names that earlier windows read: a name never changes, so a process
+/// keeps it.
+#[derive(Debug, Default)]
+pub(crate) struct NameCache {
+    known: Mutex<DecodeFacts>,
+}
+
+impl NameCache {
+    fn missing(&self, needs: &Needs) -> Needs {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let absent32 = |wanted: &BTreeSet<i32>, have: &dyn Fn(i32) -> bool| -> BTreeSet<i32> {
+            wanted.iter().copied().filter(|id| !have(*id)).collect()
+        };
+        Needs {
+            task_names: absent32(&needs.task_names, &|id| known.task_names.contains_key(&id)),
+            workflow_versions: absent32(&needs.workflow_versions, &|id| {
+                known.workflow_versions.contains_key(&id)
+            }),
+            schedule_names: absent32(&needs.schedule_names, &|id| {
+                known.schedule_names.contains_key(&id)
+            }),
+            error_codes: absent32(&needs.error_codes, &|id| {
+                known.error_codes.contains_key(&id)
+            }),
+            signal_names: absent32(&needs.signal_names, &|id| {
+                known.signal_names.contains_key(&id)
+            }),
+            incidents: needs.incidents.clone(),
+        }
+    }
+
+    fn remember(&self, read: &DecodeFacts) {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.task_names.extend(read.task_names.clone());
+        known
+            .workflow_versions
+            .extend(read.workflow_versions.clone());
+        known.schedule_names.extend(read.schedule_names.clone());
+        known.error_codes.extend(read.error_codes.clone());
+        known.signal_names.extend(read.signal_names.clone());
+    }
+
+    fn answer(&self, needs: &Needs, incidents: HashMap<i64, IncidentRow>) -> DecodeFacts {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let pick = |wanted: &BTreeSet<i32>| wanted.iter().copied().collect::<Vec<_>>();
+        DecodeFacts {
+            task_names: pick(&needs.task_names)
+                .into_iter()
+                .filter_map(|id| known.task_names.get(&id).map(|name| (id, name.clone())))
+                .collect(),
+            workflow_versions: pick(&needs.workflow_versions)
+                .into_iter()
+                .filter_map(|id| known.workflow_versions.get(&id).map(|v| (id, v.clone())))
+                .collect(),
+            schedule_names: pick(&needs.schedule_names)
+                .into_iter()
+                .filter_map(|id| known.schedule_names.get(&id).map(|name| (id, name.clone())))
+                .collect(),
+            error_codes: pick(&needs.error_codes)
+                .into_iter()
+                .filter_map(|id| known.error_codes.get(&id).map(|name| (id, name.clone())))
+                .collect(),
+            signal_names: pick(&needs.signal_names)
+                .into_iter()
+                .filter_map(|id| known.signal_names.get(&id).map(|name| (id, name.clone())))
+                .collect(),
+            incidents,
+        }
+    }
+}
+
+/// Reads the facts that `needs` names, from the cache and the registries.
+///
+/// Effects: none on the database (reads). The names it reads enter `cache`.
+///
+/// Errors: [`FactsReadError`].
+pub(crate) async fn read_facts(
+    pool: &CorePool,
+    log: StatementLog,
+    cache: &NameCache,
+    needs: &Needs,
+) -> Result<DecodeFacts, FactsReadError> {
+    let missing = cache.missing(needs);
+    let read = DecodeFacts {
+        task_names: read_names(pool, log, &READ_TASK_NAMES, &missing.task_names).await?,
+        schedule_names: read_names(pool, log, &READ_SCHEDULE_NAMES, &missing.schedule_names)
+            .await?,
+        error_codes: read_names(pool, log, &READ_ERROR_CODES, &missing.error_codes).await?,
+        signal_names: read_names(pool, log, &READ_SIGNAL_NAMES, &missing.signal_names).await?,
+        workflow_versions: read_versions(pool, log, &missing.workflow_versions).await?,
+        incidents: HashMap::new(),
+    };
+    cache.remember(&read);
+    let incidents = read_incidents(pool, log, &needs.incidents).await?;
+    Ok(cache.answer(needs, incidents))
+}
+
+async fn rows_of(
+    pool: &CorePool,
+    log: StatementLog,
+    statement: &'static TypedStatement,
+    ids: &[i32],
+) -> Result<Vec<tokio_postgres::Row>, FactsReadError> {
+    let deadline = pool.caller_work_deadline();
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            FactsReadError::Statement(StatementFailure::NotSent {
+                statement: statement.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    query_on(
+        &mut connection,
+        log,
+        &statement.bind().value(&ids).finish(),
+        deadline,
+    )
+    .await
+    .map_err(FactsReadError::Statement)
+}
+
+async fn read_names(
+    pool: &CorePool,
+    log: StatementLog,
+    statement: &'static TypedStatement,
+    wanted: &BTreeSet<i32>,
+) -> Result<HashMap<i32, String>, FactsReadError> {
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<i32> = wanted.iter().copied().collect();
+    let mut names = HashMap::with_capacity(ids.len());
+    for row in rows_of(pool, log, statement, &ids).await? {
+        names.insert(
+            column(&row, statement, "id")?,
+            column(&row, statement, "name")?,
+        );
+    }
+    Ok(names)
+}
+
+async fn read_versions(
+    pool: &CorePool,
+    log: StatementLog,
+    wanted: &BTreeSet<i32>,
+) -> Result<HashMap<i32, (String, u16)>, FactsReadError> {
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<i32> = wanted.iter().copied().collect();
+    let mut versions = HashMap::with_capacity(ids.len());
+    for row in rows_of(pool, log, &READ_WORKFLOW_VERSIONS, &ids).await? {
+        let version: i16 = column(&row, &READ_WORKFLOW_VERSIONS, "version")?;
+        let version = u16::try_from(version).map_err(|_| RowDecodeError::Shape {
+            statement: READ_WORKFLOW_VERSIONS.name(),
+            reason: format!("the version {version} is negative"),
+        })?;
+        versions.insert(
+            column(&row, &READ_WORKFLOW_VERSIONS, "id")?,
+            (column(&row, &READ_WORKFLOW_VERSIONS, "name")?, version),
+        );
+    }
+    Ok(versions)
+}
+
+async fn read_incidents(
+    pool: &CorePool,
+    log: StatementLog,
+    wanted: &BTreeSet<i64>,
+) -> Result<HashMap<i64, IncidentRow>, FactsReadError> {
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<i64> = wanted.iter().copied().collect();
+    let deadline = pool.caller_work_deadline();
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            FactsReadError::Statement(StatementFailure::NotSent {
+                statement: READ_INCIDENTS.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    let rows = query_on(
+        &mut connection,
+        log,
+        &READ_INCIDENTS.bind().value(&ids).finish(),
+        deadline,
+    )
+    .await
+    .map_err(FactsReadError::Statement)?;
+    let mut incidents = HashMap::with_capacity(rows.len());
+    for row in rows {
+        incidents.insert(
+            column(&row, &READ_INCIDENTS, "id")?,
+            IncidentRow {
+                worker_id: column(&row, &READ_INCIDENTS, "worker_id")?,
+                exit_value: column(&row, &READ_INCIDENTS, "exit_value")?,
+                suspect_count: column(&row, &READ_INCIDENTS, "suspect_count")?,
+            },
+        );
+    }
+    Ok(incidents)
+}
+
+// ---------------------------------------------------------------------------
+// The decode
+// ---------------------------------------------------------------------------
+
+/// Decodes one packed event. Pure.
+///
+/// Errors: [`EventDecodeError`].
+pub(crate) fn decode_event(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    match event.kind {
+        FeedEventKind::TaskRunSent => decode_task_sent(event, facts),
+        FeedEventKind::TaskRunEnded => decode_task_ended(event, facts),
+        FeedEventKind::AttemptSuperseded => decode_attempt_superseded(event, facts),
+        FeedEventKind::WorkflowRunStarted => decode_workflow_started(event, facts),
+        FeedEventKind::SignalReceived => decode_signal_received(event, facts),
+        FeedEventKind::SignalConsumed => decode_signal_consumed_kind_6(event, facts),
+        FeedEventKind::WakeUpEnded => decode_wake_up_ended(event),
+        FeedEventKind::WorkflowRunEvent => decode_workflow_event(event, facts),
+        FeedEventKind::ChildProcessIncident => decode_incident(event, facts),
+        FeedEventKind::ScheduleFireRefused => decode_fire_refused(event, facts),
+    }
+}
+
+fn subject(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
+    event
+        .subject
+        .ok_or(EventDecodeError::MissingSubject { kind: event.kind })
+}
+
+fn name_of(
+    names: &HashMap<i32, String>,
+    registry: &'static str,
+    number: i64,
+) -> Result<String, EventDecodeError> {
+    id32(number)
+        .and_then(|id| names.get(&id))
+        .cloned()
+        .ok_or(EventDecodeError::NameNotRegistered {
+            registry,
+            id: number,
+        })
+}
+
+fn known_or_not_packed<T>(value: Option<T>) -> FeedField<T> {
+    value.map_or(FeedField::NotPacked, FeedField::Known)
+}
+
+/// The origin of a task run (`code` 1 to 7 of a kind 1 event) with the facts
+/// that its data holds (see the layouts module). Empty data: the facts are
+/// not packed.
+fn task_origin(event: &PackedEvent, facts: &DecodeFacts) -> Result<RunOrigin, EventDecodeError> {
+    let other = known_or_not_packed(event.other);
+    let data = event.data.as_slice();
+    match event.code {
+        1 => Ok(RunOrigin::SentByCaller),
+        2 => scheduled_fire(event, facts),
+        3 => Ok(RunOrigin::RerunOf {
+            source: known_or_not_packed(uuid_at(data, 0)),
+        }),
+        4 | 7 => Ok(RunOrigin::SentByRun {
+            run: other,
+            step: step_of(data),
+        }),
+        5 => Ok(RunOrigin::EndHookOf {
+            run: other,
+            step: step_of(data),
+        }),
+        6 => Ok(RunOrigin::EndHookOf {
+            run: other,
+            step: FeedField::Known(None),
+        }),
+        code => Err(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "task run origin",
+            code: i64::from(code),
+        }),
+    }
+}
+
+/// The step that the first four bytes of `data` hold; `NotPacked` when empty.
+fn step_of(data: &[u8]) -> FeedField<Option<u32>> {
+    match i32_at(data, 0).map(u32::try_from) {
+        Some(Ok(step)) => FeedField::Known(Some(step)),
+        Some(Err(_)) | None => FeedField::NotPacked,
+    }
+}
+
+/// A scheduled fire: the schedule name id and the fire time of the data.
+fn scheduled_fire(event: &PackedEvent, facts: &DecodeFacts) -> Result<RunOrigin, EventDecodeError> {
+    let data = event.data.as_slice();
+    let schedule = match i32_at(data, 0) {
+        Some(id) => FeedField::Known(name_of(
+            &facts.schedule_names,
+            "schedule name",
+            i64::from(id),
+        )?),
+        None => FeedField::NotPacked,
+    };
+    Ok(RunOrigin::ScheduledFire {
+        schedule,
+        fire_time: known_or_not_packed(time_at(data, 4)),
+    })
+}
+
+fn decode_task_sent(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    Ok(FeedEvent::TaskRun(TaskRunEvent::Sent {
+        run: subject(event)?,
+        task_name: name_of(&facts.task_names, "task name", event.number)?,
+        origin: task_origin(event, facts)?,
+    }))
+}
+
+fn decode_task_ended(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let end = RunEndKind::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
+        kind: event.kind,
+        field: "outcome",
+        code: i64::from(event.code),
+    })?;
+    let cause = match end {
+        RunEndKind::Completed => TaskRunEndCause::NoCause,
+        RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed => {
+            let text = name_of(&facts.error_codes, "error code", event.number)?;
+            end_cause_of(end, text)?
+        }
+    };
+    Ok(FeedEvent::TaskRun(TaskRunEvent::Ended {
+        run: subject(event)?,
+        end,
+        cause,
+    }))
+}
+
+/// The cause of an end kind other than completed, by its registered code
+/// text. A failed end whose code is no built-in code is a declared error.
+fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventDecodeError> {
+    let refused = |text: String| EventDecodeError::EndCodeNotInCatalog { end, text };
+    match end {
+        RunEndKind::Completed => Ok(TaskRunEndCause::NoCause),
+        RunEndKind::Failed => Ok(BuiltInCode::from_str_code(&text).map_or(
+            TaskRunEndCause::DeclaredError { code: text },
+            TaskRunEndCause::BuiltIn,
+        )),
+        RunEndKind::Cancelled => CancelCause::from_str_code(&text)
+            .map(TaskRunEndCause::Cancel)
+            .ok_or_else(|| refused(text)),
+        RunEndKind::DeadlinePassed => DeadlineCause::from_str_code(&text)
+            .map(TaskRunEndCause::Deadline)
+            .ok_or_else(|| refused(text)),
+    }
+}
+
+fn decode_attempt_superseded(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let ended_how =
+        SeatEndCode::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "ended_how",
+            code: i64::from(event.code),
+        })?;
+    let attempt = u32::try_from(event.number).map_err(|_| EventDecodeError::NumberOutOfRange {
+        kind: event.kind,
+        field: "attempt",
+        value: event.number,
+    })?;
+    let code = match i32_at(&event.data, 0) {
+        Some(id) => {
+            let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
+            FeedField::Known(BuiltInCode::from_str_code(&text).map_or(
+                AttemptFailureCode::DeclaredError { code: text },
+                AttemptFailureCode::BuiltIn,
+            ))
+        }
+        None => FeedField::NotPacked,
+    };
+    Ok(FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
+        run: subject(event)?,
+        attempt,
+        ended_how,
+        code,
+    }))
+}
+
+fn workflow_origin(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<RunOrigin, EventDecodeError> {
+    let origin =
+        WorkflowOrigin::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "workflow origin",
+            code: i64::from(event.code),
+        })?;
+    let other = known_or_not_packed(event.other);
+    Ok(match origin {
+        WorkflowOrigin::CallerStart => RunOrigin::SentByCaller,
+        WorkflowOrigin::ScheduleFire => scheduled_fire(event, facts)?,
+        WorkflowOrigin::ChildStart | WorkflowOrigin::DurableStart => RunOrigin::SentByRun {
+            run: other,
+            step: step_of(&event.data),
+        },
+        WorkflowOrigin::Rerun => RunOrigin::RerunOf { source: other },
+        WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
+            run: other,
+            step: step_of(&event.data),
+        },
+    })
+}
+
+fn decode_workflow_started(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let (workflow_name, workflow_version) = id32(event.number)
+        .and_then(|id| facts.workflow_versions.get(&id))
+        .cloned()
+        .ok_or(EventDecodeError::NameNotRegistered {
+            registry: "workflow version",
+            id: event.number,
+        })?;
+    Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::Started {
+        run: subject(event)?,
+        workflow_name,
+        workflow_version,
+        origin: workflow_origin(event, facts)?,
+    }))
+}
+
+/// The signal name of the first four bytes of `data`; `NotPacked` when empty.
+fn signal_name_of(data: &[u8], facts: &DecodeFacts) -> Result<FeedField<String>, EventDecodeError> {
+    match i32_at(data, 0) {
+        Some(id) => Ok(FeedField::Known(name_of(
+            &facts.signal_names,
+            "signal name",
+            i64::from(id),
+        )?)),
+        None => Ok(FeedField::NotPacked),
+    }
+}
+
+/// A kind 5 event: a plain signal, or the end request (the signal of the
+/// reserved name). With no signal name in the data, a reason marks the end
+/// request (the writer binds a reason for the end request only).
+fn decode_signal_received(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let run = subject(event)?;
+    let signal = signal_name_of(&event.data, facts)?;
+    let is_end_request = match &signal {
+        FeedField::Known(name) => is_end_request_signal(name),
+        FeedField::NotPacked | FeedField::FactRowGone => event.reason.is_some(),
+    };
+    if is_end_request {
+        return Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested {
+            run,
+            window_ends_at: known_or_not_packed(time_at(&event.data, 4)),
+            reason: event.reason.clone().unwrap_or_default(),
+        }));
+    }
+    let delivery = match event.code {
+        1 => SignalDelivery::Delivered,
+        2 => SignalDelivery::Buffered,
+        code => {
+            return Err(EventDecodeError::CodeNotInCatalog {
+                kind: event.kind,
+                field: "accept answer",
+                code: i64::from(code),
+            })
+        }
+    };
+    Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::SignalAccepted {
+        run,
+        signal,
+        delivery,
+    }))
+}
+
+/// A kind 6 event: `number` is the signal seq; the data is the signal name id
+/// and the step (legacy form: the step alone, 4 bytes).
+fn decode_signal_consumed_kind_6(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let (signal, step_at) = match event.data.len() {
+        8 => (signal_name_of(&event.data, facts)?, 4),
+        _ => (FeedField::NotPacked, 0),
+    };
+    let step = i32_at(&event.data, step_at).and_then(|step| u32::try_from(step).ok());
+    Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::SignalConsumed {
+        run: subject(event)?,
+        signal,
+        signal_seq: FeedField::Known(event.number),
+        step: known_or_not_packed(step),
+    }))
+}
+
+/// Bytes of the data of a kind 7 event: began_at 8, worker 4, steps 4, exit 4.
+const WAKE_UP_DATA_BYTES: usize = 20;
+
+fn decode_wake_up_ended(event: &PackedEvent) -> Result<FeedEvent, EventDecodeError> {
+    let data = <[u8; WAKE_UP_DATA_BYTES]>::try_from(event.data.as_slice()).map_err(|_| {
+        EventDecodeError::DataShape {
+            kind: event.kind,
+            expected: "20 bytes: began_at, worker, steps recorded, exit value",
+            bytes: event.data.len(),
+        }
+    })?;
+    let be8 = |from: usize| -> [u8; 8] {
+        let mut out = [0_u8; 8];
+        out.copy_from_slice(&data[from..from + 8]);
+        out
+    };
+    let be4 = |from: usize| -> [u8; 4] {
+        let mut out = [0_u8; 4];
+        out.copy_from_slice(&data[from..from + 4]);
+        out
+    };
+    let began_at = crate::feed::packed::time_of_stored(i64::from_be_bytes(be8(0))).ok_or(
+        EventDecodeError::NumberOutOfRange {
+            kind: event.kind,
+            field: "began_at",
+            value: i64::from_be_bytes(be8(0)),
+        },
+    )?;
+    let ended_how =
+        SeatEndCode::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "ended_how",
+            code: i64::from(event.code),
+        })?;
+    let exit_kind = match event.detail {
+        0 => None,
+        code => Some(ChildProcessExitKind::from_db_code(code).ok_or(
+            EventDecodeError::CodeNotInCatalog {
+                kind: event.kind,
+                field: "exit_kind",
+                code: i64::from(code),
+            },
+        )?),
+    };
+    let exit_value = exit_kind
+        .filter(|kind| kind.requires_exit_value())
+        .map(|_| i32::from_be_bytes(be4(16)));
+    Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::WakeUpEnded {
+        run: subject(event)?,
+        facts: WakeUpEndFacts {
+            generation: event.number,
+            began_at,
+            ended_at: event.at,
+            worker_id: i32::from_be_bytes(be4(8)),
+            steps_recorded: i32::from_be_bytes(be4(12)),
+            ended_how,
+            exit_kind,
+            exit_value,
+        },
+    }))
+}
+
+/// Bytes of the data of a kind 9 event: worker 4, exit value 4, suspect count 2.
+const INCIDENT_DATA_BYTES: usize = 10;
+
+fn decode_incident(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let execution_mode = match event.code {
+        2 => IncidentExecutionMode::SharedAsync,
+        3 => IncidentExecutionMode::SharedThread,
+        code => {
+            return Err(EventDecodeError::CodeNotInCatalog {
+                kind: event.kind,
+                field: "execution mode",
+                code: i64::from(code),
+            })
+        }
+    };
+    let exit_kind = ChildProcessExitKind::from_db_code(event.detail).ok_or(
+        EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "exit_kind",
+            code: i64::from(event.detail),
+        },
+    )?;
+    let packed = match event.data.len() {
+        0 => None,
+        INCIDENT_DATA_BYTES => Some(IncidentRow {
+            worker_id: i32_at(&event.data, 0).unwrap_or_default(),
+            exit_value: i32_at(&event.data, 4).filter(|_| exit_kind.requires_exit_value()),
+            suspect_count: i16_at(&event.data, 8).unwrap_or_default(),
+        }),
+        bytes => {
+            return Err(EventDecodeError::DataShape {
+                kind: event.kind,
+                expected: "empty, or 10 bytes: worker, exit value, suspect count",
+                bytes,
+            })
+        }
+    };
+    let row = packed.or_else(|| facts.incidents.get(&event.number).copied());
+    Ok(FeedEvent::ChildProcessIncident(ChildProcessIncident {
+        incident_id: event.number,
+        at: event.at,
+        execution_mode,
+        exit_kind,
+        worker_id: row.map_or(FeedField::FactRowGone, |row| {
+            FeedField::Known(row.worker_id)
+        }),
+        exit_value: row.map_or(FeedField::FactRowGone, |row| {
+            FeedField::Known(row.exit_value)
+        }),
+        suspect_count: row.map_or(FeedField::FactRowGone, |row| {
+            u16::try_from(row.suspect_count).map_or(FeedField::NotPacked, FeedField::Known)
+        }),
+    }))
+}
+
+fn decode_fire_refused(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let code = match event.code {
+        1 => FireRefusalCode::IdRangeClosed,
+        2 => FireRefusalCode::RunLimitFull,
+        3 => FireRefusalCode::QueueNotServedForTaskMode,
+        4 => FireRefusalCode::ValueOverRegisteredLimit,
+        5 => FireRefusalCode::FireTimeTakenByAnotherRun,
+        other => {
+            return Err(EventDecodeError::CodeNotInCatalog {
+                kind: event.kind,
+                field: "refusal cause",
+                code: i64::from(other),
+            })
+        }
+    };
+    let data =
+        <[u8; 12]>::try_from(event.data.as_slice()).map_err(|_| EventDecodeError::DataShape {
+            kind: event.kind,
+            expected: "12 bytes: refused_at, skipped_before",
+            bytes: event.data.len(),
+        })?;
+    let mut micros_bytes = [0_u8; 8];
+    micros_bytes.copy_from_slice(&data[..8]);
+    let mut skipped_bytes = [0_u8; 4];
+    skipped_bytes.copy_from_slice(&data[8..]);
+    let refused_micros = i64::from_be_bytes(micros_bytes);
+    let skipped = i32::from_be_bytes(skipped_bytes);
+    Ok(FeedEvent::ScheduleFireRefused(ScheduleFireRefused {
+        schedule: name_of(&facts.schedule_names, "schedule name", event.number)?,
+        fire_time: event.at,
+        code,
+        refused_at: crate::feed::packed::time_of_stored(refused_micros).ok_or(
+            EventDecodeError::NumberOutOfRange {
+                kind: event.kind,
+                field: "refused_at",
+                value: refused_micros,
+            },
+        )?,
+        skipped_before: u32::try_from(skipped).map_err(|_| EventDecodeError::NumberOutOfRange {
+            kind: event.kind,
+            field: "skipped_before",
+            value: i64::from(skipped),
+        })?,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Kind 8: the stored workflow run events
+// ---------------------------------------------------------------------------
+
+/// The command facts of the data of a state change or a command event: 16
+/// bytes (an operator), 32 (a task run) or 36 (a durable function run).
+/// Empty data: no command.
+fn command_facts(event: &PackedEvent) -> Result<Option<CommandFacts>, EventDecodeError> {
+    let data = event.data.as_slice();
+    let id_at = |from: usize| -> Option<Uuid> { Uuid::from_slice(data.get(from..from + 16)?).ok() };
+    let shape = || EventDecodeError::DataShape {
+        kind: event.kind,
+        expected: "empty, or 16, 32 or 36 bytes of command ids",
+        bytes: data.len(),
+    };
+    let issued_by = match data.len() {
+        0 => return Ok(None),
+        16 => CommandIssuerFacts::Operator,
+        32 => CommandIssuerFacts::TaskRun {
+            task_run: id_at(16).ok_or_else(shape)?,
+        },
+        36 => CommandIssuerFacts::DurableRun {
+            workflow_run: id_at(16).ok_or_else(shape)?,
+            step: i32::from_be_bytes(data[32..36].try_into().map_err(|_| shape())?),
+        },
+        _ => return Err(shape()),
+    };
+    Ok(Some(CommandFacts {
+        command_id: id_at(0).ok_or_else(shape)?,
+        issued_by,
+    }))
+}
+
+fn inbox_item_kind(event: &PackedEvent) -> Result<InboxItemKind, EventDecodeError> {
+    match event.detail {
+        1 => Ok(InboxItemKind::StepEnded),
+        2 => Ok(InboxItemKind::SignalArrived),
+        3 => Ok(InboxItemKind::ChildEnded),
+        4 => Ok(InboxItemKind::Command),
+        5 => Ok(InboxItemKind::OtherRunChanged),
+        6 => Ok(InboxItemKind::ReplyArrived),
+        code => Err(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "inbox kind",
+            code: i64::from(code),
+        }),
+    }
+}
+
+fn decode_workflow_event(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let stored_kind =
+        WorkflowEventKind::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "workflow event kind",
+            code: i64::from(event.code),
+        })?;
+    let run = subject(event)?;
+    let (body, trailer) = split_workflow_event_data(&event.data);
+    let body_event = PackedEvent {
+        data: body.to_vec(),
+        ..event.clone()
+    };
+    let step = trailer
+        .and_then(|trailer| trailer.step)
+        .and_then(|step| u32::try_from(step).ok());
+    let known_step = || known_or_not_packed(step);
+    let event = &body_event;
+    let seq = event.number;
+    let decoded = match stored_kind {
+        WorkflowEventKind::StateChange => state_changed(event, run, trailer)?,
+        WorkflowEventKind::Quarantined => quarantined(event, run)?,
+        WorkflowEventKind::NonTaskStepChange => WorkflowRunEvent::StepRecorded {
+            run,
+            event_seq: seq,
+            step: known_step(),
+        },
+        WorkflowEventKind::UnconsumedSignalAtEnd => WorkflowRunEvent::SignalNotConsumedAtEnd {
+            run,
+            event_seq: seq,
+            signal: signal_name_of(&event.data, facts)?,
+        },
+        WorkflowEventKind::DuplicateInboxDropped => WorkflowRunEvent::DuplicateInboxItemDropped {
+            run,
+            item_kind: inbox_item_kind(event)?,
+        },
+        WorkflowEventKind::ReleasedChildStep => WorkflowRunEvent::ChildStepReleased {
+            run,
+            event_seq: seq,
+            step: known_step(),
+            child: known_or_not_packed(uuid_at(&event.data, 0)),
+        },
+        WorkflowEventKind::NoStateChangeCommand => WorkflowRunEvent::CommandApplied {
+            run,
+            event_seq: seq,
+            command: command_facts(event)?,
+            reason: event.reason.clone(),
+        },
+        WorkflowEventKind::VersionMoveRefused => WorkflowRunEvent::VersionMoveRefused {
+            run,
+            event_seq: seq,
+            version: known_or_not_packed(version_of(&event.data)),
+            detail: FeedField::NotPacked,
+        },
+        WorkflowEventKind::VersionMoved => WorkflowRunEvent::VersionMoved {
+            run,
+            event_seq: seq,
+            version: known_or_not_packed(version_of(&event.data)),
+        },
+        WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, run, trailer)?,
+        WorkflowEventKind::SignalConsumed => signal_consumed(event, run, facts, step)?,
+    };
+    Ok(FeedEvent::WorkflowRun(decoded))
+}
+
+/// The version of a version move event: the first two bytes of its body.
+fn version_of(body: &[u8]) -> Option<u16> {
+    i16_at(body, 0).and_then(|version| u16::try_from(version).ok())
+}
+
+/// The workflow run state after an event, from the stored state code of the
+/// trailer. `None`: not stated, or not a stored state.
+fn state_after_of(trailer: Option<WorkflowEventTrailer>) -> FeedField<WorkflowRunStateCode> {
+    let stored = trailer
+        .and_then(|trailer| trailer.state_after)
+        .and_then(|code| WorkflowRunState::from_db_code(i16::from(code)));
+    match stored {
+        None => FeedField::NotPacked,
+        Some(state) => FeedField::Known(match state {
+            WorkflowRunState::Active => WorkflowRunStateCode::Active,
+            WorkflowRunState::Paused => WorkflowRunStateCode::Paused,
+            WorkflowRunState::Quarantined => WorkflowRunStateCode::Quarantined,
+            WorkflowRunState::Ending => WorkflowRunStateCode::Ending,
+            WorkflowRunState::QuarantinedWhileEnding => {
+                WorkflowRunStateCode::QuarantinedWhileEnding
+            }
+            WorkflowRunState::QuarantinedWhilePaused => {
+                WorkflowRunStateCode::QuarantinedWhilePaused
+            }
+            WorkflowRunState::Completed
+            | WorkflowRunState::Failed
+            | WorkflowRunState::Cancelled
+            | WorkflowRunState::Expired => WorkflowRunStateCode::Ended,
+        }),
+    }
+}
+
+fn state_changed(
+    event: &PackedEvent,
+    run: Uuid,
+    trailer: Option<WorkflowEventTrailer>,
+) -> Result<WorkflowRunEvent, EventDecodeError> {
+    let cause = WorkflowStateChangeCause::from_db_code(event.detail).ok_or(
+        EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "state change cause",
+            code: i64::from(event.detail),
+        },
+    )?;
+    Ok(WorkflowRunEvent::StateChanged {
+        run,
+        event_seq: event.number,
+        cause,
+        state: state_after_of(trailer),
+        command: command_facts(event)?,
+        reason: event.reason.clone(),
+    })
+}
+
+fn quarantined(event: &PackedEvent, run: Uuid) -> Result<WorkflowRunEvent, EventDecodeError> {
+    let reason =
+        QuarantineReason::from_db_code(event.detail).ok_or(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "quarantine reason",
+            code: i64::from(event.detail),
+        })?;
+    Ok(WorkflowRunEvent::Quarantined {
+        run,
+        quarantine_seq: event.number,
+        reason,
+        since: event.at,
+        detail: FeedField::NotPacked,
+    })
+}
+
+fn end_hook_not_started(
+    event: &PackedEvent,
+    run: Uuid,
+    trailer: Option<WorkflowEventTrailer>,
+) -> Result<WorkflowRunEvent, EventDecodeError> {
+    let cause = HookNotStartedCause::from_db_code(event.detail).ok_or(
+        EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "end hook cause",
+            code: i64::from(event.detail),
+        },
+    )?;
+    let hook = <[u8; 2]>::try_from(event.data.as_slice())
+        .ok()
+        .and_then(|bytes| u16::try_from(i16::from_be_bytes(bytes)).ok());
+    Ok(WorkflowRunEvent::EndHookNotStarted {
+        run,
+        step: trailer.map_or(FeedField::NotPacked, |trailer| {
+            FeedField::Known(trailer.step.and_then(|step| u32::try_from(step).ok()))
+        }),
+        hook: known_or_not_packed(hook),
+        cause,
+    })
+}
+
+/// Bytes of the data of a signal consumed event: name id 4, dedup digest 16,
+/// signal seq 8.
+const SIGNAL_CONSUMED_DATA_BYTES: usize = 28;
+
+fn signal_consumed(
+    event: &PackedEvent,
+    run: Uuid,
+    facts: &DecodeFacts,
+    step: Option<u32>,
+) -> Result<WorkflowRunEvent, EventDecodeError> {
+    let data =
+        <[u8; SIGNAL_CONSUMED_DATA_BYTES]>::try_from(event.data.as_slice()).map_err(|_| {
+            EventDecodeError::DataShape {
+                kind: event.kind,
+                expected: "28 bytes: signal name id, dedup digest, signal seq",
+                bytes: event.data.len(),
+            }
+        })?;
+    let mut name_bytes = [0_u8; 4];
+    name_bytes.copy_from_slice(&data[..4]);
+    let mut seq_bytes = [0_u8; 8];
+    seq_bytes.copy_from_slice(&data[20..]);
+    let name_id = i32::from_be_bytes(name_bytes);
+    let signal_seq = i64::from_be_bytes(seq_bytes);
+    let signal =
+        facts
+            .signal_names
+            .get(&name_id)
+            .cloned()
+            .ok_or(EventDecodeError::NameNotRegistered {
+                registry: "signal name",
+                id: i64::from(name_id),
+            })?;
+    Ok(WorkflowRunEvent::SignalConsumed {
+        run,
+        signal: FeedField::Known(signal),
+        signal_seq: FeedField::Known(signal_seq),
+        step: known_or_not_packed(step),
+    })
+}
+
+/// Whether `text` is the reserved signal name of the end request.
+pub(crate) fn is_end_request_signal(text: &str) -> bool {
+    text == END_REQUEST_SIGNAL
+}
