@@ -405,13 +405,6 @@ async fn limit_runs(
                 "the scope of the run limit {name:?} is not the creating run, so a creating-run key names no key of it"
             ),
         )),
-        LimitRunsRead::LimitNotKeyedByWholeLimit { name } => Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            ApiCode::RunLimitNotKeyedByWholeLimit,
-            format!(
-                "the scope of the run limit {name:?} is not the whole limit, so the whole-limit key names no key of it"
-            ),
-        )),
         LimitRunsRead::Page(page) => {
             let next_cursor = page
                 .next

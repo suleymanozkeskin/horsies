@@ -499,7 +499,7 @@ async fn an_input_value_key_that_names_no_key_is_refused() {
     let (not_a_number, _) = get(&handler, &format!("{base}&value_int=forty")).await;
     let (stray, _) = get(
         &handler,
-        "/api/run-limits/wait_per_field/runs?key=WHOLE_LIMIT&value_text=acme",
+        "/api/run-limits/wait_per_field/runs?key=EVERY_KEY&value_text=acme",
     )
     .await;
     let (no_field, no_field_body) = get(
@@ -541,11 +541,6 @@ async fn a_key_that_does_not_fit_the_scope_of_a_limit_answers_its_own_code() {
         "/api/run-limits/wait_per_field/runs?key=CREATED_BY_NO_RUN",
     )
     .await;
-    let (whole_status, whole_body) = get(
-        &handler,
-        "/api/run-limits/wait_per_creating_run/runs?key=WHOLE_LIMIT",
-    )
-    .await;
     let (every_status, every_body) = get(
         &handler,
         "/api/run-limits/wait_per_creating_run/runs?key=EVERY_KEY",
@@ -558,9 +553,22 @@ async fn a_key_that_does_not_fit_the_scope_of_a_limit_answers_its_own_code() {
     assert_eq!(run_body["code"], "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN");
     assert_eq!(no_run_status, StatusCode::BAD_REQUEST, "{no_run_body}");
     assert_eq!(no_run_body["code"], "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN");
-    assert_eq!(whole_status, StatusCode::BAD_REQUEST, "{whole_body}");
-    assert_eq!(whole_body["code"], "RUN_LIMIT_NOT_KEYED_BY_WHOLE_LIMIT");
     assert_eq!(every_status, StatusCode::OK, "{every_body}");
+}
+
+#[tokio::test]
+async fn the_key_whole_limit_is_refused_as_an_unknown_key_on_a_limit_of_every_scope() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    for limit in ["wait_whole", "wait_per_field", "wait_per_creating_run"] {
+        let (status, body) = get(
+            &handler,
+            &format!("/api/run-limits/{limit}/runs?key=WHOLE_LIMIT"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{limit}: {body}");
+        assert_eq!(body["code"], "INVALID_INPUT", "{limit}: {body}");
+    }
 }
 
 // ---- the event stream ----

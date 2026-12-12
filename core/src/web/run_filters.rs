@@ -299,7 +299,6 @@ fn limit_key_filter(query: &QueryValues) -> Result<LimitKeyFilter, ApiError> {
     unused("value_int", uses_value, value_int.is_some())?;
     match (key_name, creating_run, value_text, value_int) {
         ("EVERY_KEY", ..) => Ok(LimitKeyFilter::EveryKey),
-        ("WHOLE_LIMIT", ..) => Ok(LimitKeyFilter::WholeLimit),
         ("CREATED_BY_NO_RUN", ..) => Ok(LimitKeyFilter::CreatedByNoRun),
         ("CREATING_RUN", Some(run), ..) => Ok(LimitKeyFilter::CreatingRun(
             super::common::parse_run_id(run)?,
@@ -318,7 +317,7 @@ fn limit_key_filter(query: &QueryValues) -> Result<LimitKeyFilter, ApiError> {
             "key INPUT_VALUE needs exactly one of value_text and value_int",
         )),
         (other, ..) => Err(ApiError::invalid(format!(
-            "key {other:?} is not EVERY_KEY, WHOLE_LIMIT, INPUT_VALUE, CREATED_BY_NO_RUN or CREATING_RUN"
+            "key {other:?} is not EVERY_KEY, INPUT_VALUE, CREATED_BY_NO_RUN or CREATING_RUN"
         ))),
     }
 }
@@ -414,9 +413,14 @@ mod tests {
     fn the_key_of_a_limit_list_is_closed() {
         let query = QueryValues::parse(Some("key=CREATING_RUN"));
         assert!(limit_runs_parameters(&query).is_err());
-        let query = QueryValues::parse(Some("role=HOLDS_PLACE&key=WHOLE_LIMIT"));
+        let query = QueryValues::parse(Some("role=HOLDS_PLACE&key=EVERY_KEY"));
         let wanted = limit_runs_parameters(&query).expect("query");
-        assert_eq!(wanted.key, LimitKeyFilter::WholeLimit);
+        assert_eq!(wanted.key, LimitKeyFilter::EveryKey);
+        let query = QueryValues::parse(Some("role=HOLDS_PLACE&key=WHOLE_LIMIT"));
+        assert!(
+            limit_runs_parameters(&query).is_err(),
+            "WHOLE_LIMIT names no key: the unknown-key path refuses it"
+        );
         let query = QueryValues::parse(Some("key=SOME_OTHER_KEY"));
         assert!(
             limit_runs_parameters(&query).is_err(),

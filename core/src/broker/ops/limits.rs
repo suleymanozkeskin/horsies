@@ -26,7 +26,6 @@ use crate::broker::repeat::{
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
-    whole_limit_key_digest,
 };
 use crate::core::history::reads::pages::{validate_page_size, PageRequestError};
 use crate::db::{CorePool, ParameterType, TypedStatement};
@@ -101,9 +100,6 @@ static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
 pub enum LimitKeyFilter {
     /// Every key of the limit.
     EveryKey,
-    /// The one key of a limit whose scope is the whole limit. A limit of
-    /// another scope answers [`LimitRunsRead::LimitNotKeyedByWholeLimit`].
-    WholeLimit,
     /// The key of a limit keyed by a top-level input field: the value of the
     /// field. The core reads the field name that the limit declared and
     /// makes the key digest from the name and the value.
@@ -289,11 +285,6 @@ pub enum LimitRunsRead {
     LimitNotKeyedByCreatingRun {
         name: String,
     },
-    /// The scope of the limit is not the whole limit, so the whole-limit key
-    /// names no key of it.
-    LimitNotKeyedByWholeLimit {
-        name: String,
-    },
 }
 
 /// Why [`list_limit_runs`] failed.
@@ -315,8 +306,6 @@ static READ_LIMIT_KEYING: TypedStatement = TypedStatement::new(
 const INPUT_FIELD_SCOPE_CODE: i16 = RunLimitScope::InputField as i16;
 /// The `scope` of a limit keyed by the creating run (`RunLimitScope::CreatingRun`).
 const CREATING_RUN_SCOPE_CODE: i16 = RunLimitScope::CreatingRun as i16;
-/// The `scope` of a limit with one key for the whole limit (`RunLimitScope::WholeLimit`).
-const WHOLE_LIMIT_SCOPE_CODE: i16 = RunLimitScope::WholeLimit as i16;
 
 /// The scope that the key of a read needs the limit to have. The page
 /// statement reads the scope of the limit and the read refuses another.
@@ -325,7 +314,6 @@ enum RequiredScope {
     /// A key that every scope can have.
     AnyScope,
     CreatingRun,
-    WholeLimit,
 }
 
 /// What the key filter names for one limit.
@@ -337,9 +325,6 @@ enum KeyDigest {
     /// The one digest of a creating-run key. The page statement reads the
     /// scope of the limit and refuses a limit of another scope.
     OneCreatingRun(Uuid),
-    /// The one digest of the whole-limit key. The page statement reads the
-    /// scope of the limit and refuses a limit of another scope.
-    OneWholeLimit(Uuid),
     /// The scope of the limit is not the input field.
     NoKeyField,
     /// No limit has the name.
@@ -357,9 +342,6 @@ async fn key_digest_of(
 ) -> Result<KeyDigest, LimitRunsError> {
     match key {
         LimitKeyFilter::EveryKey => Ok(KeyDigest::EveryKey),
-        LimitKeyFilter::WholeLimit => {
-            Ok(KeyDigest::OneWholeLimit(whole_limit_key_digest(limit_name)))
-        }
         LimitKeyFilter::CreatingRun(run) => Ok(KeyDigest::OneCreatingRun(
             creating_run_limit_key_digest(*run),
         )),
@@ -416,7 +398,6 @@ pub async fn list_limit_runs(
             KeyDigest::EveryKey => (None, RequiredScope::AnyScope),
             KeyDigest::One(digest) => (Some(digest), RequiredScope::AnyScope),
             KeyDigest::OneCreatingRun(digest) => (Some(digest), RequiredScope::CreatingRun),
-            KeyDigest::OneWholeLimit(digest) => (Some(digest), RequiredScope::WholeLimit),
             KeyDigest::NoKeyField => {
                 return Ok(LimitRunsRead::LimitHasNoKeyField {
                     name: request.limit_name.clone(),
@@ -443,19 +424,13 @@ fn scope_refusal(
         (RequiredScope::CreatingRun, scope) if scope != CREATING_RUN_SCOPE_CODE => {
             Some(LimitRunsRead::LimitNotKeyedByCreatingRun { name })
         }
-        (RequiredScope::WholeLimit, scope) if scope != WHOLE_LIMIT_SCOPE_CODE => {
-            Some(LimitRunsRead::LimitNotKeyedByWholeLimit { name })
-        }
-        (RequiredScope::AnyScope | RequiredScope::CreatingRun | RequiredScope::WholeLimit, _) => {
-            None
-        }
+        (RequiredScope::AnyScope | RequiredScope::CreatingRun, _) => None,
     }
 }
 
 /// Reads the page of `request` at the key digest `digest` (`None`: every
 /// key). `required_scope` is the scope that the key needs: a limit of another
-/// scope answers [`LimitRunsRead::LimitNotKeyedByCreatingRun`] or
-/// [`LimitRunsRead::LimitNotKeyedByWholeLimit`].
+/// scope answers [`LimitRunsRead::LimitNotKeyedByCreatingRun`].
 async fn read_page(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
