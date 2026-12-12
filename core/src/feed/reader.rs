@@ -36,15 +36,16 @@ use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, StatementLog,
 };
 use crate::broker::repeat::FeedPositionWithin;
+use crate::broker::process_listener::{fixed_channel, ProcessListener};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
     FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS, FEED_READER_MIN_LAG_SECS,
-    FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
+    FEED_DOORBELL_CHANNEL, FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
 };
 use crate::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, NotSentCause, ParameterType,
-    StatementFailure, TypedStatement, WakeEvent, WakeSubscription,
+    PayloadFilter, StatementFailure, TypedStatement, WakeEvent, WakeSubscription,
 };
 use crate::feed::packed::{decode_group, PackedDecodeError, PackedEvent};
 use crate::feed::position::{FeedPosition, NegativePosition};
@@ -67,13 +68,6 @@ pub(crate) enum FeedReaderNameError {
     Empty,
     #[error("a feed reader name is at most {READER_NAME_MAX_BYTES} bytes, not {bytes}")]
     TooLong { bytes: usize },
-}
-
-impl FeedReaderNameError {
-    /// The closed invalid-call code of the refusal. Pure.
-    pub(crate) const fn invalid_call_code(self) -> InvalidCallCode {
-        InvalidCallCode::TextSizeOutOfRange
-    }
 }
 
 impl FeedReaderName {
@@ -104,13 +98,6 @@ pub(crate) enum FeedMaxLagError {
     BelowMinimum { given: Duration },
     #[error("a feed reader maximum lag is at most {MAX_LAG_STORAGE_LIMIT_SECS} seconds (the interval storage), not {given:?}")]
     OverStorageLimit { given: Duration },
-}
-
-impl FeedMaxLagError {
-    /// The closed invalid-call code of the refusal. Pure.
-    pub(crate) const fn invalid_call_code(self) -> InvalidCallCode {
-        InvalidCallCode::DurationOutOfRange
-    }
 }
 
 impl FeedMaxLag {
@@ -187,7 +174,7 @@ pub(crate) enum FeedRegisterError {
 
 impl FeedRegisterError {
     /// The closed invalid-call code when the caller's input caused the refusal.
-    /// Pure.
+    /// The client call of a registration maps its error with it. Pure.
     pub(crate) const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
         match self {
             FeedRegisterError::StartPositionOutOfRange { .. } => {
@@ -606,12 +593,30 @@ pub(crate) enum FeedReadError {
 }
 
 /// How a waiting read hears of a new group before its next poll.
-pub(crate) enum Doorbell<'subscription> {
-    /// No subscription: the read polls every `FEED_SEQUENCE_INTERVAL_MS`.
+pub(crate) enum Doorbell<'listener> {
+    /// The caller has no listener (a process with no session URL, or a test
+    /// that reads on a fixed cadence): the read polls every interval.
     PollOnly,
-    /// A subscription to the feed doorbell: the read wakes at a notice, and
-    /// polls at the interval too.
-    Subscribed(&'subscription WakeSubscription),
+    /// The process listener of the caller. A waiting read subscribes to the
+    /// feed doorbell [`FEED_DOORBELL_CHANNEL`] on it, so every reader of the
+    /// process shares the one listener connection. The read wakes at a
+    /// notice, and polls at the interval too. When the subscription is
+    /// refused or the listener stops, the read polls only.
+    ProcessListener(&'listener ProcessListener),
+}
+
+/// The longest that a waiting read waits for its doorbell subscription. A
+/// read that does not get it in this time polls only.
+pub(crate) const DOORBELL_SUBSCRIBE_BOUND: Duration = Duration::from_secs(2);
+
+/// The doorbell of one waiting read.
+pub(crate) enum DoorbellWatch {
+    /// A live subscription to the feed doorbell.
+    Ringing(WakeSubscription),
+    /// No doorbell: the read polls every interval. The cause is one of: the
+    /// caller gave no listener, the read does not wait, the subscription was
+    /// refused or late, or the listener stopped.
+    PollingOnly,
 }
 
 /// The saves of the reader positions of one process: at most one save per
@@ -927,7 +932,7 @@ async fn save_position_if_due(
     }
     match save_position(context, reader_id, request.after.first_group_still_needed()).await {
         Ok(()) => SaveOutcome::Saved,
-        Err(failure) => SaveOutcome::Failed(failure),
+        Err(_failure) => SaveOutcome::Failed,
     }
 }
 
@@ -937,7 +942,7 @@ pub(crate) enum SaveOutcome {
     NotDue,
     Saved,
     /// The save failed; the stored position stays older.
-    Failed(StatementFailure),
+    Failed,
 }
 
 async fn save_position(
@@ -994,7 +999,7 @@ pub(crate) async fn read_feed_polling(
     interval: Duration,
 ) -> Result<FeedRead, FeedReadError> {
     let wait_until = Instant::now().checked_add(request.max_wait);
-    let mut doorbell_alive = matches!(context.doorbell, Doorbell::Subscribed(_));
+    let mut doorbell = DoorbellWatch::subscribe(&context.doorbell, request.max_wait).await;
     loop {
         match poll_once(context, request).await? {
             Poll::Events { reader_id, events } => {
@@ -1014,25 +1019,52 @@ pub(crate) async fn read_feed_polling(
                     });
                 }
                 let pause = left.map_or(interval, |left| left.min(interval));
-                doorbell_alive = wait_for_doorbell(&context.doorbell, doorbell_alive, pause).await;
+                doorbell = doorbell.wait(pause).await;
             }
         }
     }
 }
 
-/// Waits `pause`, or until the doorbell rings. Returns whether the doorbell
-/// can still ring (a stopped listener rings no more).
-async fn wait_for_doorbell(doorbell: &Doorbell<'_>, alive: bool, pause: Duration) -> bool {
-    match (doorbell, alive) {
-        (Doorbell::Subscribed(subscription), true) => {
-            match tokio::time::timeout(pause, subscription.recv()).await {
-                Ok(WakeEvent::Stopped) => false,
-                Ok(WakeEvent::Notified | WakeEvent::Gap) | Err(_) => true,
+impl DoorbellWatch {
+    /// Subscribes to the feed doorbell on the process listener of `doorbell`,
+    /// before the first poll, so a notice between a poll and the wait is
+    /// kept. A read that does not wait (`max_wait` zero) subscribes to
+    /// nothing.
+    pub(crate) async fn subscribe(doorbell: &Doorbell<'_>, max_wait: Duration) -> DoorbellWatch {
+        match doorbell {
+            Doorbell::PollOnly => DoorbellWatch::PollingOnly,
+            Doorbell::ProcessListener(_) if max_wait.is_zero() => DoorbellWatch::PollingOnly,
+            Doorbell::ProcessListener(listener) => {
+                let subscribe = listener.subscribe_wake(
+                    fixed_channel(FEED_DOORBELL_CHANNEL),
+                    PayloadFilter::AnyPayload,
+                );
+                match tokio::time::timeout(max_wait.min(DOORBELL_SUBSCRIBE_BOUND), subscribe).await
+                {
+                    Ok(Ok(subscription)) => DoorbellWatch::Ringing(subscription),
+                    Ok(Err(_)) | Err(_) => DoorbellWatch::PollingOnly,
+                }
             }
         }
-        (Doorbell::Subscribed(_) | Doorbell::PollOnly, _) => {
-            tokio::time::sleep(pause).await;
-            alive
+    }
+
+    /// Waits `pause`, or until the doorbell rings. Returns the doorbell for
+    /// the next wait: a stopped listener rings no more, so it becomes
+    /// polling only.
+    pub(crate) async fn wait(self, pause: Duration) -> DoorbellWatch {
+        match self {
+            DoorbellWatch::Ringing(subscription) => {
+                match tokio::time::timeout(pause, subscription.recv()).await {
+                    Ok(WakeEvent::Stopped) => DoorbellWatch::PollingOnly,
+                    Ok(WakeEvent::Notified | WakeEvent::Gap) | Err(_) => {
+                        DoorbellWatch::Ringing(subscription)
+                    }
+                }
+            }
+            DoorbellWatch::PollingOnly => {
+                tokio::time::sleep(pause).await;
+                DoorbellWatch::PollingOnly
+            }
         }
     }
 }

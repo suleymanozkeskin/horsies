@@ -664,6 +664,55 @@ async fn an_idle_stream_window_ends_with_its_retry_and_no_group() {
 }
 
 #[tokio::test]
+async fn a_waiting_stream_window_wakes_at_the_feed_doorbell_before_its_poll_interval() {
+    let fx = TaskSendFixture::new().await;
+    // The poll interval is longer than the window: only the doorbell notice
+    // can end the wait before the window ends.
+    let limits = StreamLimits {
+        window_wait: Duration::from_secs(20),
+        poll_interval: Duration::from_secs(3_600),
+        windows_maximum: 1,
+    };
+    let handler = handler_with_limits(fx.pool.url(), limits);
+    let (_, _, start) = get_text(&handler, "/api/events").await;
+    let position = start
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("an id")
+        .to_owned();
+    let started = std::time::Instant::now();
+
+    let path = format!("/api/events?after={position}");
+    let ((status, _, body), ()) = tokio::join!(
+        get_text(&handler, &path),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let client = crate::test_support::connect(fx.pool.url()).await;
+            write_group(
+                &client,
+                &[event_of(
+                    FeedEventKind::TaskRunSent,
+                    Uuid::new_v4(),
+                    Utc::now(),
+                )],
+            )
+            .await;
+            let _moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+                .await
+                .expect("the sequencer");
+            crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+        }
+    );
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(text_event_names(&body), ["group"], "{body}");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the window woke at the doorbell, not at its poll or at the end of its wait"
+    );
+}
+
+#[tokio::test]
 async fn a_stream_asked_above_the_feed_answers_409_and_a_bad_position_400() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());

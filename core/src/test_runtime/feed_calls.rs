@@ -9,6 +9,12 @@
 //! the same call, repeated, finds the same state (a registration by name, an
 //! unregistration by name, a read of the stored position).
 //!
+//! A waiting read subscribes to the feed doorbell on the process listener of
+//! the control handle, so it wakes when a step of the runtime moves groups
+//! (the step sends the doorbell through the notice pump of the worker pools).
+//! It polls too, as a production read does. The step is the only sequencer
+//! of the runtime: the doorbell adds no clock of its own.
+//!
 //! The runtime does not move the groups of the feed by itself between a
 //! write and a read: [`TestRuntime::step`] runs one sequencer pass, so a test
 //! steps (or runs until idle) before it reads.
@@ -196,7 +202,7 @@ impl TestRuntime {
                 pool: pools.pools().main(),
                 log: StatementLog::Off,
                 saves: &saves,
-                doorbell: Doorbell::PollOnly,
+                doorbell: Doorbell::ProcessListener(self.control.listener()),
             };
             let request = FeedReadRequest {
                 name: &reader,

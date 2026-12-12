@@ -16,10 +16,12 @@ use super::reader::{
     PositionedEvent,
 };
 use super::sequencer::{sequence_once, SequenceBatch};
-use super::support::{doorbell_subscription, event_of, feed_fixture, write_group};
+use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::process_listener::ProcessListener;
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::LOCK_NS_FEED_REGISTRY;
+use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -703,13 +705,17 @@ async fn a_read_wakes_at_the_doorbell_notice_of_a_sequencer_before_its_next_poll
     )
     .await
     .expect("register");
-    let (_listener, subscription) = doorbell_subscription(fx.pool.url()).await;
+    let listener = ProcessListener::on_session_url(
+        fx.pool.url(),
+        DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    );
     let saves = FeedPositionSaves::of_design();
     let context = FeedReadContext {
         pool: &fx.core,
         log: StatementLog::Off,
         saves: &saves,
-        doorbell: Doorbell::Subscribed(&subscription),
+        doorbell: Doorbell::ProcessListener(&listener),
     };
     let writer = crate::test_support::connect(fx.pool.url()).await;
     write_group(
@@ -741,6 +747,59 @@ async fn a_read_wakes_at_the_doorbell_notice_of_a_sequencer_before_its_next_poll
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "the read woke at the notice, not at its poll or at the end of its wait"
+    );
+}
+
+#[tokio::test]
+async fn a_read_with_no_listener_still_advances_at_its_poll_interval() {
+    let fx = feed_fixture().await;
+    let reader = name("down");
+    let _registered = register_reader(
+        &fx.core,
+        StatementLog::Off,
+        &reader,
+        FeedStart::Now,
+        lag(60),
+    )
+    .await
+    .expect("register");
+    let listener = ProcessListener::without_session_url();
+    let saves = FeedPositionSaves::of_design();
+    let context = FeedReadContext {
+        pool: &fx.core,
+        log: StatementLog::Off,
+        saves: &saves,
+        doorbell: Doorbell::ProcessListener(&listener),
+    };
+    let writer = crate::test_support::connect(fx.pool.url()).await;
+    write_group(
+        &writer,
+        &[event_of(
+            FeedEventKind::TaskRunSent,
+            Uuid::new_v4(),
+            Utc::now(),
+        )],
+    )
+    .await;
+    let request = FeedReadRequest {
+        name: &reader,
+        after: FeedPosition::BEFORE_THE_FIRST,
+        max_wait: Duration::from_secs(20),
+    };
+    let started = Instant::now();
+    // The listener refuses every subscription and no notice is sent: only the
+    // poll can find the group.
+    let (read, ()) = tokio::join!(
+        read_feed_polling(&context, &request, Duration::from_millis(100)),
+        async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            sequence(&fx).await;
+        }
+    );
+    assert!(matches!(read.expect("read"), FeedRead::Window { .. }));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the read found the group at a poll, not at the end of its wait"
     );
 }
 

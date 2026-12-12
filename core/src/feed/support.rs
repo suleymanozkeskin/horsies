@@ -10,8 +10,6 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::Arc;
-
 use chrono::{DateTime, Utc};
 use tokio_postgres::{Client, GenericClient};
 use uuid::Uuid;
@@ -19,12 +17,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::defaults::FEED_DOORBELL_CHANNEL;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::db::{
-    parse_connection_url, ChannelName, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    Listener, WakeSubscription, DEFAULT_SOCKET_SETTINGS,
-};
 use crate::feed::decode::{decode_event, needs_of, read_facts, NameCache};
 use crate::feed::event::FeedEvent;
 use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
@@ -139,27 +132,6 @@ pub(crate) async fn counter_next_position(client: &Client) -> Option<i64> {
         .await
         .expect("read the counter")
         .map(|row| row.get(0))
-}
-
-/// A listener on the database of `url` that subscribes to the feed doorbell.
-pub(crate) async fn doorbell_subscription(url: &str) -> (Listener, WakeSubscription) {
-    let environment =
-        ConnectionEnvironment::capture().expect("read the connection environment of the test");
-    let settings = parse_connection_url(url, &environment).expect("the test URL parses");
-    let plan = ConnectPlan::load(
-        &settings,
-        &environment,
-        &DEFAULT_SOCKET_SETTINGS,
-        ConnectPurpose::Writes,
-    )
-    .expect("the test connection plan loads");
-    let listener = Listener::start(Arc::new(plan));
-    let channel = ChannelName::parse(FEED_DOORBELL_CHANNEL).expect("a valid channel name");
-    let subscription = listener
-        .subscribe_wake(channel, crate::db::PayloadFilter::AnyPayload)
-        .await
-        .expect("subscribe to the doorbell");
-    (listener, subscription)
 }
 
 /// The packed events of every pending group of the database at `url`, in the

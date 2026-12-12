@@ -43,7 +43,7 @@ use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::feed::position::{FeedPosition, FeedPositionTextError};
 use crate::feed::reader::{
     check_window_position, current_position, decode_groups, window_events, FeedFactsError,
-    FeedReadError, PositionedEvent, WindowBounds,
+    Doorbell, DoorbellWatch, FeedReadError, PositionedEvent, WindowBounds,
 };
 
 use super::app::WebState;
@@ -61,8 +61,10 @@ pub(crate) const STREAM_RETRY_WHEN_IDLE_MS: u32 = 1_000;
 pub(crate) struct StreamLimits {
     /// The longest that one window waits for its first group.
     pub window_wait: Duration,
-    /// How often a waiting window reads the feed. A viewer is a person: a
-    /// second is fast enough, and it keeps the reads of many viewers small.
+    /// How often a waiting window reads the feed when no doorbell rings (the
+    /// listener is down). A waiting window reads at once at a doorbell notice.
+    /// A viewer is a person: a second is fast enough as the fallback, and it
+    /// keeps the reads of many viewers small.
     pub poll_interval: Duration,
     /// The most windows that wait at the same time. Each waiting window
     /// polls the feed once per `poll_interval`; past this bound a request is
@@ -309,12 +311,18 @@ fn facts_error(error: &FeedFactsError) -> ApiError {
 }
 
 /// Waits up to `limits.window_wait` for the first events after `after`.
+///
+/// The window subscribes to the feed doorbell on the process listener first,
+/// and reads again at each notice. It reads every `limits.poll_interval` too:
+/// that is the whole cadence when the listener is down.
 async fn wait_for_groups(
     pool: &CorePool,
+    doorbell: &Doorbell<'_>,
     after: FeedPosition,
     limits: StreamLimits,
 ) -> Result<Window, FeedReadError> {
     let until = Instant::now() + limits.window_wait;
+    let mut watch = DoorbellWatch::subscribe(doorbell, limits.window_wait).await;
     loop {
         match read_window(pool, after).await? {
             Window::Events(events) => return Ok(Window::Events(events)),
@@ -323,7 +331,7 @@ async fn wait_for_groups(
                 if left.is_zero() {
                     return Ok(Window::Nothing);
                 }
-                tokio::time::sleep(left.min(limits.poll_interval)).await;
+                watch = watch.wait(left.min(limits.poll_interval)).await;
             }
         }
     }
@@ -372,7 +380,8 @@ pub(crate) async fn events(
             ),
         )
     })?;
-    let window = wait_for_groups(pool, after, state.stream_limits)
+    let doorbell = Doorbell::ProcessListener(state.handle.listener());
+    let window = wait_for_groups(pool, &doorbell, after, state.stream_limits)
         .await
         .map_err(|error| window_error(&error))?;
     match window {

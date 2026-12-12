@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
+use crate::broker::process_listener::ProcessListener;
 use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart,
 };
@@ -372,6 +373,11 @@ pub(crate) struct CoreHandle {
     /// for a payload above the limit: every pool that the handle opens, a
     /// reopen included, counts in it.
     evictions: Arc<OversizedEvictions>,
+    /// The process listener of the session URL of the config, with the
+    /// connect purpose of the profile. It shares the one listener connection
+    /// of every broker of the process on that URL; it connects at its first
+    /// subscription.
+    listener: ProcessListener,
     state: Mutex<HandleState>,
 }
 
@@ -417,8 +423,19 @@ impl CoreHandle {
             loops,
             environment,
             evictions,
+            listener: ProcessListener::on_session_url(
+                config.effective_session_database_url(),
+                config.socket_settings(),
+                profile.connect_purpose(),
+            ),
             state: Mutex::new(HandleState::Open(Arc::new(OpenPools::new(pools)))),
         })
+    }
+
+    /// The process listener of the handle: the one that serves every
+    /// channel read of the process (feed doorbell, task and run waits).
+    pub(crate) fn listener(&self) -> &ProcessListener {
+        &self.listener
     }
 
     /// Builds the pools with the process environment.
