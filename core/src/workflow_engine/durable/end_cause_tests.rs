@@ -528,13 +528,17 @@ async fn end_by_sql(
 async fn an_end_that_creates_its_ending_stores_the_cause_of_the_end_and_an_end_with_no_ending_stores_none(
 ) {
     let h = graph_harness().await;
-    let by_return = WorkflowStateChangeCause::EndingByReturn.to_db_code();
+    let waiting_for_a_place =
+        WorkflowStateChangeCause::EndingByEndWindowWaitingForLimitPlace.to_db_code();
     let refused_at_arrival =
         WorkflowStateChangeCause::EndingByRunLimitRefusalAtArrival.to_db_code();
 
     let plain_cancel = h.start_graph("wf.main", 1, br#"{}"#).await;
-    end_by_sql(&h, plain_cancel, 9, None, None).await;
-    assert_eq!(stored_ending_cause(&h, plain_cancel).await, by_return);
+    end_by_sql(&h, plain_cancel, 9, None, Some(waiting_for_a_place)).await;
+    assert_eq!(
+        stored_ending_cause(&h, plain_cancel).await,
+        waiting_for_a_place
+    );
 
     let refused = h.start_graph("wf.main", 1, br#"{}"#).await;
     end_by_sql(&h, refused, 9, Some(2), Some(refused_at_arrival)).await;
@@ -614,7 +618,15 @@ async fn the_database_refuses_an_ending_cause_that_does_not_belong_with_the_endi
         .to_db_code()
         .to_string();
     assert_eq!(
-        enter_with_cause(&client, run, &deadline)
+        refusing_constraint(enter_with_cause(&client, run, &deadline).await),
+        CHECK,
+        "a deadline cause on an ending toward cancelled"
+    );
+    let cancel = WorkflowStateChangeCause::EndingByOperatorCancel
+        .to_db_code()
+        .to_string();
+    assert_eq!(
+        enter_with_cause(&client, run, &cancel)
             .await
             .expect("a fitting ending"),
         1

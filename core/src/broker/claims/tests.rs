@@ -1283,7 +1283,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      1, 0, $4, $5, $7, \
                      $10, 2, 0, 1, 0, \
                      0, 1, 1, $11, \
-                     CASE WHEN $12 THEN 9 ELSE NULL END, \
+                     CASE WHEN $12 THEN 10 ELSE NULL END, \
                      $3, E'\\\\x7b7d'::bytea, $13, 1 \
                  )",
                 &[
