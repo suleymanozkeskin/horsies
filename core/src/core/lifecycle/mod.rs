@@ -16,8 +16,6 @@ pub use attempt::{
     AttemptFenceError, AttemptQueueState, ExitFacts, ExitFactsError, SoloProbationDecision,
     MAX_SUSPECT_COUNT, MAX_TASK_ATTEMPTS,
 };
-#[cfg(test)]
-pub(crate) use placement::AttemptPlacement;
 pub(crate) use placement::SlotWait;
 
 /// Row returned from PostgreSQL did not satisfy the lifecycle wire contract.
