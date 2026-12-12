@@ -141,8 +141,8 @@ impl HeldEndsCapacity {
         }
     }
 
-    /// The capacity of `count` ends, for the tests of the store.
-    #[cfg(test)]
+    /// The capacity of `count` ends: a store with no worker profile (the
+    /// tests of the store and the in-process worker of a test runtime).
     pub(crate) const fn of_count(count: NonZeroUsize) -> Self {
         Self(count)
     }

@@ -1,0 +1,240 @@
+//! The 14 crash points of a test runtime: each point fires at its site in the
+//! engine, the runtime recovers as a new worker would, and the work ends as
+//! the engine promises (no lost step, no duplicate step).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use super::tests::{
+    class_of, end_outcome, idle, runtime_on, send_echo, start_flow, workflow_state, ECHO,
+    PANIC_FLOW, TASK_FLOW, WRITE_FLOW,
+};
+use super::*;
+use crate::broker::registries::RetentionFamily;
+use crate::catalog::WorkflowRunState;
+use crate::core::history::enqueue::TaskSendItem;
+use crate::test_support::TestDatabase;
+
+/// What a crash point is tested with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    /// The crash is in the call that sends.
+    Send,
+    /// A plain task: the crash is on its attempt, and the attempt ends as
+    /// `expected` says.
+    Attempt { expected: i16 },
+    /// A workflow that runs a task step and completes.
+    DurableFlow,
+    /// A durable function with a database step.
+    DatabaseStep,
+    /// A durable function whose body raises: its run is quarantined.
+    Quarantine,
+}
+
+const COMPLETED: i16 = 1;
+const FAILED: i16 = 2;
+
+/// The scenario of each crash point. Exhaustive: a new point is a new case.
+fn scenario_of(point: CrashPoint) -> Scenario {
+    match point {
+        CrashPoint::AfterSendCommit => Scenario::Send,
+        CrashPoint::AfterClaimCommit => Scenario::Attempt {
+            expected: COMPLETED,
+        },
+        CrashPoint::AfterBeginCommit
+        | CrashPoint::ChildProcessDiesInBody
+        | CrashPoint::BeforeEndCommit => Scenario::Attempt { expected: FAILED },
+        CrashPoint::AfterEndCommit => Scenario::Attempt {
+            expected: COMPLETED,
+        },
+        CrashPoint::AfterWakeUpClaimCommit
+        | CrashPoint::AfterWakeUpBeginCommit
+        | CrashPoint::BeforeWakeUpSliceCommit
+        | CrashPoint::AfterWakeUpSliceCommit
+        | CrashPoint::AfterFrontierCommit
+        | CrashPoint::AfterRunEndBeforeNotice => Scenario::DurableFlow,
+        CrashPoint::BeforeDatabaseStepCommit => Scenario::DatabaseStep,
+        CrashPoint::AfterQuarantineCommit => Scenario::Quarantine,
+    }
+}
+
+async fn task_runs_of(database: &TestDatabase, run: Uuid) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("count the task runs of the run")
+        .get(0)
+}
+
+async fn assert_attempt_point(point: CrashPoint, expected: i16) {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let id = match point == CrashPoint::AfterSendCommit {
+        true => crashed_send(&runtime, &database).await,
+        false => {
+            let id = send_echo(&runtime, b"1").await;
+            runtime.crash_at(point);
+            id
+        }
+    };
+    idle(&runtime).await;
+    assert_eq!(runtime.crash_armed(), None, "{point:?} fired");
+    assert_eq!(
+        end_outcome(&database, id).await,
+        Some(expected),
+        "{point:?}"
+    );
+    runtime.close().await.expect("close");
+}
+
+/// A send that crashes after its commit; the id of the run that it sent.
+async fn crashed_send(runtime: &TestRuntime, database: &TestDatabase) -> Uuid {
+    let class = class_of(runtime, RetentionFamily::Task).await;
+    runtime.crash_at(CrashPoint::AfterSendCommit);
+    let item = TaskSendItem::new(ECHO, class, b"1".to_vec());
+    let crashed = runtime.send_task(&item, SendMode::Fresh).await;
+    assert!(matches!(
+        crashed,
+        Err(CallError::Crashed {
+            point: CrashPoint::AfterSendCommit,
+            ..
+        })
+    ));
+    database
+        .client()
+        .query_one("SELECT task_run_id FROM horsies.horsies_attempt_queue", &[])
+        .await
+        .expect("the send committed before the crash")
+        .get(0)
+}
+
+async fn assert_flow_point(point: CrashPoint, flow: &str) {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let run = start_flow(&runtime, flow).await;
+    runtime.crash_at(point);
+    idle(&runtime).await;
+    assert_eq!(runtime.crash_armed(), None, "{point:?} fired");
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed,
+        "{point:?}"
+    );
+    if flow == TASK_FLOW {
+        assert_eq!(task_runs_of(&database, run).await, 1, "no duplicate step");
+    }
+    runtime.close().await.expect("close");
+}
+
+async fn assert_quarantine_point(point: CrashPoint) {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let run = start_flow(&runtime, PANIC_FLOW).await;
+    runtime.crash_at(point);
+    idle(&runtime).await;
+    assert_eq!(runtime.crash_armed(), None, "{point:?} fired");
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Quarantined
+    );
+    runtime.close().await.expect("close");
+}
+
+async fn assert_point(point: CrashPoint) {
+    match scenario_of(point) {
+        Scenario::Send => assert_attempt_point(point, COMPLETED).await,
+        Scenario::Attempt { expected } => assert_attempt_point(point, expected).await,
+        Scenario::DurableFlow => assert_flow_point(point, TASK_FLOW).await,
+        Scenario::DatabaseStep => assert_flow_point(point, WRITE_FLOW).await,
+        Scenario::Quarantine => assert_quarantine_point(point).await,
+    }
+}
+
+macro_rules! crash_point_test {
+    ($name:ident, $point:expr) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn $name() {
+            assert_point($point).await;
+        }
+    };
+}
+
+crash_point_test!(
+    a_crash_after_the_send_commit_leaves_the_run_sent_and_it_runs_once,
+    CrashPoint::AfterSendCommit
+);
+crash_point_test!(
+    a_crash_after_the_claim_commit_releases_the_claim_and_the_attempt_runs_again,
+    CrashPoint::AfterClaimCommit
+);
+crash_point_test!(
+    a_crash_after_the_begin_commit_ends_the_begun_attempt_as_lost,
+    CrashPoint::AfterBeginCommit
+);
+crash_point_test!(
+    a_child_process_that_dies_in_the_body_ends_the_attempt_by_the_child_exit_settlement,
+    CrashPoint::ChildProcessDiesInBody
+);
+crash_point_test!(
+    a_crash_before_the_end_commit_ends_the_attempt_as_lost,
+    CrashPoint::BeforeEndCommit
+);
+crash_point_test!(
+    a_crash_after_the_end_commit_leaves_the_end_written_once,
+    CrashPoint::AfterEndCommit
+);
+crash_point_test!(
+    a_crash_after_the_wake_up_claim_commit_releases_the_wake_up_and_the_flow_completes,
+    CrashPoint::AfterWakeUpClaimCommit
+);
+crash_point_test!(
+    a_crash_after_the_wake_up_begin_commit_runs_the_wake_up_again_and_the_flow_completes,
+    CrashPoint::AfterWakeUpBeginCommit
+);
+crash_point_test!(
+    a_crash_before_the_wake_up_slice_commit_loses_the_slice_and_the_flow_completes,
+    CrashPoint::BeforeWakeUpSliceCommit
+);
+crash_point_test!(
+    a_crash_after_the_wake_up_slice_commit_keeps_the_slice_and_the_flow_completes,
+    CrashPoint::AfterWakeUpSliceCommit
+);
+crash_point_test!(
+    a_crash_after_the_frontier_commit_keeps_the_step_and_starts_no_second_one,
+    CrashPoint::AfterFrontierCommit
+);
+crash_point_test!(
+    a_crash_before_the_database_step_commit_rolls_the_step_back_and_it_runs_again,
+    CrashPoint::BeforeDatabaseStepCommit
+);
+crash_point_test!(
+    a_crash_after_the_quarantine_commit_leaves_the_run_quarantined,
+    CrashPoint::AfterQuarantineCommit
+);
+crash_point_test!(
+    a_crash_after_the_run_end_commit_before_the_notice_leaves_the_run_ended,
+    CrashPoint::AfterRunEndBeforeNotice
+);
+
+/// Every crash point has a scenario, and the scenarios name 14 points.
+#[test]
+fn every_crash_point_has_a_scenario_and_the_list_names_fourteen() {
+    assert_eq!(CrashPoint::ALL.len(), 14);
+    let distinct: std::collections::HashSet<_> = CrashPoint::ALL.iter().copied().collect();
+    assert_eq!(distinct.len(), 14);
+    for point in CrashPoint::ALL {
+        let _scenario = scenario_of(point);
+    }
+}

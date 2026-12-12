@@ -37,6 +37,7 @@ mod sql_tests;
 #[cfg(test)]
 mod stored_form_vectors;
 pub mod telemetry;
+pub mod test_runtime;
 #[cfg(test)]
 pub(crate) mod test_support;
 // Deferred to observability phase

@@ -49,22 +49,7 @@ use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
 };
 
-pub(super) const INSTALL_TEST_CLOCK_SQL: &str = "\
-CREATE TABLE horsies.horsies_test_clock ( \
-    only_row boolean NOT NULL, \
-    offset_by interval NOT NULL, \
-    CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
-    CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
-    CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
-); \
-INSERT INTO horsies.horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
-    AS 'SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
-    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-CREATE FUNCTION horsies.horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
-    UPDATE horsies.horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
-$$;";
+pub(super) use crate::test_runtime::INSTALL_TEST_CLOCK_SQL;
 
 /// The `step_definitions` of the children: every task of the fixture.
 pub(super) fn task_steps() -> Vec<WaitTarget> {

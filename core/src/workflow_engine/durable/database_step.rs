@@ -74,6 +74,7 @@ use crate::db::{
     CorePool, DiscardReason, IsolationLevel, ParameterType, RollbackOutcome, SqlScript,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
@@ -1579,6 +1580,7 @@ async fn finish_attempt_tx<T>(
 ) -> Result<T, DurableBodyError> {
     match written {
         Ok(value) => {
+            crash_site(CrashPoint::BeforeDatabaseStepCommit);
             tx.commit(deadline).await.map_err(BrokerError::from)?;
             Ok(value)
         }
