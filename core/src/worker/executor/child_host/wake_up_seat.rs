@@ -79,7 +79,8 @@ use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphBuilder, GraphBuilderRegistry,
+    GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
+    GraphBuilderRegistry,
 };
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{
@@ -831,9 +832,11 @@ struct UserCodePhase {
 }
 
 impl GraphBuilder for UserCodePhase {
-    fn build(&self, ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
-        let _user = self.phase.enter(WakeUpPhase::ReplayOrUserCode);
-        self.builder.build(ctx)
+    fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+        Box::pin(async move {
+            let _user = self.phase.enter(WakeUpPhase::ReplayOrUserCode);
+            self.builder.build(ctx).await
+        })
     }
 }
 

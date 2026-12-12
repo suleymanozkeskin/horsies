@@ -1001,7 +1001,7 @@ pub async fn execute_graph_wake_up(
             stored_input: initial_run.input.clone(),
         };
 
-        let build_result = catch_unwind(AssertUnwindSafe(|| builder.build(&build_ctx)));
+        let build_result = crate::caught_future::caught(builder.build(&build_ctx)).await;
         let blueprint = match build_result {
             Ok(Ok(bp)) => bp,
             Ok(Err(user_err)) => {

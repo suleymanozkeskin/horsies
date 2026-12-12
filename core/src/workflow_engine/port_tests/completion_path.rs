@@ -449,8 +449,8 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     h.teardown().await;
 }
 
-#[test]
-fn check_inputs_and_max_10000_nodes_validation_work_offline() {
+#[tokio::test]
+async fn check_inputs_and_max_10000_nodes_validation_work_offline() {
     let builder = FnGraphBuilder(|ctx| {
         let j: serde_json::Value =
             serde_json::from_slice(ctx.plain_input.as_deref().unwrap()).unwrap();
@@ -473,7 +473,9 @@ fn check_inputs_and_max_10000_nodes_validation_work_offline() {
     });
 
     // Empty check_inputs rejected.
-    let empty_err = check_graph_inputs("wf.main", 1, &builder, &[]).unwrap_err();
+    let empty_err = check_graph_inputs("wf.main", 1, &builder, &[])
+        .await
+        .unwrap_err();
     assert!(empty_err
         .iter()
         .any(|p| matches!(p, GraphValidationProblem::CheckInputsEmpty)));
@@ -485,6 +487,7 @@ fn check_inputs_and_max_10000_nodes_validation_work_offline() {
         &builder,
         &[br#"{"count":1}"#.to_vec(), br#"{"count":3}"#.to_vec()],
     )
+    .await
     .unwrap();
     assert_eq!(bps.len(), 2);
 

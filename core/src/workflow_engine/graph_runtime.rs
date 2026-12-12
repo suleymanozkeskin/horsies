@@ -18,6 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -669,17 +671,24 @@ impl fmt::Display for GraphBuildUserError {
 
 impl std::error::Error for GraphBuildUserError {}
 
-/// Worker-side builder producing a [`GraphBlueprint`] for a graph workflow version.
+/// The future of one run of a graph builder.
+pub type GraphBuildFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<GraphBlueprint, GraphBuildUserError>> + Send + 'a>>;
+
+/// Worker-side builder producing a [`GraphBlueprint`] for a graph workflow
+/// version. The build is asynchronous: a client in another language posts it
+/// to its host thread. A synchronous closure is a builder too (the blanket
+/// implementation below).
 pub trait GraphBuilder: Send + Sync {
-    fn build(&self, ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError>;
+    fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a>;
 }
 
 impl<F> GraphBuilder for F
 where
     F: Fn(&GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> + Send + Sync,
 {
-    fn build(&self, ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
-        self(ctx)
+    fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+        Box::pin(std::future::ready(self(ctx)))
     }
 }
 
@@ -1313,7 +1322,7 @@ fn expanded_join_members(
 /// Offline caller-side `check_inputs` validation: executes `builder`
 /// on every provided input without touching any database and validates every
 /// produced [`GraphBlueprint`].
-pub fn check_graph_inputs(
+pub async fn check_graph_inputs(
     workflow_name: &str,
     version: i16,
     builder: &dyn GraphBuilder,
@@ -1341,7 +1350,7 @@ pub fn check_graph_inputs(
             plain_input: Some(plain.clone()),
             stored_input: stored,
         };
-        match builder.build(&ctx) {
+        match builder.build(&ctx).await {
             Ok(bp) => match validate_graph_blueprint(&bp) {
                 Ok(()) => built.push(bp),
                 Err(probs) => all_problems.extend(probs),
@@ -1952,13 +1961,17 @@ mod tests {
             .any(|p| p.code() == "RUN_LIMIT_FIELD_IS_NODE_REFERENCE"));
     }
 
-    #[test]
-    fn check_graph_inputs_requires_non_empty_and_deduplicates_shape_digests() {
+    #[tokio::test]
+    async fn check_graph_inputs_requires_non_empty_and_deduplicates_shape_digests() {
         let builder = |_ctx: &GraphBuildContext| Ok(sample_linear_blueprint());
-        let empty_err = check_graph_inputs("wf", 1, &builder, &[]).unwrap_err();
+        let empty_err = check_graph_inputs("wf", 1, &builder, &[])
+            .await
+            .unwrap_err();
         assert_eq!(empty_err, vec![GraphValidationProblem::CheckInputsEmpty]);
 
-        let built = check_graph_inputs("wf", 1, &builder, &[b"{}".to_vec()]).unwrap();
+        let built = check_graph_inputs("wf", 1, &builder, &[b"{}".to_vec()])
+            .await
+            .unwrap();
         assert_eq!(built.len(), 1);
 
         let mut bp_other_static = sample_linear_blueprint();

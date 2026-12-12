@@ -48,7 +48,8 @@ use crate::workflow_engine::durable::{
     DurableWakeUpReport,
 };
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphBuilder, GraphBuilderRegistry,
+    GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
+    GraphBuilderRegistry,
 };
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
@@ -98,8 +99,8 @@ impl<F> GraphBuilder for FnGraphBuilder<F>
 where
     F: Fn(&GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> + Send + Sync,
 {
-    fn build(&self, ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
-        (self.0)(ctx)
+    fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+        Box::pin(std::future::ready((self.0)(ctx)))
     }
 }
 
