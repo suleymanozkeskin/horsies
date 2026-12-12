@@ -31,14 +31,17 @@ use crate::core::history::ddl::classes::{
 use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_leaf_name};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{LEAF_CREATE_LOCK_STEPS, LEAF_CREATE_LOCK_WAIT};
-use crate::core::history::names::{fact_tables_for_family, FactTableSpec};
-use crate::core::history::outcomes::{AnalyzePassReport, CoveragePassReport, RangeState};
+use crate::core::history::names::{fact_tables_for_family, FactTableSpec, FEED_EVENTS};
+use crate::core::history::outcomes::{
+    AnalyzePassReport, CoveragePassReport, FeedLeavesEnsured, LeafCreation, RangeState,
+};
 use crate::core::history::partitions::catalog::{
     checkout_maintenance, current_utc_date, decode_family, ensure_partition_range_row,
     feed_counter_exists, has_constraint_in, inspect_leaf_attachment_in, inspect_leaf_attachment_on,
     list_retention_classes, lookup_range_by_lower, LeafAttachState, RetentionClassKind,
     RetentionClassRow,
 };
+use crate::core::history::partitions::ddl_lock::{try_ddl_lock_in, DdlLockAnswer};
 use crate::core::history::periods::{
     aligned_range_for_date, aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid,
     uuid_utc_date,
@@ -47,7 +50,6 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, SqlIdentifier, StatementFailure,
     TypedStatement, HORSIES_SCHEMA,
 };
-use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 /// Safety ceiling on feed leaf creation iterations in a single pass.
 const FEED_MAKE_LEAF_EXTRA_CAP: usize = 16;
@@ -102,29 +104,18 @@ pub struct CoveredRangeInfo {
     pub upper_id: Uuid,
 }
 
-/// Runs one unfenced partition coverage pass across all registered retention
-/// classes and (when initialized) the sequenced event feed.
+/// Runs one partition coverage pass across all registered retention classes
+/// and (when initialized) the sequenced event feed.
+///
+/// A leaf, a class partition or a feed leaf whose creation another worker is
+/// running is left to that worker and counted in
+/// [`CoveragePassReport::units_held_by_another_worker`]; the next pass tries
+/// it again.
 pub async fn ensure_partition_coverage(
     pool: &CorePool,
     log: StatementLog,
     options: &CoverageOptions,
 ) -> Result<CoveragePassReport, HistoryError> {
-    ensure_partition_coverage_under(pool, log, options, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-/// Runs one partition coverage pass under `fence`, stopping cleanly between
-/// units if the fence refuses admission.
-pub(crate) async fn ensure_partition_coverage_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &CoverageOptions,
-    fence: &F,
-) -> Result<Fenced<CoveragePassReport, F::Refusal>, HistoryError> {
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
     let deadline = pool.worker_parent_work_deadline();
     let today = current_utc_date(pool, log, deadline).await?;
     let classes = list_retention_classes(pool, log, deadline).await?;
@@ -135,71 +126,75 @@ pub(crate) async fn ensure_partition_coverage_under<F: PassFence>(
     };
 
     for class in classes {
-        match cover_class_under(pool, log, class, today, options, fence, &mut report).await? {
-            Fenced::Ran(()) => {}
-            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
-        }
+        cover_class(pool, log, class, today, options, &mut report).await?;
     }
 
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
     let has_feed = feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await?;
     if has_feed {
-        match ensure_feed_leaves_under(
+        let created = ensure_feed_leaves(
             pool,
             log,
             options.feed_leaf_positions,
             options.feed_leaves_ahead,
-            fence,
         )
-        .await?
-        {
-            Fenced::Ran(created) => report.feed_leaves_created = created,
-            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        .await?;
+        report.feed_leaves_created = created.created;
+        if created.stopped_by_another_worker {
+            report.units_held_by_another_worker += 1;
         }
     }
 
-    Ok(Fenced::Ran(report))
+    Ok(report)
 }
 
-async fn cover_class_under<F: PassFence>(
+/// Counts one leaf creation into `report`.
+fn count_class_partition(report: &mut CoveragePassReport, creation: LeafCreation) {
+    match creation {
+        LeafCreation::Created => report.class_partitions_created += 1,
+        LeafCreation::AlreadyAttached => {}
+        LeafCreation::HeldByAnotherWorker => report.units_held_by_another_worker += 1,
+    }
+}
+
+/// Counts one period or forever leaf creation into `report`.
+fn count_leaf(report: &mut CoveragePassReport, creation: LeafCreation) {
+    match creation {
+        LeafCreation::Created => report.leaves_attached += 1,
+        LeafCreation::AlreadyAttached => report.leaves_already_attached += 1,
+        LeafCreation::HeldByAnotherWorker => report.units_held_by_another_worker += 1,
+    }
+}
+
+async fn cover_class(
     pool: &CorePool,
     log: StatementLog,
     class: RetentionClassRow,
     today: NaiveDate,
     options: &CoverageOptions,
-    fence: &F,
     report: &mut CoveragePassReport,
-) -> Result<Fenced<(), F::Refusal>, HistoryError> {
+) -> Result<(), HistoryError> {
     let tables = fact_tables_for_family(class.family);
 
     match class.kind {
         RetentionClassKind::Forever => {
             for &spec in tables {
-                if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
-                    return Ok(Fenced::Stopped(refusal));
-                }
-                let created =
+                let creation =
                     ensure_forever_class_leaf(pool, log, spec, class.retention_class_id).await?;
-                if created {
-                    report.class_partitions_created += 1;
-                } else {
-                    report.leaves_already_attached += 1;
+                match creation {
+                    LeafCreation::Created => report.class_partitions_created += 1,
+                    LeafCreation::AlreadyAttached => report.leaves_already_attached += 1,
+                    LeafCreation::HeldByAnotherWorker => {
+                        report.units_held_by_another_worker += 1;
+                    }
                 }
             }
-            Ok(Fenced::Ran(()))
+            Ok(())
         }
         RetentionClassKind::Period { leaf_days, .. } => {
             for &spec in tables {
-                if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
-                    return Ok(Fenced::Stopped(refusal));
-                }
-                let created =
+                let creation =
                     ensure_period_class_parent(pool, log, spec, class.retention_class_id).await?;
-                if created {
-                    report.class_partitions_created += 1;
-                }
+                count_class_partition(report, creation);
             }
 
             let windows = match options.explicit_dates {
@@ -210,75 +205,91 @@ async fn cover_class_under<F: PassFence>(
             };
 
             for (lower_date, upper_date) in windows {
-                let lower_id = boundary_uuid(lower_date);
-                let upper_id = boundary_uuid(upper_date);
-
-                if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-                    return Ok(Fenced::Stopped(refusal));
-                }
-                let existing = lookup_range_by_lower(
-                    pool,
-                    log,
-                    class.retention_class_id,
-                    lower_id,
-                    pool.worker_parent_work_deadline(),
-                )
-                .await?;
-                if let Some(row) = existing {
-                    match row.state {
-                        RangeState::Closed { .. }
-                        | RangeState::Detaching { .. }
-                        | RangeState::Dropped { .. } => {
-                            // Never re-attach leaves for a closed, detaching, or dropped range.
-                            continue;
-                        }
-                        RangeState::Open | RangeState::Pinned { .. } => {}
-                    }
-                }
-
-                for &spec in tables {
-                    if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
-                        return Ok(Fenced::Stopped(refusal));
-                    }
-                    let attached_now = ensure_period_leaf(
-                        pool,
-                        log,
-                        spec,
-                        class.retention_class_id,
-                        lower_date,
-                        upper_date,
-                    )
-                    .await?;
-                    if attached_now {
-                        report.leaves_attached += 1;
-                    } else {
-                        report.leaves_already_attached += 1;
-                    }
-                }
-
-                if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-                    return Ok(Fenced::Stopped(refusal));
-                }
-                let (_range_id, inserted) = ensure_partition_range_row(
-                    pool,
-                    log,
-                    class.retention_class_id,
-                    lower_id,
-                    upper_id,
-                )
-                .await?;
-                if inserted {
-                    report.ranges_recorded += 1;
-                }
+                cover_window(pool, log, &class, tables, lower_date, upper_date, report).await?;
             }
-
-            Ok(Fenced::Ran(()))
+            Ok(())
         }
     }
 }
 
+/// Covers one aligned window of a period class: its leaves, then its catalog
+/// row. A closed, detaching or dropped range is never covered again. The
+/// catalog row is written only when every leaf of the window is attached, so
+/// a window with a leaf that another worker is still creating gets its row
+/// at a later pass.
+async fn cover_window(
+    pool: &CorePool,
+    log: StatementLog,
+    class: &RetentionClassRow,
+    tables: &[FactTableSpec],
+    lower_date: NaiveDate,
+    upper_date: NaiveDate,
+    report: &mut CoveragePassReport,
+) -> Result<(), HistoryError> {
+    let lower_id = boundary_uuid(lower_date);
+    let upper_id = boundary_uuid(upper_date);
+
+    let existing = lookup_range_by_lower(
+        pool,
+        log,
+        class.retention_class_id,
+        lower_id,
+        pool.worker_parent_work_deadline(),
+    )
+    .await?;
+    if let Some(row) = existing {
+        match row.state {
+            RangeState::Closed { .. }
+            | RangeState::Detaching { .. }
+            | RangeState::Dropped { .. } => {
+                return Ok(());
+            }
+            RangeState::Open | RangeState::Pinned { .. } => {}
+        }
+    }
+
+    let mut every_leaf_attached = true;
+    for &spec in tables {
+        let creation = ensure_period_leaf(
+            pool,
+            log,
+            spec,
+            class.retention_class_id,
+            lower_date,
+            upper_date,
+        )
+        .await?;
+        every_leaf_attached &= creation != LeafCreation::HeldByAnotherWorker;
+        count_leaf(report, creation);
+    }
+    if !every_leaf_attached {
+        return Ok(());
+    }
+
+    let (_range_id, inserted) =
+        ensure_partition_range_row(pool, log, class.retention_class_id, lower_id, upper_id).await?;
+    if inserted {
+        report.ranges_recorded += 1;
+    }
+    Ok(())
+}
+
+/// How many times an explicit coverage call tries again while another worker
+/// holds the lock of a DDL that it needs.
+const EXPLICIT_COVERAGE_ATTEMPTS: usize = 100;
+
+/// The wait between two tries of an explicit coverage call.
+const EXPLICIT_COVERAGE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Ensures the single aligned period range covering `target_date` exists across
 /// all fact tables of `family` and is recorded in `horsies_partition_ranges`.
+///
+/// A DDL that another worker is running is tried again up to
+/// [`EXPLICIT_COVERAGE_ATTEMPTS`] times, [`EXPLICIT_COVERAGE_RETRY_WAIT`]
+/// apart.
+///
+/// Errors: [`HistoryError::Contract`] when another worker still holds a
+/// needed DDL lock after the last try; the leaves made so far stay.
 pub async fn ensure_range_covered(
     pool: &CorePool,
     log: StatementLog,
@@ -288,13 +299,29 @@ pub async fn ensure_range_covered(
     target_date: NaiveDate,
 ) -> Result<CoveredRangeInfo, HistoryError> {
     let tables = fact_tables_for_family(family);
-    for &spec in tables {
-        let _ = ensure_period_class_parent(pool, log, spec, retention_class_id).await?;
-    }
     let (lower_date, upper_date) = aligned_range_for_date(target_date, leaf_days);
-    for &spec in tables {
-        let _ =
-            ensure_period_leaf(pool, log, spec, retention_class_id, lower_date, upper_date).await?;
+    for attempt in 1..=EXPLICIT_COVERAGE_ATTEMPTS {
+        let mut held_by_another_worker = false;
+        for &spec in tables {
+            let creation = ensure_period_class_parent(pool, log, spec, retention_class_id).await?;
+            held_by_another_worker |= creation == LeafCreation::HeldByAnotherWorker;
+        }
+        for &spec in tables {
+            let creation =
+                ensure_period_leaf(pool, log, spec, retention_class_id, lower_date, upper_date)
+                    .await?;
+            held_by_another_worker |= creation == LeafCreation::HeldByAnotherWorker;
+        }
+        if !held_by_another_worker {
+            break;
+        }
+        if attempt == EXPLICIT_COVERAGE_ATTEMPTS {
+            return Err(HistoryError::contract(format!(
+                "range of class {retention_class_id} at {lower_date}: another worker held the \
+                 DDL lock of a leaf through {EXPLICIT_COVERAGE_ATTEMPTS} tries"
+            )));
+        }
+        tokio::time::sleep(EXPLICIT_COVERAGE_RETRY_WAIT).await;
     }
     let lower_id = boundary_uuid(lower_date);
     let upper_id = boundary_uuid(upper_date);
@@ -315,7 +342,7 @@ async fn ensure_forever_class_leaf(
     log: StatementLog,
     spec: FactTableSpec,
     class_id: i16,
-) -> Result<bool, HistoryError> {
+) -> Result<LeafCreation, HistoryError> {
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let ddl = create_forever_class_partition_ddl(spec, class_id)?;
     ensure_class_partition_ddl(pool, log, spec.table_name, &class_partition, &ddl).await
@@ -326,7 +353,7 @@ async fn ensure_period_class_parent(
     log: StatementLog,
     spec: FactTableSpec,
     class_id: i16,
-) -> Result<bool, HistoryError> {
+) -> Result<LeafCreation, HistoryError> {
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let ddl = create_period_class_partition_ddl(spec, class_id)?;
     ensure_class_partition_ddl(pool, log, spec.table_name, &class_partition, &ddl).await
@@ -338,12 +365,12 @@ async fn ensure_class_partition_ddl(
     expected_parent: &str,
     class_partition: &SqlIdentifier,
     ddl: &PartitionDdl,
-) -> Result<bool, HistoryError> {
+) -> Result<LeafCreation, HistoryError> {
     let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
     let mut conn = checkout_maintenance(pool, ddl.name(), deadline).await?;
     match inspect_leaf_attachment_on(&mut conn, log, class_partition.as_str(), deadline).await? {
         LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
-            return Ok(false);
+            return Ok(LeafCreation::AlreadyAttached);
         }
         LeafAttachState::Attached { parent_name, .. } => {
             return Err(HistoryError::contract(format!(
@@ -361,10 +388,21 @@ async fn ensure_class_partition_ddl(
     }
 
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    match try_ddl_lock_in(&mut tx, log, class_partition.as_str(), deadline).await {
+        Ok(DdlLockAnswer::Held) => {}
+        Ok(DdlLockAnswer::HeldByAnotherSession) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Ok(LeafCreation::HeldByAnotherWorker);
+        }
+        Err(error) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Err(error);
+        }
+    }
     match run_ddl_in(&mut tx, log, ddl, deadline).await {
         Ok(()) => {
             tx.commit(deadline).await?;
-            Ok(true)
+            Ok(LeafCreation::Created)
         }
         Err(failure) if is_concurrent_create_race(&failure) => {
             let _rolled = tx.rollback(deadline).await;
@@ -372,7 +410,7 @@ async fn ensure_class_partition_ddl(
                 .await?
             {
                 LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
-                    Ok(false)
+                    Ok(LeafCreation::AlreadyAttached)
                 }
                 _ => Err(HistoryError::Statement(failure)),
             }
@@ -386,9 +424,8 @@ async fn ensure_class_partition_ddl(
 
 /// Ensures one aligned period leaf is created as a plain table with its
 /// storage profile and pre-validated range CHECK constraint, then attached
-/// via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE`).
-///
-/// Returns `true` if newly attached by this call, `false` if already attached.
+/// via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE`). The creation holds the
+/// tried DDL lock of the leaf ([`try_ddl_lock_in`]).
 async fn ensure_period_leaf(
     pool: &CorePool,
     log: StatementLog,
@@ -396,7 +433,7 @@ async fn ensure_period_leaf(
     class_id: i16,
     lower_date: NaiveDate,
     upper_date: NaiveDate,
-) -> Result<bool, HistoryError> {
+) -> Result<LeafCreation, HistoryError> {
     let plan = build_leaf_attach_plan(spec, class_id, lower_date, upper_date)?;
     let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
     let mut conn = checkout_maintenance(pool, plan.attach.name(), deadline).await?;
@@ -405,7 +442,7 @@ async fn ensure_period_leaf(
         LeafAttachState::Attached { parent_name, .. }
             if parent_name == plan.class_partition.as_str() =>
         {
-            return Ok(false);
+            return Ok(LeafCreation::AlreadyAttached);
         }
         LeafAttachState::Attached { parent_name, .. } => {
             return Err(HistoryError::contract(format!(
@@ -417,6 +454,17 @@ async fn ensure_period_leaf(
     }
 
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    match try_ddl_lock_in(&mut tx, log, plan.leaf.as_str(), deadline).await {
+        Ok(DdlLockAnswer::Held) => {}
+        Ok(DdlLockAnswer::HeldByAnotherSession) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Ok(LeafCreation::HeldByAnotherWorker);
+        }
+        Err(error) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Err(error);
+        }
+    }
     let attach_result: Result<bool, StatementFailure> = async {
         match inspect_leaf_attachment_in(&mut tx, log, plan.leaf.as_str(), deadline).await {
             Ok(LeafAttachState::Attached { parent_name, .. })
@@ -466,7 +514,10 @@ async fn ensure_period_leaf(
     match attach_result {
         Ok(attached_now) => {
             tx.commit(deadline).await?;
-            Ok(attached_now)
+            Ok(match attached_now {
+                true => LeafCreation::Created,
+                false => LeafCreation::AlreadyAttached,
+            })
         }
         Err(failure) if is_concurrent_create_race(&failure) => {
             let _rolled = tx.rollback(deadline).await;
@@ -474,7 +525,7 @@ async fn ensure_period_leaf(
                 LeafAttachState::Attached { parent_name, .. }
                     if parent_name == plan.class_partition.as_str() =>
                 {
-                    Ok(false)
+                    Ok(LeafCreation::AlreadyAttached)
                 }
                 _ => Err(HistoryError::Statement(failure)),
             }
@@ -499,25 +550,15 @@ fn is_concurrent_create_race(failure: &StatementFailure) -> bool {
 }
 
 /// Calls `horsies_feed_make_leaf(leaf_positions, leaves_ahead)` in one
-/// transaction per leaf until it returns `NULL`.
+/// transaction per leaf until it returns `NULL`. Each transaction first tries
+/// the DDL lock of the feed events table; when another worker holds it, the
+/// call stops there ([`FeedLeavesEnsured::stopped_by_another_worker`]).
 pub async fn ensure_feed_leaves(
     pool: &CorePool,
     log: StatementLog,
     leaf_positions: i64,
     leaves_ahead: i32,
-) -> Result<Vec<i64>, HistoryError> {
-    ensure_feed_leaves_under(pool, log, leaf_positions, leaves_ahead, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-pub(crate) async fn ensure_feed_leaves_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    leaf_positions: i64,
-    leaves_ahead: i32,
-    fence: &F,
-) -> Result<Fenced<Vec<i64>, F::Refusal>, HistoryError> {
+) -> Result<FeedLeavesEnsured, HistoryError> {
     if leaf_positions < 1 {
         return Err(HistoryError::contract(format!(
             "feed_leaf_positions must be >= 1, got {leaf_positions}"
@@ -531,41 +572,79 @@ pub(crate) async fn ensure_feed_leaves_under<F: PassFence>(
     let max_iterations = usize::try_from(leaves_ahead)
         .unwrap_or(0)
         .saturating_add(FEED_MAKE_LEAF_EXTRA_CAP);
-    let mut created = Vec::new();
+    let mut ensured = FeedLeavesEnsured::default();
 
     for _ in 0..max_iterations {
-        if let Err(refusal) = fence.admit(PassUnit::LeafCreation) {
-            return Ok(Fenced::Stopped(refusal));
-        }
-        let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
-        let mut conn = checkout_maintenance(pool, FEED_MAKE_LEAF.name(), deadline).await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let bound = FEED_MAKE_LEAF
-            .bind()
-            .value(&leaf_positions)
-            .value(&leaves_ahead)
-            .finish();
-        let rows = match query_in(&mut tx, log, &bound, deadline).await {
-            Ok(rows) => rows,
-            Err(failure) if is_concurrent_create_race(&failure) => {
-                let _rolled = tx.rollback(deadline).await;
-                continue;
+        match make_one_feed_leaf(pool, log, leaf_positions, leaves_ahead).await? {
+            FeedLeafStep::Created(position) => ensured.created.push(position),
+            FeedLeafStep::RaceLost => {}
+            FeedLeafStep::NoneNeeded => break,
+            FeedLeafStep::HeldByAnotherWorker => {
+                ensured.stopped_by_another_worker = true;
+                break;
             }
-            Err(failure) => {
-                let _rolled = tx.rollback(deadline).await;
-                return Err(HistoryError::Statement(failure));
-            }
-        };
-        let row = one_row(rows, &FEED_MAKE_LEAF)?;
-        let lower_position: Option<i64> = column(&row, &FEED_MAKE_LEAF, "lower_position")?;
-        tx.commit(deadline).await?;
-        match lower_position {
-            Some(position) => created.push(position),
-            None => break,
         }
     }
 
-    Ok(Fenced::Ran(created))
+    Ok(ensured)
+}
+
+/// What one transaction of the feed leaf creation did.
+enum FeedLeafStep {
+    /// The leaf at this lower position was created and attached.
+    Created(i64),
+    /// Another transaction created the same leaf first; the next step reads
+    /// the new state.
+    RaceLost,
+    /// The feed holds enough leaves ahead.
+    NoneNeeded,
+    /// Another session holds the DDL lock of the feed events table.
+    HeldByAnotherWorker,
+}
+
+async fn make_one_feed_leaf(
+    pool: &CorePool,
+    log: StatementLog,
+    leaf_positions: i64,
+    leaves_ahead: i32,
+) -> Result<FeedLeafStep, HistoryError> {
+    let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
+    let mut conn = checkout_maintenance(pool, FEED_MAKE_LEAF.name(), deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    match try_ddl_lock_in(&mut tx, log, FEED_EVENTS, deadline).await {
+        Ok(DdlLockAnswer::Held) => {}
+        Ok(DdlLockAnswer::HeldByAnotherSession) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Ok(FeedLeafStep::HeldByAnotherWorker);
+        }
+        Err(error) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Err(error);
+        }
+    }
+    let bound = FEED_MAKE_LEAF
+        .bind()
+        .value(&leaf_positions)
+        .value(&leaves_ahead)
+        .finish();
+    let rows = match query_in(&mut tx, log, &bound, deadline).await {
+        Ok(rows) => rows,
+        Err(failure) if is_concurrent_create_race(&failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Ok(FeedLeafStep::RaceLost);
+        }
+        Err(failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            return Err(HistoryError::Statement(failure));
+        }
+    };
+    let row = one_row(rows, &FEED_MAKE_LEAF)?;
+    let lower_position: Option<i64> = column(&row, &FEED_MAKE_LEAF, "lower_position")?;
+    tx.commit(deadline).await?;
+    Ok(match lower_position {
+        Some(position) => FeedLeafStep::Created(position),
+        None => FeedLeafStep::NoneNeeded,
+    })
 }
 
 /// Runs the one-time 32-page `ANALYZE` pass across attached open (`state IN (1, 5)`)
@@ -580,20 +659,6 @@ pub async fn analyze_grown_open_leaves(
     log: StatementLog,
     options: &AnalyzeOptions,
 ) -> Result<AnalyzePassReport, HistoryError> {
-    analyze_grown_open_leaves_under(pool, log, options, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &AnalyzeOptions,
-    fence: &F,
-) -> Result<Fenced<AnalyzePassReport, F::Refusal>, HistoryError> {
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
     let deadline = pool.worker_parent_work_deadline();
     let candidate_names = collect_open_leaf_names(pool, log, deadline).await?;
     let mut report = AnalyzePassReport {
@@ -601,7 +666,7 @@ pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
         leaves_analyzed: Vec::new(),
     };
     if candidate_names.is_empty() {
-        return Ok(Fenced::Ran(report));
+        return Ok(report);
     }
 
     let min_bytes = options.min_bytes();
@@ -627,9 +692,6 @@ pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
     }
 
     for leaf_name in to_analyze {
-        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-            return Ok(Fenced::Stopped(refusal));
-        }
         let table = SqlIdentifier::parse(&leaf_name).map_err(|error| {
             HistoryError::contract(format!(
                 "open leaf name {leaf_name:?} is not a safe SQL identifier: {error}"
@@ -642,7 +704,7 @@ pub(crate) async fn analyze_grown_open_leaves_under<F: PassFence>(
         report.leaves_analyzed.push(leaf_name);
     }
 
-    Ok(Fenced::Ran(report))
+    Ok(report)
 }
 
 async fn collect_open_leaf_names(

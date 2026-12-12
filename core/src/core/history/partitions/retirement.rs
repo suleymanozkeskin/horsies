@@ -43,12 +43,14 @@ use crate::core::history::partitions::catalog::{
     checkout_maintenance, decode_family, feed_counter_exists, inspect_leaf_attachment_on,
     relation_exists_in, unnamed_column, LeafAttachState,
 };
+use crate::core::history::partitions::ddl_lock::{
+    release_ddl_session_lock_on, try_ddl_session_lock_on, DdlLockAnswer,
+};
 use crate::core::history::periods::uuid_utc_date;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
     SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline,
 };
-use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 /// Default upper bound on feed drop decision calls per pass when the caller
 /// specifies no explicit cap.
@@ -270,20 +272,6 @@ pub async fn close_eligible_ranges(
     log: StatementLog,
     options: &CloseOptions,
 ) -> Result<ClosePassReport, HistoryError> {
-    close_eligible_ranges_under(pool, log, options, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-pub(crate) async fn close_eligible_ranges_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &CloseOptions,
-    fence: &F,
-) -> Result<Fenced<ClosePassReport, F::Refusal>, HistoryError> {
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
     let deadline = pool.worker_parent_work_deadline();
     let skew_secs = options.max_id_skew.as_secs_f64();
     let mut conn = checkout_maintenance(pool, CLOSE_CANDIDATES.name(), deadline).await?;
@@ -317,14 +305,11 @@ pub(crate) async fn close_eligible_ranges_under<F: PassFence>(
     };
 
     for candidate in candidates {
-        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-            return Ok(Fenced::Stopped(refusal));
-        }
         let outcome = close_one_range(pool, log, &candidate).await?;
         report.outcomes.push(outcome);
     }
 
-    Ok(Fenced::Ran(report))
+    Ok(report)
 }
 
 async fn close_one_range(
@@ -483,24 +468,10 @@ pub async fn drop_expired_ranges(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<DropPassReport, HistoryError> {
-    drop_expired_ranges_under(pool, log, options, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-pub(crate) async fn drop_expired_ranges_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &DropOptions,
-    fence: &F,
-) -> Result<Fenced<DropPassReport, F::Refusal>, HistoryError> {
     if options.detach_lock_timeout_ms == 0 {
         return Err(HistoryError::contract(
             "detach_lock_timeout_ms must be positive",
         ));
-    }
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
     }
 
     let deadline = pool.worker_parent_work_deadline();
@@ -533,144 +504,219 @@ pub(crate) async fn drop_expired_ranges_under<F: PassFence>(
     let mut report = DropPassReport::default();
 
     for candidate in candidates {
-        match drop_one_fact_range_under(pool, log, &candidate, options, fence).await? {
-            Fenced::Ran(Some(outcome)) => report.fact_outcomes.push(outcome),
-            Fenced::Ran(None) => {}
-            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        if let Some(outcome) = drop_one_fact_range(pool, log, &candidate, options).await? {
+            report.fact_outcomes.push(outcome);
         }
     }
 
-    match drop_expired_feed_leaves_under(pool, log, options, fence).await? {
-        Fenced::Ran(feed_outcomes) => report.feed_outcomes = feed_outcomes,
-        Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
-    }
+    report.feed_outcomes = drop_expired_feed_leaves(pool, log, options).await?;
 
-    Ok(Fenced::Ran(report))
+    Ok(report)
 }
 
-async fn drop_one_fact_range_under<F: PassFence>(
+/// What the first step of a range drop did.
+enum DetachingStart {
+    /// The range is in `state = 3` and holds no live work: the leaves may
+    /// detach.
+    Started,
+    /// The range left `state = 2` before this pass: nothing to do.
+    NotClosedAnymore,
+    /// A probe found live work after the transition; the range was reopened.
+    ReopenedDueToLiveWork,
+    /// Another session holds the id range lock (a purge batch of the range,
+    /// or another drop); this pass wrote nothing.
+    HeldByAnotherWorker,
+}
+
+/// What the detach of every leaf of a range did.
+enum LeavesDetached {
+    /// Every leaf is detached; `leaves_finalized` of them by a finalize.
+    All {
+        leaves_finalized: usize,
+        detached_leaves: Vec<(SqlIdentifier, SqlIdentifier)>,
+    },
+    /// A detach timed out on its lock; the leaf stays detach-pending.
+    Deferred { pending_leaf: String },
+    /// Another session holds the DDL lock of this leaf.
+    HeldByAnotherWorker,
+}
+
+async fn drop_one_fact_range(
     pool: &CorePool,
     log: StatementLog,
     candidate: &DropCandidate,
     options: &DropOptions,
-    fence: &F,
-) -> Result<Fenced<Option<RangeDropOutcome>, F::Refusal>, HistoryError> {
+) -> Result<Option<RangeDropOutcome>, HistoryError> {
     let lower_date = uuid_utc_date(candidate.lower_id).ok_or_else(|| {
         HistoryError::contract(format!(
             "range {} has non-timestamp lower_id {}",
             candidate.range_id, candidate.lower_id
         ))
     })?;
-    let tables = fact_tables_for_family(candidate.family);
+    let held_by_another_worker = Some(RangeDropOutcome::HeldByAnotherWorker {
+        range_id: candidate.range_id,
+        retention_class_id: candidate.retention_class_id,
+    });
+    let reopened = Some(RangeDropOutcome::ReopenedDueToLiveWork {
+        range_id: candidate.range_id,
+        retention_class_id: candidate.retention_class_id,
+    });
 
-    // Step 1: transition state 2 -> 3 and re-probe live work before detaching.
     if candidate.state == 2 {
-        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-            return Ok(Fenced::Stopped(refusal));
-        }
-        let deadline = pool.worker_parent_work_deadline();
-        let mut conn = checkout_maintenance(pool, MARK_RANGE_DETACHING.name(), deadline).await?;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let bound = MARK_RANGE_DETACHING
-            .bind()
-            .value(&candidate.range_id)
-            .finish();
-        let updated = execute_in(&mut tx, log, &bound, deadline).await?;
-        tx.commit(deadline).await?;
-        drop(conn);
-        if updated == 0 {
-            return Ok(Fenced::Ran(None));
-        }
-
-        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-            return Ok(Fenced::Stopped(refusal));
-        }
-        if has_live_work_in_range(pool, log, candidate, lower_date).await? {
-            revert_range_to_open(pool, log, candidate.range_id).await?;
-            return Ok(Fenced::Ran(Some(RangeDropOutcome::ReopenedDueToLiveWork {
-                range_id: candidate.range_id,
-                retention_class_id: candidate.retention_class_id,
-            })));
+        match start_detaching(pool, log, candidate, lower_date).await? {
+            DetachingStart::Started => {}
+            DetachingStart::NotClosedAnymore => return Ok(None),
+            DetachingStart::ReopenedDueToLiveWork => return Ok(reopened),
+            DetachingStart::HeldByAnotherWorker => return Ok(held_by_another_worker),
         }
     }
 
-    // Step 2: finalize pending detaches or run DETACH CONCURRENTLY per leaf.
+    let (leaves_finalized, detached_leaves) =
+        match detach_leaves(pool, log, candidate, lower_date, options).await? {
+            LeavesDetached::All {
+                leaves_finalized,
+                detached_leaves,
+            } => (leaves_finalized, detached_leaves),
+            LeavesDetached::Deferred { pending_leaf } => {
+                return Ok(Some(RangeDropOutcome::DetachDeferred {
+                    range_id: candidate.range_id,
+                    retention_class_id: candidate.retention_class_id,
+                    pending_leaf,
+                }));
+            }
+            LeavesDetached::HeldByAnotherWorker => return Ok(held_by_another_worker),
+        };
+
+    // Post-detach safety probe. If live work is unexpectedly present,
+    // re-attach the detached leaves and reopen the range.
+    if has_live_work_in_range(pool, log, candidate, lower_date).await? {
+        reattach_leaves_and_reopen(pool, log, candidate, &detached_leaves).await?;
+        return Ok(reopened);
+    }
+
+    let leaves_dropped = drop_detached_leaves(pool, log, candidate, detached_leaves).await?;
+    let outcome = match leaves_finalized {
+        0 => RangeDropOutcome::Dropped {
+            range_id: candidate.range_id,
+            retention_class_id: candidate.retention_class_id,
+            leaves_dropped,
+        },
+        leaves_finalized => RangeDropOutcome::FinalizedAndDropped {
+            range_id: candidate.range_id,
+            retention_class_id: candidate.retention_class_id,
+            leaves_finalized,
+            leaves_dropped,
+        },
+    };
+    Ok(Some(outcome))
+}
+
+/// Moves a closed range to `state = 3` under the tried id range lock (which
+/// a purge batch of the range holds too), then probes live work again.
+async fn start_detaching(
+    pool: &CorePool,
+    log: StatementLog,
+    candidate: &DropCandidate,
+    lower_date: chrono::NaiveDate,
+) -> Result<DetachingStart, HistoryError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_maintenance(pool, MARK_RANGE_DETACHING.name(), deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    if !try_id_range_lock_in(&mut tx, log, candidate.range_id, deadline).await? {
+        let _rolled = tx.rollback(deadline).await;
+        return Ok(DetachingStart::HeldByAnotherWorker);
+    }
+    let bound = MARK_RANGE_DETACHING
+        .bind()
+        .value(&candidate.range_id)
+        .finish();
+    let updated = execute_in(&mut tx, log, &bound, deadline).await?;
+    tx.commit(deadline).await?;
+    drop(conn);
+    if updated == 0 {
+        return Ok(DetachingStart::NotClosedAnymore);
+    }
+
+    if has_live_work_in_range(pool, log, candidate, lower_date).await? {
+        revert_range_to_open(pool, log, candidate.range_id).await?;
+        return Ok(DetachingStart::ReopenedDueToLiveWork);
+    }
+    Ok(DetachingStart::Started)
+}
+
+/// Tries the id range lock of `range_id` inside `tx`. `true`: held.
+pub(crate) async fn try_id_range_lock_in(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    range_id: i32,
+    deadline: WorkDeadline,
+) -> Result<bool, HistoryError> {
+    let lock_ns = LOCK_NS_ID_RANGE;
+    let lock_bound = TRY_ID_RANGE_LOCK
+        .bind()
+        .value(&lock_ns)
+        .value(&range_id)
+        .finish();
+    let lock_rows = query_in(tx, log, &lock_bound, deadline).await?;
+    let lock_row = one_row(lock_rows, &TRY_ID_RANGE_LOCK)?;
+    Ok(column::<bool>(&lock_row, &TRY_ID_RANGE_LOCK, "got")?)
+}
+
+/// Finalizes a pending detach or runs `DETACH ... CONCURRENTLY` for each leaf
+/// of the range, each under the tried DDL lock of its leaf.
+async fn detach_leaves(
+    pool: &CorePool,
+    log: StatementLog,
+    candidate: &DropCandidate,
+    lower_date: chrono::NaiveDate,
+    options: &DropOptions,
+) -> Result<LeavesDetached, HistoryError> {
     let mut leaves_finalized = 0_usize;
     let mut detached_leaves: Vec<(SqlIdentifier, SqlIdentifier)> = Vec::new();
 
-    for &spec in tables {
+    for &spec in fact_tables_for_family(candidate.family) {
         let class_partition = class_partition_name(spec.table_name, candidate.retention_class_id)?;
         let leaf = period_leaf_name(spec.table_name, candidate.retention_class_id, lower_date)?;
 
-        if let Err(refusal) = fence.admit(PassUnit::DetachStatement) {
-            return Ok(Fenced::Stopped(refusal));
-        }
-        let inspect_deadline = pool.worker_parent_work_deadline();
-        let mut conn =
-            checkout_maintenance(pool, "partition_inspect_for_drop", inspect_deadline).await?;
-        let state =
-            inspect_leaf_attachment_on(&mut conn, log, leaf.as_str(), inspect_deadline).await?;
-
-        match state {
-            LeafAttachState::Absent => {}
-            LeafAttachState::Detached => {
+        let deadline = pool.worker_parent_work_deadline();
+        let mut conn = checkout_maintenance(pool, "partition_inspect_for_drop", deadline).await?;
+        let step = detach_leaf_under_lock(
+            &mut conn,
+            log,
+            &class_partition,
+            &leaf,
+            options.detach_lock_timeout_ms,
+        )
+        .await?;
+        match step {
+            LeafDetach::Gone => {}
+            LeafDetach::AlreadyDetached => detached_leaves.push((class_partition, leaf)),
+            LeafDetach::Detached { finalized } => {
+                leaves_finalized += usize::from(finalized);
                 detached_leaves.push((class_partition, leaf));
             }
-            LeafAttachState::Attached { detach_pending, .. } => {
-                let ddl = if detach_pending {
-                    PartitionDdl::DetachFinalize {
-                        parent: class_partition.clone(),
-                        leaf: leaf.clone(),
-                    }
-                } else {
-                    PartitionDdl::DetachConcurrently {
-                        parent: class_partition.clone(),
-                        leaf: leaf.clone(),
-                    }
-                };
-                match run_detach_with_lock_timeout(
-                    &mut conn,
-                    log,
-                    &ddl,
-                    options.detach_lock_timeout_ms,
-                )
-                .await?
-                {
-                    DetachStepOutcome::Detached => {
-                        if detach_pending {
-                            leaves_finalized += 1;
-                        }
-                        detached_leaves.push((class_partition, leaf));
-                    }
-                    DetachStepOutcome::Deferred => {
-                        return Ok(Fenced::Ran(Some(RangeDropOutcome::DetachDeferred {
-                            range_id: candidate.range_id,
-                            retention_class_id: candidate.retention_class_id,
-                            pending_leaf: leaf.as_str().to_owned(),
-                        })));
-                    }
-                }
+            LeafDetach::Deferred => {
+                return Ok(LeavesDetached::Deferred {
+                    pending_leaf: leaf.as_str().to_owned(),
+                });
             }
+            LeafDetach::HeldByAnotherWorker => return Ok(LeavesDetached::HeldByAnotherWorker),
         }
     }
+    Ok(LeavesDetached::All {
+        leaves_finalized,
+        detached_leaves,
+    })
+}
 
-    // Step 3: post-detach safety probe. If live work is unexpectedly present,
-    // re-attach the detached leaves and reopen the range.
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
-    if has_live_work_in_range(pool, log, candidate, lower_date).await? {
-        reattach_leaves_and_reopen(pool, log, candidate, &detached_leaves).await?;
-        return Ok(Fenced::Ran(Some(RangeDropOutcome::ReopenedDueToLiveWork {
-            range_id: candidate.range_id,
-            retention_class_id: candidate.retention_class_id,
-        })));
-    }
-
-    // Step 4: drop all detached leaves and move range catalog row to state 4.
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
+/// Drops the detached leaves and moves the range row to `state = 4`, in one
+/// transaction. Returns the count of leaves dropped.
+async fn drop_detached_leaves(
+    pool: &CorePool,
+    log: StatementLog,
+    candidate: &DropCandidate,
+    detached_leaves: Vec<(SqlIdentifier, SqlIdentifier)>,
+) -> Result<usize, HistoryError> {
     let drop_deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, MARK_RANGE_DROPPED.name(), drop_deadline).await?;
     let mut tx = conn
@@ -688,22 +734,7 @@ async fn drop_one_fact_range_under<F: PassFence>(
         .finish();
     let _updated = execute_in(&mut tx, log, &mark_bound, drop_deadline).await?;
     tx.commit(drop_deadline).await?;
-
-    let outcome = if leaves_finalized > 0 {
-        RangeDropOutcome::FinalizedAndDropped {
-            range_id: candidate.range_id,
-            retention_class_id: candidate.retention_class_id,
-            leaves_finalized,
-            leaves_dropped,
-        }
-    } else {
-        RangeDropOutcome::Dropped {
-            range_id: candidate.range_id,
-            retention_class_id: candidate.retention_class_id,
-            leaves_dropped,
-        }
-    };
-    Ok(Fenced::Ran(Some(outcome)))
+    Ok(leaves_dropped)
 }
 
 async fn has_live_work_in_range(
@@ -810,32 +841,19 @@ async fn reattach_leaves_and_reopen(
 
 /// Runs `horsies_feed_drop_decision`, finalizes or concurrently detaches all
 /// `state = 2` feed leaves, drops them, and marks `horsies_feed_leaves.state = 3`.
+/// Each detach runs under the tried DDL lock of its leaf.
 pub async fn drop_expired_feed_leaves(
     pool: &CorePool,
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<Vec<FeedLeafDropOutcome>, HistoryError> {
-    drop_expired_feed_leaves_under(pool, log, options, &Unfenced)
-        .await
-        .map(Fenced::ran)
-}
-
-pub(crate) async fn drop_expired_feed_leaves_under<F: PassFence>(
-    pool: &CorePool,
-    log: StatementLog,
-    options: &DropOptions,
-    fence: &F,
-) -> Result<Fenced<Vec<FeedLeafDropOutcome>, F::Refusal>, HistoryError> {
     if options.detach_lock_timeout_ms == 0 {
         return Err(HistoryError::contract(
             "detach_lock_timeout_ms must be positive",
         ));
     }
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
     if !feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await? {
-        return Ok(Fenced::Ran(Vec::new()));
+        return Ok(Vec::new());
     }
 
     let max_leaves = options
@@ -846,9 +864,6 @@ pub(crate) async fn drop_expired_feed_leaves_under<F: PassFence>(
     // Advance eligible attached feed leaves (state 1 -> 2) via the database
     // decision function, one transaction per decision.
     for _ in 0..max_leaves {
-        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-            return Ok(Fenced::Stopped(refusal));
-        }
         let deadline = pool.worker_parent_work_deadline();
         let mut conn = checkout_maintenance(pool, FEED_DROP_DECISION.name(), deadline).await?;
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
@@ -862,9 +877,6 @@ pub(crate) async fn drop_expired_feed_leaves_under<F: PassFence>(
         }
     }
 
-    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-        return Ok(Fenced::Stopped(refusal));
-    }
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, LIST_DETACHING_FEED_LEAVES.name(), deadline).await?;
     let rows = query_on(
@@ -884,89 +896,159 @@ pub(crate) async fn drop_expired_feed_leaves_under<F: PassFence>(
     }
     detaching.truncate(max_leaves);
 
+    let mut outcomes = Vec::with_capacity(detaching.len());
+    for (lower_position, upper_position) in detaching {
+        outcomes.push(
+            detach_and_drop_feed_leaf(pool, log, options, lower_position, upper_position).await?,
+        );
+    }
+    Ok(outcomes)
+}
+
+/// Detaches one `state = 2` feed leaf under its tried DDL lock, drops it, and
+/// marks it dropped.
+async fn detach_and_drop_feed_leaf(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &DropOptions,
+    lower_position: i64,
+    upper_position: i64,
+) -> Result<FeedLeafDropOutcome, HistoryError> {
     let feed_parent = SqlIdentifier::parse(FEED_EVENTS).map_err(|error| {
         HistoryError::contract(format!("invalid feed parent identifier: {error}"))
     })?;
-    let mut outcomes = Vec::with_capacity(detaching.len());
-
-    for (lower_position, upper_position) in detaching {
-        if let Err(refusal) = fence.admit(PassUnit::DetachStatement) {
-            return Ok(Fenced::Stopped(refusal));
+    let leaf = feed_leaf_name(lower_position)?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_maintenance(pool, "partition_inspect_feed_leaf", deadline).await?;
+    let step = detach_leaf_under_lock(
+        &mut conn,
+        log,
+        &feed_parent,
+        &leaf,
+        options.detach_lock_timeout_ms,
+    )
+    .await?;
+    let finalized = match step {
+        LeafDetach::Gone | LeafDetach::AlreadyDetached => false,
+        LeafDetach::Detached { finalized } => finalized,
+        LeafDetach::Deferred => {
+            return Ok(FeedLeafDropOutcome::DetachDeferred {
+                lower_position,
+                leaf_name: leaf.as_str().to_owned(),
+            });
         }
-        let leaf = feed_leaf_name(lower_position)?;
-        let inspect_deadline = pool.worker_parent_work_deadline();
-        let mut conn =
-            checkout_maintenance(pool, "partition_inspect_feed_leaf", inspect_deadline).await?;
-        let state =
-            inspect_leaf_attachment_on(&mut conn, log, leaf.as_str(), inspect_deadline).await?;
-
-        let mut finalized = false;
-        match state {
-            LeafAttachState::Absent | LeafAttachState::Detached => {}
-            LeafAttachState::Attached { detach_pending, .. } => {
-                let ddl = if detach_pending {
-                    PartitionDdl::DetachFinalize {
-                        parent: feed_parent.clone(),
-                        leaf: leaf.clone(),
-                    }
-                } else {
-                    PartitionDdl::DetachConcurrently {
-                        parent: feed_parent.clone(),
-                        leaf: leaf.clone(),
-                    }
-                };
-                match run_detach_with_lock_timeout(
-                    &mut conn,
-                    log,
-                    &ddl,
-                    options.detach_lock_timeout_ms,
-                )
-                .await?
-                {
-                    DetachStepOutcome::Detached => {
-                        finalized = detach_pending;
-                    }
-                    DetachStepOutcome::Deferred => {
-                        outcomes.push(FeedLeafDropOutcome::DetachDeferred {
-                            lower_position,
-                            leaf_name: leaf.as_str().to_owned(),
-                        });
-                        continue;
-                    }
-                }
-            }
+        LeafDetach::HeldByAnotherWorker => {
+            return Ok(FeedLeafDropOutcome::HeldByAnotherWorker {
+                lower_position,
+                leaf_name: leaf.as_str().to_owned(),
+            });
         }
-        drop(conn);
+    };
+    drop(conn);
 
-        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
-            return Ok(Fenced::Stopped(refusal));
+    let drop_deadline = pool.worker_parent_work_deadline();
+    let mut drop_conn =
+        checkout_maintenance(pool, MARK_FEED_LEAF_DROPPED.name(), drop_deadline).await?;
+    let mut tx = drop_conn
+        .begin(IsolationLevel::ReadCommitted, drop_deadline)
+        .await?;
+    let drop_ddl = PartitionDdl::DropTableIfExists {
+        table: leaf.clone(),
+    };
+    run_ddl_in(&mut tx, log, &drop_ddl, drop_deadline).await?;
+    let mark_bound = MARK_FEED_LEAF_DROPPED
+        .bind()
+        .value(&lower_position)
+        .finish();
+    let _updated = execute_in(&mut tx, log, &mark_bound, drop_deadline).await?;
+    tx.commit(drop_deadline).await?;
+
+    Ok(FeedLeafDropOutcome::Dropped {
+        lower_position,
+        upper_position,
+        leaf_name: leaf.as_str().to_owned(),
+        finalized,
+    })
+}
+
+/// What the detach of one leaf under its lock did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeafDetach {
+    /// The leaf does not exist.
+    Gone,
+    /// The leaf exists and no partition holds it (another worker detached it).
+    AlreadyDetached,
+    /// This call detached the leaf (`finalized`: by finishing a pending
+    /// detach).
+    Detached { finalized: bool },
+    /// The detach hit the session lock timeout and stays pending for the
+    /// next pass.
+    Deferred,
+    /// Another session holds the DDL lock of the leaf; nothing ran.
+    HeldByAnotherWorker,
+}
+
+/// Detaches `leaf` from `parent` under the tried session DDL lock of `leaf`.
+/// The attachment is read after the lock is held, so the statement fits the
+/// state that no other worker can change meanwhile: a leaf that another
+/// worker detached already is not detached again.
+async fn detach_leaf_under_lock(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    parent: &SqlIdentifier,
+    leaf: &SqlIdentifier,
+    lock_timeout_ms: u64,
+) -> Result<LeafDetach, HistoryError> {
+    let lock_bound = || {
+        WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
+            Duration::from_millis(lock_timeout_ms),
+        ))
+    };
+    match try_ddl_session_lock_on(conn, log, leaf.as_str(), lock_bound()).await {
+        Ok(DdlLockAnswer::Held) => {}
+        Ok(DdlLockAnswer::HeldByAnotherSession) => return Ok(LeafDetach::HeldByAnotherWorker),
+        Err(error) => {
+            conn.discard();
+            return Err(error);
         }
-        let drop_deadline = pool.worker_parent_work_deadline();
-        let mut drop_conn =
-            checkout_maintenance(pool, MARK_FEED_LEAF_DROPPED.name(), drop_deadline).await?;
-        let mut tx = drop_conn
-            .begin(IsolationLevel::ReadCommitted, drop_deadline)
-            .await?;
-        let drop_ddl = PartitionDdl::DropTableIfExists {
-            table: leaf.clone(),
-        };
-        run_ddl_in(&mut tx, log, &drop_ddl, drop_deadline).await?;
-        let mark_bound = MARK_FEED_LEAF_DROPPED
-            .bind()
-            .value(&lower_position)
-            .finish();
-        let _updated = execute_in(&mut tx, log, &mark_bound, drop_deadline).await?;
-        tx.commit(drop_deadline).await?;
-
-        outcomes.push(FeedLeafDropOutcome::Dropped {
-            lower_position,
-            upper_position,
-            leaf_name: leaf.as_str().to_owned(),
-            finalized,
-        });
     }
+    let outcome = detach_inspected_leaf(conn, log, parent, leaf, lock_timeout_ms).await;
+    release_ddl_session_lock_on(conn, log, leaf.as_str(), lock_bound()).await;
+    outcome
+}
 
-    Ok(Fenced::Ran(outcomes))
+async fn detach_inspected_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    parent: &SqlIdentifier,
+    leaf: &SqlIdentifier,
+    lock_timeout_ms: u64,
+) -> Result<LeafDetach, HistoryError> {
+    let inspect_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
+        Duration::from_millis(lock_timeout_ms),
+    ));
+    let state = inspect_leaf_attachment_on(conn, log, leaf.as_str(), inspect_deadline).await?;
+    let detach_pending = match state {
+        LeafAttachState::Absent => return Ok(LeafDetach::Gone),
+        LeafAttachState::Detached => return Ok(LeafDetach::AlreadyDetached),
+        LeafAttachState::Attached { detach_pending, .. } => detach_pending,
+    };
+    let ddl = match detach_pending {
+        true => PartitionDdl::DetachFinalize {
+            parent: parent.clone(),
+            leaf: leaf.clone(),
+        },
+        false => PartitionDdl::DetachConcurrently {
+            parent: parent.clone(),
+            leaf: leaf.clone(),
+        },
+    };
+    match run_detach_with_lock_timeout(conn, log, &ddl, lock_timeout_ms).await? {
+        DetachStepOutcome::Detached => Ok(LeafDetach::Detached {
+            finalized: detach_pending,
+        }),
+        DetachStepOutcome::Deferred => Ok(LeafDetach::Deferred),
+    }
 }
 
 /// Runs `DETACH PARTITION ... CONCURRENTLY` or `FINALIZE` in autocommit under
@@ -1014,8 +1096,14 @@ async fn run_detach_with_lock_timeout(
         Ok(()) => Ok(DetachStepOutcome::Detached),
         Err(StatementFailure::StatementRefused { cause, .. })
             if *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE
-                || *cause.server_error().code() == SqlState::QUERY_CANCELED =>
+                || *cause.server_error().code() == SqlState::QUERY_CANCELED
+                || (matches!(ddl, PartitionDdl::DetachConcurrently { .. })
+                    && *cause.server_error().code()
+                        == SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE) =>
         {
+            // `55000` on a concurrent detach: a session outside this worker's
+            // DDL lock (an older release) has the same detach pending; the
+            // next pass finishes it.
             Ok(DetachStepOutcome::Deferred)
         }
         Err(failure) => Err(HistoryError::Statement(failure)),

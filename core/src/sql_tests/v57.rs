@@ -16,6 +16,7 @@ use super::harness::{describe, Session};
 use crate::db::HORSIES_SCHEMA;
 use crate::test_support::TestDatabase;
 
+mod purge;
 mod races;
 
 const SCHEMA_SQL: &str = include_str!("../../baseline/0001_schema.sql");

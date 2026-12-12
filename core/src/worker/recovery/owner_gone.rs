@@ -258,6 +258,10 @@ struct ObservedWorker {
 pub struct OwnerDeathTracker {
     death_span: Duration,
     observed: BTreeMap<i32, ObservedWorker>,
+    /// The monotonic instant of the last purge step that ended without an
+    /// error: the tracker is the reaper's memory between its passes, and the
+    /// purge step runs at most once in its interval.
+    last_purge_pass: Option<Instant>,
 }
 
 impl OwnerDeathTracker {
@@ -267,7 +271,22 @@ impl OwnerDeathTracker {
         Self {
             death_span,
             observed: BTreeMap::new(),
+            last_purge_pass: None,
         }
+    }
+
+    /// Whether the purge step is due at `now`: no purge pass ran yet, or the
+    /// last one ran `every` or longer ago on the local monotonic clock.
+    pub fn purge_is_due(&self, now: Instant, every: Duration) -> bool {
+        match self.last_purge_pass {
+            None => true,
+            Some(last) => now.saturating_duration_since(last) >= every,
+        }
+    }
+
+    /// Records that a purge pass ended at `now`.
+    pub fn record_purge_pass(&mut self, now: Instant) {
+        self.last_purge_pass = Some(now);
     }
 
     /// Configured death span (`T_dead`).

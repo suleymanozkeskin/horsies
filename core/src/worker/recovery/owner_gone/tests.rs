@@ -1023,3 +1023,83 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
     assert_eq!(pass2.reaped.total_claimed_attempts_released(), 1);
     assert!(pass2.partition_maintenance.is_some());
 }
+
+/// One reaper pass at `now` on `pool`; returns its purge report.
+async fn purge_report_of_a_pass(
+    pool: &CorePool,
+    releaser: &crate::worker::recovery::TaskEndDeadWorkerReleaser,
+    tracker: &mut OwnerDeathTracker,
+    worker_id: i32,
+    now: Instant,
+    options: &ReaperPassOptions,
+) -> Option<crate::core::history::purge::PurgePassReport> {
+    run_reaper_pass(
+        pool,
+        pool,
+        StatementLog::Off,
+        tracker,
+        now,
+        Some(worker_id),
+        options,
+        releaser,
+        ReaperRelayInputs { codec: None },
+    )
+    .await
+    .expect("a reaper pass")
+    .purge
+}
+
+/// The purge step of the reaper pass runs once in its interval on the
+/// monotonic clock of the worker, and its report is in the pass report; a pass
+/// with the step off reports none.
+#[tokio::test]
+async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_report() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+    let releaser = crate::worker::recovery::TaskEndDeadWorkerReleaser::new(
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(db.url()),
+    );
+    let me = register_worker(&mut client, &minimal_worker_request("purge-step"))
+        .await
+        .expect("register the worker");
+
+    let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
+    let options = ReaperPassOptions::default();
+    let t0 = Instant::now();
+    let every = options.purge_every;
+    let off = ReaperPassOptions {
+        run_purge: false,
+        ..options
+    };
+
+    let first = purge_report_of_a_pass(&pool, &releaser, &mut tracker, me.worker_id, t0, &options);
+    assert!(first.await.is_some(), "the first pass");
+    let inside = purge_report_of_a_pass(
+        &pool,
+        &releaser,
+        &mut tracker,
+        me.worker_id,
+        t0 + every / 2,
+        &options,
+    );
+    assert!(inside.await.is_none(), "inside the interval");
+    let at = purge_report_of_a_pass(
+        &pool,
+        &releaser,
+        &mut tracker,
+        me.worker_id,
+        t0 + every,
+        &options,
+    );
+    assert!(at.await.is_some(), "at the interval");
+    let stepless = purge_report_of_a_pass(
+        &pool,
+        &releaser,
+        &mut tracker,
+        me.worker_id,
+        t0 + every * 3,
+        &off,
+    );
+    assert!(stepless.await.is_none(), "with the step off");
+}

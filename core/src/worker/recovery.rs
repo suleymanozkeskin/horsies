@@ -2,8 +2,8 @@
 //! declaration, crash-resumable unreaped worker reaping (including
 //! [`TaskEndDeadWorkerReleaser`] for `state IN (3, 5)`), claim-lease expiry,
 //! deadline expiry, run-limit arrival & grow passes, operational table sweeps,
-//! partition maintenance integration, pass fencing, cluster-wide reaper gate,
-//! and bounded failure logging.
+//! partition maintenance integration, the pinned-leaf purge step, and bounded
+//! failure logging.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -31,10 +31,11 @@ use crate::broker::terminalization::{
 };
 use crate::broker::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::defaults::{END_BATCH_MAXIMUM, RELAY_BATCH};
+use crate::core::defaults::{END_BATCH_MAXIMUM, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::MaintenancePassReport;
+use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
@@ -49,10 +50,9 @@ use crate::worker::retry::{
 };
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
-pub(crate) mod fence;
-pub(crate) mod gate;
-pub(crate) mod maintenance_due;
 pub mod owner_gone;
+#[cfg(test)]
+mod retention_ports;
 
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
@@ -603,6 +603,12 @@ pub struct ReaperPassOptions {
     pub run_relay: bool,
     pub relay_batch: usize,
     pub run_change_waiter_pass: bool,
+    /// The pinned-leaf purge step, the last step of the pass.
+    pub run_purge: bool,
+    /// The purge step runs at most once in this time on the monotonic clock
+    /// of the worker (the interval of [`PURGE_PASS_INTERVAL_SECS`]).
+    pub purge_every: Duration,
+    pub purge: PurgeOptions,
     pub coverage: CoverageOptions,
     pub close: CloseOptions,
     pub drop: DropOptions,
@@ -632,6 +638,9 @@ impl Default for ReaperPassOptions {
             run_relay: true,
             relay_batch: RELAY_BATCH,
             run_change_waiter_pass: true,
+            run_purge: true,
+            purge_every: Duration::from_secs(PURGE_PASS_INTERVAL_SECS),
+            purge: PurgeOptions::default(),
             coverage: CoverageOptions::default(),
             close: CloseOptions::default(),
             drop: DropOptions::default(),
@@ -657,6 +666,8 @@ pub struct ReaperPassReport {
     pub operational_sweep: OperationalSweepReport,
     pub relay: Option<RelayPassReport>,
     pub change_waiter_pass: Option<ChangeWaiterPassReport>,
+    /// The purge step: `None` when it was off or not due.
+    pub purge: Option<PurgePassReport>,
 }
 
 /// Errors produced by [`run_reaper_pass`].
@@ -664,7 +675,7 @@ pub struct ReaperPassReport {
 pub enum ReaperPassError {
     #[error("reaper database step failed: {0}")]
     Broker(#[from] BrokerError),
-    #[error("reaper partition maintenance failed: {0}")]
+    #[error("reaper partition maintenance or purge failed: {0}")]
     History(#[from] HistoryError),
     #[error("reaper relay pass failed: {0}")]
     Relay(#[from] RelayError),
@@ -678,37 +689,24 @@ pub struct ReaperRelayInputs<'a> {
     pub codec: Option<&'a dyn ValueCodec>,
 }
 
-/// Executes one complete reaper pass combining:
-/// 1. Two-read monotonic worker death declaration ([`declare_stalled_workers_dead`])
-/// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`]) — through
-///    `release_hook` (the worker passes a [`TaskEndDeadWorkerReleaser`]) so both
-///    `state = 2` claims and `state IN (3, 5)` begun/cancelling attempts are handled
-/// 3. Claim-lease expiry (`run_lease_expiry_pass`)
-/// 4. Pre-attempt deadline expiry (`run_deadline_pass`)
-/// 5. Delayed/transactional state-7 run-limit arrival (`run_arrival_pass`)
-/// 6. Run-limit grow pass (`run_grow_pass`), then the sweep of idle run
-///    limit keys (`sweep_idle_limit_keys`)
-/// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled
-/// 8. Operational table retention sweeps ([`sweep_operational_tables`])
-/// 9. Bounded relay of the held caller commands of the horsies database
-///    ([`relay_same_db_commands`]) when enabled
-/// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
-#[allow(clippy::too_many_arguments)]
-pub async fn run_reaper_pass(
-    main_pool: &CorePool,
-    session_pool: &CorePool,
-    log: StatementLog,
-    tracker: &mut OwnerDeathTracker,
-    now: Instant,
-    self_worker_id: Option<i32>,
-    options: &ReaperPassOptions,
-    release_hook: &dyn DeadWorkerEntryReleaser,
-    relay_inputs: ReaperRelayInputs<'_>,
-) -> Result<ReaperPassReport, ReaperPassError> {
-    let declared_dead =
-        declare_stalled_workers_dead(main_pool, log, tracker, now, self_worker_id).await?;
-    let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(release_hook)).await?;
+/// The reports of the task and workflow recovery steps of a reaper pass.
+struct RecoveryStepReports {
+    lease_expired_returned: usize,
+    deadline_pass: Option<DeadlinePassReport>,
+    wake_up_deadline_pass: Option<WakeUpDeadlinePassReport>,
+    arrival_pass: Option<ArrivalPassReport>,
+    workflow_arrival_pass: Option<ArrivalPassReport>,
+    grow_pass: Option<GrowPassReport>,
+    idle_keys_swept: Option<usize>,
+}
 
+/// Runs the claim-lease expiry, deadline, arrival, grow and idle key steps
+/// that `options` turns on, in that order.
+async fn run_recovery_steps(
+    main_pool: &CorePool,
+    log: StatementLog,
+    options: &ReaperPassOptions,
+) -> Result<RecoveryStepReports, ReaperPassError> {
     let lease_expired_returned = if options.run_lease_expiry {
         run_lease_expiry_pass(main_pool, log, options.lease_expiry_batch).await?
     } else {
@@ -743,6 +741,71 @@ pub async fn run_reaper_pass(
         true => Some(sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await?),
         false => None,
     };
+    Ok(RecoveryStepReports {
+        lease_expired_returned,
+        deadline_pass,
+        wake_up_deadline_pass,
+        arrival_pass,
+        workflow_arrival_pass,
+        grow_pass,
+        idle_keys_swept,
+    })
+}
+
+/// Runs the purge step when `options` turn it on and it is due on the
+/// monotonic clock `now`, and records the pass in `tracker`. The pass is
+/// recorded only when it ended without an error, so a failed pass is tried
+/// again at the next turn.
+async fn run_purge_step(
+    session_pool: &CorePool,
+    log: StatementLog,
+    tracker: &mut OwnerDeathTracker,
+    now: Instant,
+    options: &ReaperPassOptions,
+) -> Result<Option<PurgePassReport>, ReaperPassError> {
+    if !options.run_purge || !tracker.purge_is_due(now, options.purge_every) {
+        return Ok(None);
+    }
+    let report = run_purge_pass(session_pool, log, &options.purge).await?;
+    tracker.record_purge_pass(now);
+    Ok(Some(report))
+}
+
+/// Executes one complete reaper pass combining:
+/// 1. Two-read monotonic worker death declaration ([`declare_stalled_workers_dead`])
+/// 2. Crash-resumable unreaped worker reaping ([`reap_unreaped_workers`]) — through
+///    `release_hook` (the worker passes a [`TaskEndDeadWorkerReleaser`]) so both
+///    `state = 2` claims and `state IN (3, 5)` begun/cancelling attempts are handled
+/// 3. Claim-lease expiry (`run_lease_expiry_pass`)
+/// 4. Pre-attempt deadline expiry (`run_deadline_pass`)
+/// 5. Delayed/transactional state-7 run-limit arrival (`run_arrival_pass`)
+/// 6. Run-limit grow pass (`run_grow_pass`), then the sweep of idle run
+///    limit keys (`sweep_idle_limit_keys`)
+/// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled:
+///    coverage, close, drop and analyze; no gate holds one worker's pass
+///    apart from another's (each DDL unit tries its own lock)
+/// 8. Operational table retention sweeps ([`sweep_operational_tables`])
+/// 9. Bounded relay of the held caller commands of the horsies database
+///    ([`relay_same_db_commands`]) when enabled
+/// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
+/// 11. The pinned-leaf purge ([`run_purge_pass`]) when enabled and due, on
+///     the session pool; the last step, after the close of step 7
+#[allow(clippy::too_many_arguments)]
+pub async fn run_reaper_pass(
+    main_pool: &CorePool,
+    session_pool: &CorePool,
+    log: StatementLog,
+    tracker: &mut OwnerDeathTracker,
+    now: Instant,
+    self_worker_id: Option<i32>,
+    options: &ReaperPassOptions,
+    release_hook: &dyn DeadWorkerEntryReleaser,
+    relay_inputs: ReaperRelayInputs<'_>,
+) -> Result<ReaperPassReport, ReaperPassError> {
+    let declared_dead =
+        declare_stalled_workers_dead(main_pool, log, tracker, now, self_worker_id).await?;
+    let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(release_hook)).await?;
+    let steps = run_recovery_steps(main_pool, log, options).await?;
 
     let partition_maintenance = if options.run_partition_maintenance {
         Some(
@@ -780,21 +843,23 @@ pub async fn run_reaper_pass(
     } else {
         None
     };
+    let purge = run_purge_step(session_pool, log, tracker, now, options).await?;
 
     Ok(ReaperPassReport {
         declared_dead,
         reaped,
-        lease_expired_returned,
-        deadline_pass,
-        wake_up_deadline_pass,
-        arrival_pass,
-        workflow_arrival_pass,
-        grow_pass,
-        idle_keys_swept,
+        lease_expired_returned: steps.lease_expired_returned,
+        deadline_pass: steps.deadline_pass,
+        wake_up_deadline_pass: steps.wake_up_deadline_pass,
+        arrival_pass: steps.arrival_pass,
+        workflow_arrival_pass: steps.workflow_arrival_pass,
+        grow_pass: steps.grow_pass,
+        idle_keys_swept: steps.idle_keys_swept,
         partition_maintenance,
         operational_sweep,
         relay,
         change_waiter_pass,
+        purge,
     })
 }
 
