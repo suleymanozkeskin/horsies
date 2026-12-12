@@ -466,7 +466,8 @@ fn a_bad_handler_list_is_refused_at_the_handlers_field() {
         assert!(path.starts_with("handlers"), "{handlers}: {path}");
     }
     let mut document = manifest_with_no_handler();
-    document["handlers"] = json!({"kind": "HANDLERS", "handlers": [handler(&longest, "SlotDown")]});
+    document["handlers"] =
+        json!({"kind": "HANDLERS", "handlers": [handler(&longest, "FeedNotice")]});
     assert!(matches!(
         parsed(&document).handlers,
         EventHandlers::Handlers { .. }

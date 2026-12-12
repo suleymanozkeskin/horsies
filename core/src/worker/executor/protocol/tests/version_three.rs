@@ -13,10 +13,10 @@ use crate::events::{decode_event, AttemptStart, RunTrace, TraceCarrierText};
 const CARRIER: &str =
     r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#;
 
-/// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`: a feed
-/// event and a retired child slot event.
+/// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`: two
+/// feed events.
 const CLAIM_RELEASED: &str = r#"["FeedNotice",["ScheduleFireRefused","nightly",1700000000123456789,"RUN_LIMIT_FULL",1700000000123456790,2]]"#;
-const SLOT_RECOVERED: &str = r#"["SlotRecovered",1700000000123456789,"SHARED_ASYNC",1]"#;
+const TASK_SENT: &str = r#"["FeedNotice",["TaskRun",["Sent","0192f6a1-7b3c-7d4e-8f00-0123456789ab","send_email",["SentByCaller"]]]]"#;
 
 pub(super) fn carrier_trace() -> RunTrace {
     RunTrace::Carrier {
@@ -821,18 +821,18 @@ fn wire_event(text: &str) -> WireEvent {
 
 #[test]
 fn the_events_frame_carries_the_wire_form_of_each_event() {
-    let events = [wire_event(CLAIM_RELEASED), wire_event(SLOT_RECOVERED)];
+    let events = [wire_event(CLAIM_RELEASED), wire_event(TASK_SENT)];
     assert_eq!(events[0].as_str(), CLAIM_RELEASED);
-    assert_eq!(events[1].as_str(), SLOT_RECOVERED);
+    assert_eq!(events[1].as_str(), TASK_SENT);
     let frame = ParentFrame::Events(EventsFrame {
         events: EventBatch::new(&events).unwrap(),
     });
-    let body = format!("[{CLAIM_RELEASED},{SLOT_RECOVERED}]");
+    let body = format!("[{CLAIM_RELEASED},{TASK_SENT}]");
     assert_parent_bytes(&frame, &framed(r#"{"kind":"events"}"#, body.as_bytes()));
     match decode_parent_bytes(&framed(r#"{"kind":"events"}"#, body.as_bytes())) {
         Ok(ParentFrame::Events(decoded)) => assert_eq!(
             decoded.events.events().collect::<Vec<_>>(),
-            vec![CLAIM_RELEASED, SLOT_RECOVERED]
+            vec![CLAIM_RELEASED, TASK_SENT]
         ),
         other => panic!("expected an events frame, got {other:?}"),
     }
@@ -842,7 +842,7 @@ fn the_events_frame_carries_the_wire_form_of_each_event() {
 /// batch, and the other events decode on their own.
 #[test]
 fn an_event_that_does_not_decode_leaves_the_others_to_their_own_decode() {
-    let body = format!(r#"[["NoSuchEvent",1],{SLOT_RECOVERED}]"#);
+    let body = format!(r#"[["NoSuchEvent",1],{TASK_SENT}]"#);
     let decoded = match decode_parent_bytes(&framed(r#"{"kind":"events"}"#, body.as_bytes())) {
         Ok(ParentFrame::Events(decoded)) => decoded,
         other => panic!("expected an events frame, got {other:?}"),
@@ -905,7 +905,7 @@ fn each_malformed_events_frame_is_refused() {
 
 #[test]
 fn a_batch_holds_one_to_the_most_events() {
-    let event = wire_event(SLOT_RECOVERED);
+    let event = wire_event(TASK_SENT);
     assert_eq!(
         EventBatch::new(&[]),
         Err(EventCountOutOfBounds { count: 0 })
@@ -1175,7 +1175,7 @@ fn the_frames_of_a_handler_child_have_their_own_kinds() {
         ))
     ));
     let events = encode_parent_frame(&ParentFrame::Events(EventsFrame {
-        events: EventBatch::new(&[wire_event(SLOT_RECOVERED)]).unwrap(),
+        events: EventBatch::new(&[wire_event(TASK_SENT)]).unwrap(),
     }))
     .unwrap()
     .to_bytes();

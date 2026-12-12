@@ -469,8 +469,8 @@ async fn the_service_hands_out_the_events_and_reports_the_totals_of_each_handler
         AnyEvent::from(task_ended(2)),
     ]);
     parent.send(ParentFrame::Events(batch)).await.unwrap();
-    let seen = tokio::task::block_in_place(|| [next(&slots), next(&slots)]);
-    assert_eq!(seen, [1, 2]);
+    let seen = tokio::task::block_in_place(|| [next(&slots), next(&slots), next(&slots)]);
+    assert_eq!(seen, [1, 1, 2]);
     // At least one interval passes: a stats frame of the interval goes out.
     tokio::time::sleep(Duration::from_millis(200)).await;
     parent.send(ParentFrame::Stop).await.unwrap();
@@ -490,7 +490,7 @@ async fn the_service_hands_out_the_events_and_reports_the_totals_of_each_handler
     let last = stats.last().unwrap();
     assert_eq!(
         last.handlers.handlers(),
-        [counts("slots", 0, 0), counts("claims.failing", 1, 0)]
+        [counts("slots", 0, 0), counts("claims.failing", 3, 0)]
     );
     for frame in &stats {
         assert_eq!(frame.handlers.handlers().len(), 2);

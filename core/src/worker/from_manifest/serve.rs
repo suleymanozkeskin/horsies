@@ -948,6 +948,8 @@ pub(super) fn offer_killed_span(
     let Some(error_code) = BuiltInCode::from_str_code(error_code) else {
         tracing::error!(
             task_id = %task.task_id,
+            attempt = task.retry.attempt().get(),
+            trace_id = task.trace_id.log_field(),
             "the code {error_code} of an attempt that the worker ended is no built-in code; its \
              span is not sent"
         );

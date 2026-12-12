@@ -139,6 +139,8 @@ impl WorkerEndedSpans {
                     Err(refusal) => {
                         tracing::error!(
                             task_id = %task.task_id,
+                            attempt = task.retry.attempt().get(),
+                            trace_id = task.trace_id.log_field(),
                             "the span of an attempt that the worker ended is not sent: {refusal}"
                         );
                         SpanSent::Refused(refusal)

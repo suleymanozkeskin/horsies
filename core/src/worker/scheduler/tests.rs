@@ -406,30 +406,24 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
     .execute(&fx.pool)
     .await
     .unwrap();
-    for (name, target) in [
+    let schedules: Vec<CodeScheduleInput> = [
         ("refused.nightly", "unserved_mode_task"),
         ("served.hourly", "plain_task"),
-    ] {
-        let command_id = fx.mint_id_at_db_now().await;
-        create_data_schedule(
-            &fx.core,
-            StatementLog::Off,
-            &CreateDataScheduleRequest {
-                name: name.to_owned(),
-                command_id,
-                operator_reason: "refusal metric".to_owned(),
-                pattern: interval_pattern(60),
-                timezone: "UTC".to_owned(),
-                target: task_target(target),
-                plain_input: b"{}".to_vec(),
-                retention_class_id: fx.period_14d_class,
-                catch_up: 1,
-            },
-            None,
-        )
+    ]
+    .into_iter()
+    .map(|(name, target)| CodeScheduleInput {
+        name: name.to_owned(),
+        pattern: interval_pattern(60),
+        timezone: "UTC".to_owned(),
+        target: task_target(target),
+        plain_input: b"{}".to_vec(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    })
+    .collect();
+    crate::broker::schedules::sync_code_schedules(&fx.core, StatementLog::Off, &schedules, None)
         .await
         .unwrap();
-    }
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
         queues: DeclaredNames::none(),
