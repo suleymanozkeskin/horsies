@@ -34,11 +34,12 @@ use crate::core::history::purge::read_pinned_ranges;
 use crate::db::CorePool;
 use crate::telemetry::worker::{PinnedReading, WorkerTelemetry};
 use crate::worker::children::{BoardFacts, ChildrenView};
+use crate::worker::executor::handler_child::{HandlerChildState, HandlerChildView};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
-    collect_resource_metrics, is_valid_profile_name, ChildrenRss, ClassCounts, ParentRss,
-    ResourceMetrics, TelemetryState, WorkerStateSnapshot,
+    collect_resource_metrics, is_valid_profile_name, ChildrenRss, ClassCounts,
+    HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState, WorkerStateSnapshot,
 };
 
 /// What the snapshot loop of a worker holds.
@@ -48,6 +49,8 @@ pub(super) struct SnapshotLoop {
     pub(super) dispatched: Arc<Dispatched>,
     pub(super) telemetry: WorkerTelemetry,
     pub(super) endpoint: WorkerEndpoint,
+    /// The handler child of the event handlers.
+    pub(super) handler_child: HandlerChildView,
     pub(super) facts: StaticFacts,
     pub(super) every: Duration,
     /// The pool of the pinned range read.
@@ -125,6 +128,23 @@ fn children_rss_of_row(resources: ResourceMetrics) -> ChildrenRss {
     }
 }
 
+/// The stage of the handler child that the snapshot stores. Pure.
+pub(super) fn handler_child_snapshot_state(state: &HandlerChildState) -> HandlerChildSnapshotState {
+    match state {
+        HandlerChildState::Off => HandlerChildSnapshotState::Off,
+        HandlerChildState::Starting => HandlerChildSnapshotState::Starting,
+        HandlerChildState::Up { .. } => HandlerChildSnapshotState::Up,
+        HandlerChildState::Down(_) => HandlerChildSnapshotState::Down,
+    }
+}
+
+/// The states of the services of a worker that its snapshot stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ServiceStates {
+    pub(super) telemetry: TelemetryState,
+    pub(super) handler_child: HandlerChildSnapshotState,
+}
+
 /// The snapshot of the worker `worker_id` from what one round read. Pure.
 pub(super) fn snapshot_of(
     worker_id: i32,
@@ -132,7 +152,7 @@ pub(super) fn snapshot_of(
     board: &BoardFacts,
     held: HeldWork,
     resources: ResourceMetrics,
-    telemetry_state: TelemetryState,
+    services: ServiceStates,
 ) -> WorkerStateSnapshot {
     let to_i32 = |count: u32| i32::try_from(count).unwrap_or(i32::MAX);
     WorkerStateSnapshot {
@@ -152,7 +172,8 @@ pub(super) fn snapshot_of(
         seats_down: to_i32(board.seats_down.total()),
         child_process_count: i32::try_from(board.children.len()).unwrap_or(i32::MAX),
         tasks_without_body_count: 0,
-        telemetry_state,
+        telemetry_state: services.telemetry,
+        handler_child_state: services.handler_child,
         queue_ids: facts.queue_ids.clone(),
         children: board.children.clone(),
         tasks_without_body: Vec::new(),
@@ -237,7 +258,10 @@ impl SnapshotLoop {
             &board,
             held,
             resources,
-            self.endpoint.telemetry_state(),
+            ServiceStates {
+                telemetry: self.endpoint.telemetry_state(),
+                handler_child: handler_child_snapshot_state(&self.handler_child.state()),
+            },
         );
         if let Err(error) = self.coordinator.write_worker_state(&snapshot).await {
             tracing::warn!(
@@ -336,7 +360,10 @@ mod tests {
                 children_memory_bytes: None,
                 cpu_millicores: Some(250),
             },
-            TelemetryState::Serving,
+            ServiceStates {
+                telemetry: TelemetryState::Serving,
+                handler_child: HandlerChildSnapshotState::Up,
+            },
         );
 
         assert_eq!(snapshot.worker_id, 9);
@@ -348,9 +375,37 @@ mod tests {
         assert_eq!(snapshot.child_process_count, 1);
         assert_eq!(snapshot.children, board.children);
         assert_eq!(snapshot.telemetry_state, TelemetryState::Serving);
+        assert_eq!(snapshot.handler_child_state, HandlerChildSnapshotState::Up);
         assert_eq!(snapshot.queue_ids, vec![1, 2]);
         assert_eq!(snapshot.memory_bytes, Some(1_000));
         assert!(snapshot.validated_and_normalized().is_ok());
+    }
+
+    #[test]
+    fn each_state_of_the_handler_child_has_its_own_stored_stage() {
+        use crate::worker::executor::handler_child::{
+            AfterDown, HandlerChildDown, HandlerDownCause,
+        };
+        use crate::worker::executor::protocol::ProcessId;
+        let down = HandlerChildState::Down(HandlerChildDown {
+            cause: HandlerDownCause::StartHookFailed,
+            detail: String::new(),
+            since: Utc::now(),
+            next: AfterDown::StaysDown,
+        });
+        let pid = ProcessId::new(4242).expect("a process id");
+        let cases = [
+            (HandlerChildState::Off, HandlerChildSnapshotState::Off),
+            (
+                HandlerChildState::Starting,
+                HandlerChildSnapshotState::Starting,
+            ),
+            (HandlerChildState::Up { pid }, HandlerChildSnapshotState::Up),
+            (down, HandlerChildSnapshotState::Down),
+        ];
+        for (state, stored) in cases {
+            assert_eq!(handler_child_snapshot_state(&state), stored);
+        }
     }
 
     #[test]

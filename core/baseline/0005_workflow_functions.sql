@@ -1916,6 +1916,19 @@ BEGIN
         v_ending_cause := NULL;
     END IF;
 
+    -- An end to cancelled (9) or expired (10) that creates its own ending has no cause to store when the caller names
+    -- none: the default 18 stands for "the cause of the run's ending", and this run has no ending. The pair would
+    -- fail horsies_workflow_runs_ending_cause_shape, so the call is refused before it writes the run, with SQLSTATE
+    -- 22H01 (the Rust side maps it to a named error).
+    IF p_end_state IN (9, 10)
+       AND v_event_code = 18
+       AND v_run.ending_started_at IS NULL
+       AND v_ending_started_at IS NOT NULL THEN
+        RAISE EXCEPTION 'horsies_end_workflow_run: run % ends in state % with no ending cause: it is not ending and p_ending_cause is the default 18',
+            p_workflow_run_id, p_end_state
+            USING ERRCODE = '22H01';
+    END IF;
+
     v_final_result := CASE
         WHEN p_end_state IN (7, 8) THEN coalesce(p_result_or_error, v_run.result_or_error)
         ELSE NULL::bytea

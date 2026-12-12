@@ -645,6 +645,7 @@ pub fn send_error_from_enqueue(
         | BrokerError::HistoryReadContract(_)
         | BrokerError::InvalidClaimArgument(_)
         | BrokerError::ClaimContract(_)
+        | BrokerError::EndingCauseMissing { .. }
         | BrokerError::Statement(_)
         | BrokerError::PoolSettings(_)
         | BrokerError::ProcessRuntime(_)

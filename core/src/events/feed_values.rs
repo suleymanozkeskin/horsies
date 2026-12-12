@@ -15,8 +15,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::schema::{
-    wire_text, wire_whole_number, CodeUnion, DecodeCause, DecodeRefusal, EncodeRefusal, EventValue,
-    ValueForm, WireValue,
+    wire_text, wire_whole_number, BoundedList, CodeUnion, DecodeCause, DecodeRefusal,
+    EncodeRefusal, EventValue, ValueForm, WireValue,
 };
 use crate::catalog::{
     BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
@@ -24,15 +24,45 @@ use crate::catalog::{
     WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::config::bounded::BoundedU32;
+use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
+use crate::core::task::error::ERROR_CODE_TEXT_MAX_BYTES;
 use crate::worker::executor::protocol::BoundedText;
+use crate::worker::probation::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
 
 /// The most characters of a task, workflow, schedule or signal name: the
 /// bound of the registered name columns.
 pub const MAX_EVENT_NAME_CHARS: usize = 255;
 
 /// The most characters of the code of a declared error that an event
-/// carries. The code of a declared error has at most this many characters.
-pub const MAX_EVENT_DECLARED_CODE_CHARS: usize = 128;
+/// carries: the bound of an error code text ([`ERROR_CODE_TEXT_MAX_BYTES`]).
+/// A code is ASCII, so a code has as many characters as bytes, and every
+/// registered code fits.
+pub const MAX_EVENT_DECLARED_CODE_CHARS: usize = ERROR_CODE_TEXT_MAX_BYTES;
+
+/// The most run ids that one suspect group of an incident names: the bound
+/// of the run ids of a group in the stored incident row.
+pub const MAX_EVENT_SUSPECT_RUNS: usize = MAX_IDS_PER_INCIDENT_GROUP;
+
+/// The bytes of the wire form of a run id: the hyphenated text and its two
+/// quotes.
+const RUN_ID_WIRE_BYTES: usize = 38;
+
+/// The most bytes of the wire form of a list of [`MAX_EVENT_SUSPECT_RUNS`] run
+/// ids: the brackets, the ids and the commas between them.
+pub const MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES: usize =
+    2 + MAX_EVENT_SUSPECT_RUNS * RUN_ID_WIRE_BYTES + (MAX_EVENT_SUSPECT_RUNS - 1);
+
+/// The most groups of the suspects of one incident: each group holds one
+/// suspect or more, and an incident row has at most [`MAX_INCIDENT_SUSPECTS`]
+/// suspects.
+pub const MAX_EVENT_SUSPECT_GROUPS: usize = MAX_INCIDENT_SUSPECTS;
+
+/// The most bytes of the wire form of the suspect groups of one incident:
+/// the cap of the stored suspect payload ([`INCIDENT_SUSPECTS_MAXIMUM`]).
+/// The wire form of a group holds the facts of the stored group and none of
+/// its field names, so the wire form of the groups of a stored incident is
+/// never larger than its stored payload.
+pub const MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES: usize = INCIDENT_SUSPECTS_MAXIMUM;
 
 /// The most characters of an operator reason: the bound of the feed reason
 /// (1,024 bytes; a character has at least one byte).
@@ -48,6 +78,14 @@ pub const MAX_EVENT_STEP: u32 = i32::MAX as u32;
 
 /// The name of a task, workflow, schedule or signal.
 pub type NoticeName = BoundedText<MAX_EVENT_NAME_CHARS>;
+
+/// The run ids of one suspect group.
+pub type SuspectRunIds =
+    BoundedList<Uuid, MAX_EVENT_SUSPECT_RUNS, MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES>;
+
+/// The suspect groups of one incident.
+pub type SuspectGroupList =
+    BoundedList<SuspectGroupNotice, MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES>;
 
 /// The code of a declared error. The data of the error is never in an event.
 pub type DeclaredCodeText = BoundedText<MAX_EVENT_DECLARED_CODE_CHARS>;
@@ -371,6 +409,48 @@ pub enum IncidentModeNotice {
     SharedThread,
 }
 
+/// The suspects of one incident that share a definition.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum SuspectGroupNotice {
+    /// The suspect task runs of one task name.
+    TaskRuns {
+        name: NoticeName,
+        /// The suspects of the group, those that the incident row kept and
+        /// those that it did not.
+        count: CountNumber,
+        /// The suspects of the group that were suspects of an earlier
+        /// incident.
+        already_suspects: CountNumber,
+        /// The runs that the incident row kept: fewer than `count` when the
+        /// row kept a sample.
+        runs: SuspectRunIds,
+    },
+    /// The suspect workflow runs of one workflow version.
+    WorkflowRuns {
+        name: NoticeName,
+        version: SmallNumber,
+        /// The suspects of the group, those that the incident row kept and
+        /// those that it did not.
+        count: CountNumber,
+        /// The suspects of the group that were suspects of an earlier
+        /// incident.
+        already_suspects: CountNumber,
+        /// The runs that the incident row kept: fewer than `count` when the
+        /// row kept a sample.
+        runs: SuspectRunIds,
+    },
+}
+
+/// The suspects of an incident: the groups, or the named absence after the
+/// incident row was swept.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum IncidentSuspectsNotice {
+    /// The groups of the suspects.
+    Groups { groups: SuspectGroupList },
+    /// The incident row was swept with its retention range.
+    DroppedByRetention,
+}
+
 /// Why a fire time made no run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum FireRefusalNotice {
@@ -565,6 +645,7 @@ pub enum FeedEventNotice {
         worker_id: i32,
         exit_value: OptionalCount,
         suspect_count: SmallNumber,
+        suspects: IncidentSuspectsNotice,
     },
     /// A schedule fire time that made no run.
     ScheduleFireRefused {

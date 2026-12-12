@@ -42,6 +42,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::ExitFacts;
+use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -56,8 +57,8 @@ use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
-    lookup_error_code_id_in, DurableBodyError, DurableStepKind, DurableStepMetadata,
-    DurableStepState,
+    declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
+    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -483,7 +484,7 @@ where
                             attempt,
                             began_at,
                             SeatEndCode::BodyEnded,
-                            BuiltInCode::ResultTooLarge.as_str(),
+                            &ErrorCodeText::engine_written(BuiltInCode::ResultTooLarge.as_str()),
                             Some(&msg),
                             None,
                             AfterFailure::EndStep,
@@ -506,6 +507,7 @@ where
                 error_data,
                 retryable,
             }) => {
+                let declared_code = declared_error_code_of(&error_code)?;
                 let res = finish_inline_failure_tx(
                     pool,
                     log,
@@ -519,7 +521,7 @@ where
                     attempt,
                     began_at,
                     SeatEndCode::BodyEnded,
-                    &error_code,
+                    &declared_code,
                     error_message.as_deref(),
                     error_data.as_deref(),
                     after_declared_failure(&req.config.retry, attempt, &error_code, retryable),
@@ -543,7 +545,7 @@ where
                     attempt,
                     began_at,
                     SeatEndCode::BodyEnded,
-                    BuiltInCode::UnhandledException.as_str(),
+                    &ErrorCodeText::engine_written(BuiltInCode::UnhandledException.as_str()),
                     Some(&message),
                     None,
                     after_declared_failure(
@@ -573,7 +575,7 @@ where
                     attempt,
                     began_at,
                     SeatEndCode::TimeLimitAloneInOwnCode,
-                    BuiltInCode::TaskTimeout.as_str(),
+                    &ErrorCodeText::engine_written(BuiltInCode::TaskTimeout.as_str()),
                     Some(msg),
                     None,
                     req.config
@@ -602,7 +604,9 @@ where
                     attempt,
                     began_at,
                     SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
-                    BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
+                    &ErrorCodeText::engine_written(
+                        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
+                    ),
                     Some(msg),
                     None,
                     req.config.retry.after_stop(attempt),
@@ -1133,13 +1137,14 @@ async fn finish_inline_failure_tx(
     attempt: i16,
     began_at: DateTime<Utc>,
     seat_end: SeatEndCode,
-    error_code: &str,
+    error_code_text: &ErrorCodeText,
     error_message: Option<&str>,
     error_data_plain: Option<&[u8]>,
     after: AfterFailure,
     stopped_by_wake_up_limit: bool,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
+    let error_code = error_code_text.as_str();
     let encoded_err_data = match error_data_plain {
         Some(plain) => encode_stored_bytes(
             Some(codec),
@@ -1213,7 +1218,7 @@ async fn finish_inline_failure_tx(
             AfterFailure::EndStep => None,
         };
 
-        let _ = lookup_error_code_id_in(&mut tx, log, error_code, deadline).await?;
+        let _ = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
 
         let end_res = end_direct_step_task_in_tx(
             &mut tx,
@@ -1308,7 +1313,7 @@ async fn finish_inline_failure_tx(
         }
 
         // Terminal failure: persist step outcome envelope and mark step failed (state = 5).
-        let err_id = lookup_error_code_id_in(&mut tx, log, error_code, deadline).await?;
+        let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
         let env =
             encode_step_error_envelope(error_code, error_message, encoded_err_data.as_deref());
 
@@ -1600,7 +1605,7 @@ async fn recover_lost_inline_step(
     };
     let message = facts.message();
     let _error_code_id =
-        lookup_error_code_id_in(tx, log, facts.end.code.as_str(), deadline).await?;
+        lookup_engine_error_code_id_in(tx, log, facts.end.code.as_str(), deadline).await?;
     let ended_at = match end_lost_attempt(tx, log, run, &facts, &message, deadline).await? {
         LostAttemptWrite::NotApplied => return Ok(StepRecovery::NotEnded),
         LostAttemptWrite::RetryWaits => None,
@@ -1948,7 +1953,7 @@ async fn clear_inline_live_facts(
 /// it ended, its error code and its message.
 struct LostStepFailure<'a> {
     ended_at: DateTime<Utc>,
-    code: &'a str,
+    code: &'static str,
     message: &'a str,
 }
 
@@ -1973,7 +1978,7 @@ async fn fail_step_of_lost_attempt(
     failure: &LostStepFailure<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let error_code_id = lookup_error_code_id_in(tx, log, failure.code, deadline).await?;
+    let error_code_id = lookup_engine_error_code_id_in(tx, log, failure.code, deadline).await?;
     let envelope = encode_step_error_envelope(failure.code, Some(failure.message), None);
     let rank = *counters.next_ended_rank;
     *counters.next_ended_rank += 1;

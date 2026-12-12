@@ -345,7 +345,6 @@ impl HandlerChildRun {
         }
     }
 
-    #[cfg(test)]
     /// A read view of the state of the child.
     pub fn view(&self) -> HandlerChildView {
         self.view.clone()

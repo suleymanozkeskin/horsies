@@ -25,6 +25,7 @@ pub mod outbox;
 pub mod output_chunks;
 pub(crate) mod owed_notices;
 pub mod partition_maintenance;
+pub mod paused_queue_timers;
 #[cfg(test)]
 mod pgbouncer_contract_tests;
 pub mod pools;

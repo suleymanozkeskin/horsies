@@ -16,9 +16,9 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
-use crate::workflow_engine::durable::lookup_error_code_id_in;
+use crate::workflow_engine::durable::{lookup_error_code_id_in, stored_error_code_of};
 use crate::workflow_engine::hooks::model::{
     DeclaredEndHooks, EndHookList, HookOwnerRun, HookStartReport, HookSubject,
 };
@@ -326,8 +326,24 @@ async fn end_event_data_in(
             end.run.workflow_run_id
         ))
     })?;
-    let id = lookup_error_code_id_in(tx, log, &decoded.code, deadline).await?;
+    let code = stored_error_code_of(&decoded.code)?;
+    let id = lookup_error_code_id_in(tx, log, &code, deadline).await?;
     Ok(Some(id.to_be_bytes().to_vec()))
+}
+
+/// The SQLSTATE that `horsies_end_workflow_run` raises for an end to cancelled
+/// or expired that names no ending cause on a run that is not ending. Nothing of
+/// the call is written.
+const ENDING_CAUSE_MISSING_SQLSTATE: &str = "22H01";
+
+/// Whether the server refused the end with [`ENDING_CAUSE_MISSING_SQLSTATE`].
+fn is_ending_cause_missing(failure: &StatementFailure) -> bool {
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            cause.server_error().code().code() == ENDING_CAUSE_MISSING_SQLSTATE
+        }
+        StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+    }
 }
 
 async fn call_end_function_in(
@@ -372,10 +388,17 @@ async fn call_end_function_in(
         .value(&route_ids)
         .value(&route_priorities)
         .finish();
-    let row = one_row(
-        query_in(tx, log, &bound, deadline).await?,
-        &END_WORKFLOW_RUN,
-    )?;
+    let rows = match query_in(tx, log, &bound, deadline).await {
+        Ok(rows) => rows,
+        Err(failure) if is_ending_cause_missing(&failure) => {
+            return Err(BrokerError::EndingCauseMissing {
+                workflow_run_id: end.run.workflow_run_id,
+                end_state: end.end_state,
+            });
+        }
+        Err(failure) => return Err(BrokerError::Statement(failure)),
+    };
+    let row = one_row(rows, &END_WORKFLOW_RUN)?;
     let status: String = column(&row, &END_WORKFLOW_RUN, "write_status")?;
     let ended_at: Option<DateTime<Utc>> = column(&row, &END_WORKFLOW_RUN, "ended_at")?;
     Ok((status, ended_at))

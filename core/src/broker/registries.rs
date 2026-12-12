@@ -1285,7 +1285,11 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     }
 
     for code in &req.error_codes {
-        validate_non_empty_text("error code", code, REGISTRY_NAME_MAX_BYTES)?;
+        if let Err(refusal) = crate::core::task::error::ErrorCodeText::parse(code) {
+            return Err(RegistrationError::InvalidDeclaration(format!(
+                "error code {code:?}: {refusal}"
+            )));
+        }
     }
 
     let mut queue_names = HashSet::new();

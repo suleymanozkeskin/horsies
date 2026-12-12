@@ -24,7 +24,9 @@ use chrono::{DateTime, Utc};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
-use crate::worker::worker_state::{ChildMode, ChildState, TelemetryState, WorkerStateError};
+use crate::worker::worker_state::{
+    ChildMode, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
+};
 
 /// The most workers one read lists. A fleet of this size is beyond what a
 /// server's connection limit allows (each worker holds at least five
@@ -80,6 +82,8 @@ pub struct SnapshotFacts {
     pub wake_ups_running: u32,
     pub seats: SeatFacts,
     pub telemetry: TelemetryState,
+    /// The stage of the handler child process of the event handlers.
+    pub handler_child: HandlerChildSnapshotState,
     pub queues: Vec<String>,
     /// The first names of the tasks that the worker released for lack of a
     /// body (at most the snapshot list cap).
@@ -143,7 +147,7 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          s.snapshot_at, s.worker_started_at, s.memory_bytes, s.children_memory_bytes, s.pid, \
          s.cpu_millicores, s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
          s.seats_isolated, s.seats_shared_async, s.seats_shared_thread, s.seats_down, \
-         s.child_process_count, s.tasks_without_body_count, s.telemetry_state, \
+         s.child_process_count, s.tasks_without_body_count, s.telemetry_state, s.handler_child_state, \
          s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
          s.hostname, s.profile_name, \
          coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM horsies.horsies_queues q \
@@ -252,6 +256,10 @@ fn decode_snapshot(
         column(row, statement, "telemetry_state").map_err(BrokerError::from)?;
     let telemetry = TelemetryState::from_i16(telemetry_code)
         .map_err(|cause| WorkerFactsError::StoredFact { worker_id, cause })?;
+    let handler_child_code: i16 =
+        column(row, statement, "handler_child_state").map_err(BrokerError::from)?;
+    let handler_child = HandlerChildSnapshotState::from_i16(handler_child_code)
+        .map_err(|cause| WorkerFactsError::StoredFact { worker_id, cause })?;
     let child_processes = decode_children(row, worker_id)?;
     Ok(SnapshotFacts {
         snapshot_at,
@@ -272,6 +280,7 @@ fn decode_snapshot(
             down: count(row, "seats_down").map_err(BrokerError::from)?,
         },
         telemetry,
+        handler_child,
         queues: column(row, statement, "queue_names").map_err(BrokerError::from)?,
         tasks_without_body: column(row, statement, "task_names_without_body")
             .map_err(BrokerError::from)?,

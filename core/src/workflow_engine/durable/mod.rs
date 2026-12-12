@@ -32,6 +32,8 @@ pub mod inline_step;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 mod origin;
+#[cfg(test)]
+mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub mod replay;
 #[cfg(test)]
@@ -62,6 +64,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
+use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -699,13 +702,70 @@ static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
+/// Resolves or registers the code of an engine catalog (a built-in code, a
+/// cancel or deadline cause) in `horsies_error_codes`. Panics when `code` is
+/// not an [`ErrorCodeText`] (see [`ErrorCodeText::engine_written`]).
+pub(crate) async fn lookup_engine_error_code_id_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    code: &'static str,
+    deadline: WorkDeadline,
+) -> Result<i32, BrokerError> {
+    lookup_error_code_id_in(tx, log, &ErrorCodeText::engine_written(code), deadline).await
+}
+
+/// The error code that a durable body or a step declares, or the refusal as
+/// the [`DurableBodyError::InvalidCall`] of the call (the durable body is
+/// quarantined as every invalid call is). Pure.
+pub(crate) fn declared_error_code_of(code: &str) -> Result<ErrorCodeText, DurableBodyError> {
+    ErrorCodeText::parse(code).map_err(|refusal| {
+        DurableBodyError::InvalidCall(format!(
+            "the declared error code of {} bytes is refused: {refusal}",
+            code.len()
+        ))
+    })
+}
+
+/// The end of a durable body, with the refusal of its declared error code: a
+/// body that ends failed with a code that is not an [`ErrorCodeText`] (as a
+/// returned [`DurableBodyResult::Failed`] or as [`DurableBodyError::WorkflowFailed`])
+/// ends as [`DurableBodyError::InvalidCall`], which quarantines the run. Any
+/// other end is unchanged. Pure.
+pub(crate) fn refuse_undeclarable_end_code(
+    end: Result<DurableBodyResult, DurableBodyError>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let (Ok(DurableBodyResult::Failed {
+        error_code: code, ..
+    })
+    | Err(DurableBodyError::WorkflowFailed {
+        error_code: code, ..
+    })) = &end
+    else {
+        return end;
+    };
+    declared_error_code_of(code)?;
+    end
+}
+
+/// The error code of a stored error, or the refusal as the stored record that
+/// does not read. Pure.
+pub(crate) fn stored_error_code_of(code: &str) -> Result<ErrorCodeText, BrokerError> {
+    ErrorCodeText::parse(code).map_err(|refusal| {
+        BrokerError::HistoryReadContract(format!(
+            "a stored error code of {} bytes is refused: {refusal}",
+            code.len()
+        ))
+    })
+}
+
 /// Resolves or registers an error code name in `horsies_error_codes`.
 pub(crate) async fn lookup_error_code_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    code: &str,
+    code: &ErrorCodeText,
     deadline: WorkDeadline,
 ) -> Result<i32, BrokerError> {
+    let code = code.as_str();
     let rows = query_in(
         tx,
         log,
@@ -972,7 +1032,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             ..
         }) => {
             let code_str = ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
-            let err_id = lookup_error_code_id_in(tx, log, code_str, deadline).await?;
+            let err_id = lookup_engine_error_code_id_in(tx, log, code_str, deadline).await?;
             let msg = format!(
                 "published value {:?} size {} exceeds limit {}",
                 write.name, stored_bytes, limit_bytes

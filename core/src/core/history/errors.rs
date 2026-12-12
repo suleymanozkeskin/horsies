@@ -66,6 +66,7 @@ impl HistoryLeafRefusal {
             | BrokerError::HistoryReadContract(_)
             | BrokerError::InvalidClaimArgument(_)
             | BrokerError::ClaimContract(_)
+            | BrokerError::EndingCauseMissing { .. }
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
             | BrokerError::ProcessRuntime(_) => HistoryLeafRefusal::OtherCause,

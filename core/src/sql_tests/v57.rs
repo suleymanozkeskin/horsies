@@ -46,7 +46,7 @@ const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
 const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
-const EXPECTED_DDL_CASES: usize = 1345;
+const EXPECTED_DDL_CASES: usize = 1353;
 const EXPECTED_DDL_WIDTH_CASES: usize = 113;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
@@ -59,9 +59,17 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
-const EXPECTED_TOTAL_CHECKS: usize = 253;
+const EXPECTED_TOTAL_CHECKS: usize = 254;
 const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 102;
-const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 151;
+const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 152;
+/// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
+/// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
+/// the tables with the partitioned parents, the indexes with the partitioned
+/// ones, and every relation (the tables, the indexes and the sequences).
+const EXPECTED_FOREIGN_KEYS: i64 = 30;
+const EXPECTED_TABLES: i64 = 65;
+const EXPECTED_INDEXES: i64 = 123;
+const EXPECTED_RELATIONS: i64 = 198;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).
@@ -829,6 +837,63 @@ async fn v57_compact_checks_equivalence_proof() {
     assert!(
         row_mismatches.is_empty(),
         "compact CHECK equivalence mismatches: {row_mismatches:#?}"
+    );
+}
+
+/// The counts of the catalog objects of the schema `horsies` that the
+/// baseline files create (the foreign keys are the constraints of the schema
+/// itself, not the copies that a partition attach makes).
+#[derive(Debug, PartialEq, Eq)]
+struct ObjectCounts {
+    foreign_keys: i64,
+    tables: i64,
+    indexes: i64,
+    relations: i64,
+}
+
+async fn count_baseline_objects(session: &Session) -> ObjectCounts {
+    let row = session
+        .client()
+        .query_one(
+            "SELECT \
+                 (SELECT count(*) FROM pg_constraint c \
+                    JOIN pg_namespace n ON n.oid = c.connamespace \
+                    WHERE n.nspname = $1 AND c.contype = 'f' AND c.conparentid = 0), \
+                 (SELECT count(*) FROM pg_class c \
+                    JOIN pg_namespace n ON n.oid = c.relnamespace \
+                    WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')), \
+                 (SELECT count(*) FROM pg_class c \
+                    JOIN pg_namespace n ON n.oid = c.relnamespace \
+                    WHERE n.nspname = $1 AND c.relkind IN ('i', 'I')), \
+                 (SELECT count(*) FROM pg_class c \
+                    JOIN pg_namespace n ON n.oid = c.relnamespace \
+                    WHERE n.nspname = $1)",
+            &[&HORSIES_SCHEMA],
+        )
+        .await
+        .unwrap_or_else(|err| panic!("count the objects of the baseline: {}", describe(&err)));
+    ObjectCounts {
+        foreign_keys: row.get(0),
+        tables: row.get(1),
+        indexes: row.get(2),
+        relations: row.get(3),
+    }
+}
+
+#[tokio::test]
+async fn v57_baseline_object_counts() {
+    let (_db, session) = prepare_v57_database(SetupMode::Bare {
+        apply_compact: true,
+    })
+    .await;
+    assert_eq!(
+        count_baseline_objects(&session).await,
+        ObjectCounts {
+            foreign_keys: EXPECTED_FOREIGN_KEYS,
+            tables: EXPECTED_TABLES,
+            indexes: EXPECTED_INDEXES,
+            relations: EXPECTED_RELATIONS,
+        }
     );
 }
 

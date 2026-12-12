@@ -25,14 +25,14 @@ async fn insert_worker_state(
                  worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
                  pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
-                 child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
+                 child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  tasks_without_body, hostname, profile_name \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
                  $2, $3, $4, $5, \
-                 0, 0, 1, $6, \
+                 0, 0, 1, 1, $6, \
                  $7, $8, $8, $8, $8, \
                  $7, 'test-worker-host', NULL \
              )",

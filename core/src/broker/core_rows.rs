@@ -242,28 +242,29 @@ pub(crate) async fn query_unnamed_on(
         .await
 }
 
-/// Rolls back a transaction whose statements all succeeded, within
-/// `deadline`. Nothing of it commits in any outcome.
+/// Rolls back a transaction, within `deadline`. Nothing of it commits in any
+/// outcome.
+///
+/// A transaction that a failed statement left behind is rolled back too. A
+/// statement that the server refused leaves the transaction aborted: the
+/// `ROLLBACK` ends it and the connection stays usable. A statement that was not
+/// sent, or that has no reply, discarded the connection: the server rolls the
+/// transaction back when the socket closes, and this function answers `Ok`
+/// without a `ROLLBACK`.
 ///
 /// Errors: the failed `ROLLBACK` as [`BrokerError::Statement`] (the
 /// connection was discarded; the server rolls the transaction back when the
 /// socket closes).
-///
-/// Panics when the transaction had a failed statement: every caller returns
-/// at a failed statement, so its rollback never meets one.
 pub(crate) async fn roll_back(
     transaction: Transaction<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     match transaction.rollback(deadline).await {
-        RollbackOutcome::RolledBack => Ok(()),
+        RollbackOutcome::RolledBack
+        | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => Ok(()),
         RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
             Err(BrokerError::Statement(failure))
         }
-        RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => unreachable!(
-            "a broker transaction was rolled back after a failed statement; every caller \
-             returns at the failed statement"
-        ),
     }
 }
 

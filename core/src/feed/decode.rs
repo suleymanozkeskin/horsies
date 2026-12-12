@@ -32,6 +32,7 @@ use crate::catalog::{
     SeatEndCode, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
     WorkflowRunStateCode, WorkflowStateChangeCause, TASK_CANCELLED_CODE,
 };
+use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -66,6 +67,11 @@ pub(crate) enum EventDecodeError {
     },
     #[error("the {registry} id {id} has no registry row")]
     NameNotRegistered { registry: &'static str, id: i64 },
+    #[error("the registered error code of {bytes} bytes is refused: {refusal}")]
+    ErrorCodeRefused {
+        bytes: usize,
+        refusal: ErrorCodeTextRefusal,
+    },
     #[error("a {kind:?} event holds {bytes} data bytes; its data is {expected}")]
     DataShape {
         kind: FeedEventKind,
@@ -604,10 +610,10 @@ fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventD
     let refused = |text: String| EventDecodeError::EndCodeNotInCatalog { end, text };
     match end {
         RunEndKind::Completed => Ok(TaskRunEndCause::NoCause),
-        RunEndKind::Failed => Ok(BuiltInCode::from_str_code(&text).map_or(
-            TaskRunEndCause::DeclaredError(DeclaredErrorCode { code: text }),
-            TaskRunEndCause::BuiltIn,
-        )),
+        RunEndKind::Failed => match BuiltInCode::from_str_code(&text) {
+            Some(code) => Ok(TaskRunEndCause::BuiltIn(code)),
+            None => declared_error_of(&text).map(TaskRunEndCause::DeclaredError),
+        },
         RunEndKind::Cancelled => match text.as_str() {
             TASK_CANCELLED_CODE => Ok(TaskRunEndCause::StoppedAtStopRequest),
             _ => CancelCause::from_str_code(&text)
@@ -638,10 +644,10 @@ fn decode_attempt_superseded(
     let code = match i32_at(&event.data, 0) {
         Some(id) => {
             let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
-            FeedField::Known(BuiltInCode::from_str_code(&text).map_or(
-                AttemptFailureCode::DeclaredError(DeclaredErrorCode { code: text }),
-                AttemptFailureCode::BuiltIn,
-            ))
+            FeedField::Known(match BuiltInCode::from_str_code(&text) {
+                Some(code) => AttemptFailureCode::BuiltIn(code),
+                None => AttemptFailureCode::DeclaredError(declared_error_of(&text)?),
+            })
         }
         None => FeedField::NotPacked,
     };
@@ -1195,7 +1201,7 @@ fn ended(
                 bytes: event.data.len(),
             })?;
             let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
-            (failed_end_cause_of_code(text), None)
+            (failed_end_cause_of_code(&text)?, None)
         }
         (RunEndKind::Completed, _) => (WorkflowRunEndCause::NoCause, command_facts(event)?),
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, _) => {
@@ -1215,19 +1221,33 @@ fn ended(
 /// The cause of a failed run that ended with the error code `text`: a code
 /// that horsies wrote for a task or a run, a cause that the engine gives a
 /// failed run, or else a code that the run's own code declared. Pure.
-fn failed_end_cause_of_code(text: String) -> WorkflowRunEndCause {
-    match (
-        BuiltInCode::from_str_code(&text),
-        WorkflowFailureCause::from_str_code(&text),
-    ) {
-        (Some(code), None) => WorkflowRunEndCause::BuiltIn(code),
-        (None, Some(cause)) => WorkflowRunEndCause::WorkflowFailure(cause),
-        (None, None) => WorkflowRunEndCause::DeclaredError(DeclaredErrorCode { code: text }),
-        (Some(code), Some(cause)) => panic!(
+fn failed_end_cause_of_code(text: &str) -> Result<WorkflowRunEndCause, EventDecodeError> {
+    Ok(
+        match (
+            BuiltInCode::from_str_code(text),
+            WorkflowFailureCause::from_str_code(text),
+        ) {
+            (Some(code), None) => WorkflowRunEndCause::BuiltIn(code),
+            (None, Some(cause)) => WorkflowRunEndCause::WorkflowFailure(cause),
+            (None, None) => WorkflowRunEndCause::DeclaredError(declared_error_of(text)?),
+            (Some(code), Some(cause)) => panic!(
             "the code {text:?} is both the built-in code {code:?} and the workflow failure cause \
              {cause:?}: the catalog keeps each code once"
         ),
-    }
+        },
+    )
+}
+
+/// The declared error of a registered code text that is no code of the
+/// engine. The stored catalog of error codes holds only error code texts, so
+/// a refusal here is a stored code that its check did not hold. Pure.
+fn declared_error_of(text: &str) -> Result<DeclaredErrorCode, EventDecodeError> {
+    ErrorCodeText::parse(text)
+        .map(|code| DeclaredErrorCode { code })
+        .map_err(|refusal| EventDecodeError::ErrorCodeRefused {
+            bytes: text.len(),
+            refusal,
+        })
 }
 
 /// The id of the error code that the end event of a failed workflow run

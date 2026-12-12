@@ -122,6 +122,14 @@ fn expiry_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
                 ReaperAction::WorkflowRunCancelledByEndWindowWaitingForPlace,
                 count(wake_up.cancelled_by_end_window_waiting_for_limit_place),
             ),
+            (
+                ReaperAction::WorkflowRunEndingByEndWindowWhileQueuePaused,
+                count(wake_up.paused_queue.entered_ending_by_end_window),
+            ),
+            (
+                ReaperAction::WorkflowRunEndingByDeadlineWhileQueuePaused,
+                count(wake_up.paused_queue.entered_ending_by_deadline),
+            ),
         ]);
     }
     rows

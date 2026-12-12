@@ -2224,6 +2224,83 @@ async fn an_inline_step_retried_in_a_later_wake_up_closes_its_open_step() {
     );
 }
 
+/// An inline step that declares an error code that is not an error code text
+/// writes no step end and registers no code: the call is invalid, so the
+/// function is quarantined as every invalid call is.
+#[tokio::test]
+async fn an_inline_step_that_declares_a_code_outside_the_error_code_text_quarantines_the_run() {
+    for refused_code in ["flaky".to_owned(), "F".repeat(65)] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let declared = refused_code.clone();
+        let report = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    ctx.inline_step(
+                        "work.inline",
+                        b"{}".to_vec(),
+                        InlineStepConfig::default(),
+                        &[],
+                        move |_input| {
+                            let declared = declared.clone();
+                            async move {
+                                Err(InlineStepBodyError::Declared {
+                                    error_code: declared,
+                                    error_message: None,
+                                    error_data: None,
+                                    retryable: false,
+                                })
+                            }
+                        },
+                    )
+                    .await?;
+                    Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::WorkflowCodeRaised,
+                    ..
+                }
+            ),
+            "{refused_code:?}: {:?}",
+            report.outcome
+        );
+        let state: i16 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(state, WorkflowRunState::Quarantined.to_db_code());
+        let registered: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_error_codes WHERE code = $1",
+                &[&refused_code],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(registered, 0, "{refused_code:?}");
+    }
+}
+
 /// Stored task options whose fixed retry policy retries `FLAKY` `retries`
 /// times, each `delay_seconds` after the failed attempt.
 pub(super) fn flaky_retry_options(retries: u32, delay_seconds: u32) -> Vec<u8> {
