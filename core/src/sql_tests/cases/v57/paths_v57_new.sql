@@ -254,7 +254,7 @@ BEGIN
         WHERE workflow_run_id = p_id;
         RETURN 'arrived: ' || v;
     END IF;
-    UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(), ending_task_policy = 2
+    UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(), ending_task_policy = 2, ending_cause = 10
     WHERE id = p_id AND state = 1;
     INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
     VALUES (p_id, nextval('horsies_workflow_run_event_seq'), horsies_now(), 1, 23, 3);
@@ -643,7 +643,7 @@ BEGIN
                              WHERE v.workflow_version_id = r.workflow_version_id) THEN 2 ELSE 19 END
     INTO v_cause FROM horsies_workflow_runs r WHERE r.id = p_run;
     UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(),
-        ending_task_policy = 2, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
+        ending_task_policy = 2, ending_cause = 10, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
     WHERE id = p_run AND state IN (1, 2, 3, 6) AND end_window_ends_at <= horsies_now() AND quarantine_reason IS NULL;
     IF NOT FOUND THEN
         RETURN 'window not passed';

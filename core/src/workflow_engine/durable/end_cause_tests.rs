@@ -1,7 +1,10 @@
 //! Tests of the cause that the end event of a workflow run carries, read back
 //! from the feed: a run that goes through its ending (an operator command,
 //! the deadline, a durable return with open steps) and a graph run that fails
-//! by its end join.
+//! by its end join. The same file holds the tests of the ending cause that
+//! the run row stores: every writer that enters an ending stores the cause
+//! of the state change event it writes, and the database refuses a pair of
+//! ending facts that do not belong together.
 
 #![deny(
     clippy::too_many_lines,
@@ -374,6 +377,247 @@ async fn a_graph_run_that_completes_with_no_ending_ends_with_no_cause() {
     assert_eq!(
         end_in_the_feed(&h, run).await,
         (RunEndKind::Completed, WorkflowRunEndCause::NoCause)
+    );
+    h.teardown().await;
+}
+
+/// The `ending_cause` and `ending_started_at` of the run row, as the row
+/// holds them.
+async fn ending_facts_of(
+    h: &GraphTestHarness,
+    run: Uuid,
+) -> (Option<i16>, Option<chrono::DateTime<chrono::Utc>>) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT ending_cause, ending_started_at FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the ending facts");
+    (row.get(0), row.get(1))
+}
+
+/// The cause code that the row of `run` stores; the run must have an ending.
+async fn stored_ending_cause(h: &GraphTestHarness, run: Uuid) -> i16 {
+    let (cause, started) = ending_facts_of(h, run).await;
+    assert!(started.is_some(), "run {run} has no ending");
+    cause.expect("a run with an ending stores the cause that entered it")
+}
+
+/// An operator command on a run with an open step: the run row holds the
+/// cause of the command while it is in its ending, and keeps it after the end.
+async fn operator_command_stores_its_cause(action: WorkflowRunCommandAction, cause: i16) {
+    let h = harness().await;
+    let (run, running) = run_with_a_running_step(&h, None, BodyEnd::SleepsOn).await;
+    h.command_applies(run, action).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Ending);
+    assert_eq!(stored_ending_cause(&h, run).await, cause);
+    finish_late(&h, &running).await;
+    drain(&h).await;
+    assert_ne!(state_of(&h, run).await, WorkflowRunState::Ending);
+    assert_eq!(stored_ending_cause(&h, run).await, cause);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_operator_fail_stores_its_cause_on_the_run_row() {
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    operator_command_stores_its_cause(
+        fail,
+        WorkflowStateChangeCause::EndingByOperatorFail.to_db_code(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_operator_cancel_stores_its_cause_on_the_run_row() {
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    operator_command_stores_its_cause(
+        cancel,
+        WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_deadline_that_passes_with_open_steps_stores_the_deadline_cause_on_the_run_row() {
+    let h = harness().await;
+    h.install_test_clock().await;
+    let (run, running) =
+        run_with_a_running_step(&h, Some(DEADLINE_SECONDS), BodyEnd::SleepsOn).await;
+    h.advance_clock(PAST_THE_SLEEP_SECONDS).await;
+    drain(&h).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Ending);
+    let deadline = WorkflowStateChangeCause::EndingByDeadline.to_db_code();
+    assert_eq!(stored_ending_cause(&h, run).await, deadline);
+    finish_late(&h, &running).await;
+    drain(&h).await;
+    assert_eq!(stored_ending_cause(&h, run).await, deadline);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_durable_return_with_open_steps_stores_the_return_cause_on_the_run_row() {
+    let h = harness().await;
+    h.install_test_clock().await;
+    let (run, running) = run_with_a_running_step(&h, None, BodyEnd::ReturnsDeclaredError).await;
+    h.advance_clock(PAST_THE_SLEEP_SECONDS).await;
+    let returned = h
+        .durable_turn_of(MAIN, body_ending(BodyEnd::ReturnsDeclaredError))
+        .await;
+    assert!(
+        matches!(returned.outcome, DurableTurnOutcome::Ending { .. }),
+        "{:?}",
+        returned.outcome
+    );
+    let by_return = WorkflowStateChangeCause::EndingByReturn.to_db_code();
+    assert_eq!(stored_ending_cause(&h, run).await, by_return);
+    finish_late(&h, &running).await;
+    drain(&h).await;
+    assert_eq!(stored_ending_cause(&h, run).await, by_return);
+    h.teardown().await;
+}
+
+/// A harness with one graph workflow whose runs are started and never
+/// woken, so a test ends or changes them by SQL.
+async fn graph_harness() -> GraphTestHarness {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    h
+}
+
+/// Ends `run` through `horsies_end_workflow_run` with the given end state,
+/// task policy and ending cause (`None`: the function's default).
+async fn end_by_sql(
+    h: &GraphTestHarness,
+    run: Uuid,
+    end_state: i16,
+    policy: Option<i16>,
+    cause: Option<i16>,
+) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_workflow_run( \
+                 p_workflow_run_id => $1, p_retention_class_id => $2, p_end_state => $3, \
+                 p_ending_task_policy => $4, p_ending_cause => coalesce($5, 18::smallint))",
+            &[&run, &h.workflow_class_id, &end_state, &policy, &cause],
+        )
+        .await
+        .expect("end the run");
+    let status: String = row.get(0);
+    assert_eq!(status, "ENDED", "the end of run {run}");
+}
+
+#[tokio::test]
+async fn an_end_that_creates_its_ending_stores_the_cause_of_the_end_and_an_end_with_no_ending_stores_none(
+) {
+    let h = graph_harness().await;
+    let by_return = WorkflowStateChangeCause::EndingByReturn.to_db_code();
+    let refused_at_arrival =
+        WorkflowStateChangeCause::EndingByRunLimitRefusalAtArrival.to_db_code();
+
+    let plain_cancel = h.start_graph("wf.main", 1, br#"{}"#).await;
+    end_by_sql(&h, plain_cancel, 9, None, None).await;
+    assert_eq!(stored_ending_cause(&h, plain_cancel).await, by_return);
+
+    let refused = h.start_graph("wf.main", 1, br#"{}"#).await;
+    end_by_sql(&h, refused, 9, Some(2), Some(refused_at_arrival)).await;
+    assert_eq!(stored_ending_cause(&h, refused).await, refused_at_arrival);
+
+    let completed = h.start_graph("wf.main", 1, br#"{}"#).await;
+    end_by_sql(&h, completed, 7, None, None).await;
+    assert_eq!(ending_facts_of(&h, completed).await, (None, None));
+    h.teardown().await;
+}
+
+/// The constraint that refused `outcome`, or its text when none did.
+fn refusing_constraint(outcome: Result<u64, tokio_postgres::Error>) -> String {
+    let error = outcome.expect_err("the database refuses the row");
+    error
+        .as_db_error()
+        .and_then(|db_error| db_error.constraint().map(str::to_owned))
+        .unwrap_or_else(|| format!("{error:?}"))
+}
+
+/// Moves the started `run` into its ending with the SQL text `cause` as the
+/// ending cause.
+async fn enter_with_cause(
+    client: &tokio_postgres::Client,
+    run: Uuid,
+    cause: &str,
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            &format!(
+                "UPDATE horsies.horsies_workflow_runs SET state = 4, intended_end = 9, \
+                 ending_started_at = horsies.horsies_now(), ending_task_policy = 2, \
+                 ending_cause = {cause} WHERE id = $1"
+            ),
+            &[&run],
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_database_refuses_an_ending_cause_that_does_not_belong_with_the_ending_facts() {
+    const CHECK: &str = "horsies_workflow_runs_ending_cause_shape";
+    let h = graph_harness().await;
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let set_cause_only = client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET ending_cause = 8 WHERE id = $1",
+            &[&run],
+        )
+        .await;
+    assert_eq!(
+        refusing_constraint(set_cause_only),
+        CHECK,
+        "a cause with no ending"
+    );
+    assert_eq!(
+        refusing_constraint(enter_with_cause(&client, run, "NULL").await),
+        CHECK,
+        "an ending with no cause"
+    );
+    let pause = WorkflowStateChangeCause::PausedByOperator
+        .to_db_code()
+        .to_string();
+    assert_eq!(
+        refusing_constraint(enter_with_cause(&client, run, &pause).await),
+        CHECK,
+        "a pause cause"
+    );
+    let ended = WorkflowStateChangeCause::Ended.to_db_code().to_string();
+    assert_eq!(
+        refusing_constraint(enter_with_cause(&client, run, &ended).await),
+        CHECK,
+        "the cause ended"
+    );
+    let deadline = WorkflowStateChangeCause::EndingByDeadline
+        .to_db_code()
+        .to_string();
+    assert_eq!(
+        enter_with_cause(&client, run, &deadline)
+            .await
+            .expect("a fitting ending"),
+        1
     );
     h.teardown().await;
 }

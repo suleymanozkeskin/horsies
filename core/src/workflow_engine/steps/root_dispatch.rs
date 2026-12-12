@@ -208,7 +208,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, \
              state, pause_reason, quarantine_reason, intended_end, form, depth, \
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
-             build_stage, origin, hook_index, fired_by, ending_task_policy, \
+             build_stage, origin, hook_index, fired_by, ending_task_policy, ending_cause, \
              retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, \
              state_change_seq \
          ) \
@@ -224,7 +224,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              NULL, NULL, NULL, NULL, \
              1::smallint, NULL, NULL, NULL, u.form, $4, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
-             u.build_stage, 3::smallint, NULL, NULL, NULL, \
+             u.build_stage, 3::smallint, NULL, NULL, NULL, NULL, \
              $5, u.input, NULL, NULL, NULL, NULL, 1 \
          FROM unnest( \
              $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \

@@ -666,6 +666,7 @@ BEGIN
                      intended_end = $3,
                      ending_started_at = $4,
                      ending_task_policy = 2::smallint,
+                     ending_cause = $8,
                      pause_reason = NULL,
                      pause_event_seq = NULL,
                      quarantine_reason = NULL,
@@ -688,7 +689,8 @@ BEGIN
                 v_now,
                 p_claim_generation,
                 v_began_at,
-                p_worker_id;
+                p_worker_id,
+                v_event_code;
 
             INSERT INTO horsies_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
@@ -1742,6 +1744,7 @@ DECLARE
     v_ended_at timestamptz;
     v_ending_started_at timestamptz;
     v_ending_policy smallint;
+    v_ending_cause smallint;
     v_final_result bytea;
     v_event_seq bigint;
     v_event_code smallint := coalesce(p_ending_cause, 18::smallint);
@@ -1887,18 +1890,30 @@ BEGIN
 
     v_ended_at := greatest(v_now, v_run.started_at, coalesce(v_run.wake_up_began_at, v_now));
 
+    -- The cause of the end event: it is never 'ended' (18), which names no end cause. A run that went through
+    -- ending carries the cause that entered it (stored on the run row). A run that ended with no ending ends by its
+    -- own return (8).
+    v_feed_code := v_event_code;
+    IF v_event_code = 18 THEN
+        v_feed_code := coalesce(v_run.ending_cause, 8::smallint);
+    END IF;
+
     IF v_run.ending_started_at IS NOT NULL THEN
         v_ending_started_at := v_run.ending_started_at;
         v_ending_policy := v_run.ending_task_policy;
+        v_ending_cause := v_run.ending_cause;
     ELSIF p_end_state = 9 AND v_run.end_window_ends_at IS NULL THEN
         v_ending_started_at := v_ended_at;
         v_ending_policy := coalesce(p_ending_task_policy, 2::smallint);
+        v_ending_cause := v_feed_code;
     ELSIF p_ending_task_policy IS NOT NULL THEN
         v_ending_started_at := v_ended_at;
         v_ending_policy := p_ending_task_policy;
+        v_ending_cause := v_feed_code;
     ELSE
         v_ending_started_at := NULL;
         v_ending_policy := NULL;
+        v_ending_cause := NULL;
     END IF;
 
     v_final_result := CASE
@@ -1923,6 +1938,7 @@ BEGIN
              ended_xact_id = $5,
              ending_started_at = $6,
              ending_task_policy = $7,
+             ending_cause = $9,
              pause_reason = NULL,
              pause_event_seq = NULL,
              quarantine_reason = NULL,
@@ -1946,7 +1962,8 @@ BEGIN
         v_xact_id,
         v_ending_started_at,
         v_ending_policy,
-        v_final_result;
+        v_final_result,
+        v_ending_cause;
 
     -- When ended by an active wake-up, record the wake-up fact and feed event (kind 7) atomically.
     IF v_run.wake_up_state = 2
@@ -2014,30 +2031,6 @@ BEGIN
     END IF;
 
     v_event_seq := nextval('horsies_workflow_run_event_seq');
-
-    -- The feed event of the end never holds the cause 'ended' (18), which names no end cause. A run that went
-    -- through ending carries the cause of the event that entered it: the newest state change event that names an
-    -- end, that is every cause code of 1..23 except the pauses (1, 3, 14), the resumes (4, 5, 12), the unblocks
-    -- (6, 7) and 'ended' (18). A run that ended with no ending ends by its own return (8).
-    v_feed_code := v_event_code;
-    IF v_event_code = 18 AND v_run.ending_started_at IS NULL THEN
-        v_feed_code := 8;
-    ELSIF v_event_code = 18 THEN
-        EXECUTE format(
-            'SELECT code FROM %I
-             WHERE workflow_run_id = $1 AND retention_class_id = $2 AND kind = 1::smallint
-               AND code <> ALL ($3::smallint[])
-             ORDER BY seq DESC LIMIT 1',
-            v_event_leaf
-        )
-        INTO v_feed_code
-        USING p_workflow_run_id, p_retention_class_id,
-              ARRAY[1, 3, 4, 5, 6, 7, 12, 14, 18]::smallint[];
-        IF v_feed_code IS NULL THEN
-            RAISE EXCEPTION 'horsies_end_workflow_run: run % in ending has no event that entered it',
-                p_workflow_run_id;
-        END IF;
-    END IF;
 
     EXECUTE format(
         'WITH ev AS (
@@ -2600,8 +2593,8 @@ BEGIN
     IF p_ending_task_policy IS NULL OR p_ending_task_policy NOT IN (1, 2) THEN
         RAISE EXCEPTION 'horsies_enter_workflow_ending: ending_task_policy must be 1 or 2, got %', p_ending_task_policy;
     END IF;
-    IF p_cause IS NULL OR p_cause NOT BETWEEN 1 AND 23 THEN
-        RAISE EXCEPTION 'horsies_enter_workflow_ending: cause must be in 1..23, got %', p_cause;
+    IF p_cause IS NULL OR p_cause NOT IN (2, 8, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 22, 23) THEN
+        RAISE EXCEPTION 'horsies_enter_workflow_ending: cause must be an ending cause, got %', p_cause;
     END IF;
     IF p_result_or_error IS NOT NULL AND p_intended_end NOT IN (7, 8) THEN
         RAISE EXCEPTION 'horsies_enter_workflow_ending: result_or_error allowed only for intended_end 7 or 8';
@@ -2714,6 +2707,7 @@ BEGIN
              intended_end = $3,
              ending_started_at = $4,
              ending_task_policy = $5,
+             ending_cause = $7,
              pause_reason = NULL,
              pause_event_seq = NULL,
              quarantine_reason = NULL,
@@ -2731,7 +2725,8 @@ BEGIN
         p_intended_end,
         v_now,
         p_ending_task_policy,
-        p_result_or_error;
+        p_result_or_error,
+        p_cause;
 
     INSERT INTO horsies_run_change_notices (
         target_id, noticed_at, value_name_id, target_kind, fact_kind

@@ -412,7 +412,7 @@ BEGIN
     SELECT pending_version_id INTO v_pending FROM horsies_workflow_runs WHERE id = p_run FOR UPDATE;
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
     UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(),
-        ending_task_policy = 2, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
+        ending_task_policy = 2, ending_cause = 10, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
     WHERE id = p_run AND state IN (1, 2, 3, 11) AND end_window_ends_at <= horsies_now() AND quarantine_reason IS NULL;
     IF NOT FOUND THEN
         RETURN 'window not passed';
@@ -684,7 +684,7 @@ BEGIN
         RETURN 'AlreadyApplied';
     END IF;
     UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(),
-        ending_task_policy = 2, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
+        ending_task_policy = 2, ending_cause = 10, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
     WHERE id = p_target AND state IN (1, 2);
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n = 1 THEN

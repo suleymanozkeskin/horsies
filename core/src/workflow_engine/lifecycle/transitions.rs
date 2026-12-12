@@ -651,18 +651,20 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
         Transition::EnterEnding { end, policy, .. } => {
             let enter = format!(
                 "state = $4, intended_end = $5, ending_started_at = horsies.horsies_now(), \
-                 ending_task_policy = $6, pause_reason = NULL, pause_event_seq = NULL, \
-                 {lift_quarantine}, pending_version_id = NULL, wake_up_crash_count = 0"
+                 ending_task_policy = $6, ending_cause = $7, pause_reason = NULL, \
+                 pause_event_seq = NULL, {lift_quarantine}, pending_version_id = NULL, \
+                 wake_up_crash_count = 0"
             );
             let mut values = vec![
                 to,
                 SetValue::Code(end.run_state().to_db_code()),
                 SetValue::Code(policy.to_db_code()),
+                SetValue::Code(entering_cause_code(transition, command)),
             ];
             match end {
                 IntendedEnd::Failed => {
                     values.push(SetValue::StoredError(fail_command_error(command)));
-                    (format!("{enter}, result_or_error = $7"), values)
+                    (format!("{enter}, result_or_error = $8"), values)
                 }
                 IntendedEnd::Cancelled => (enter, values),
             }
@@ -679,6 +681,20 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
                 "state = $4, ending_task_policy = $5, {lift_quarantine}, wake_up_crash_count = 0"
             ),
             vec![to, SetValue::Code(policy.to_db_code())],
+        ),
+    }
+}
+
+/// The cause code that the transition into ending writes to the run row: the
+/// cause of the state change event of the same command. Pure.
+///
+/// Panics (a defect): a transition into ending whose event is no state change.
+fn entering_cause_code(transition: &Transition, command: &WorkflowRunCommand) -> i16 {
+    match transition.event(command.issuer) {
+        TransitionEvent::StateChange(cause) => cause.to_db_code(),
+        TransitionEvent::NoStateChange => panic!(
+            "workflow run {}: the transition {transition:?} enters ending and has no state change event",
+            command.target.workflow_run_id
         ),
     }
 }

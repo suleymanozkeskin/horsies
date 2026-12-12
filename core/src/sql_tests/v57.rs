@@ -46,7 +46,7 @@ const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
 const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
-const EXPECTED_DDL_CASES: usize = 1323;
+const EXPECTED_DDL_CASES: usize = 1328;
 const EXPECTED_DDL_WIDTH_CASES: usize = 113;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
@@ -59,8 +59,8 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
-const EXPECTED_TOTAL_CHECKS: usize = 252;
-const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 101;
+const EXPECTED_TOTAL_CHECKS: usize = 253;
+const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 102;
 const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 151;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18

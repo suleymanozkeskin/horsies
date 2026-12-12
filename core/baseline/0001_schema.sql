@@ -1619,6 +1619,10 @@ CREATE TABLE horsies_workflow_runs (
     ending_task_policy smallint NULL,     -- set with ending_started_at: 1 waiting or claimed only, 2 include running
                                           -- (a stop request to each running step; its late result is dropped). Every
                                           -- end with no caller-given policy uses 2
+    ending_cause smallint NULL,           -- set with ending_started_at: the cause code of the state change event that
+                                          -- entered ending (a run that ended with no ending: the cause of its end,
+                                          -- 8 by default); the end event of the run carries it. One of the ending
+                                          -- causes of horsies_workflow_runs_ending_cause_shape
     retention_class_id smallint NOT NULL,
     input bytea NOT NULL,
     result_or_error bytea NULL,           -- durable: the return value or the error; graph: an error no step holds
@@ -1660,6 +1664,13 @@ CREATE TABLE horsies_workflow_runs (
         AND (state NOT IN (4, 5) OR ending_started_at IS NOT NULL)
         AND (state NOT IN (1, 2, 3, 6) OR ending_started_at IS NULL)
         AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))
+    ),
+    -- the cause that entered ending is stored with the ending facts. The closed set is every state change cause that
+    -- names an ending: all of 1..23 except the pauses (1, 3, 14), the resumes (4, 5, 12), the unblocks (6, 7) and
+    -- 'ended' (18)
+    CONSTRAINT horsies_workflow_runs_ending_cause_shape CHECK (
+        (ending_started_at IS NULL) = (ending_cause IS NULL)
+        AND (ending_cause IS NULL OR ending_cause IN (2, 8, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 22, 23))
     ),
     -- a child and an end hook run live in another run's tree (depth > 0); an end hook run has no parent
     CONSTRAINT horsies_workflow_runs_parent_shape CHECK (

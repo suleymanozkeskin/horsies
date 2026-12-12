@@ -230,7 +230,7 @@ SELECT a_check('the rerun of a failed run: a root of its own tree, origin 4, the
     AND (SELECT kind = 12 AND answer = 3 AND subject_id = :'s1' FROM horsies_operator_commands
          WHERE command_id = '00000000-0000-7000-8000-0000000c2001'));
 UPDATE horsies_workflow_runs SET state = 9, ended_at = horsies_now(), ended_xact_id = 2, ending_started_at = horsies_now(),
-    ending_task_policy = 2 WHERE id = :'n1' AND retention_class_id = 3;
+    ending_task_policy = 2, ending_cause = 10 WHERE id = :'n1' AND retention_class_id = 3;
 SELECT a_rerun_run(:'n1', :'n2', '00000000-0000-7000-8000-0000000c2002') AS res_w2 \gset
 SELECT a_check('the rerun of a rerun keeps the chain root of the first run (the step operation keys continue from it)',
     :'res_w2' = 'WorkflowRunRerunSent'

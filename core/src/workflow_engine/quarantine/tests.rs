@@ -415,6 +415,20 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
                 == Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code())
     });
     assert!(ending.is_some(), "the run entered ending by its deadline");
+    let stored_cause: Option<i16> = crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT ending_cause FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the ending cause")
+        .get(0);
+    assert_eq!(
+        stored_cause,
+        Some(crate::catalog::WorkflowStateChangeCause::EndingByDeadline.to_db_code()),
+        "the begin of a wake-up of a quarantined run stores the cause that entered its ending"
+    );
     h.teardown().await;
 }
 

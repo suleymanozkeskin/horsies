@@ -258,7 +258,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, state, \
              pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, \
              wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, \
-             origin, hook_index, fired_by, ending_task_policy, retention_class_id, input, \
+             origin, hook_index, fired_by, ending_task_policy, ending_cause, retention_class_id, input, \
              result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq \
          ) \
          SELECT \
@@ -276,7 +276,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              NULL, NULL, NULL, u.form, 0::smallint, 1::smallint, \
              0::smallint, 0::smallint, 1::smallint, \
              CASE WHEN u.form = 1 THEN 2::smallint ELSE NULL END, \
-             u.origin, NULL, u.fired_by, NULL, u.retention_class_id, u.input, \
+             u.origin, NULL, u.fired_by, NULL, NULL, u.retention_class_id, u.input, \
              NULL, u.key_text, NULL, u.trace_carrier, 1 \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
