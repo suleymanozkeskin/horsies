@@ -46,11 +46,12 @@ pub use feed_values::{
     MoveDetailText, NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
     OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
     SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
-    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowRunNotice, MAX_EVENT_DECLARED_CODE_CHARS,
-    MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
+    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
+    MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS,
+    MAX_EVENT_REASON_CHARS,
 };
 pub(crate) use from_feed::{notice_of, NoticeRefusal};
-pub use records::{ChildReplaced, ChildStarted, FeedNotice, SlotDown, SlotRecovered};
+pub use records::FeedNotice;
 pub use schema::{
     wire_text, wire_variant, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal, EncodeCause,
     EncodeRefusal, EventField, EventNamedValue, EventRecord, EventType, EventValue, FieldAccess,
@@ -59,17 +60,12 @@ pub use schema::{
 };
 pub use values::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName,
-    RetriesLeft, RetryCount, RunTrace, SlotDownCause, SlotIndex, SpanEndState, TaskName,
-    TraceCarrierText, WorkerIdText, MAX_ATTEMPT, MAX_EVENT_QUEUE_NAME_CHARS,
-    MAX_EVENT_TASK_NAME_CHARS, MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS,
-    MAX_RETRY_COUNT, MAX_SLOT_INDEX, MAX_TASK_RETRIES,
+    RetriesLeft, RetryCount, RunTrace, SpanEndState, TaskName, TraceCarrierText, WorkerIdText,
+    MAX_ATTEMPT, MAX_EVENT_QUEUE_NAME_CHARS, MAX_EVENT_TASK_NAME_CHARS,
+    MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_TASK_RETRIES,
 };
 
-// The closed types of other modules that event fields hold: the core's own
-// types, and the label sets of the metrics that event fields share.
-pub use crate::core::boot_failure::ShortageErrno;
-pub use crate::core::task::Execution;
-pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason, ReplaceReason};
+pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
 pub use crate::worker::executor::protocol::StopReason;
 
 /// The version of the event contract: its event types, their fields and the
@@ -96,10 +92,6 @@ pub const EVENT_CONTRACT: EventContract = EventContract {
 
 /// Every closed type that an event field holds, in render order.
 pub const EVENT_VALUE_TYPES: &[NamedType] = &[
-    <Execution as EventNamedValue>::NAMED,
-    <ShortageErrno as EventNamedValue>::NAMED,
-    <ReplaceReason as EventNamedValue>::NAMED,
-    <SlotDownCause as EventNamedValue>::NAMED,
     <SignalDeliveryNotice as EventNamedValue>::NAMED,
     <InboxItemNotice as EventNamedValue>::NAMED,
     <HookNotStartedNotice as EventNamedValue>::NAMED,
@@ -121,6 +113,7 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <FailureField as EventNamedValue>::NAMED,
     <OriginNotice as EventNamedValue>::NAMED,
     <TaskEndCauseNotice as EventNamedValue>::NAMED,
+    <WorkflowEndCauseNotice as EventNamedValue>::NAMED,
     <CommandIssuerNotice as EventNamedValue>::NAMED,
     <CommandNotice as EventNamedValue>::NAMED,
     <TaskRunNotice as EventNamedValue>::NAMED,
@@ -241,7 +234,14 @@ macro_rules! event_union {
                 fn of_event(event: &AnyEvent) -> Option<&Self> {
                     match event {
                         AnyEvent::$event(record) => Some(record),
-                        // Every other event type of the union.
+                        // Every other event type of the union. The union
+                        // has one type now, so no other type reaches it;
+                        // this expectation fails the build when a second
+                        // type is added, and then the arm stays without it.
+                        #[expect(
+                            unreachable_patterns,
+                            reason = "the union holds one event type, so no other type reaches this arm"
+                        )]
                         _ => None,
                     }
                 }
@@ -295,30 +295,7 @@ macro_rules! event_union {
     };
 }
 
-event_union!(
-    FeedNotice,
-    ChildStarted,
-    ChildReplaced,
-    SlotDown,
-    SlotRecovered,
-);
-
-/// The names of two retired lifecycle events, which the metric point tests of
-/// the worker telemetry still use as sample names of event types. They stand
-/// for two other types of the union until those tests name their own.
-#[cfg(test)]
-impl EventTypeName {
-    #[expect(
-        non_upper_case_globals,
-        reason = "the name of a retired variant, kept for tests that still use it"
-    )]
-    pub const TaskClaimed: EventTypeName = EventTypeName::SlotDown;
-    #[expect(
-        non_upper_case_globals,
-        reason = "the name of a retired variant, kept for tests that still use it"
-    )]
-    pub const AttemptEnded: EventTypeName = EventTypeName::SlotRecovered;
-}
+event_union!(FeedNotice,);
 
 /// The wire form of `event`: `[tag, field, ...]`.
 ///

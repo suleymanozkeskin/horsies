@@ -57,7 +57,8 @@ mod forward_tests;
 mod tests;
 
 pub use forward::{
-    start_notice_forwarder, NoticeDecoder, NoticeForwarder, NoticeStatsSnapshot, NOTICE_BATCH_QUEUE,
+    start_notice_forwarder, NoticeDecoder, NoticeForwarder, NoticeStatsSnapshot, ParentTap,
+    ParentTapRefused, NOTICE_BATCH_QUEUE, PARENT_TAP_PUMP_INTERVAL,
 };
 pub use span_sender::{
     worker_ended_span_frame, SpanFrameRefusal, SpanSent, WorkerDecidedEnd, WorkerEndedSpans,

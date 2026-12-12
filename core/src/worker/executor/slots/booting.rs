@@ -120,7 +120,7 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
         let boot_began = tokio::time::Instant::now();
         let failure = match boot_attempt(&slot.target()).await {
             BootAttempt::Ready(channel, rss) => {
-                let was_down = match board.phase(index) {
+                match board.phase(index) {
                     SlotPhase::Down(down) => {
                         tracing::warn!(
                             slot = index,
@@ -129,13 +129,12 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                             "{}",
                             back_in_service_line(index, &down),
                         );
-                        true
                     }
                     SlotPhase::Booting
                     | SlotPhase::Serving { .. }
                     | SlotPhase::Closing { .. }
-                    | SlotPhase::Retiring => false,
-                };
+                    | SlotPhase::Retiring => {}
+                }
                 board.ready(
                     index,
                     ReadyChild {
@@ -144,12 +143,7 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                     },
                 );
                 let kind = board.class_of(index);
-                board
-                    .telemetry()
-                    .child_started(kind, index, channel.pid(), boot_began.elapsed());
-                if was_down {
-                    board.telemetry().slot_recovered(kind, index);
-                }
+                board.telemetry().child_started(kind, boot_began.elapsed());
                 return Booted::Child(channel);
             }
             BootAttempt::Stopped => return Booted::PoolStopped,
@@ -290,14 +284,7 @@ fn record_slot_down(
         SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
-        | SlotPhase::Retiring => {
-            // The slot goes down now: one `SlotDown`, not one per boot that
-            // fails while it is down.
-            board
-                .telemetry()
-                .slot_down(board.class_of(index), index, failure.cause);
-            Utc::now()
-        }
+        | SlotPhase::Retiring => Utc::now(),
     };
     tracing::warn!(
         slot = index,

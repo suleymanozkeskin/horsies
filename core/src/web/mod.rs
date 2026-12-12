@@ -45,4 +45,7 @@ mod tests;
 mod db_tests;
 
 #[cfg(test)]
+mod fleet_tests;
+
+#[cfg(test)]
 mod read_suite_tests;

@@ -40,7 +40,9 @@ use crate::worker::claim_pass::{
 use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::slots::outcome::compute_retry_delay;
-use crate::worker::executor::slots::{ClaimedTask, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE};
+use crate::worker::executor::slots::{
+    ClaimedTask, ExitDecision, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE,
+};
 use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
     FINALIZE_BATCH_CLOSE_TIMEOUT,
@@ -210,6 +212,9 @@ pub enum IncidentRecord {
 #[derive(Debug)]
 pub struct ChildExitSettlement {
     pub outcomes: Vec<(Uuid, HeldEndWrite)>,
+    /// The seat end and the code that the coordinator decided for each
+    /// attempt occupant.
+    pub decisions: Vec<(Uuid, ExitDecision)>,
     pub wake_up_outcomes: Vec<(Uuid, WakeUpSettlement)>,
     pub incident: IncidentRecord,
 }
@@ -676,6 +681,19 @@ impl WorkerCoordinator {
             &wake_ups,
         );
         let incident = self.record_incident(classification.incident.as_ref()).await;
+        let decisions = classification
+            .attempts
+            .iter()
+            .map(|verdict| {
+                (
+                    verdict.task_run_id,
+                    ExitDecision {
+                        seat_end: verdict.seat_end,
+                        error_code: verdict.built_in_code,
+                    },
+                )
+            })
+            .collect();
         let outcomes = self
             .settle_attempt_verdicts(exit, classification.attempts)
             .await;
@@ -684,6 +702,7 @@ impl WorkerCoordinator {
             .await;
         ChildExitSettlement {
             outcomes,
+            decisions,
             wake_up_outcomes,
             incident,
         }
@@ -1520,6 +1539,20 @@ mod tests {
             .await;
         assert!(matches!(exit_settle.incident, IncidentRecord::Recorded(_)));
         assert_eq!(exit_settle.outcomes.len(), 2);
+        // The coordinator returns the end that it decided for each occupant,
+        // for the span of the attempt.
+        for (id, _) in &exit_settle.outcomes {
+            let decided = exit_settle
+                .decisions
+                .iter()
+                .find(|(decided_id, _)| decided_id == id)
+                .map(|(_, decision)| decision);
+            assert_eq!(
+                decided.map(|decision| decision.seat_end),
+                Some(crate::catalog::SeatEndCode::LostWithSharedChildProcess),
+                "{id}"
+            );
+        }
         for (_, out) in &exit_settle.outcomes {
             assert!(matches!(
                 out,

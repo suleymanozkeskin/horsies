@@ -60,6 +60,7 @@ fn facts() -> PoolFacts {
             1_048_576,
         )
         .unwrap(),
+        notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
     }
 }
 

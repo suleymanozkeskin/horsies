@@ -315,6 +315,21 @@ pub enum TaskEndCauseNotice {
     DeclaredError { code: DeclaredCodeText },
 }
 
+/// Why a workflow run ended. A failure with an error code of the run's code
+/// holds the code only, never its data or its message.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum WorkflowEndCauseNotice {
+    /// The run completed: no cause.
+    NoCause,
+    /// The run failed with a code that horsies wrote.
+    BuiltIn { code: BuiltInCode },
+    /// The run failed with a code that its code declared.
+    DeclaredError { code: DeclaredCodeText },
+    /// The cause that the engine stored with the end, when the end has no
+    /// error code of the run's code.
+    Stored { cause: WorkflowStateChangeCause },
+}
+
 /// How a signal was accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum SignalDeliveryNotice {
@@ -450,6 +465,15 @@ pub enum WorkflowRunNotice {
         ended_how: SeatEndCode,
         exit_kind: OptionalExitKind,
         exit_value: OptionalCount,
+    },
+    /// The run ended.
+    Ended {
+        run: Uuid,
+        event_seq: i64,
+        end: RunEndKind,
+        cause: WorkflowEndCauseNotice,
+        command: CommandNotice,
+        reason: OptionalReason,
     },
     /// The run changed its state.
     StateChanged {

@@ -57,7 +57,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
-use super::boot::{BootedWorker, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
+use super::boot::{BootedWorker, HandlerParts, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
@@ -73,7 +73,7 @@ use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpSer
 use super::worker_telemetry::WorkerTelemetryParts;
 use super::workflows::modes_of_budget;
 use super::{WorkerRunEnd, WorkerStopped};
-use crate::catalog::BuiltInCode;
+use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
 use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
@@ -87,8 +87,8 @@ use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ClaimRead, ClaimedTask,
-    ExecutionClass, FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement, Submitted,
-    TimeoutSeen,
+    ExecutionClass, ExitDecision, FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement,
+    Submitted, TimeoutSeen,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
@@ -780,6 +780,7 @@ fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
             attempts: serving.attempts,
             dispatched: serving.dispatched,
             freed: serving.freed,
+            ended_spans: &serving.telemetry.ended_spans,
         };
         dispatch_attempt_confirmation(&parts, confirmation);
     }
@@ -883,7 +884,10 @@ async fn settle_attempt(
     paths.freed.notify_one();
     let settlement = match end {
         AttemptEnd::LostWithChild(share) => {
-            settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await
+            let (settlement, decision) =
+                settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await;
+            offer_lost_span(&paths.ended_spans, &task, &placement.placement(), decision);
+            settlement
         }
         AttemptEnd::NotBegun => panic!(
             "the begun attempt of task run {} ended not begun, which only a fresh-process \
@@ -933,14 +937,11 @@ pub(super) fn offer_killed_span(
     placed: &ChildPlacement,
     read: &ReadEnd,
 ) {
-    let (
-        ChildPlacement::Placed(placed),
-        ReadEnd::Failed {
-            seat_end,
-            error_code,
-            ..
-        },
-    ) = (placed, read)
+    let ReadEnd::Failed {
+        seat_end,
+        error_code,
+        ..
+    } = read
     else {
         return;
     };
@@ -952,10 +953,43 @@ pub(super) fn offer_killed_span(
         );
         return;
     };
+    offer_decided_span(ended_spans, task, placed, *seat_end, error_code);
+}
+
+/// The attempt of `task` was lost with its child, and the coordinator
+/// decided its end (`decision`): offer the facts of its span to the handler
+/// child, which makes the span that the lost child never ended.
+pub(super) fn offer_lost_span(
+    ended_spans: &WorkerEndedSpans,
+    task: &ClaimedTask,
+    placed: &ChildPlacement,
+    decision: ExitDecision,
+) {
+    offer_decided_span(
+        ended_spans,
+        task,
+        placed,
+        decision.seat_end,
+        decision.error_code,
+    );
+}
+
+/// Offer the span facts of an attempt that the worker ended with `seat_end`
+/// and `error_code`, when the attempt was placed in a child.
+fn offer_decided_span(
+    ended_spans: &WorkerEndedSpans,
+    task: &ClaimedTask,
+    placed: &ChildPlacement,
+    seat_end: SeatEndCode,
+    error_code: BuiltInCode,
+) {
+    let ChildPlacement::Placed(placed) = placed else {
+        return;
+    };
     let _sent = ended_spans.attempt_ended(
         task,
         WorkerDecidedEnd {
-            seat_end: *seat_end,
+            seat_end,
             error_code,
             child_execution: placed.child_execution,
             started_at: placed.wall,
@@ -1120,12 +1154,19 @@ async fn stop_serving(
         drain_timeout,
         router,
         notices,
+        handler,
         ..
     } = serving;
     let children = children.stop(drain_timeout).await;
     let stop_routes = router.stop().await;
     drop(notices);
     let end_path = coordinator.shutdown().await;
+    let HandlerParts {
+        notices: notice_pipeline,
+        child: handler_child,
+    } = handler;
+    notice_pipeline.stop().await;
+    let handler_child = handler_child.stop().await;
     attempts.close();
     attempts.wait().await;
     let wake_ups = wake_ups.unhosted();
@@ -1141,6 +1182,7 @@ async fn stop_serving(
         stop_routes,
         children,
         end_path,
+        handler_child,
         spawner,
         pools,
     }

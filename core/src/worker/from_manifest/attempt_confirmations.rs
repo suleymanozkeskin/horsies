@@ -29,10 +29,11 @@ use tokio_util::task::TaskTracker;
 
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
-use super::serve::log_settlement;
+use super::serve::{log_settlement, offer_lost_span};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::AttemptConfirmation;
+use crate::worker::executor::handler_child::WorkerEndedSpans;
 use crate::worker::executor::protocol::TaskInputText;
 use crate::worker::executor::slots::{
     watched_placement, AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady,
@@ -52,6 +53,8 @@ pub(super) struct ConfirmationServing<'a> {
     pub(super) attempts: &'a TaskTracker,
     pub(super) dispatched: &'a Arc<Dispatched>,
     pub(super) freed: &'a Arc<Notify>,
+    /// Where the facts of the span of an attempt that the worker ended go.
+    pub(super) ended_spans: &'a WorkerEndedSpans,
 }
 
 /// What the begin and the settle of one task confirmation own.
@@ -62,6 +65,7 @@ struct ConfirmationPaths {
     queue_names: QueueNames,
     dispatched: Arc<Dispatched>,
     freed: Arc<Notify>,
+    ended_spans: WorkerEndedSpans,
 }
 
 /// The claimed task of a confirmation, once its begin began it: shared by
@@ -81,6 +85,7 @@ pub(super) fn dispatch_attempt_confirmation(
         queue_names: serving.queue_names.clone(),
         dispatched: Arc::clone(serving.dispatched),
         freed: Arc::clone(serving.freed),
+        ended_spans: serving.ended_spans.clone(),
     };
     let cell: BegunCell = Arc::new(Mutex::new(None));
     let read = &confirmation.read;
@@ -205,7 +210,9 @@ async fn settle_confirmation(
             release_unbegun(&paths, &confirmation, cause).await;
         }
         (AttemptEnd::LostWithChild(share), Some(task)) => {
-            let settlement = settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await;
+            let (settlement, decision) =
+                settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await;
+            offer_lost_span(&paths.ended_spans, &task, &placement.placement(), decision);
             log_settlement(&task, settlement);
         }
         (

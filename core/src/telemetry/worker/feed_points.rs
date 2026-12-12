@@ -199,7 +199,7 @@ impl FeedHeaderCounts {
         for row in rows.iter().filter(|row| row.events > 0) {
             match head_fact_of(row) {
                 HeadFact::RunEnded(family, end) => {
-                    add_count(&mut run_ends, (family, end), row.events)
+                    add_count(&mut run_ends, (family, end), row.events);
                 }
                 HeadFact::Quarantined(reason) => {
                     add_count(&mut counts.quarantines, reason, row.events);

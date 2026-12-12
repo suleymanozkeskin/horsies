@@ -1050,7 +1050,48 @@ async fn a_durable_function_end_starts_its_run_hook_in_the_end_transaction_for_a
         WorkflowRunState::Failed
     );
     assert_eq!(hook_task_runs(&h, failed).await.len(), 1);
+    assert_the_ends_are_events_with_their_causes(&h, completed, failed).await;
     h.teardown().await;
+}
+
+/// The end of a completed run has no cause; the end of a run that failed
+/// with a code of its code carries the code (the end function registers it
+/// and packs its id in the end event).
+async fn assert_the_ends_are_events_with_their_causes(
+    h: &GraphTestHarness,
+    completed: Uuid,
+    failed: Uuid,
+) {
+    use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    let end_of = |run: Uuid| {
+        events.iter().find_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+                run: ended,
+                end,
+                cause,
+                ..
+            }) if *ended == run => Some((*end, cause.clone())),
+            FeedEvent::WorkflowRun(_)
+            | FeedEvent::TaskRun(_)
+            | FeedEvent::ChildProcessIncident(_)
+            | FeedEvent::ScheduleFireRefused(_) => None,
+        })
+    };
+    assert_eq!(
+        end_of(completed),
+        Some((RunEndKind::Completed, WorkflowRunEndCause::NoCause))
+    );
+    assert_eq!(
+        end_of(failed),
+        Some((
+            RunEndKind::Failed,
+            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
+                code: "USER_ERR".to_owned()
+            })
+        )),
+        "{events:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

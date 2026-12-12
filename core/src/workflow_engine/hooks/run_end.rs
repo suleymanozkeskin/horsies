@@ -17,6 +17,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
+use crate::workflow_engine::durable::lookup_error_code_id_in;
 use crate::workflow_engine::hooks::model::{
     DeclaredEndHooks, EndHookList, HookOwnerRun, HookStartReport, HookSubject,
 };
@@ -295,6 +297,39 @@ pub(crate) async fn end_workflow_run_with_plan_in(
     }
 }
 
+/// The data of the end event of `end`: the data that the caller gave; or,
+/// for a failed run whose stored error is an envelope with an error code of
+/// its code, the id of that code (4 bytes), so that the feed event of the end
+/// carries the code; otherwise none. The code is registered in
+/// `horsies_error_codes` in `tx` when it is new.
+///
+/// Errors: [`BrokerError`] for a statement that failed, and
+/// [`BrokerError::HistoryReadContract`] for a stored error that has the
+/// envelope header and does not decode.
+async fn end_event_data_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    end: &WorkflowRunEnd,
+    deadline: WorkDeadline,
+) -> Result<Option<Vec<u8>>, BrokerError> {
+    if let Some(data) = &end.event_data {
+        return Ok(Some(data.clone()));
+    }
+    let failed = end.end_state == WorkflowRunState::Failed;
+    let envelope = match (&end.result_or_error, failed) {
+        (Some(bytes), true) if is_step_error_envelope(bytes) => bytes,
+        _ => return Ok(None),
+    };
+    let decoded = decode_step_error_envelope(envelope).map_err(|cause| {
+        BrokerError::HistoryReadContract(format!(
+            "the stored error of the failed workflow run {} does not decode: {cause}",
+            end.run.workflow_run_id
+        ))
+    })?;
+    let id = lookup_error_code_id_in(tx, log, &decoded.code, deadline).await?;
+    Ok(Some(id.to_be_bytes().to_vec()))
+}
+
 async fn call_end_function_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -317,6 +352,7 @@ async fn call_end_function_in(
     let route_priorities: Vec<i16> = routes.iter().map(|pair| pair.1).collect();
     let already_held = matches!(end.limit_locks, EndLimitLocks::HeldByTheCaller);
     let end_state = end.end_state.to_db_code();
+    let event_data = end_event_data_in(tx, log, end, deadline).await?;
     let bound = END_WORKFLOW_RUN
         .bind()
         .value(&end.run.workflow_run_id)
@@ -329,7 +365,7 @@ async fn call_end_function_in(
         .value(&end.ending_task_policy)
         .value(&end.ending_cause)
         .value(&end.operator_reason)
-        .value(&end.event_data)
+        .value(&event_data)
         .value(&already_held)
         .value(&limit_ids)
         .value(&digests)

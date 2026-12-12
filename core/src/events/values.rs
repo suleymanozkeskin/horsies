@@ -60,12 +60,6 @@ pub const MAX_RETRY_COUNT: u32 = i32::MAX as u32;
 /// at most [`crate::core::task::options::MAX_RETRIES`].
 pub const MAX_TASK_RETRIES: u32 = crate::core::task::options::MAX_RETRIES;
 
-/// The largest slot index. Slots are numbered from 0 across kinds: the
-/// isolated slots, then the shared async slots, then the shared thread
-/// slots.
-pub const MAX_SLOT_INDEX: u32 =
-    MAX_ISOLATED_CHILDREN + MAX_SHARED_ASYNC_CHILDREN + MAX_SHARED_THREAD_CHILDREN - 1;
-
 /// The name of a task.
 pub type TaskName = BoundedText<MAX_EVENT_TASK_NAME_CHARS>;
 
@@ -98,9 +92,6 @@ pub type RetryCount = BoundedU32<1, MAX_RETRY_COUNT>;
 
 /// The priority of a queue: 1 is claimed first, 100 last.
 pub type Priority = BoundedU32<1, MAX_QUEUE_PRIORITY>;
-
-/// The index of a slot of a worker, from 0.
-pub type SlotIndex = BoundedU32<0, MAX_SLOT_INDEX>;
 
 /// How a run ended after an operator cancelled its task (`cancel_task` with
 /// the policy `INCLUDE_RUNNING`). The cancel statement recorded the attempt as
@@ -165,20 +156,4 @@ pub enum SpanEndState {
     /// At least one send reached the database and its answer was lost: it
     /// may have committed, whatever the sends after it gave.
     CommitUnknown,
-}
-
-/// Why a slot is down: a boot failure that can clear. The worker boots the
-/// slot again later.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum SlotDownCause {
-    /// A boot step failed with an errno of a resource limit.
-    ResourceShortage { errno: ShortageErrno },
-    /// The OS refused a thread that the child starts at boot.
-    ThreadStartRefused,
-    /// The child could not set up its database connection pool while
-    /// another child of the worker served.
-    ChildPoolSetupFailed,
-    /// The child sent no ready frame within its ready bound while another
-    /// child of the worker served.
-    NotReadyInTime,
 }

@@ -1,10 +1,13 @@
 //! The telemetry of a booting worker: its metric registry, the telemetry
-//! value that its points record in, and its metrics endpoint.
+//! value that its points record in, its metrics endpoint, and the inputs of
+//! its handler child.
 //!
 //! A worker whose manifest names a metrics address (`--metrics-listen`)
-//! records its metrics and serves them. A worker with no address records
-//! nothing: each point is one branch, and the snapshot shows the endpoint
-//! `off`.
+//! records its metrics and serves them. A worker whose app has an event
+//! handler, or that asks for worker-ended spans, also records its metrics and
+//! offers its events to an event queue for the handler child, with or
+//! without an address. A worker with neither records nothing: each point is
+//! one branch, and the snapshot shows the endpoint `off`.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,14 +24,21 @@ use std::sync::Arc;
 use super::boot::BootPlan;
 use super::WorkerStart;
 use crate::core::task::DeclaredErrorCodes;
+use crate::events::WorkerIdText;
 use crate::telemetry::declared::warn_folded_names;
 use crate::telemetry::listen::ListenAddress;
 use crate::telemetry::registry::WorkerFacts;
-use crate::telemetry::worker::{TelemetryOn, WorkerTelemetry};
+use crate::telemetry::worker::{
+    EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry, EVENT_QUEUE_CAPACITY,
+};
 use crate::telemetry::worker_registry::{worker_registry, WorkerNames, WorkerRegistry};
-use crate::worker::executor::handler_child::WorkerEndedSpans;
+use crate::worker::executor::handler_child::{
+    span_link, HandlerChildMetrics, SpanQueue, WorkerEndedSpans,
+};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
-use crate::worker_manifest::MetricsEndpoint;
+use crate::worker_manifest::{
+    EventHandlers, MetricsEndpoint, WorkerEndedSpans as ManifestWorkerEndedSpans,
+};
 
 /// What a worker holds for its telemetry.
 #[derive(Clone)]
@@ -75,18 +85,152 @@ pub(super) fn declared_codes_of(codes: &[String]) -> DeclaredErrorCodes {
     }
 }
 
+/// What the handler child of a worker needs from the telemetry boot.
+pub(super) enum HandlerChildNeed {
+    /// The app has no event handler and exports no worker-ended spans: the
+    /// worker starts no handler child.
+    NotNeeded,
+    /// The worker starts a handler child with these inputs.
+    Needed(Box<HandlerChildInputs>),
+}
+
+/// The inputs of the handler child supervision: the queue of the events,
+/// the queue of the span frames and the metric handles.
+pub(super) struct HandlerChildInputs {
+    pub(super) events: EventQueue,
+    pub(super) spans: SpanQueue,
+    pub(super) metrics: HandlerChildMetrics,
+}
+
+/// The telemetry of a booting worker and what its handler child needs.
+pub(super) struct TelemetryBoot {
+    pub(super) parts: WorkerTelemetryParts,
+    pub(super) handler_child: HandlerChildNeed,
+}
+
+/// The event types that the handlers of `manifest` take. Pure.
+fn sent_types_of(handlers: &EventHandlers) -> SentEventTypes {
+    match handlers {
+        EventHandlers::Handlers { handlers } => {
+            SentEventTypes::of(handlers.handlers().iter().map(|handler| handler.event_type))
+        }
+        EventHandlers::NoHandlers => SentEventTypes::of([]),
+    }
+}
+
+/// Whether the worker starts a handler child: the app has an event handler,
+/// or it asked for the spans of the attempts that the worker ends. Pure.
+fn handler_child_wanted(manifest: &crate::worker_manifest::WorkerManifest) -> bool {
+    match (&manifest.handlers, manifest.worker_ended_spans) {
+        (EventHandlers::Handlers { .. }, _) => true,
+        (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::MakeSpans) => true,
+        (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::NoSpans) => false,
+    }
+}
+
 /// The telemetry of the worker `worker_id` of `start` and `plan`.
 ///
-/// A worker with no metrics address gets [`WorkerTelemetryParts::off`].
+/// A worker with no metrics address and no handler child gets
+/// [`WorkerTelemetryParts::off`]. A worker whose app has an event handler,
+/// or that makes worker-ended spans, records its events in an event queue
+/// for its handler child, with or without a metrics address.
 pub(super) fn telemetry_parts_of(
     start: &WorkerStart,
     plan: &BootPlan,
     worker_id: i32,
-) -> WorkerTelemetryParts {
+) -> TelemetryBoot {
     let address = match &start.manifest.metrics_endpoint {
-        MetricsEndpoint::ListenAddress { host, port } => ListenAddress::new(host.clone(), *port),
-        MetricsEndpoint::NoMetricsEndpoint => return WorkerTelemetryParts::off(),
+        MetricsEndpoint::ListenAddress { host, port } => {
+            Some(ListenAddress::new(host.clone(), *port))
+        }
+        MetricsEndpoint::NoMetricsEndpoint => None,
     };
+    let wanted = handler_child_wanted(&start.manifest);
+    if address.is_none() && !wanted {
+        return TelemetryBoot {
+            parts: WorkerTelemetryParts::off(),
+            handler_child: HandlerChildNeed::NotNeeded,
+        };
+    }
+    let registry = registry_of(start, plan, worker_id);
+    let endpoint = match address {
+        Some(address) => endpoint_of(address, Arc::clone(&registry)),
+        None => WorkerEndpoint::NoMetricsEndpoint,
+    };
+    match wanted {
+        false => TelemetryBoot {
+            parts: WorkerTelemetryParts {
+                telemetry: WorkerTelemetry::On(Arc::new(metrics_only(&registry))),
+                endpoint,
+                ended_spans: WorkerEndedSpans::NoSpans,
+            },
+            handler_child: HandlerChildNeed::NotNeeded,
+        },
+        true => with_handler_child(start, worker_id, registry, endpoint),
+    }
+}
+
+/// Telemetry that records metrics and offers events to a handler child.
+fn with_handler_child(
+    start: &WorkerStart,
+    worker_id: i32,
+    registry: Arc<crate::telemetry::registry::Registry>,
+    endpoint: WorkerEndpoint,
+) -> TelemetryBoot {
+    let metrics = match HandlerChildMetrics::of(&registry) {
+        Ok(metrics) => metrics,
+        Err(refused) => {
+            panic!("a worker registry holds the metrics of the handler child: {refused}")
+        }
+    };
+    let (on, events) = match TelemetryOn::with_event_queue(
+        registry,
+        EVENT_QUEUE_CAPACITY,
+        sent_types_of(&start.manifest.handlers),
+    ) {
+        Ok(linked) => linked,
+        Err(refused) => panic!("a worker registry holds the metrics of the points: {refused}"),
+    };
+    let (link, spans) = span_link();
+    let ended_spans = match start.manifest.worker_ended_spans {
+        ManifestWorkerEndedSpans::MakeSpans => WorkerEndedSpans::ToHandlerChild {
+            link,
+            worker_id: match WorkerIdText::new(worker_id.to_string()) {
+                Ok(text) => text,
+                Err(over) => {
+                    panic!("a worker id of an integer has at most 11 characters: {over:?}")
+                }
+            },
+        },
+        ManifestWorkerEndedSpans::NoSpans => WorkerEndedSpans::NoSpans,
+    };
+    TelemetryBoot {
+        parts: WorkerTelemetryParts {
+            telemetry: WorkerTelemetry::On(Arc::new(on)),
+            endpoint,
+            ended_spans,
+        },
+        handler_child: HandlerChildNeed::Needed(Box::new(HandlerChildInputs {
+            events,
+            spans,
+            metrics,
+        })),
+    }
+}
+
+fn metrics_only(registry: &Arc<crate::telemetry::registry::Registry>) -> TelemetryOn {
+    match TelemetryOn::metrics_only(Arc::clone(registry)) {
+        Ok(on) => on,
+        Err(refused) => panic!("a worker registry holds the metrics of the points: {refused}"),
+    }
+}
+
+/// The metric registry of the worker, with the names that the app declares.
+fn registry_of(
+    start: &WorkerStart,
+    plan: &BootPlan,
+    worker_id: i32,
+) -> Arc<crate::telemetry::registry::Registry> {
     let definitions = &start.definitions;
     let tasks: Vec<String> = definitions
         .tasks
@@ -125,15 +269,7 @@ pub(super) fn telemetry_parts_of(
         },
     );
     warn_folded_names(&"the worker metrics", &folded);
-    let on = match TelemetryOn::metrics_only(Arc::clone(&registry)) {
-        Ok(on) => on,
-        Err(refused) => panic!("a worker registry holds the metrics of the points: {refused}"),
-    };
-    WorkerTelemetryParts {
-        telemetry: WorkerTelemetry::On(Arc::new(on)),
-        endpoint: endpoint_of(address, registry),
-        ended_spans: WorkerEndedSpans::NoSpans,
-    }
+    registry
 }
 
 /// The endpoint of `address` that serves `registry`; none without the

@@ -45,6 +45,7 @@ use crate::core::config::worker_profile::{
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::connection_fit::WorkerWorkloadKind;
+use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::placement::{
     plan_own_core, CpuPlacement, PlacementRefused, WorkerThreads,
 };
@@ -66,6 +67,7 @@ use crate::worker::executor::slots::{
     PoolStopReport, SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase, Submitted,
     TaskLimit,
 };
+use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
@@ -427,6 +429,8 @@ pub struct PoolFacts {
     /// The registered stored value limit of the cluster, which every init
     /// frame carries.
     pub stored_value_limit: StoredValueLimitBytes,
+    /// Where the `notice_events` frames of the children go.
+    pub notices: NoticeRoute,
 }
 
 /// The config of the isolated pool of the profile, when it has isolated
@@ -745,8 +749,11 @@ impl WorkerChildren {
         live: &LiveDispatches,
         wake_ups: &LiveWakeUps,
     ) -> Self {
-        let board =
-            Arc::new(PoolBoard::new(child_layout(profile)).with_telemetry(facts.telemetry.clone()));
+        let board = Arc::new(
+            PoolBoard::new(child_layout(profile))
+                .with_telemetry(facts.telemetry.clone())
+                .with_notice_route(facts.notices.clone()),
+        );
         let isolated = isolated_pool_config(profile, launch, facts).map(|config| {
             IsolatedPool::start_with_wake_ups(
                 config,
@@ -800,6 +807,12 @@ impl WorkerChildren {
         threads: &WorkerThreads,
     ) -> Result<ChildrenStart, ChildrenStartFailed> {
         start_children(&self.board, &self.placement, threads, &self.limits).await
+    }
+
+    /// The CPUs of a child that the worker adds to its placement (the
+    /// handler child).
+    pub fn child_cpus(&self) -> ChildCpus {
+        self.placement.child_cpus()
     }
 
     /// A read view of the slots, for the claim plan and the snapshot.

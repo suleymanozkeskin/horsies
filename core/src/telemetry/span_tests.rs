@@ -8,32 +8,79 @@ use super::logs::{LogFormat, LogSubscriber};
 use super::trace_carrier::{
     stored_trace, CarrierRefusalLog, PropagatedTrace, SendTrace, StoredTraceId,
 };
-use crate::events::{ValueForm, EVENT_TYPES};
+use crate::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VALUE_TYPES};
 
-/// The text fields that an event may hold at its top level: names of the
-/// task, the queue and the worker. A field of free text (an input, a result,
-/// an error message) is never one of them.
-const NAME_FIELDS: [&str; 3] = ["task_name", "queue", "worker_id"];
+/// The text fields that an event may hold, each with the type of its
+/// variant, its field and its bound in characters: a name of a task, a
+/// workflow, a schedule or a signal (255), the code of a declared error
+/// (128), the reason of an operator command (1,024) and the detail of a
+/// refused version move, which is made from closed ids (512). A field of
+/// free text (an input, a result, an exception message) is never one of
+/// them.
+const TEXT_FIELDS: [(&str, &str, usize); 10] = [
+    ("TaskRunNoticeSent", "task_name", 255),
+    ("WorkflowRunNoticeStarted", "workflow_name", 255),
+    ("WorkflowRunNoticeEndRequested", "reason", 1_024),
+    ("WorkflowRunNoticeVersionMoveRefused", "detail", 512),
+    ("NameFieldKnown", "value", 255),
+    ("OptionalReasonPresent", "value", 1_024),
+    ("FeedEventNoticeScheduleFireRefused", "schedule", 255),
+    ("FailureNoticeDeclaredError", "code", 128),
+    ("TaskEndCauseNoticeDeclaredError", "code", 128),
+    ("WorkflowEndCauseNoticeDeclaredError", "code", 128),
+];
+
+/// The text fields of the variants of the contract: the type of each
+/// variant, its field and its bound.
+fn text_fields_of_the_variants() -> Vec<(String, &'static str, usize)> {
+    let mut found = Vec::new();
+    for named in EVENT_VALUE_TYPES {
+        match named.shape {
+            NamedShape::Variants { variants } => {
+                for variant in variants {
+                    for field in variant.fields {
+                        match field.form {
+                            ValueForm::Text { max_chars } => {
+                                found.push((variant.type_name.to_owned(), field.name, max_chars));
+                            }
+                            ValueForm::Uuid
+                            | ValueForm::WholeNumber { .. }
+                            | ValueForm::Duration
+                            | ValueForm::Time
+                            | ValueForm::Codes(_)
+                            | ValueForm::Named(_) => {}
+                        }
+                    }
+                }
+            }
+            NamedShape::Choice { .. } => {}
+        }
+    }
+    found
+}
 
 #[test]
-fn no_event_holds_a_text_field_other_than_a_name_of_the_task_the_queue_or_the_worker() {
+fn no_event_holds_a_text_field_other_than_a_name_a_declared_code_or_an_operator_reason() {
     for event in EVENT_TYPES {
         for field in event.fields {
-            match field.form {
-                ValueForm::Text { .. } => assert!(
-                    NAME_FIELDS.contains(&field.name),
-                    "{}.{} is text that is no name",
-                    event.name,
-                    field.name
-                ),
-                ValueForm::Uuid
-                | ValueForm::WholeNumber { .. }
-                | ValueForm::Duration
-                | ValueForm::Time
-                | ValueForm::Codes(_)
-                | ValueForm::Named(_) => {}
-            }
+            assert!(
+                !matches!(field.form, ValueForm::Text { .. }),
+                "{}.{} is text at the top level of an event",
+                event.name,
+                field.name
+            );
         }
+    }
+    for (variant, field, max_chars) in text_fields_of_the_variants() {
+        let allowed = TEXT_FIELDS
+            .iter()
+            .any(|(allowed_variant, allowed_field, bound)| {
+                (*allowed_variant, *allowed_field, *bound) == (variant.as_str(), field, max_chars)
+            });
+        assert!(
+            allowed,
+            "{variant}.{field} is text of up to {max_chars} characters that no rule allows"
+        );
     }
 }
 

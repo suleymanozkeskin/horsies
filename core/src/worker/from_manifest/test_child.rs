@@ -25,11 +25,13 @@ use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::events::{encode_event, AnyEvent, FeedNotice};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, test_producer_manifest, BodyScope, ChildApp, ChildLogSetup,
-    ChildMode, ChildStartHook, ChildWorkflows, DurableBody, DurableBodyFuture, EventLoopWatch,
-    HandlerChildApp, HostCoreWatch, CHILD_MODE_ARGUMENT,
+    ChildMode, ChildStartHook, ChildWorkflows, DurableBody, DurableBodyFuture, EndedSpanScope,
+    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreWatch,
+    CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::workflow_engine::durable::{
@@ -247,12 +249,67 @@ fn test_app() -> ChildApp {
         log_setup: ChildLogSetup::NoSetup,
         family: ClientFamily::Rust,
         body_scope: BodyScope::NoScope,
-        handler_child: HandlerChildApp::without_handlers(),
+        handler_child: HandlerChildApp {
+            handlers: recording_handlers(),
+            start_hook: ChildStartHook::NoHook,
+            ended_spans: EndedSpanScope::NoSpans,
+        },
         event_loop: EventLoopWatch::RuntimeOnly,
         exit: ProcessExit::Standard,
         host_core: HostCoreWatch::NoHostCore,
         workflows,
     }
+}
+
+/// The file in the pid directory where the handler of the test child
+/// records the feed events that it gets, one wire event of the contract on
+/// each line.
+const HANDLER_EVENTS_FILE: &str = "handler-events.log";
+
+/// The path of the file of the recorded handler events in `pid_directory`.
+pub(super) fn handler_events_path(pid_directory: &Path) -> PathBuf {
+    pid_directory.join(HANDLER_EVENTS_FILE)
+}
+
+/// The events that the handler of the test child recorded in
+/// `pid_directory`: the wire text of each, in order. Empty when none was
+/// recorded.
+pub(super) fn recorded_handler_events(pid_directory: &Path) -> Vec<String> {
+    match std::fs::read_to_string(handler_events_path(pid_directory)) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(_absent) => Vec::new(),
+    }
+}
+
+/// The handlers of the test child: one that appends the wire text of each
+/// feed event that it gets to [`HANDLER_EVENTS_FILE`] of the pid directory.
+fn recording_handlers() -> EventHandlerSet {
+    let mut handlers = EventHandlerSet::new();
+    handlers
+        .add_blocking::<FeedNotice>("test.record_notices".to_owned(), |notice| {
+            record_notice(notice)
+        })
+        .expect("the recording handler registers");
+    handlers
+}
+
+fn record_notice(notice: FeedNotice) -> Result<(), HandlerError> {
+    use std::io::Write;
+    let arguments: Vec<OsString> = std::env::args_os().collect();
+    let Some(at) = arguments
+        .iter()
+        .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
+    else {
+        return Err(HandlerError::new("the child has no pid directory argument"));
+    };
+    let path = handler_events_path(Path::new(&arguments[at + 1]));
+    let wire = encode_event(&AnyEvent::from(notice)).map_err(HandlerError::new)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(HandlerError::new)?;
+    writeln!(file, "{wire}").map_err(HandlerError::new)
 }
 
 /// The echo task: returns its input.

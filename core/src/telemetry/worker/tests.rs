@@ -12,18 +12,10 @@ use tokio::time::Instant;
 use super::end_points::EndNoted;
 use super::points::QueueWaitFacts;
 use super::*;
-use crate::events::{AnyEvent, SlotIndex, SlotRecovered};
+use crate::events::AnyEvent;
 use crate::telemetry::registry::SampleValue;
+use crate::test_support::notices::{numbered_notice, numbers_of};
 use crate::test_support::telemetry::{series_of, worker_registry, WatchedTelemetry};
-
-/// An event of slot `slot`.
-fn slot_event(slot: u32) -> SlotRecovered {
-    SlotRecovered {
-        at: Utc::now(),
-        child_execution: Execution::Isolated,
-        slot: SlotIndex::try_from(slot).unwrap(),
-    }
-}
 
 fn capacity(events: usize) -> NonZeroUsize {
     NonZeroUsize::new(events).unwrap()
@@ -36,7 +28,9 @@ async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
         TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(2), SentEventTypes::all())
             .expect("the telemetry of a worker registry");
 
-    let emitted: Vec<Emitted> = (0..3).map(|slot| on.emit(|| slot_event(slot))).collect();
+    let emitted: Vec<Emitted> = (0..3)
+        .map(|slot| on.emit(|| numbered_notice(slot)))
+        .collect();
 
     assert_eq!(
         emitted,
@@ -51,20 +45,9 @@ async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
     );
     match queue.next_batch(capacity(8)).await {
-        EventBatch::Events(events) => assert_eq!(slots_of(&events), vec![0, 1]),
+        EventBatch::Events(events) => assert_eq!(numbers_of(&events), vec![0, 1]),
         EventBatch::LinkClosed => panic!("the queue holds two events"),
     }
-}
-
-/// The slot of each event of `events`, in order.
-fn slots_of(events: &[AnyEvent]) -> Vec<u32> {
-    events
-        .iter()
-        .map(|event| match event {
-            AnyEvent::SlotRecovered(recovered) => recovered.slot.get(),
-            other => panic!("the queue holds only slot events, not {other:?}"),
-        })
-        .collect()
 }
 
 #[tokio::test]
@@ -75,7 +58,7 @@ async fn an_offer_after_the_reader_is_gone_drops_the_event_and_counts_child_down
             .expect("the telemetry of a worker registry");
     drop(queue);
 
-    let emitted = on.emit(|| slot_event(0));
+    let emitted = on.emit(|| numbered_notice(0));
 
     assert_eq!(
         emitted,
@@ -92,7 +75,7 @@ async fn the_queue_ends_after_the_link_is_gone_and_its_events_are_read() {
     let (on, mut queue) =
         TelemetryOn::with_event_queue(worker_registry(), capacity(4), SentEventTypes::all())
             .expect("the telemetry of a worker registry");
-    let _first = on.emit(|| slot_event(0));
+    let _first = on.emit(|| numbered_notice(0));
     drop(on);
 
     let first = queue.next_batch(capacity(4)).await;
@@ -106,45 +89,32 @@ async fn the_queue_ends_after_the_link_is_gone_and_its_events_are_read() {
 }
 
 /// The worker sends its handler child only the event types that the child
-/// takes: an event of another type is not built and not counted as a drop.
+/// takes: an event of a type that no handler takes is not built and not
+/// counted as a drop.
 #[test]
 fn an_event_of_a_type_that_the_child_does_not_take_is_not_built() {
     let registry = worker_registry();
-    let (on, mut queue) = TelemetryOn::with_event_queue(
-        Arc::clone(&registry),
-        capacity(4),
-        SentEventTypes::of([EventTypeName::SlotRecovered]),
-    )
-    .expect("the telemetry of a worker registry");
+    let (on, mut queue) =
+        TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(4), SentEventTypes::of([]))
+            .expect("the telemetry of a worker registry");
     let built = Cell::new(false);
 
     let not_sent = on.emit(|| {
         built.set(true);
-        crate::events::ChildStarted {
-            at: Utc::now(),
-            child_execution: Execution::Isolated,
-            slot: SlotIndex::try_from(0).unwrap(),
-            child_pid: crate::worker::executor::protocol::ProcessId::new(7).unwrap(),
-            boot_duration: std::time::Duration::from_millis(5),
-        }
+        numbered_notice(0)
     });
-    let sent = on.emit(|| slot_event(1));
 
     assert_eq!(not_sent, Emitted::TypeNotSent);
     assert!(!built.get());
-    assert_eq!(sent, Emitted::Offered(Offer::Queued));
-    assert_eq!(slots_of(&queue.take_waiting(capacity(8))), vec![1]);
+    assert!(queue.take_waiting(capacity(8)).is_empty());
     assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 /// A set of types holds each type that it was given, and no other.
 #[test]
 fn a_set_of_sent_types_holds_exactly_its_types() {
-    let sent = SentEventTypes::of([
-        EventTypeName::TaskClaimed,
-        EventTypeName::AttemptEnded,
-        EventTypeName::TaskClaimed,
-    ]);
+    let sent = SentEventTypes::of([EventTypeName::FeedNotice, EventTypeName::FeedNotice]);
+    let none = SentEventTypes::of([]);
 
     let held: Vec<EventTypeName> = EventTypeName::ALL
         .iter()
@@ -152,10 +122,8 @@ fn a_set_of_sent_types_holds_exactly_its_types() {
         .filter(|name| sent.sends(*name))
         .collect();
 
-    assert_eq!(
-        held,
-        vec![EventTypeName::TaskClaimed, EventTypeName::AttemptEnded]
-    );
+    assert_eq!(held, vec![EventTypeName::FeedNotice]);
+    assert!(EventTypeName::ALL.iter().all(|name| !none.sends(*name)));
     assert!(EventTypeName::ALL
         .iter()
         .all(|name| SentEventTypes::all().sends(*name)));
@@ -170,7 +138,7 @@ fn with_no_handler_child_a_point_builds_no_event() {
 
     let emitted = on.emit(|| {
         built.set(true);
-        slot_event(0)
+        numbered_notice(0)
     });
 
     assert_eq!(emitted, Emitted::NotBuilt);

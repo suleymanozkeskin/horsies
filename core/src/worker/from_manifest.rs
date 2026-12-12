@@ -58,6 +58,10 @@
 
 mod attempt_confirmations;
 mod boot;
+mod handler_child_boot;
+#[cfg(test)]
+mod handler_child_served_tests;
+pub use handler_child_boot::HandlerChildEnd;
 mod child_exits;
 pub(crate) mod claimed;
 mod claimed_ahead;
@@ -371,6 +375,8 @@ pub struct WorkerStopped {
     pub children: ChildrenStopped,
     /// The wait for the ends in flight and the close of the end batcher.
     pub end_path: CoordinatorStopped,
+    /// The stop of the handler child.
+    pub handler_child: HandlerChildEnd,
     /// The stop of the spawner thread.
     pub spawner: SpawnerStopReport,
     /// The close of the core pools.

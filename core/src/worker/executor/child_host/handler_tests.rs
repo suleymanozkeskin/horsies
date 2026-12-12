@@ -29,12 +29,10 @@ use super::host::{
 use super::link::{read_frame, FrameWriter};
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::core::config::bounded::BoundedU32;
 use crate::core::error::HorsiesErrorCode;
-use crate::core::task::Execution;
 use crate::events::{
-    AnyEvent, EventDecodeError, EventTypeName, FeedEventNotice, FeedNotice, SlotRecovered,
-    TaskEndCauseNotice, TaskRunNotice,
+    AnyEvent, EventDecodeError, EventTypeName, FeedEventNotice, FeedNotice, TaskEndCauseNotice,
+    TaskRunNotice,
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
@@ -55,14 +53,6 @@ fn roomy() -> NonZeroUsize {
 
 fn time() -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp_nanos(1_700_000_000_123_456_789)
-}
-
-fn slot_recovered(slot: u32) -> SlotRecovered {
-    SlotRecovered {
-        at: time(),
-        child_execution: Execution::Isolated,
-        slot: BoundedU32::try_from(slot).unwrap(),
-    }
 }
 
 /// A feed event of a task run that ended; the run id holds `number`, so a
@@ -93,7 +83,7 @@ async fn ignore_event(_event: FeedNotice) -> Result<(), HandlerError> {
     Ok(())
 }
 
-fn ignore_slot(_event: SlotRecovered) -> Result<(), HandlerError> {
+fn ignore_event_blocking(_event: FeedNotice) -> Result<(), HandlerError> {
     Ok(())
 }
 
@@ -139,7 +129,7 @@ fn counts(handler: &str, errors: u64, dropped: u64) -> HandlerCounts {
 #[test]
 fn a_handler_set_refuses_a_bad_name_a_repeated_name_and_one_handler_too_many() {
     let mut set = EventHandlerSet::new();
-    set.add_blocking::<SlotRecovered>("audit.slots".to_owned(), ignore_slot)
+    set.add_blocking::<FeedNotice>("audit.slots".to_owned(), ignore_event_blocking)
         .unwrap();
     assert_eq!(
         set.add_async::<FeedNotice>("audit.slots".to_owned(), ignore_event),
@@ -156,7 +146,7 @@ fn a_handler_set_refuses_a_bad_name_a_repeated_name_and_one_handler_too_many() {
     }
     assert_eq!(set.len(), 1);
     for index in 1..MAX_EVENT_HANDLERS {
-        set.add_blocking::<SlotRecovered>(format!("audit.slots.{index}"), ignore_slot)
+        set.add_blocking::<FeedNotice>(format!("audit.slots.{index}"), ignore_event_blocking)
             .unwrap();
     }
     assert_eq!(set.len(), MAX_EVENT_HANDLERS);
@@ -210,14 +200,14 @@ fn the_manifest_names_each_handler_and_its_event_type_in_registration_order() {
     assert_eq!(set.manifest(), EventHandlers::NoHandlers);
     set.add_async::<FeedNotice>("audit.claims".to_owned(), ignore_event)
         .unwrap();
-    set.add_blocking::<SlotRecovered>("audit.slots".to_owned(), ignore_slot)
+    set.add_blocking::<FeedNotice>("audit.slots".to_owned(), ignore_event_blocking)
         .unwrap();
     let names: Vec<(&str, EventTypeName)> = set.names().collect();
     assert_eq!(
         names,
         vec![
             ("audit.claims", EventTypeName::FeedNotice),
-            ("audit.slots", EventTypeName::SlotRecovered),
+            ("audit.slots", EventTypeName::FeedNotice),
         ]
     );
     assert_eq!(
@@ -226,16 +216,16 @@ fn the_manifest_names_each_handler_and_its_event_type_in_registration_order() {
             "kind": "HANDLERS",
             "handlers": [
                 {"name": "audit.claims", "event_type": "FeedNotice"},
-                {"name": "audit.slots", "event_type": "SlotRecovered"}
+                {"name": "audit.slots", "event_type": "FeedNotice"}
             ]
         })
     );
 }
 
-/// Each handler gets the events of its own type only, in the order of the
-/// offers; two handlers of one type each get every event of it.
+/// Each handler gets every event of its type, in the order of the offers:
+/// handlers of one type do not share events.
 #[test]
-fn each_handler_takes_only_the_events_of_its_type() {
+fn each_handler_gets_every_event_of_its_type_in_the_order_of_the_offers() {
     let (claims_seen, claims) = channel::<u32>();
     let (slots_seen, slots) = channel::<u32>();
     let (slots_again_seen, slots_again) = channel::<u32>();
@@ -248,31 +238,41 @@ fn each_handler_takes_only_the_events_of_its_type() {
         },
     )
     .unwrap();
-    set.add_blocking::<SlotRecovered>("slots".to_owned(), move |event| {
-        let _sent = slots_seen.send(event.slot.get());
+    set.add_blocking::<FeedNotice>("slots".to_owned(), move |event| {
+        let _sent = slots_seen.send(number_of(&event));
         Ok(())
     })
     .unwrap();
-    set.add_async::<SlotRecovered>(
+    set.add_async::<FeedNotice>(
         "slots.again".to_owned(),
-        async move |event: SlotRecovered| -> Result<(), HandlerError> {
-            let _sent = slots_again_seen.send(event.slot.get());
+        async move |event: FeedNotice| -> Result<(), HandlerError> {
+            let _sent = slots_again_seen.send(number_of(&event));
             Ok(())
         },
     )
     .unwrap();
     let running = set.start(roomy()).unwrap();
-    for event in [
-        AnyEvent::from(task_ended(1)),
-        AnyEvent::from(slot_recovered(3)),
-        AnyEvent::from(task_ended(2)),
-        AnyEvent::from(slot_recovered(4)),
-    ] {
-        running.offer(&event);
+    for number in [1, 3, 2, 4] {
+        running.offer(&AnyEvent::from(task_ended(number)));
     }
-    assert_eq!([next(&claims), next(&claims)], [1, 2]);
-    assert_eq!([next(&slots), next(&slots)], [3, 4]);
-    assert_eq!([next(&slots_again), next(&slots_again)], [3, 4]);
+    let order = [1, 3, 2, 4];
+    assert_eq!(
+        [next(&claims), next(&claims), next(&claims), next(&claims)],
+        order
+    );
+    assert_eq!(
+        [next(&slots), next(&slots), next(&slots), next(&slots)],
+        order
+    );
+    assert_eq!(
+        [
+            next(&slots_again),
+            next(&slots_again),
+            next(&slots_again),
+            next(&slots_again)
+        ],
+        order
+    );
     let tallies = running.tallies();
     assert_eq!(
         small_runtime().block_on(running.stop(WAIT)),
@@ -298,10 +298,10 @@ fn a_handler_that_panics_or_fails_is_counted_and_takes_its_next_event() {
     let (async_seen, async_slots) = channel::<u32>();
     let (blocking_seen, blocking_slots) = channel::<u32>();
     let mut set = EventHandlerSet::new();
-    set.add_async::<SlotRecovered>(
+    set.add_async::<FeedNotice>(
         "async.flaky".to_owned(),
-        async move |event: SlotRecovered| -> Result<(), HandlerError> {
-            match event.slot.get() {
+        async move |event: FeedNotice| -> Result<(), HandlerError> {
+            match number_of(&event) {
                 0 => panic!("the async handler panicked at slot 0"),
                 1 => Err(HandlerError::new("the async handler failed at slot 1")),
                 slot => {
@@ -312,8 +312,8 @@ fn a_handler_that_panics_or_fails_is_counted_and_takes_its_next_event() {
         },
     )
     .unwrap();
-    set.add_blocking::<SlotRecovered>("blocking.flaky".to_owned(), move |event| {
-        match event.slot.get() {
+    set.add_blocking::<FeedNotice>("blocking.flaky".to_owned(), move |event| {
+        match number_of(&event) {
             0 => panic!("the blocking handler panicked at slot 0"),
             1 => Err(HandlerError::new("the blocking handler failed at slot 1")),
             slot => {
@@ -325,7 +325,7 @@ fn a_handler_that_panics_or_fails_is_counted_and_takes_its_next_event() {
     .unwrap();
     let running = set.start(roomy()).unwrap();
     for slot in 0..=2 {
-        running.offer(&AnyEvent::from(slot_recovered(slot)));
+        running.offer(&AnyEvent::from(task_ended(slot)));
     }
     assert_eq!(next(&async_slots), 2);
     assert_eq!(next(&blocking_slots), 2);
@@ -335,7 +335,7 @@ fn a_handler_that_panics_or_fails_is_counted_and_takes_its_next_event() {
         [counts("async.flaky", 2, 0), counts("blocking.flaky", 2, 0)]
     );
     // Both threads live: each takes one more event after its failures.
-    running.offer(&AnyEvent::from(slot_recovered(5)));
+    running.offer(&AnyEvent::from(task_ended(5)));
     assert_eq!(next(&async_slots), 5);
     assert_eq!(next(&blocking_slots), 5);
     assert_eq!(
@@ -354,10 +354,10 @@ fn a_blocking_handler_drops_its_events_and_the_others_take_theirs() {
     let released = Arc::new(Mutex::new(released));
     let (free_took, free_slots) = channel::<u32>();
     let mut set = EventHandlerSet::new();
-    set.add_async::<SlotRecovered>(
+    set.add_async::<FeedNotice>(
         "stuck".to_owned(),
-        async move |event: SlotRecovered| -> Result<(), HandlerError> {
-            let _sent = stuck_took.send(event.slot.get());
+        async move |event: FeedNotice| -> Result<(), HandlerError> {
+            let _sent = stuck_took.send(number_of(&event));
             // Blocks the thread of this handler, and its runtime, until the
             // test releases it.
             let _released = released.lock().unwrap().recv();
@@ -365,18 +365,18 @@ fn a_blocking_handler_drops_its_events_and_the_others_take_theirs() {
         },
     )
     .unwrap();
-    set.add_blocking::<SlotRecovered>("free".to_owned(), move |event| {
-        let _sent = free_took.send(event.slot.get());
+    set.add_blocking::<FeedNotice>("free".to_owned(), move |event| {
+        let _sent = free_took.send(number_of(&event));
         Ok(())
     })
     .unwrap();
     let capacity = NonZeroUsize::new(2).unwrap();
     let running = set.start(capacity).unwrap();
-    running.offer(&AnyEvent::from(slot_recovered(0)));
+    running.offer(&AnyEvent::from(task_ended(0)));
     assert_eq!(next(&stuck_slots), 0);
     assert_eq!(next(&free_slots), 0);
     for slot in 1..=5 {
-        running.offer(&AnyEvent::from(slot_recovered(slot)));
+        running.offer(&AnyEvent::from(task_ended(slot)));
         // The free handler takes each event before the next offer.
         assert_eq!(next(&free_slots), slot);
     }
@@ -403,14 +403,14 @@ fn the_stop_names_a_handler_that_does_not_drain_in_time() {
     let (release, released) = channel::<()>();
     let released = Arc::new(Mutex::new(released));
     let mut set = EventHandlerSet::new();
-    set.add_blocking::<SlotRecovered>("slow".to_owned(), move |event| {
-        let _sent = took.send(event.slot.get());
+    set.add_blocking::<FeedNotice>("slow".to_owned(), move |event| {
+        let _sent = took.send(number_of(&event));
         let _released = released.lock().unwrap().recv();
         Ok(())
     })
     .unwrap();
     let running = set.start(roomy()).unwrap();
-    running.offer(&AnyEvent::from(slot_recovered(0)));
+    running.offer(&AnyEvent::from(task_ended(0)));
     assert_eq!(next(&taken), 0);
     let drain = Duration::from_millis(100);
     let started = std::time::Instant::now();
@@ -441,8 +441,8 @@ async fn the_service_hands_out_the_events_and_reports_the_totals_of_each_handler
     let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
     let (slots_seen, slots) = channel::<u32>();
     let mut set = EventHandlerSet::new();
-    set.add_blocking::<SlotRecovered>("slots".to_owned(), move |event| {
-        let _sent = slots_seen.send(event.slot.get());
+    set.add_blocking::<FeedNotice>("slots".to_owned(), move |event| {
+        let _sent = slots_seen.send(number_of(&event));
         Ok(())
     })
     .unwrap();
@@ -464,9 +464,9 @@ async fn the_service_hands_out_the_events_and_reports_the_totals_of_each_handler
         serve_handlers(running, &EndedSpans::none(), writer, &mut frames, times).await
     });
     let batch = events_frame(&[
-        AnyEvent::from(slot_recovered(1)),
         AnyEvent::from(task_ended(1)),
-        AnyEvent::from(slot_recovered(2)),
+        AnyEvent::from(task_ended(1)),
+        AnyEvent::from(task_ended(2)),
     ]);
     parent.send(ParentFrame::Events(batch)).await.unwrap();
     let seen = tokio::task::block_in_place(|| [next(&slots), next(&slots)]);
@@ -504,7 +504,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
     let (ours, _theirs) = UnixStream::pair().unwrap();
     let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
     let mut set = EventHandlerSet::new();
-    set.add_blocking::<SlotRecovered>("slots".to_owned(), ignore_slot)
+    set.add_blocking::<FeedNotice>("slots".to_owned(), ignore_event_blocking)
         .unwrap();
     let running = set.start(roomy()).unwrap();
     let (parent, mut frames) = tokio::sync::mpsc::channel(8);
@@ -567,7 +567,7 @@ fn the_start_hooks_of_the_handler_child_run_in_order_and_a_failure_exits_173() {
     };
     let mut handlers = EventHandlerSet::new();
     handlers
-        .add_blocking::<SlotRecovered>("slots".to_owned(), ignore_slot)
+        .add_blocking::<FeedNotice>("slots".to_owned(), ignore_event_blocking)
         .unwrap();
     let app = HandlerChildApp {
         handlers,
@@ -647,11 +647,11 @@ fn the_first_failure_and_then_one_per_bound_are_logged() {
 /// unknown event type each reach no handler, with their cause.
 #[test]
 fn an_event_decodes_on_its_own_and_a_bad_event_names_its_cause() {
-    let event = AnyEvent::from(slot_recovered(7));
+    let event = AnyEvent::from(task_ended(7));
     let wire = WireEvent::of(&event).unwrap();
     assert_eq!(decode_wire_event(wire.as_str()).unwrap(), event);
     assert!(matches!(
-        decode_wire_event("[\"SlotRecovered\","),
+        decode_wire_event("[\"FeedNotice\","),
         Err(UndecodedEvent::NotJson(_))
     ));
     assert!(matches!(

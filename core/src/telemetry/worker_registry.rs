@@ -147,12 +147,16 @@ mod tests {
         );
         assert_eq!(
             registry.labels().schedules.texts(),
-            ["nightly", DeclaredSource::ScheduleNames.fallback()]
+            [
+                "nightly",
+                DeclaredSource::ScheduleNames.fallback(),
+                crate::telemetry::labels::DATA_SCHEDULE_LABEL
+            ]
         );
         assert_eq!(registry.labels().error_codes.declared(), ["NOT_FOUND"]);
         let info = series_of(&registry, MetricId::WorkerInfo);
         assert_eq!(info.len(), 1);
-        assert_eq!(info[0].0, ["0.8.0", "default", "worker-1"]);
+        assert_eq!(info[0].0, ["0.8.0", "default"]);
     }
 
     fn folded_name(set: DeclaredSource, name: &str, reason: FoldReason) -> FoldedName {

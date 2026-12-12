@@ -565,10 +565,13 @@ fn confirmation_worker_with_metrics(
 /// serves it.
 async fn ended_run_wake_ups(port: u16) -> u64 {
     let (_head, text) = get(port, "/metrics").await;
-    let prefix = "horsies_workflow_wake_ups_total{seat_end=\"WORKFLOW_RUN_ENDED\"} ";
+    let metric = "horsies_workflow_wake_ups_total{";
+    let seat_end = "seat_end=\"WORKFLOW_RUN_ENDED\"} ";
     text.lines()
-        .find_map(|line| line.strip_prefix(prefix))
-        .map_or(0, |count| count.trim().parse().expect("a counter value"))
+        .filter(|line| line.starts_with(metric))
+        .filter_map(|line| line.split_once(seat_end))
+        .map(|(_, count)| count.trim().parse::<u64>().expect("a counter value"))
+        .sum()
 }
 
 /// Waits until the worker on `port` counts `expected` wake-ups that ended

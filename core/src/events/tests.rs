@@ -396,6 +396,45 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             }),
         ),
         (
+            "workflow_ended_completed",
+            workflow_notice(WorkflowRunNotice::Ended {
+                run: vector_run(),
+                event_seq: 18,
+                end: RunEndKind::Completed,
+                cause: WorkflowEndCauseNotice::NoCause,
+                command: CommandNotice::NoCommand,
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
+            "workflow_ended_failed_with_a_declared_error_code",
+            workflow_notice(WorkflowRunNotice::Ended {
+                run: vector_run(),
+                event_seq: 19,
+                end: RunEndKind::Failed,
+                cause: WorkflowEndCauseNotice::DeclaredError {
+                    code: text("QUOTA_EXHAUSTED"),
+                },
+                command: CommandNotice::NoCommand,
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
+            "workflow_ended_cancelled_by_a_command",
+            workflow_notice(WorkflowRunNotice::Ended {
+                run: vector_run(),
+                event_seq: 20,
+                end: RunEndKind::Cancelled,
+                cause: WorkflowEndCauseNotice::Stored {
+                    cause: WorkflowStateChangeCause::ALL[9],
+                },
+                command: command.clone(),
+                reason: OptionalReason::Present {
+                    value: text("customer asked"),
+                },
+            }),
+        ),
+        (
             "workflow_state_changed_by_a_command",
             workflow_notice(WorkflowRunNotice::StateChanged {
                 run: vector_run(),
@@ -503,7 +542,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
     ]
 }
 
-/// The other feed events and the retired child slot events of the vectors.
+/// The other feed events of the vectors.
 fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
     vec![
         (
@@ -527,49 +566,6 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
                 refused_at: time(VECTOR_AT + 1),
                 skipped_before: number(2),
             }),
-        ),
-        (
-            "child_started",
-            ChildStarted {
-                at: time(VECTOR_AT),
-                child_execution: Execution::SharedThread,
-                slot: number(3),
-                child_pid: pid(4243),
-                boot_duration: Duration::from_nanos(850_000_000),
-            }
-            .into(),
-        ),
-        (
-            "child_replaced",
-            ChildReplaced {
-                at: time(VECTOR_AT),
-                child_execution: Execution::Isolated,
-                slot: number(0),
-                child_pid: pid(4242),
-                reason: ReplaceReason::MemoryLimit,
-            }
-            .into(),
-        ),
-        (
-            "slot_down",
-            SlotDown {
-                at: time(VECTOR_AT),
-                child_execution: Execution::SharedAsync,
-                slot: number(1),
-                cause: SlotDownCause::ResourceShortage {
-                    errno: ShortageErrno::Emfile,
-                },
-            }
-            .into(),
-        ),
-        (
-            "slot_recovered",
-            SlotRecovered {
-                at: time(VECTOR_AT),
-                child_execution: Execution::SharedAsync,
-                slot: number(1),
-            }
-            .into(),
         ),
     ]
 }
@@ -676,11 +672,9 @@ fn every_feed_event_variant_has_a_vector() {
     };
     let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
     for (_, event) in vector_events() {
-        if let AnyEvent::FeedNotice(_) = &event {
-            // The event tag, the feed event variant, and the variant of the
-            // run event.
-            seen.insert(tags(encode_event(&event).unwrap(), 3));
-        }
+        // The event tag, the feed event variant, and the variant of the run
+        // event.
+        seen.insert(tags(encode_event(&event).unwrap(), 3));
     }
     let leaf_variants = |type_name: &str| -> BTreeSet<&'static str> {
         match value_type(type_name).shape {
@@ -688,17 +682,20 @@ fn every_feed_event_variant_has_a_vector() {
             NamedShape::Choice { .. } => BTreeSet::new(),
         }
     };
+    let path_is = |path: &Vec<String>, family: &str, variant: &str| {
+        path.get(1).map(String::as_str) == Some(family)
+            && path.get(2).map(String::as_str) == Some(variant)
+    };
     for variant in leaf_variants("TaskRunNotice") {
         assert!(
-            seen.iter()
-                .any(|path| path.get(2).map(String::as_str) == Some(variant)),
+            seen.iter().any(|path| path_is(path, "TaskRun", variant)),
             "no vector of the task run event {variant}"
         );
     }
     for variant in leaf_variants("WorkflowRunNotice") {
         assert!(
             seen.iter()
-                .any(|path| path.get(2).map(String::as_str) == Some(variant)),
+                .any(|path| path_is(path, "WorkflowRun", variant)),
             "no vector of the workflow run event {variant}"
         );
     }
@@ -1101,19 +1098,103 @@ fn a_name_over_its_bound_refuses_the_conversion_with_its_field() {
     ));
 }
 
+/// The most JSON bytes of one character of a text: a control character is
+/// written as `\u00XX`.
+const MOST_JSON_BYTES_PER_CHAR: usize = 6;
+
+/// The most characters of the digits of a JSON whole number of `min` to
+/// `max`, with its sign.
+fn number_bytes(min: i64, max: i64) -> usize {
+    min.to_string().len().max(max.to_string().len())
+}
+
+/// The most bytes that the wire form of a value of `form` can have. Walks
+/// the closed types of the contract; `depth` bounds the walk (the types of
+/// the contract nest less than 8 deep).
+fn most_wire_bytes(form: ValueForm, depth: usize) -> usize {
+    assert!(depth < 8, "the types of the contract nest less than 8 deep");
+    match form {
+        ValueForm::Uuid => 38,
+        ValueForm::Text { max_chars } => 2 + max_chars * MOST_JSON_BYTES_PER_CHAR,
+        ValueForm::WholeNumber { min, max } => number_bytes(min, max),
+        ValueForm::Duration => u64::MAX.to_string().len(),
+        ValueForm::Time => number_bytes(i64::MIN, i64::MAX),
+        ValueForm::Codes(union) => union
+            .catalogs
+            .iter()
+            .flat_map(|catalog| catalog.members.iter())
+            .map(|member| member.value.len() + 2)
+            .max()
+            .expect("a code union has a member"),
+        ValueForm::Named(name) => match value_type(name).shape {
+            NamedShape::Choice { values } => values
+                .iter()
+                .map(|value| value.value.len() + 2)
+                .max()
+                .expect("a choice has a value"),
+            NamedShape::Variants { variants } => variants
+                .iter()
+                .map(|variant| most_variant_bytes(variant, depth + 1))
+                .max()
+                .expect("a variant type has a variant"),
+        },
+    }
+}
+
+/// `["tag", field, ...]` with the largest fields.
+fn most_variant_bytes(variant: &VariantType, depth: usize) -> usize {
+    let fields: usize = variant
+        .fields
+        .iter()
+        .map(|field| 1 + most_wire_bytes(field.form, depth))
+        .sum();
+    2 + variant.tag.len() + 2 + fields
+}
+
+/// The largest wire event of the contract, in bytes.
+fn largest_wire_event_bytes() -> usize {
+    EVENT_TYPES
+        .iter()
+        .map(|event| {
+            let fields: usize = event
+                .fields
+                .iter()
+                .map(|field| 1 + most_wire_bytes(field.form, 0))
+                .sum();
+            2 + event.name.len() + 2 + fields
+        })
+        .max()
+        .expect("the contract has an event type")
+}
+
+/// The largest wire event of contract 20, computed by walking the closed
+/// types (every text at its bound, at 6 JSON bytes per character; every
+/// number with its most digits). The doc of `MAX_EVENT_WIRE_BYTES` states
+/// this sum.
+const LARGEST_WIRE_EVENT_BYTES: usize = 7_183;
+
 #[test]
-fn the_most_text_of_the_largest_event_is_inside_the_frame_bound() {
-    let reason = "é".repeat(MAX_EVENT_REASON_CHARS);
+fn the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it() {
+    let largest = largest_wire_event_bytes();
+    assert_eq!(largest, LARGEST_WIRE_EVENT_BYTES);
+    let bound = crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES;
+    assert!(largest <= bound, "{largest} over {bound}");
+    assert!(
+        bound - largest < 2 * 1024,
+        "the bound {bound} is more than 2 KiB over the largest event {largest}"
+    );
+}
+
+#[test]
+fn an_event_with_the_longest_reason_of_control_characters_encodes_inside_the_bound() {
+    let reason = "\u{1}".repeat(MAX_EVENT_REASON_CHARS);
     let event = workflow_notice(WorkflowRunNotice::EndRequested {
         run: vector_run(),
         window_ends_at: TimeField::NotPacked,
         reason: text(&reason),
     });
     let bytes = encode_event(&event).unwrap().to_string().len();
-    assert!(
-        bytes <= crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES,
-        "{bytes}"
-    );
+    assert!(bytes <= largest_wire_event_bytes(), "{bytes}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1217,13 +1298,7 @@ type TypeCheck = (EventTypeName, fn(&AnyEvent) -> bool);
 /// type of the union, so a new type fails here until it is added.
 #[test]
 fn of_event_gives_the_record_of_its_own_type_only() {
-    let checks: [TypeCheck; 5] = [
-        (EventTypeName::FeedNotice, is_of::<FeedNotice>),
-        (EventTypeName::ChildStarted, is_of::<ChildStarted>),
-        (EventTypeName::ChildReplaced, is_of::<ChildReplaced>),
-        (EventTypeName::SlotDown, is_of::<SlotDown>),
-        (EventTypeName::SlotRecovered, is_of::<SlotRecovered>),
-    ];
+    let checks: [TypeCheck; 1] = [(EventTypeName::FeedNotice, is_of::<FeedNotice>)];
     assert_eq!(checks.len(), EventTypeName::ALL.len());
     let events = vector_events();
     for name in EventTypeName::ALL {

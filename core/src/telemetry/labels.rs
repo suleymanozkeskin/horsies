@@ -577,8 +577,7 @@ impl LabelValue for ReleaseReason {
 
 /// Why a child ended and was replaced (the `reason` label of
 /// the children-replaced metric): the loss causes of a child, and the
-/// reasons why a child retires after a task. The `reason` of a
-/// `ChildReplaced` event too.
+/// reasons why a child retires after a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
 pub enum ReplaceReason {
     /// The child died by itself.

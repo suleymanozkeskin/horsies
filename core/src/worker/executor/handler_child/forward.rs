@@ -30,13 +30,15 @@
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
-use crate::db::CorePool;
+use crate::db::{CorePool, FeedTap, TapFeedOutcome};
 use crate::events::{notice_of, FeedNotice};
 use crate::feed::decode::{decode_event, needs_of, read_facts, DecodeFacts, NameCache};
 use crate::feed::packed::{decode_group, PackedEvent};
@@ -218,6 +220,127 @@ fn offer(decoding: &Decoding, notice: FeedNotice) {
             match emitted {
                 Emitted::Offered(_) => Counts::add(&decoding.counts.events_offered, 1),
                 Emitted::NotBuilt | Emitted::TypeNotSent => {}
+            }
+        }
+    }
+}
+
+/// How often the pump of a parent tap takes the groups that the commits of
+/// the parent pools kept. It is the longest delay that a committed event
+/// waits before the forwarder gets it.
+pub const PARENT_TAP_PUMP_INTERVAL: Duration = Duration::from_millis(50);
+
+/// A pool that already had a tap, so the parent tap cannot take its events.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the {pool} pool of the worker already taps its feed events, so its commits cannot reach the \
+     event handlers"
+)]
+pub struct ParentTapRefused {
+    /// The name of the pool.
+    pub pool: &'static str,
+}
+
+/// The tap of the parent pools of a worker and the task that gives its
+/// groups to the forwarder. The events that the parent commits itself (the
+/// end of a task, an incident, a scheduler fire, a reaper end) take this
+/// path; the events of the children take the `notice_events` frames.
+pub struct ParentTap {
+    tap: Arc<FeedTap>,
+    forwarder: Arc<NoticeForwarder>,
+    stop: CancellationToken,
+    task: super::AbortOnDrop,
+}
+
+impl ParentTap {
+    /// Tap `pools` (each with its name, for an error) into one tap, and start
+    /// the task that gives its groups to `forwarder` every
+    /// [`PARENT_TAP_PUMP_INTERVAL`]. Runs on the current runtime.
+    ///
+    /// A pool that appears twice in `pools` (one pool serves two purposes) is
+    /// tapped once.
+    ///
+    /// Errors: [`ParentTapRefused`] for the first pool that already had a
+    /// tap. A pool that was tapped before it keeps the tap.
+    pub fn start(
+        pools: &[(&'static str, Arc<CorePool>)],
+        forwarder: Arc<NoticeForwarder>,
+    ) -> Result<Self, ParentTapRefused> {
+        let tap = Arc::new(FeedTap::new());
+        let mut tapped: Vec<&Arc<CorePool>> = Vec::with_capacity(pools.len());
+        for (name, pool) in pools {
+            // A worker may use one pool for two purposes: it taps once.
+            if tapped.iter().any(|seen| Arc::ptr_eq(seen, pool)) {
+                continue;
+            }
+            tapped.push(pool);
+            match pool.tap_feed(Arc::clone(&tap)) {
+                TapFeedOutcome::Tapped => {}
+                TapFeedOutcome::AlreadyTapped => return Err(ParentTapRefused { pool: name }),
+            }
+        }
+        let stop = CancellationToken::new();
+        let task = super::AbortOnDrop(tokio::spawn(pump_tap(
+            Arc::clone(&tap),
+            Arc::clone(&forwarder),
+            stop.clone(),
+        )));
+        Ok(Self {
+            tap,
+            forwarder,
+            stop,
+            task,
+        })
+    }
+
+    /// The groups that the tap dropped at its bound since it started.
+    pub fn dropped_groups(&self) -> u64 {
+        self.tap.dropped_groups()
+    }
+
+    /// Stop the pump after one last pass over the groups that the tap holds.
+    /// Call it after the last commit of the parent.
+    pub async fn stop(mut self) {
+        self.stop.cancel();
+        match (&mut self.task.0).await {
+            Ok(()) => {}
+            Err(joined) => {
+                tracing::error!("the pump of the parent feed tap ended abnormally: {joined}");
+            }
+        }
+        give_groups(&self.tap, &self.forwarder);
+    }
+}
+
+async fn pump_tap(tap: Arc<FeedTap>, forwarder: Arc<NoticeForwarder>, stop: CancellationToken) {
+    let mut dropped_seen = 0_u64;
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            () = tokio::time::sleep(PARENT_TAP_PUMP_INTERVAL) => {}
+        }
+        give_groups(&tap, &forwarder);
+        let dropped_now = tap.dropped_groups();
+        if dropped_now > dropped_seen {
+            tracing::warn!(
+                "the feed tap of the worker dropped {} groups at its bound; the feed holds their \
+                 events",
+                dropped_now - dropped_seen
+            );
+            dropped_seen = dropped_now;
+        }
+    }
+}
+
+/// Offer each group of `tap` to `forwarder` as one batch.
+fn give_groups(tap: &FeedTap, forwarder: &NoticeForwarder) {
+    for group in tap.take() {
+        let count = usize::try_from(group.event_count).unwrap_or(0);
+        match NoticeBatch::new(count, group.packed) {
+            Ok(batch) => forwarder.offer(batch),
+            Err(refused) => {
+                tracing::error!("a group of the parent feed tap is not forwarded: {refused}");
+                Counts::add(&forwarder.counts.groups_undecodable, 1);
             }
         }
     }

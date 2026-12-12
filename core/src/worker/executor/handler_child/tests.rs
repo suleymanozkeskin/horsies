@@ -12,14 +12,13 @@ use serde_json::json;
 
 use super::*;
 use crate::core::task::Execution;
-use crate::events::{
-    decode_event, AnyEvent, ChildStarted, EventTypeName, SlotIndex, SlotRecovered,
-};
+use crate::events::{decode_event, AnyEvent, EventTypeName};
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
 use crate::telemetry::worker::{Emitted, Offer, SentEventTypes, TelemetryOn};
+use crate::test_support::notices::{numbered_notice, numbers_of};
 use crate::test_support::telemetry::series_of;
 use crate::worker::executor::protocol::BoundedText;
 use crate::worker::executor::protocol::{
@@ -133,9 +132,9 @@ impl Harness {
         }
     }
 
-    /// Offer the `SlotRecovered` event of slot `slot`.
-    fn offer(&self, slot: u32) -> Emitted {
-        self.points.emit(|| slot_recovered(slot))
+    /// Offer the notice numbered `number`.
+    fn offer(&self, number: u32) -> Emitted {
+        self.points.emit(|| numbered_notice(number))
     }
 
     /// The state of the child now.
@@ -152,14 +151,6 @@ impl Harness {
         let took = began.elapsed();
         let _report = self.spawner.stop(SPAWNER_STOP_WAIT);
         (stopped, took)
-    }
-}
-
-fn slot_recovered(slot: u32) -> SlotRecovered {
-    SlotRecovered {
-        at: Utc::now(),
-        child_execution: Execution::Isolated,
-        slot: SlotIndex::try_from(slot).unwrap(),
     }
 }
 
@@ -210,15 +201,9 @@ fn recorded(dir: &TestDir) -> Vec<AnyEvent> {
         .collect()
 }
 
-/// The slot of each `SlotRecovered` event of `events`.
+/// The number of each event of `events`.
 fn recovered_slots(events: &[AnyEvent]) -> Vec<u32> {
-    events
-        .iter()
-        .map(|event| match event {
-            AnyEvent::SlotRecovered(recovered) => recovered.slot.get(),
-            other => panic!("the child takes only SlotRecovered here, not {other:?}"),
-        })
-        .collect()
+    numbers_of(events)
 }
 
 /// A handler child that boots, then keeps the body of each frame in `dir`.
@@ -467,32 +452,18 @@ async fn a_full_queue_drops_and_counts_queue_full() {
     assert_eq!(stopped, HandlerChildStopped::Ended);
 }
 
-/// Only the event types that a handler takes reach the child: an event of
-/// another type is not built, not sent and not counted as a drop.
+/// An event of a type that no handler takes does not reach the child: it is
+/// not built, not sent and not counted as a drop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_event_types_that_the_child_takes_reach_it() {
+async fn an_event_of_a_type_that_no_handler_takes_does_not_reach_the_child() {
     let dir = TestDir::new();
-    let child = Harness::start(
-        recording_child(&dir),
-        bounds(),
-        SentEventTypes::of([EventTypeName::SlotRecovered]),
-        64,
-    );
+    let child = Harness::start(recording_child(&dir), bounds(), SentEventTypes::of([]), 64);
     let _first = child.run.first_boot().await;
 
-    let started = child.points.emit(|| ChildStarted {
-        at: Utc::now(),
-        child_execution: Execution::Isolated,
-        slot: SlotIndex::try_from(0).unwrap(),
-        child_pid: ProcessId::new(42).unwrap(),
-        boot_duration: Duration::from_millis(3),
-    });
-    let recovered = child.offer(1);
-    until_recorded(&dir, 1).await;
+    let offered = child.offer(1);
 
-    assert_eq!(started, Emitted::TypeNotSent);
-    assert_eq!(recovered, Emitted::Offered(Offer::Queued));
-    assert_eq!(recovered_slots(&recorded(&dir)), vec![1]);
+    assert_eq!(offered, Emitted::TypeNotSent);
+    assert!(recorded(&dir).is_empty());
     assert!(series_of(&child.registry, MetricId::EventsDropped).is_empty());
     let (stopped, _took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);

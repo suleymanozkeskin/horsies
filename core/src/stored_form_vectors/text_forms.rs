@@ -7,7 +7,10 @@ use crate::broker::outbox::{
     decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
     DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, TaskRerunCommandPayload,
 };
-use crate::broker::repeat::{decode_text_form, encode_text_form, TextFormError, TextFormKind};
+use crate::broker::repeat::{
+    decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
+    TextFormKind,
+};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
@@ -113,4 +116,60 @@ fn task_list_cursor_and_deferred_call_rerun_forms_round_trip() {
         decoded,
         DecodedCallerCommand::TaskRerun(Box::new(rerun_payload))
     );
+}
+
+/// The golden texts of the feed position: a group with the place inside it
+/// (payload of 11 bytes: group 8, tag 1, event index 2). A change of the
+/// payload or of the text frame changes these texts; a stored position of an
+/// earlier build would then not parse.
+#[test]
+fn the_feed_position_text_form_has_golden_vectors() {
+    let vectors = [
+        (
+            FeedPositionText {
+                group: 0,
+                within: FeedPositionWithin::EndOfGroup,
+            },
+            "fp_AQUAAAAAAAAAAAIAAGITzvM",
+        ),
+        (
+            FeedPositionText {
+                group: 987_654_321,
+                within: FeedPositionWithin::Event { index: 3 },
+            },
+            "fp_AQUAAAAAOt5osQEAAx-T2OQ",
+        ),
+        (
+            FeedPositionText {
+                group: i64::MAX,
+                within: FeedPositionWithin::Event { index: u16::MAX },
+            },
+            "fp_AQV__________wH__zVL3D0",
+        ),
+    ];
+    for (position, text) in vectors {
+        assert_eq!(position.to_text().unwrap(), text, "{position:?}");
+        assert_eq!(FeedPositionText::parse(text).unwrap(), position);
+    }
+}
+
+/// An end-of-group position with an event index, an unknown tag and a payload
+/// of another length are refused.
+#[test]
+fn a_feed_position_with_a_bad_payload_is_refused() {
+    let bad_payloads: [&[u8]; 3] = [
+        &[0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 1],
+        &[0, 0, 0, 0, 0, 0, 0, 1, 9, 0, 0],
+        &[0, 0, 0, 0, 0, 0, 0, 1, 2],
+    ];
+    for payload in bad_payloads {
+        let text = encode_text_form(TextFormKind::FeedPosition, payload).unwrap();
+        assert!(
+            matches!(
+                FeedPositionText::parse(&text),
+                Err(TextFormError::Malformed { .. })
+            ),
+            "{payload:?}"
+        );
+    }
 }

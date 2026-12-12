@@ -59,6 +59,7 @@ fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
     }
 }
 

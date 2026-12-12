@@ -27,8 +27,8 @@ use uuid::Uuid;
 use crate::worker::claim_pass::{PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::outcome::settlement_of;
 use crate::worker::executor::slots::{
-    ChildExitReport, ChildExitShare, ClaimedTask, SettledChildExit, Settlement, WakeUpExitShare,
-    WakeUpSettlement,
+    ChildExitReport, ChildExitShare, ClaimedTask, ExitDecision, SettledChildExit, Settlement,
+    WakeUpExitShare, WakeUpSettlement,
 };
 use crate::worker::probation::{ChildOccupantFacts, WakeUpOccupantFacts};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, ExitedWakeUp, WorkerCoordinator};
@@ -335,15 +335,18 @@ pub(super) async fn settle_exit_share(
     coordinator: &WorkerCoordinator,
     dispatched: &Dispatched,
     share: &ChildExitShare,
-) -> Settlement {
+) -> (Settlement, ExitDecision) {
     let exit = share.exit();
     let settled = exit
         .settle_once(|| settle_exit(coordinator, dispatched, exit))
         .await;
-    match settled.ends.get(&share.task_run_id()) {
-        Some(settlement) => *settlement,
-        None => panic!(
-            "the settlement of a child exit has no end for its occupant {}",
+    match (
+        settled.ends.get(&share.task_run_id()),
+        settled.decisions.get(&share.task_run_id()),
+    ) {
+        (Some(settlement), Some(decision)) => (*settlement, *decision),
+        (Some(_) | None, None) | (None, Some(_)) => panic!(
+            "the settlement of a child exit has no end or no decision for its occupant {}",
             share.task_run_id()
         ),
     }
@@ -411,6 +414,7 @@ async fn settle_exit(
         .collect();
     SettledChildExit {
         ends,
+        decisions: settlement.decisions.into_iter().collect(),
         wake_up_ends: settlement.wake_up_outcomes.into_iter().collect(),
     }
 }

@@ -523,15 +523,10 @@ async fn assert_an_end_event_names_its_state(h: &GraphTestHarness) {
         events.iter().any(|event| matches!(
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::StateChanged {
-                    state: crate::feed::event::FeedField::Known(
-                        crate::catalog::WorkflowRunStateCode::Ended
-                    ),
-                    ..
-                }
+                crate::feed::event::WorkflowRunEvent::Ended { .. }
             )
         )),
-        "an ending event names the state after it: {events:?}"
+        "an end event is the end of the run: {events:?}"
     );
 }
 

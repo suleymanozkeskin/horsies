@@ -30,7 +30,7 @@ use super::feed_values::{
     NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
     OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField, SignalDeliveryNotice,
     SmallNumber, SmallNumberField, StateField, StepField, StepNumber, TaskEndCauseNotice,
-    TaskRunNotice, TimeField, WorkflowRunNotice,
+    TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use super::records::FeedNotice;
 use crate::catalog::WorkflowRunStateCode;
@@ -39,7 +39,7 @@ use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
     FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, RunOrigin,
     ScheduleFireRefused, SignalDelivery, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
-    WorkflowRunEvent,
+    WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::worker::executor::protocol::BoundedText;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
@@ -247,6 +247,21 @@ fn end_cause(source: &TaskRunEndCause) -> Result<TaskEndCauseNotice, NoticeRefus
     })
 }
 
+fn workflow_end_cause(
+    source: &WorkflowRunEndCause,
+) -> Result<WorkflowEndCauseNotice, NoticeRefusal> {
+    Ok(match source {
+        WorkflowRunEndCause::NoCause => WorkflowEndCauseNotice::NoCause,
+        WorkflowRunEndCause::BuiltIn(code) => WorkflowEndCauseNotice::BuiltIn { code: *code },
+        WorkflowRunEndCause::DeclaredError(declared_error) => {
+            WorkflowEndCauseNotice::DeclaredError {
+                code: declared(&declared_error.code)?,
+            }
+        }
+        WorkflowRunEndCause::Stored(cause) => WorkflowEndCauseNotice::Stored { cause: *cause },
+    })
+}
+
 fn failure_field(source: &FeedField<AttemptFailureCode>) -> Result<FailureField, NoticeRefusal> {
     Ok(field_of!(
         FailureField,
@@ -407,6 +422,21 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             event_seq: *event_seq,
             cause: *cause,
             state: state_field(state),
+            command: command(issued),
+            reason: optional_reason("reason", reason)?,
+        }),
+        WorkflowRunEvent::Ended {
+            run,
+            event_seq,
+            end,
+            cause,
+            command: issued,
+            reason,
+        } => Ok(WorkflowRunNotice::Ended {
+            run: *run,
+            event_seq: *event_seq,
+            end: *end,
+            cause: workflow_end_cause(cause)?,
             command: command(issued),
             reason: optional_reason("reason", reason)?,
         }),

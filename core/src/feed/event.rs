@@ -102,6 +102,24 @@ pub(crate) enum TaskRunEndCause {
     DeclaredError(DeclaredErrorCode),
 }
 
+/// Why a workflow run ended, as the stored end event holds it. The end event
+/// holds the state that the run ended in, the cause of its ending as the
+/// engine wrote it, and, for a run that failed with an error code of its
+/// code, that code. It never holds the data or the message of the error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorkflowRunEndCause {
+    /// The run completed: no cause.
+    NoCause,
+    /// The run failed with a code that horsies wrote.
+    BuiltIn(BuiltInCode),
+    /// The run failed with a code that its code declared.
+    DeclaredError(DeclaredErrorCode),
+    /// The cause that the engine stored with the end: why the run ended, when
+    /// no error code of its code is packed (an operator or a run that failed
+    /// it, a cancel, a deadline, a join that was not met).
+    Stored(WorkflowStateChangeCause),
+}
+
 /// The failure code of a superseded attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AttemptFailureCode {
@@ -210,7 +228,19 @@ pub(crate) enum WorkflowRunEvent {
         run: Uuid,
         facts: WakeUpEndFacts,
     },
-    /// A state change with its cause and the state after it.
+    /// The run ended. The packed end event holds the end state (a terminal
+    /// state after a state change), the stored cause, and for a failure with
+    /// an error code its code.
+    Ended {
+        run: Uuid,
+        event_seq: i64,
+        end: RunEndKind,
+        cause: WorkflowRunEndCause,
+        command: Option<CommandFacts>,
+        reason: Option<String>,
+    },
+    /// A state change with its cause and the state after it. A state change
+    /// into a terminal state is [`WorkflowRunEvent::Ended`].
     StateChanged {
         run: Uuid,
         event_seq: i64,

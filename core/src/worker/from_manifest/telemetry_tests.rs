@@ -80,7 +80,7 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     until("an attempt in the metrics", END_WAIT, || async {
         let (_head, text) = get(port, "/metrics").await;
         text.contains(&format!(
-            "horsies_task_attempts_total{{task=\"{TASK_NAME}\",queue=\"default\",execution=\"ISOLATED\",outcome=\"COMPLETED\",error_code=\"\"}} 1"
+            "horsies_task_attempts_total{{task=\"{TASK_NAME}\",execution=\"ISOLATED\",outcome=\"COMPLETED\",error_code=\"\"}} 1"
         ))
     })
     .await;

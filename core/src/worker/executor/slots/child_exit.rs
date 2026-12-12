@@ -84,10 +84,21 @@ pub enum WakeUpSettlement {
     NotWritten,
 }
 
+/// How the coordinator decided the end of an attempt that was lost with its
+/// child: the seat end and the built-in code that the end row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitDecision {
+    pub seat_end: crate::catalog::SeatEndCode,
+    pub error_code: crate::catalog::BuiltInCode,
+}
+
 /// What the settlement of one child exit wrote, for each occupant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledChildExit {
     pub ends: HashMap<Uuid, Settlement>,
+    /// The end that the coordinator decided for each attempt occupant, by
+    /// task run.
+    pub decisions: HashMap<Uuid, ExitDecision>,
     /// The end written for each wake-up occupant, by workflow run.
     pub wake_up_ends: HashMap<Uuid, WakeUpSettlement>,
 }
@@ -341,6 +352,7 @@ mod tests {
                     (first, Settlement::NotHeld),
                     (second, Settlement::LeftToRecovery),
                 ]),
+                decisions: HashMap::new(),
                 wake_up_ends: HashMap::new(),
             }
         };

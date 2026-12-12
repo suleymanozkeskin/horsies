@@ -65,10 +65,10 @@ pub(super) fn tell_replaced(
     leave: ChildLeave,
 ) {
     match (child, leave) {
-        (GenerationChild::Booted(pid), ChildLeave::For(reason)) => {
+        (GenerationChild::Booted(_pid), ChildLeave::For(reason)) => {
             board
                 .telemetry()
-                .child_replaced(board.class_of(index), index, pid, reason);
+                .child_replaced(board.class_of(index), reason);
         }
         (GenerationChild::NotBooted, _) | (GenerationChild::Booted(_), ChildLeave::AtPoolStop) => {}
     }

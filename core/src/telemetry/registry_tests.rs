@@ -400,12 +400,12 @@ fn a_duration_counts_in_the_first_bucket_whose_bound_holds_it() {
     let record = registry
         .histogram::<(Execution,)>(MetricId::TaskRecordDuration)
         .expect("the handle of the metric");
-    let one_day = Duration::from_secs(86_400);
+    let last_bound = Duration::from_secs(60);
     for duration in [
         Duration::from_millis(5),
         Duration::from_millis(5) + Duration::from_nanos(1),
-        one_day,
-        one_day + Duration::from_nanos(1),
+        last_bound,
+        last_bound + Duration::from_nanos(1),
     ] {
         assert_eq!(
             record.observe((Execution::Isolated,), duration),
@@ -413,15 +413,18 @@ fn a_duration_counts_in_the_first_bucket_whose_bound_holds_it() {
         );
     }
     let mut buckets = vec![0_u64; COMPACT_BUCKET_BOUNDS.len() + 1];
-    buckets[0] = 1;
+    // The bounds are 1 ms, 5 ms, 10 ms, ... 60 s: 5 ms holds in the second
+    // bucket, a nanosecond more in the third, 60 s in the last bound, and a
+    // nanosecond more only in the `+Inf` bucket.
     buckets[1] = 1;
-    buckets[20] = 1;
-    buckets[21] = 1;
+    buckets[2] = 1;
+    buckets[10] = 1;
+    buckets[11] = 1;
     assert_eq!(
         family(&registry, MetricId::TaskRecordDuration).series[0].value,
         SampleValue::Histogram {
             buckets,
-            sum_micros: 5_000 + 5_000 + 86_400_000_000 + 86_400_000_000,
+            sum_micros: 5_000 + 5_000 + 60_000_000 + 60_000_000,
         }
     );
 }

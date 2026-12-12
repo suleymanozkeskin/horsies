@@ -77,7 +77,7 @@ pub(super) fn durable_version(name: &str) -> WorkflowVersionDeclaration {
 
 /// The definitions of [`definitions`] with the two durable functions of the
 /// core test child and the workflow class.
-fn durable_definitions() -> AppDefinitions {
+pub(super) fn durable_definitions() -> AppDefinitions {
     let mut definitions = definitions();
     definitions.retention_classes = vec![
         task_class(),

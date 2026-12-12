@@ -40,7 +40,7 @@ use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     FeedEvent, FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects,
     RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup, SuspectRun, TaskRunEndCause,
-    TaskRunEvent, WakeUpEndFacts, WorkflowRunEvent,
+    TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
 use crate::feed::layouts::{
@@ -95,6 +95,12 @@ pub(crate) struct Needs {
 }
 
 impl Needs {
+    /// The ids of the error codes that the window needs.
+    #[cfg(test)]
+    pub(crate) fn error_code_ids(&self) -> &BTreeSet<i32> {
+        &self.error_codes
+    }
+
     /// The needs of the workflow versions `ids` alone.
     pub(crate) fn of_workflow_versions(ids: BTreeSet<i32>) -> Needs {
         Needs {
@@ -159,6 +165,7 @@ pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEv
                 needs.signal_names.extend(consumed_signal_name_id(event));
                 needs.signal_names.extend(refused_signal_name_id(event));
                 needs.workflow_versions.extend(moved_to_version_id(event));
+                needs.error_codes.extend(ended_error_code_id(event));
             }
             FeedEventKind::WakeUpEnded => {}
         }
@@ -983,7 +990,10 @@ fn decode_workflow_event(
     let event = &body_event;
     let seq = event.number;
     let decoded = match stored_kind {
-        WorkflowEventKind::StateChange => state_changed(event, run, trailer)?,
+        WorkflowEventKind::StateChange => match ended_state_of(trailer) {
+            Some(end) => ended(event, run, end, facts)?,
+            None => state_changed(event, run, trailer)?,
+        },
         WorkflowEventKind::Quarantined => quarantined(event, run)?,
         WorkflowEventKind::NonTaskStepChange => WorkflowRunEvent::StepRecorded {
             run,
@@ -1129,6 +1139,82 @@ fn state_changed(
         command: command_facts(event)?,
         reason: event.reason.clone(),
     })
+}
+
+/// The end kind of a state change into a terminal state: the stored state
+/// after the event is completed, failed, cancelled or expired. `None`: the
+/// event is not an end. Pure.
+fn ended_state_of(trailer: WorkflowEventTrailer) -> Option<RunEndKind> {
+    let stored = trailer
+        .state_after
+        .and_then(|code| WorkflowRunState::from_db_code(i16::from(code)))?;
+    match stored {
+        WorkflowRunState::Completed => Some(RunEndKind::Completed),
+        WorkflowRunState::Failed => Some(RunEndKind::Failed),
+        WorkflowRunState::Cancelled => Some(RunEndKind::Cancelled),
+        WorkflowRunState::Expired => Some(RunEndKind::DeadlinePassed),
+        WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused => None,
+    }
+}
+
+/// The end of a workflow run. The body of its data is the command facts (0,
+/// 16, 32 or 36 bytes), or for a failure with an error code of the run's
+/// code the id of the code (4 bytes).
+fn ended(
+    event: &PackedEvent,
+    run: Uuid,
+    end: RunEndKind,
+    facts: &DecodeFacts,
+) -> Result<WorkflowRunEvent, EventDecodeError> {
+    let stored = WorkflowStateChangeCause::from_db_code(event.detail).ok_or(
+        EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "state change cause",
+            code: i64::from(event.detail),
+        },
+    )?;
+    let (cause, command) = match (end, event.data.len()) {
+        (RunEndKind::Failed, 4) => {
+            let id = i32_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
+                kind: event.kind,
+                expected: "the id of the error code of a failed run",
+                bytes: event.data.len(),
+            })?;
+            let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
+            let cause = BuiltInCode::from_str_code(&text).map_or(
+                WorkflowRunEndCause::DeclaredError(DeclaredErrorCode { code: text }),
+                WorkflowRunEndCause::BuiltIn,
+            );
+            (cause, None)
+        }
+        (RunEndKind::Completed, _) => (WorkflowRunEndCause::NoCause, command_facts(event)?),
+        (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, _) => {
+            (WorkflowRunEndCause::Stored(stored), command_facts(event)?)
+        }
+    };
+    Ok(WorkflowRunEvent::Ended {
+        run,
+        event_seq: event.number,
+        end,
+        cause,
+        command,
+        reason: event.reason.clone(),
+    })
+}
+
+/// The id of the error code that the end event of a failed workflow run
+/// packs (the 4 bytes of the body). Pure.
+fn ended_error_code_id(event: &PackedEvent) -> Option<i32> {
+    let is_state_change = event.code == WorkflowEventKind::StateChange.to_db_code();
+    let (body, trailer) = split_workflow_event_data(&event.data)?;
+    let failed = matches!(ended_state_of(trailer), Some(RunEndKind::Failed));
+    let id = i32_at(body, 0).filter(|_| body.len() == 4);
+    id.filter(|_| is_state_change && failed)
 }
 
 fn quarantined(event: &PackedEvent, run: Uuid) -> Result<WorkflowRunEvent, EventDecodeError> {

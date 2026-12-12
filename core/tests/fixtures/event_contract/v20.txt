@@ -3,43 +3,6 @@ version 20
 event FeedNotice
   event: FeedEventNotice
 
-event ChildStarted
-  at: Time
-  child_execution: Execution
-  slot: WholeNumber(0..=3071)
-  child_pid: WholeNumber(1..=2147483647)
-  boot_duration: Duration
-
-event ChildReplaced
-  at: Time
-  child_execution: Execution
-  slot: WholeNumber(0..=3071)
-  child_pid: WholeNumber(1..=2147483647)
-  reason: ReplaceReason
-
-event SlotDown
-  at: Time
-  child_execution: Execution
-  slot: WholeNumber(0..=3071)
-  cause: SlotDownCause
-
-event SlotRecovered
-  at: Time
-  child_execution: Execution
-  slot: WholeNumber(0..=3071)
-
-choice Execution: ISOLATED | SHARED_ASYNC | SHARED_THREAD
-
-choice ShortageErrno: EMFILE | ENFILE | ENOMEM | EAGAIN
-
-choice ReplaceReason: CHILD_DIED | CHANNEL_LOST | PROTOCOL_VIOLATION | PROTOCOL_MISMATCH | KILLED_BY_PARENT | SLOT_DEFECT | SPAWNER_STOPPED | TASK_COUNT | MEMORY_LIMIT | SECOND_CANCEL | LOOP_BLOCKED | LEFTOVER_WORK | AT_DEADLINE | CORE_STOPPED | CLAIM_LOST | FRESH_CHILD | DRAIN_TIME_REACHED | WAKE_UP_STUCK
-
-variants SlotDownCause
-  ResourceShortage(errno: ShortageErrno)
-  ThreadStartRefused
-  ChildPoolSetupFailed
-  NotReadyInTime
-
 choice SignalDeliveryNotice: DELIVERED | BUFFERED
 
 choice InboxItemNotice: STEP_ENDED | SIGNAL_ARRIVED | CHILD_ENDED | COMMAND | OTHER_RUN_CHANGED | REPLY_ARRIVED
@@ -101,16 +64,6 @@ variants SmallNumberField
   NotPacked
   DroppedByRetention
 
-variants WorkerNumberField
-  Known(value: WholeNumber(-2147483648..=2147483647))
-  NotPacked
-  DroppedByRetention
-
-variants OptionalCountField
-  Known(value: OptionalCount)
-  NotPacked
-  DroppedByRetention
-
 variants StateField
   Known(value: Codes(WorkflowRunStateCode))
   NotPacked
@@ -140,6 +93,12 @@ variants TaskEndCauseNotice
   Deadline(cause: Codes(DeadlineCause))
   DeclaredError(code: Text(128))
 
+variants WorkflowEndCauseNotice
+  NoCause
+  BuiltIn(code: Codes(BuiltInCode))
+  DeclaredError(code: Text(128))
+  Stored(cause: Codes(WorkflowStateChangeCause))
+
 variants CommandIssuerNotice
   Operator
   TaskRun(task_run: Uuid)
@@ -160,6 +119,7 @@ variants WorkflowRunNotice
   EndRequested(run: Uuid, window_ends_at: TimeField, reason: Text(1024))
   SignalConsumed(run: Uuid, signal: NameField, signal_seq: SequenceField, step: StepField)
   WakeUpEnded(run: Uuid, generation: WholeNumber(-9223372036854775808..=9223372036854775807), began_at: Time, ended_at: Time, worker_id: WholeNumber(-2147483648..=2147483647), steps_recorded: WholeNumber(-2147483648..=2147483647), ended_how: Codes(SeatEndCode), exit_kind: OptionalExitKind, exit_value: OptionalCount)
+  Ended(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), end: Codes(RunEndKind), cause: WorkflowEndCauseNotice, command: CommandNotice, reason: OptionalReason)
   StateChanged(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), cause: Codes(WorkflowStateChangeCause), state: StateField, command: CommandNotice, reason: OptionalReason)
   Quarantined(run: Uuid, quarantine_seq: WholeNumber(-9223372036854775808..=9223372036854775807), reason: Codes(QuarantineReason), since: Time)
   CommandApplied(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), command: CommandNotice, reason: OptionalReason)
@@ -169,12 +129,12 @@ variants WorkflowRunNotice
   SignalNotConsumedAtEnd(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), signal: NameField)
   DuplicateInboxItemDropped(run: Uuid, item_kind: InboxItemNotice)
   VersionMoved(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: SmallNumberField)
-  VersionMoveRefused(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: SmallNumberField)
+  VersionMoveRefused(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: SmallNumberField, detail: Text(512))
 
 variants FeedEventNotice
   TaskRun(event: TaskRunNotice)
   WorkflowRun(event: WorkflowRunNotice)
-  ChildProcessIncident(incident_id: WholeNumber(-9223372036854775808..=9223372036854775807), at: Time, execution_mode: IncidentModeNotice, exit_kind: Codes(ChildProcessExitKind), worker_id: WorkerNumberField, exit_value: OptionalCountField, suspect_count: SmallNumberField)
+  ChildProcessIncident(incident_id: WholeNumber(-9223372036854775808..=9223372036854775807), at: Time, execution_mode: IncidentModeNotice, exit_kind: Codes(ChildProcessExitKind), worker_id: WholeNumber(-2147483648..=2147483647), exit_value: OptionalCount, suspect_count: WholeNumber(0..=65535))
   ScheduleFireRefused(schedule: Text(255), fire_time: Time, code: FireRefusalNotice, refused_at: Time, skipped_before: WholeNumber(0..=4294967295))
 
 codes ChildProcessExitKind: ChildProcessExitKind
@@ -187,10 +147,10 @@ codes CancelCause: CancelCause
 
 codes DeadlineCause: DeadlineCause
 
+codes WorkflowStateChangeCause: WorkflowStateChangeCause
+
 codes RunEndKind: RunEndKind
 
 codes SeatEndCode: SeatEndCode
-
-codes WorkflowStateChangeCause: WorkflowStateChangeCause
 
 codes QuarantineReason: QuarantineReason

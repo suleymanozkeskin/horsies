@@ -370,6 +370,87 @@
       ]
     },
     {
+      "name": "workflow_ended_completed",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            18,
+            "COMPLETED",
+            [
+              "NoCause"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_ended_failed_with_a_declared_error_code",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            19,
+            "FAILED",
+            [
+              "DeclaredError",
+              "QUOTA_EXHAUSTED"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_ended_cancelled_by_a_command",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            20,
+            "CANCELLED",
+            [
+              "Stored",
+              "ENDING_BY_OPERATOR_CANCEL"
+            ],
+            [
+              "Command",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
+              [
+                "DurableRun",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+                4
+              ]
+            ],
+            [
+              "Present",
+              "customer asked"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "workflow_state_changed_by_a_command",
       "wire": [
         "FeedNotice",
@@ -587,7 +668,8 @@
             17,
             [
               "NotPacked"
-            ]
+            ],
+            "the call at step 3 has another input"
           ]
         ]
       ]
@@ -602,19 +684,11 @@
           1700000000123456789,
           "SHARED_THREAD",
           "OS_SIGNAL",
+          3,
           [
-            "Known",
-            3
+            "Absent"
           ],
-          [
-            "Known",
-            [
-              "Absent"
-            ]
-          ],
-          [
-            "DroppedByRetention"
-          ]
+          2
         ]
       ]
     },
@@ -630,50 +704,6 @@
           1700000000123456790,
           2
         ]
-      ]
-    },
-    {
-      "name": "child_started",
-      "wire": [
-        "ChildStarted",
-        1700000000123456789,
-        "SHARED_THREAD",
-        3,
-        4243,
-        850000000
-      ]
-    },
-    {
-      "name": "child_replaced",
-      "wire": [
-        "ChildReplaced",
-        1700000000123456789,
-        "ISOLATED",
-        0,
-        4242,
-        "MEMORY_LIMIT"
-      ]
-    },
-    {
-      "name": "slot_down",
-      "wire": [
-        "SlotDown",
-        1700000000123456789,
-        "SHARED_ASYNC",
-        1,
-        [
-          "ResourceShortage",
-          "EMFILE"
-        ]
-      ]
-    },
-    {
-      "name": "slot_recovered",
-      "wire": [
-        "SlotRecovered",
-        1700000000123456789,
-        "SHARED_ASYNC",
-        1
       ]
     }
   ]

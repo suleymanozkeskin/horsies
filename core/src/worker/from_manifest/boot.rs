@@ -20,6 +20,9 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::claimed::{execution_of, QueueNames};
+use super::handler_child_boot::{
+    HandlerChildParts, HandlerChildStart, NoticePipeline, NoticeStart,
+};
 use super::notices::{
     served_route_demands, served_wake_up_route_ids, subscribe_worker_notices, ServingNotices,
     WorkerNotices,
@@ -28,7 +31,7 @@ use super::registry_refresh::RegistryRefresh;
 use super::services::{
     start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
-use super::worker_telemetry::{telemetry_parts_of, WorkerTelemetryParts};
+use super::worker_telemetry::{telemetry_parts_of, HandlerChildNeed, WorkerTelemetryParts};
 use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
 };
@@ -74,6 +77,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
+use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
@@ -638,6 +642,9 @@ pub(crate) struct ServingParts {
     pub(super) feed_sequencer: super::feed_sequencer::FeedSequencerLoop,
     pub(super) router: StopNoticeRouter,
     pub(super) notices: ServingNotices,
+    /// The notice pipeline and the handler child of the app's event
+    /// handlers.
+    pub(super) handler: HandlerParts,
     pub(super) drain_timeout: Duration,
     pub(super) recovery_every: Duration,
     /// The interval of the worker state snapshots.
@@ -755,15 +762,16 @@ async fn boot_connected(
         .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
+    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id);
     let context = BootContext {
         start,
         plan,
         pools: &pools,
         listener: connection.listener(),
         log,
-        telemetry: telemetry_parts_of(start, plan, ids.worker_id),
+        telemetry: booted_telemetry.parts,
     };
-    match boot_serving(&context, &ids, &beats, stop).await {
+    match boot_serving(&context, &ids, &beats, stop, booted_telemetry.handler_child).await {
         Ok(serving) => Ok((beats, serving)),
         Err(refused) => {
             beats.stop();
@@ -788,6 +796,7 @@ async fn boot_serving(
     ids: &RegisteredIds,
     beats: &StartedBeats,
     stop: &CancellationToken,
+    handler_need: HandlerChildNeed,
 ) -> Result<ServingStart, WorkerStartRefused> {
     log_boot_step(BootStep::PartitionCoverage);
     let _covered = ensure_partition_coverage(
@@ -807,14 +816,30 @@ async fn boot_serving(
     let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
     let (relays, notices) = start_relays_and_notices(context, &setup).await?;
     log_boot_step(BootStep::Children);
-    let (children, spawner, started) =
-        match start_children(context, ids.worker_id, beats, stop).await {
-            Ok(started) => started,
-            Err(refused) => {
-                relays.close();
-                return Err(refused);
-            }
-        };
+    let notices_pipeline = NoticePipeline::start(&NoticeStart {
+        handlers: &context.start.manifest.handlers,
+        pools: context.pools.pools(),
+        log: context.log,
+        telemetry: &context.telemetry.telemetry,
+    });
+    let (children, spawner, started) = match start_children(
+        context,
+        ids.worker_id,
+        beats,
+        stop,
+        notices_pipeline.route(),
+    )
+    .await
+    {
+        Ok(started) => started,
+        Err(refused) => {
+            relays.close();
+            notices_pipeline.stop().await;
+            return Err(refused);
+        }
+    };
+    let handler_child = start_handler_child(context, handler_need, &spawner, &children);
+    handler_child.log_first_boot().await;
     let router = StopNoticeRouter::start(RouterStart {
         subscription: notices.stop_notices,
         live: beats.live.clone(),
@@ -830,6 +855,10 @@ async fn boot_serving(
         scheduler,
         router,
         notices: notices.serving,
+        handler: HandlerParts {
+            notices: notices_pipeline,
+            child: handler_child,
+        },
     };
     let serving = serving_parts_of(context, ids, beats, running, setup);
     Ok(match started {
@@ -881,12 +910,37 @@ async fn start_relays_and_notices(
 
 /// The parts of a booting worker that run before its coordinator exists.
 struct RunningParts {
+    handler: HandlerParts,
     relays: AppOutboxRelays,
     children: WorkerChildren,
     spawner: Spawner,
     scheduler: SchedulerRun,
     router: StopNoticeRouter,
     notices: ServingNotices,
+}
+
+/// The event handler parts of a worker: the notice pipeline and the handler
+/// child.
+pub(crate) struct HandlerParts {
+    pub(super) notices: NoticePipeline,
+    pub(super) child: HandlerChildParts,
+}
+
+/// The handler child of the worker, started on `spawner` when the telemetry
+/// boot asked for one.
+fn start_handler_child(
+    context: &BootContext<'_>,
+    need: HandlerChildNeed,
+    spawner: &Spawner,
+    children: &WorkerChildren,
+) -> HandlerChildParts {
+    HandlerChildParts::start(HandlerChildStart {
+        need,
+        launch: &context.plan.launch,
+        stored_value_limit: context.plan.stored_value_limit,
+        cpus: children.child_cpus(),
+        spawner: spawner.handle(),
+    })
 }
 
 /// The serving parts of a worker registered as `ids` with the claim setup
@@ -939,6 +993,7 @@ fn serving_parts_of(
         },
         router: running.router,
         notices: running.notices,
+        handler: running.handler,
         drain_timeout: profile.drain_timeout.get(),
         recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
         snapshot_every: Duration::from_millis(
@@ -976,6 +1031,7 @@ async fn start_children(
     worker_id: i32,
     beats: &StartedBeats,
     stop: &CancellationToken,
+    notices: NoticeRoute,
 ) -> Result<(WorkerChildren, Spawner, FirstGeneration), WorkerStartRefused> {
     let plan = context.plan;
     let profile = &plan.selected.profile;
@@ -988,6 +1044,7 @@ async fn start_children(
         workload: plan.workload,
         telemetry: context.telemetry.telemetry.clone(),
         stored_value_limit: plan.stored_value_limit,
+        notices,
     };
     let children = WorkerChildren::start(
         profile,

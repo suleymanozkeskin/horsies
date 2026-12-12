@@ -1,20 +1,21 @@
-//! The span of an attempt that the worker killed at its deadline: the worker
-//! offers the facts of the span when it has a handler child, from the claim,
-//! the placement and the end that it read, and offers nothing otherwise.
+//! The span of an attempt that the worker ended: one killed at its deadline,
+//! and one lost with its child. The worker offers the facts of the span when
+//! it has a handler child, from the claim, the placement and the end that it
+//! read or that the coordinator decided, and offers nothing otherwise.
 
 use std::time::Duration;
 
 use chrono::Utc;
 use tokio::time::Instant;
 
-use super::serve::offer_killed_span;
+use super::serve::{offer_killed_span, offer_lost_span};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::task::Execution;
 use crate::worker::executor::handler_child::{span_link, WorkerEndedSpans};
 use crate::worker::executor::protocol::{BoundedText, ProcessId};
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::scripted::claimed_task_for_tests;
-use crate::worker::executor::slots::{ChildPlacement, Placed, RetryPlacement};
+use crate::worker::executor::slots::{ChildPlacement, ExitDecision, Placed, RetryPlacement};
 
 fn placed() -> ChildPlacement {
     ChildPlacement::Placed(Placed {
@@ -82,6 +83,52 @@ fn an_attempt_that_no_child_took_or_that_did_not_fail_offers_no_span_frame() {
 
     offer_killed_span(&spans, &task, &ChildPlacement::NotPlaced, &timed_out());
     offer_killed_span(&spans, &task, &placed(), &ReadEnd::EndUnknown);
+
+    assert!(queue.take_waiting().is_empty());
+}
+
+fn lost_with_its_child() -> ExitDecision {
+    ExitDecision {
+        seat_end: SeatEndCode::LostInReusedChildProcess,
+        error_code: BuiltInCode::AttemptLostWhenReusedChildProcessDied,
+    }
+}
+
+#[test]
+fn an_attempt_lost_with_its_child_gets_a_span_frame_with_the_end_that_the_coordinator_decided() {
+    let (spans, queue) = to_handler_child();
+    let task = claimed_task_for_tests(12, Execution::Isolated);
+
+    offer_lost_span(&spans, &task, &placed(), lost_with_its_child());
+
+    let frames = queue.take_waiting();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].task_id, task.task_id);
+    assert_eq!(frames[0].seat_end, SeatEndCode::LostInReusedChildProcess);
+    assert_eq!(
+        frames[0].error_code,
+        BuiltInCode::AttemptLostWhenReusedChildProcessDied
+    );
+    assert_eq!(frames[0].child_execution, Execution::Isolated);
+}
+
+#[test]
+fn an_attempt_lost_with_its_child_offers_no_span_frame_without_a_handler_child_or_a_placement() {
+    let (spans, queue) = to_handler_child();
+    let task = claimed_task_for_tests(12, Execution::Isolated);
+
+    offer_lost_span(
+        &WorkerEndedSpans::NoSpans,
+        &task,
+        &placed(),
+        lost_with_its_child(),
+    );
+    offer_lost_span(
+        &spans,
+        &task,
+        &ChildPlacement::NotPlaced,
+        lost_with_its_child(),
+    );
 
     assert!(queue.take_waiting().is_empty());
 }

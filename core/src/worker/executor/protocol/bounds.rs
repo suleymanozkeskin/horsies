@@ -33,11 +33,14 @@ pub const MAX_REFUSAL_REASON_CHARS: usize = 4096;
 /// more.
 pub const MAX_EVENTS_PER_FRAME: usize = 256;
 /// The most bytes of the wire form of one event in an `events` frame. The
-/// largest event is the end request of a workflow run, whose reason has at
-/// most 1,024 characters, of at most 6 JSON bytes each (6,144 bytes); the
-/// largest of the other events holds a few names of at most 255 characters
-/// each (1,530 bytes each) and under 400 bytes of other fields. Every event
-/// is under 8,000 bytes. The bound is 8 KiB.
+/// largest wire event of contract 20 has 7,183 bytes (the test
+/// `the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it`
+/// computes it from the closed types of the contract, with every text at its
+/// bound and 6 JSON bytes for each character). It is the end of a workflow run:
+/// a reason of 1,024 characters (6,146 bytes), a declared error code of 128
+/// characters (770 bytes), the ids of a command of a durable run, a run id, a
+/// sequence number and a cause. The bound is 8 KiB (8,192 bytes), which leaves
+/// 1,009 bytes for a field that a later contract version adds.
 pub const MAX_EVENT_WIRE_BYTES: usize = 8 * 1024;
 /// The most event handlers of one handler child, and so the most entries of
 /// one `handler_stats` frame.

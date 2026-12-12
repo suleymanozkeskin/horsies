@@ -13,7 +13,7 @@ use super::event::{
     ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode, FeedEvent,
     FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
     ScheduleFireRefused, SignalDelivery, SuspectGroup, SuspectRun, TaskRunEndCause, TaskRunEvent,
-    WorkflowRunEvent,
+    WorkflowRunEndCause, WorkflowRunEvent,
 };
 use super::packed::{FeedEventKind, PackedEvent};
 use super::position::FeedPosition;
@@ -907,6 +907,128 @@ fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_data_shor
     assert!(matches!(
         decode_event(&short, &facts()),
         Err(EventDecodeError::DataShape { bytes: 3, .. })
+    ));
+}
+
+/// A kind 8 state change of `cause` with the body `body` and the stored
+/// state `state_after` after it.
+fn state_change(cause: WorkflowStateChangeCause, body: Vec<u8>, state_after: u8) -> PackedEvent {
+    let mut change = event(FeedEventKind::WorkflowRunEvent, 1, cause.to_db_code(), 200);
+    change.data = [body, trailer(None, state_after)].concat();
+    change
+}
+
+#[test]
+fn a_state_change_into_a_terminal_state_is_the_end_of_the_run_with_its_end_kind_and_cause() {
+    let completed = state_change(WorkflowStateChangeCause::EndingByReturn, Vec::new(), 7);
+    assert_eq!(
+        decoded(&completed),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            run: run(1),
+            event_seq: 200,
+            end: RunEndKind::Completed,
+            cause: WorkflowRunEndCause::NoCause,
+            command: None,
+            reason: None,
+        })
+    );
+    let operator_failed = state_change(
+        WorkflowStateChangeCause::EndingByOperatorFail,
+        Vec::new(),
+        8,
+    );
+    assert!(matches!(
+        decoded(&operator_failed),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            end: RunEndKind::Failed,
+            cause: WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorFail),
+            ..
+        })
+    ));
+    let mut cancelled = state_change(
+        WorkflowStateChangeCause::EndingByOperatorCancel,
+        run(7).as_bytes().to_vec(),
+        9,
+    );
+    cancelled.reason = Some("customer asked".to_owned());
+    assert!(matches!(
+        decoded(&cancelled),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            end: RunEndKind::Cancelled,
+            cause: WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel),
+            command: Some(CommandFacts {
+                issued_by: CommandIssuerFacts::Operator,
+                ..
+            }),
+            reason: Some(_),
+            ..
+        })
+    ));
+    let expired = state_change(WorkflowStateChangeCause::EndingByDeadline, Vec::new(), 10);
+    assert!(matches!(
+        decoded(&expired),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            end: RunEndKind::DeadlinePassed,
+            cause: WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByDeadline),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_failed_end_that_packs_an_error_code_gives_a_declared_error_or_a_built_in_code() {
+    let declared = state_change(
+        WorkflowStateChangeCause::Ended,
+        42_i32.to_be_bytes().to_vec(),
+        8,
+    );
+    assert_eq!(
+        decoded(&declared),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            run: run(1),
+            event_seq: 200,
+            end: RunEndKind::Failed,
+            cause: WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
+                code: "OVER_QUOTA".to_owned()
+            }),
+            command: None,
+            reason: None,
+        })
+    );
+    let built_in = state_change(
+        WorkflowStateChangeCause::Ended,
+        41_i32.to_be_bytes().to_vec(),
+        8,
+    );
+    assert!(matches!(
+        decoded(&built_in),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            cause: WorkflowRunEndCause::BuiltIn(BuiltInCode::TaskTimeout),
+            ..
+        })
+    ));
+    assert_eq!(
+        needs_of([&declared, &built_in]).error_code_ids(),
+        &std::collections::BTreeSet::from([41, 42])
+    );
+}
+
+#[test]
+fn a_packed_error_code_that_no_registry_row_names_or_on_an_end_that_did_not_fail_is_refused() {
+    let unknown = state_change(
+        WorkflowStateChangeCause::Ended,
+        99_i32.to_be_bytes().to_vec(),
+        8,
+    );
+    assert!(decode_event(&unknown, &facts()).is_err());
+    let completed_with_a_code = state_change(
+        WorkflowStateChangeCause::Ended,
+        42_i32.to_be_bytes().to_vec(),
+        7,
+    );
+    assert!(matches!(
+        decode_event(&completed_with_a_code, &facts()),
+        Err(EventDecodeError::DataShape { bytes: 4, .. })
     ));
 }
 
