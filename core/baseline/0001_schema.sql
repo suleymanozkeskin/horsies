@@ -2760,9 +2760,10 @@ ALTER TABLE horsies_partition_ranges
 -- the check is the same text). statement_timeout, lock_timeout and idle_in_transaction_session_timeout stay on the
 -- real clock: they are not domain timers. The test runtime (never in production) replaces both bodies with the real
 -- time plus the offset of its one-row table horsies_test_clock (offset_by interval NOT NULL CHECK (offset_by >=
--- interval '0')); its advance only raises the offset. That table is also the marker of a test schema: the test runtime
--- refuses a database whose schema horsies has relations and no horsies_test_clock table (a production schema), and
--- drops a schema that has the table when no runtime holds the database.
+-- interval '0')); its advance only raises the offset. The marker of a test schema is the comment "horsies test
+-- runtime schema" on the schema horsies, set by the test runtime before it installs: the test runtime refuses a
+-- database whose schema horsies has relations and no such comment (a production schema), and drops a schema that has
+-- the comment when no runtime holds the database.
 CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT now()';
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';
