@@ -433,6 +433,24 @@ async fn the_task_lists_read_open_ended_and_live_task_runs() {
     let in_waiting = page_of(pool, in_state(OpenTaskState::Waiting), 10).await;
     assert_eq!(in_waiting.items.len(), 1);
 
+    // Pages of one run walk the open phase and then the ended phase
+    // through the cursor: each page holds a run that no earlier page held.
+    let every = task_filter(TaskRunScope::OpenAndNotCompleted);
+    let whole = ids(&page_of(pool, every.clone(), 10).await);
+    assert_eq!(whole.len(), 3);
+    let mut walked: Vec<Uuid> = Vec::new();
+    let mut after = None;
+    for _ in 0..whole.len() {
+        let request = RunListRequest::new(every.clone(), 1, after).expect("request");
+        let one = list_runs(pool, StatementLog::Off, &request)
+            .await
+            .expect("a page of one");
+        walked.extend(ids(&one));
+        after = one.next_after;
+    }
+    assert_eq!(walked, whole, "the pages of one run give the whole list");
+    assert_eq!(after, None, "the last page has no next page");
+
     let live_filter = RunFilter::LiveTaskRuns {
         target: TaskTarget::EveryTask,
         before: RunsBefore::NoBound,
@@ -508,13 +526,17 @@ fn every_cursor_round_trips_through_its_text_form() {
 
 /// A live scan that reads its bound of open entries with no live entry among
 /// them answers an empty page, says so, and continues after the last entry
-/// that it scanned.
+/// that it scanned. The one live entry is the oldest of three, beyond the
+/// bound of two: a scan with no bound would find it on the first page.
 #[tokio::test]
 async fn the_live_scan_stops_at_its_bound_and_continues_after_the_last_scanned_entry() {
     let fixture = TaskSendFixture::new().await;
-    let mut sent = Vec::new();
-    for _ in 0..3 {
-        sent.push(send_plain(&fixture, "plain_task").await);
+    send_plain(&fixture, "plain_task").await;
+    tick().await;
+    claim_one(&fixture).await;
+    let claimed = entry_in_state(&fixture, 2).await;
+    for _ in 0..2 {
+        send_plain(&fixture, "plain_task").await;
         tick().await;
     }
     let live_request = |after| {
@@ -539,7 +561,10 @@ async fn the_live_scan_stops_at_its_bound_and_continues_after_the_last_scanned_e
     )
     .await
     .expect("first scan");
-    assert!(first.items.is_empty(), "the 2 newest entries are waiting");
+    assert!(
+        first.items.is_empty(),
+        "the 2 newest entries are waiting; the live entry is past the bound"
+    );
     assert_eq!(first.scan, RunPageScan::ScanLimitReached);
     let cursor = first
         .next_after
@@ -554,12 +579,11 @@ async fn the_live_scan_stops_at_its_bound_and_continues_after_the_last_scanned_e
     )
     .await
     .expect("second scan");
-    assert!(second.items.is_empty());
+    assert_eq!(ids(&second), [claimed], "the scan continues past the bound");
     assert_eq!(
         second.scan,
         RunPageScan::Complete,
         "one entry is left: under the bound"
     );
     assert_eq!(second.next_after, None);
-    drop(sent);
 }

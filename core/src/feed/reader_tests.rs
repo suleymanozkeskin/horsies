@@ -276,18 +276,22 @@ async fn unregister_waits_for_the_registry_lock_that_a_leaf_drop_decision_holds(
         .await
         .expect("hold the registry lock");
     let hold = Duration::from_millis(400);
-    let started = Instant::now();
-    let (removed, ()) = tokio::join!(
-        unregister_reader(&fx.core, StatementLog::Off, &reader),
+    let ((removed, unregister_ended_at), commit_issued_at) = tokio::join!(
+        async {
+            let removed = unregister_reader(&fx.core, StatementLog::Off, &reader).await;
+            (removed, Instant::now())
+        },
         async {
             tokio::time::sleep(hold).await;
+            let issued_at = Instant::now();
             holder.batch_execute("COMMIT").await.expect("release");
+            issued_at
         }
     );
     assert!(!removed.expect("unregister").already_absent);
     assert!(
-        started.elapsed() >= hold,
-        "the unregister ran while the registry lock was held"
+        unregister_ended_at >= commit_issued_at,
+        "the unregister call ended before the holder released the registry lock"
     );
 }
 

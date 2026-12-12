@@ -21,7 +21,7 @@ use super::health::{
     FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthCheck, HealthCheckName,
     HealthFacts, HealthInputs, HealthReadSettings, HealthReport, HealthStatus, OldestOpenRun,
     PinnedRangeFacts, RetentionHealthFacts, SchemaFacts, ENDING_RUN_DRAIN_LIMIT,
-    END_WINDOW_OVERDUE_GRACE, FEED_READER_LAG_FAILING_PERCENT, PINNED_RANGES_FAILING_COUNT,
+    END_WINDOW_OVERDUE_GRACE,
 };
 use super::health_facts::{feed_facts, FeedSequencerWatch};
 use super::worker_facts::WorkerFactsRead;
@@ -96,7 +96,8 @@ fn the_future_range_check_fails_for_each_class_short_of_its_requirement() {
 #[test]
 fn a_reader_fails_only_when_it_is_behind_and_past_its_share_of_max_lag() {
     let max_lag = 1_000;
-    let share = max_lag * u64::from(FEED_READER_LAG_FAILING_PERCENT) / 100;
+    // The stated limit: 80 percent of max_lag, as a literal.
+    let share = 800;
     let verdict = |behind, age| decide_feed_reader_lag(&[reader(behind, age, max_lag)]).status;
     assert_eq!(
         verdict(10, share - 1),
@@ -150,10 +151,10 @@ fn the_pinned_range_check_fails_at_its_count() {
         HealthStatus::Passing
     );
     assert_eq!(
-        decide_pinned_ranges(&pinned(PINNED_RANGES_FAILING_COUNT - 1)).status,
+        decide_pinned_ranges(&pinned(63)).status,
         HealthStatus::Passing
     );
-    let failing = decide_pinned_ranges(&pinned(PINNED_RANGES_FAILING_COUNT));
+    let failing = decide_pinned_ranges(&pinned(64));
     assert_eq!(failing.status, HealthStatus::Failing);
     assert!(failing.detail.contains("86400 s old"), "{}", failing.detail);
     let none_open = decide_pinned_ranges(&PinnedRangeFacts::Pinned {

@@ -140,7 +140,7 @@ fn failed(step: &'static str, cause: &impl ToString) -> ReplayTestError {
 }
 
 /// The URL of `url` with the read only session option added. Pure.
-fn read_only_url(url: &str) -> String {
+pub(super) fn read_only_url(url: &str) -> String {
     match url.contains('?') {
         true => format!("{url}&{READ_ONLY_OPTION}"),
         false => format!("{url}?{READ_ONLY_OPTION}"),

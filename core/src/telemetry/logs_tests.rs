@@ -94,7 +94,24 @@ fn a_json_line_has_the_same_keys_in_the_same_order_with_or_without_correlation()
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, JSON_KEYS);
+        assert_eq!(
+            keys,
+            [
+                "ts",
+                "level",
+                "logger",
+                "message",
+                "process",
+                "workflow_run_id",
+                "step_seq",
+                "wake_up_generation",
+                "task_run_id",
+                "attempt",
+                "trace_id",
+                "span_id",
+                "exc",
+            ]
+        );
     }
 }
 
@@ -162,6 +179,8 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
             wake_up_generation = 7_i64,
             task_run_id = %task_id(),
             attempt = 2_i16,
+            trace_id = "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id = "00f067aa0ba902b7",
             "the end of the attempt was not written ({})",
             "database closed"
         );
@@ -174,6 +193,8 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
     assert_eq!(value["wake_up_generation"], 7);
     assert_eq!(value["task_run_id"], task_id().to_string());
     assert_eq!(value["attempt"], 2);
+    assert_eq!(value["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736");
+    assert_eq!(value["span_id"], "00f067aa0ba902b7");
     assert_eq!(
         value["message"],
         "the end of the attempt was not written (database closed)"
@@ -186,6 +207,8 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
         "wake_up_generation",
         "task_run_id",
         "attempt",
+        "trace_id",
+        "span_id",
     ] {
         assert!(
             text[0].contains(&format!(" {name}=")),

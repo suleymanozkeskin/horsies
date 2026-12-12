@@ -1417,7 +1417,10 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
 }
 
 /// A forever class has no range row, no close, no drop and no purge: its
-/// records stay through any number of years of the test clock.
+/// records stay through any number of years of the test clock. The coverage
+/// pass writes no range row for it. A range row that is written for it by
+/// hand is never a candidate of the purge or of the drop: it is never purged,
+/// detached or dropped.
 #[tokio::test]
 async fn forever_class_never_pruned() {
     let fx = TaskSendFixture::new().await;
@@ -1448,18 +1451,44 @@ async fn forever_class_never_pruned() {
     };
     fx.end_task_run_completed(id, class).await;
 
-    for years in 0..3_u64 {
-        fx.advance_clock(400 * DAY).await;
-        let _ = run_partition_maintenance_pass(
+    let _covered = run_partition_maintenance_pass(
+        &fx.core,
+        StatementLog::Off,
+        &CoverageOptions::default(),
+        &CloseOptions::default(),
+        &DropOptions::default(),
+        &AnalyzeOptions::default(),
+    )
+    .await
+    .expect("a coverage pass");
+    let ranges_after_coverage: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+    )
+    .bind(class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the ranges");
+    assert_eq!(ranges_after_coverage, 0, "a forever class has no range row");
+
+    // A range row of the forever class, written by hand, over a span that
+    // is long past: the purge and the drop must not pick it.
+    let planted_lower = uuid::Uuid::from_u128(1_000_u128 << 80);
+    let planted_upper = uuid::Uuid::from_u128(2_000_u128 << 80);
+    let (planted_range, inserted) =
+        crate::core::history::partitions::catalog::ensure_partition_range_row(
             &fx.core,
             StatementLog::Off,
-            &CoverageOptions::default(),
-            &CloseOptions::default(),
-            &DropOptions::default(),
-            &AnalyzeOptions::default(),
+            class,
+            planted_lower,
+            planted_upper,
         )
         .await
-        .expect("a maintenance pass");
+        .expect("write a range row by hand");
+    assert!(inserted);
+
+    for years in 0..3_u64 {
+        fx.advance_clock(400 * DAY).await;
+        // The purge first: it sees the planted row while it is open.
         let purge = run_purge_pass(&fx.core, StatementLog::Off, &PurgeOptions::default())
             .await
             .expect("a purge pass");
@@ -1470,6 +1499,16 @@ async fn forever_class_never_pruned() {
                 .all(|outcome| purged_class_of(outcome) != Some(class)),
             "year {years}: {purge:?}"
         );
+        let _ = run_partition_maintenance_pass(
+            &fx.core,
+            StatementLog::Off,
+            &CoverageOptions::default(),
+            &CloseOptions::default(),
+            &DropOptions::default(),
+            &AnalyzeOptions::default(),
+        )
+        .await
+        .expect("a maintenance pass");
     }
     let kept: i64 =
         sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
@@ -1478,14 +1517,18 @@ async fn forever_class_never_pruned() {
             .await
             .expect("count the task run");
     assert_eq!(kept, 1, "a forever record stays");
-    let ranges: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+    let planted_state: (i16, bool, bool) = sql::query_as(
+        "SELECT state, purged_at IS NULL, dropped_at IS NULL \
+         FROM horsies.horsies_partition_ranges WHERE range_id = $1",
     )
-    .bind(class)
+    .bind(planted_range)
     .fetch_one(&fx.pool)
     .await
-    .expect("count the ranges");
-    assert_eq!(ranges, 0, "a forever class has no range row");
+    .expect("read the planted range row");
+    assert!(
+        matches!(planted_state, (1 | 2, true, true)),
+        "the planted row of a forever class is never purged, detached or dropped: {planted_state:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

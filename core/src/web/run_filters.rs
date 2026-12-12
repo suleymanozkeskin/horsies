@@ -417,5 +417,10 @@ mod tests {
         let query = QueryValues::parse(Some("role=HOLDS_PLACE&key=WHOLE_LIMIT"));
         let wanted = limit_runs_parameters(&query).expect("query");
         assert_eq!(wanted.key, LimitKeyFilter::WholeLimit);
+        let query = QueryValues::parse(Some("key=SOME_OTHER_KEY"));
+        assert!(
+            limit_runs_parameters(&query).is_err(),
+            "a key name outside the closed set is refused"
+        );
     }
 }

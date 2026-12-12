@@ -92,6 +92,40 @@ async fn holders_list_first_then_waiters_in_arrival_order() {
         .collect();
     assert_eq!(waiter_ids, sent[2..], "waiters in the order they arrived");
     assert!(all.next.is_none());
+
+    // Two keys, each with one holder and one waiter. A page of two holds
+    // both holders and the next page both waiters: the order applies
+    // before the page is cut, not only in the output of the page.
+    send_keyed(&fixture, br#""acme""#, "a-holder").await;
+    send_keyed(&fixture, br#""globex""#, "g-holder").await;
+    send_keyed(&fixture, br#""acme""#, "a-waiter").await;
+    send_keyed(&fixture, br#""globex""#, "g-waiter").await;
+    let page_of_two = |cursor| {
+        LimitRunsRequest::new("wait_per_field", LimitKeyFilter::EveryKey, None, 2, cursor)
+            .expect("a valid request")
+    };
+
+    let first = page(&fixture, &page_of_two(None)).await;
+    assert_eq!(first.runs.len(), 2);
+    assert!(
+        first
+            .runs
+            .iter()
+            .all(|run| matches!(run.standing, LimitStanding::HoldsPlace { .. })),
+        "the first page holds both holders"
+    );
+    let cursor = first.next.expect("a next page");
+    let parsed =
+        super::limits::LimitRunsCursor::parse(&cursor.to_text().expect("text")).expect("parse");
+    let second = page(&fixture, &page_of_two(Some(parsed))).await;
+    assert_eq!(second.runs.len(), 2);
+    assert!(
+        second
+            .runs
+            .iter()
+            .all(|run| matches!(run.standing, LimitStanding::WaitsForPlace { .. })),
+        "the second page holds both waiters"
+    );
 }
 
 #[tokio::test]

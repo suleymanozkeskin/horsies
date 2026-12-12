@@ -508,5 +508,37 @@ async fn the_side_tables_hold_no_row_of_an_ended_tree() {
             .get(0);
         assert_eq!(open_keys, 0);
     }
+    // A run that ends while a command that nobody read is in its inbox:
+    // the end deletes the row.
+    let unread = leaf.start_in_the_current_range().await;
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_run_inbox \
+             (workflow_run_id, seq, other_run_id, signal_seq, step_seq, kind, outcome_kind, \
+              command, fact_kind, ending_task_policy) \
+             VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+                     4, NULL, 1, NULL, NULL)",
+            &[&unread],
+        )
+        .await
+        .expect("write an unread inbox row");
+    let end_status: String = client
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+            &[&unread, &leaf.h.workflow_class_id],
+        )
+        .await
+        .expect("end the run")
+        .get(0);
+    assert_eq!(end_status, "ENDED");
+    let inbox_rows: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+            &[&unread],
+        )
+        .await
+        .expect("count the inbox rows of the ended run")
+        .get(0);
+    assert_eq!(inbox_rows, 0, "the end leaves no inbox row");
     leaf.h.teardown().await;
 }

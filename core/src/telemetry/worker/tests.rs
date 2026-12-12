@@ -711,6 +711,26 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
         child: ChildAfterFrame::ServesOn,
     };
     let dispatched_at = Instant::now();
+    let child_lost = crate::worker::executor::supervisor::ChildLost {
+        cause: crate::worker::executor::supervisor::LossCause::KilledByParent,
+        exit: crate::worker::executor::supervisor::ChildExit::ExitUnknown,
+        partial: crate::worker::executor::supervisor::PartialFrame::NoneAtHand,
+        pid: ProcessId::new(4242).unwrap(),
+    };
+    let exit = crate::worker::executor::slots::ChildExitReport::new(
+        crate::broker::registries::ExecutionMode::SharedAsync,
+        0,
+        crate::worker::executor::slots::child_exit::trigger_of_loss(&child_lost),
+        Vec::new(),
+        Vec::new(),
+        &child_lost,
+    );
+    let lost_with_child = WakeUpEnd::LostWithChild(
+        crate::worker::executor::slots::ChildExitReport::wake_up_share_of(
+            &exit,
+            uuid::Uuid::from_u128(1),
+        ),
+    );
 
     for end in [
         WakeUpEnd::Ended(frame(SeatEndCode::Suspended, 2)),
@@ -721,6 +741,8 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
         },
         WakeUpEnd::NotDispatched(NotRunCause::PoolStopping),
         WakeUpEnd::NotBegun,
+        // Counted by the settlement of its exit, not here: only its time.
+        lost_with_child,
     ] {
         watched
             .telemetry
@@ -749,7 +771,7 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
     match watched.series(MetricId::WorkflowWakeUpDuration).as_slice() {
         [(labels, SampleValue::Histogram { buckets, .. })] => {
             assert_eq!(labels, &texts(&["wf.orders", "SHARED_ASYNC"]));
-            assert_eq!(buckets.iter().sum::<u64>(), 3);
+            assert_eq!(buckets.iter().sum::<u64>(), 4);
         }
         other => panic!("one wake-up duration series, not {other:?}"),
     }
