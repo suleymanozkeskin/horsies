@@ -368,20 +368,10 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
     assert!(rec_after.fire_count >= 14);
 }
 
-/// A tick that refuses the fire of a schedule counts the refusal under the
-/// name of the schedule and the cause, once; a fire that succeeds counts none.
-#[tokio::test]
-async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause() {
-    use crate::core::task::DeclaredErrorCodes;
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-    use crate::telemetry::registry::{
-        ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
-    };
-    use crate::test_support::telemetry::WatchedTelemetry;
-
-    let fx = TaskSendFixture::new().await;
-    // A task on the queue `secondary`, which no claim route serves.
+/// Registers the task `unserved_mode_task` on the queue `secondary`, which no
+/// claim route serves for its execution mode: the fire of a schedule that
+/// targets it is refused.
+async fn register_unserved_mode_task(fx: &TaskSendFixture) {
     let options_id: i32 =
         sql::query_scalar("SELECT MIN(options_id) FROM horsies.horsies_task_options")
             .fetch_one(&fx.pool)
@@ -406,29 +396,27 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
     .execute(&fx.pool)
     .await
     .unwrap();
-    let schedules: Vec<CodeScheduleInput> = [
-        ("refused.nightly", "unserved_mode_task"),
-        ("served.hourly", "plain_task"),
-    ]
-    .into_iter()
-    .map(|(name, target)| CodeScheduleInput {
-        name: name.to_owned(),
-        pattern: interval_pattern(60),
-        timezone: "UTC".to_owned(),
-        target: task_target(target),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    })
-    .collect();
-    crate::broker::schedules::sync_code_schedules(&fx.core, StatementLog::Off, &schedules, None)
-        .await
-        .unwrap();
+}
+
+/// A scheduler service with telemetry on a registry that declares
+/// `schedule_names`, and the telemetry that watches it.
+fn watched_scheduler(
+    fx: &TaskSendFixture,
+    schedule_names: &[&str],
+) -> (
+    SchedulerService,
+    crate::test_support::telemetry::WatchedTelemetry,
+) {
+    use crate::core::task::DeclaredErrorCodes;
+    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+    use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
+    use crate::test_support::telemetry::WatchedTelemetry;
+
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
         queues: DeclaredNames::none(),
         workflows: DeclaredNames::none(),
-        schedules: DeclaredNames::new(["refused.nightly", "served.hourly"]).declared,
+        schedules: DeclaredNames::new(schedule_names.iter().copied()).declared,
         error_codes: ErrorCodeValues::new([&DeclaredErrorCodes::parse(["X"]).unwrap()]).declared,
         process: ProcessFacts::Worker(WorkerFacts {
             version: "0.9.0".to_owned(),
@@ -447,6 +435,37 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
     )
     .unwrap()
     .with_telemetry(watched.telemetry.clone());
+    (service, watched)
+}
+
+/// A tick that refuses the fire of a schedule counts the refusal under the
+/// name of the schedule and the cause, once; a fire that succeeds counts none.
+#[tokio::test]
+async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause() {
+    use crate::telemetry::catalog::MetricId;
+    use crate::telemetry::registry::SampleValue;
+
+    let fx = TaskSendFixture::new().await;
+    register_unserved_mode_task(&fx).await;
+    let schedules: Vec<CodeScheduleInput> = [
+        ("refused.nightly", "unserved_mode_task"),
+        ("served.hourly", "plain_task"),
+    ]
+    .into_iter()
+    .map(|(name, target)| CodeScheduleInput {
+        name: name.to_owned(),
+        pattern: interval_pattern(60),
+        timezone: "UTC".to_owned(),
+        target: task_target(target),
+        plain_input: b"{}".to_vec(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    })
+    .collect();
+    crate::broker::schedules::sync_code_schedules(&fx.core, StatementLog::Off, &schedules, None)
+        .await
+        .unwrap();
+    let (service, watched) = watched_scheduler(&fx, &["refused.nightly", "served.hourly"]);
     fx.advance_clock(Duration::from_secs(65)).await;
 
     let report = service.tick().await.expect("the tick");
@@ -458,6 +477,54 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
         vec![(
             vec![
                 "refused.nightly".to_owned(),
+                "QUEUE_NOT_SERVED_FOR_TASK_MODE".to_owned()
+            ],
+            SampleValue::Counter(1)
+        )]
+    );
+}
+
+/// A refused fire of a schedule that data owns counts under the fallback
+/// value `(data_schedule)` of the label, never under its own name, and under
+/// its cause.
+#[tokio::test]
+async fn a_tick_that_refuses_the_fire_of_a_data_owned_schedule_counts_it_under_the_data_schedule_value(
+) {
+    use crate::telemetry::catalog::MetricId;
+    use crate::telemetry::labels::DATA_SCHEDULE_LABEL;
+    use crate::telemetry::registry::SampleValue;
+
+    let fx = TaskSendFixture::new().await;
+    register_unserved_mode_task(&fx).await;
+    create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "data.refused".to_owned(),
+            command_id: uuid::Uuid::new_v4(),
+            operator_reason: "a schedule that targets an unserved route".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("unserved_mode_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let (service, watched) = watched_scheduler(&fx, &[]);
+    fx.advance_clock(Duration::from_secs(65)).await;
+
+    let report = service.tick().await.expect("the tick");
+
+    assert_eq!(report.slots_refused, 1);
+    assert_eq!(
+        watched.series(MetricId::ScheduleFiresRefused),
+        vec![(
+            vec![
+                DATA_SCHEDULE_LABEL.to_owned(),
                 "QUEUE_NOT_SERVED_FOR_TASK_MODE".to_owned()
             ],
             SampleValue::Counter(1)
