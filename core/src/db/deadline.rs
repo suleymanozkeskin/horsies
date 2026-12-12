@@ -41,9 +41,6 @@ pub(crate) enum DeadlineClass {
     /// The fenced runner heartbeat: one runner heartbeat interval from the
     /// start of the attempt.
     RunnerBeat,
-    /// The claimer heartbeat and the lease renewal: one claimer heartbeat
-    /// interval.
-    ClaimerBeat,
     /// Every other unit of the worker parent: one runner heartbeat interval.
     WorkerParentWork,
     /// One send of the durable end path: the runner heartbeat interval, or
@@ -64,9 +61,6 @@ pub(crate) enum DeadlineClass {
     /// so the unit rolls back on its own session; the client deadline only
     /// ends a unit whose server does not answer.
     CallerWorkAfterLockWait,
-    /// A read with its own declared bound (cancelled runs, a task workflow
-    /// node, the fleet read): the checkout and the statement share it.
-    ExplicitRead,
     /// A partition DDL unit ([`PartitionDdlBound`]).
     PartitionDdl,
 }
@@ -88,42 +82,6 @@ impl StepShare {
             StepShare::WholeUnit => left,
             StepShare::AtMost(cap) => left.min(cap),
         }
-    }
-}
-
-/// The declared bound of a read with its own bound: the whole read (its
-/// checkout and its statement, counted from before the checkout) and the
-/// longest wait of its checkout within it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ExplicitReadBound {
-    read: Duration,
-    checkout_wait: Duration,
-}
-
-impl ExplicitReadBound {
-    /// A read whose checkout waits at most `checkout_wait` and whose
-    /// statement then has at least `statement`: the read ends by their sum.
-    pub(crate) const fn checkout_then_statement(
-        checkout_wait: Duration,
-        statement: Duration,
-    ) -> ExplicitReadBound {
-        ExplicitReadBound {
-            read: checkout_wait.saturating_add(statement),
-            checkout_wait,
-        }
-    }
-
-    /// A read whose checkout and statement share `read`.
-    pub(crate) const fn shared(read: Duration) -> ExplicitReadBound {
-        ExplicitReadBound {
-            read,
-            checkout_wait: read,
-        }
-    }
-
-    /// The bound of the whole read.
-    pub(crate) const fn read(self) -> Duration {
-        self.read
     }
 }
 
@@ -206,11 +164,6 @@ impl WorkDeadline {
         WorkDeadline::after(DeadlineClass::RunnerBeat, runner_heartbeat_interval)
     }
 
-    /// The claimer heartbeat that starts now: one claimer heartbeat interval.
-    pub(crate) fn claimer_beat(claimer_heartbeat_interval: Duration) -> WorkDeadline {
-        WorkDeadline::after(DeadlineClass::ClaimerBeat, claimer_heartbeat_interval)
-    }
-
     /// A unit of the worker parent that starts now: one runner heartbeat
     /// interval.
     pub(crate) fn worker_parent_work(runner_heartbeat_interval: Duration) -> WorkDeadline {
@@ -286,17 +239,6 @@ impl WorkDeadline {
         )
     }
 
-    /// A read with its own declared bound that starts now, before its
-    /// checkout.
-    pub(crate) fn explicit_read(bound: ExplicitReadBound) -> WorkDeadline {
-        WorkDeadline::with_steps(
-            DeadlineClass::ExplicitRead,
-            bound.read,
-            StepShare::AtMost(bound.checkout_wait),
-            StepShare::WholeUnit,
-        )
-    }
-
     /// A partition DDL unit that starts now ([`PartitionDdlBound`]).
     pub(crate) fn partition_ddl(bound: PartitionDdlBound) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::PartitionDdl, bound.unit())
@@ -360,11 +302,6 @@ mod tests {
                 INTERVAL,
             ),
             (
-                WorkDeadline::claimer_beat(INTERVAL),
-                DeadlineClass::ClaimerBeat,
-                INTERVAL,
-            ),
-            (
                 WorkDeadline::worker_parent_work(INTERVAL),
                 DeadlineClass::WorkerParentWork,
                 INTERVAL,
@@ -393,14 +330,6 @@ mod tests {
                 WorkDeadline::caller_work_after_lock_wait(Duration::from_secs(20), INTERVAL),
                 DeadlineClass::CallerWorkAfterLockWait,
                 Duration::from_secs(50),
-            ),
-            (
-                WorkDeadline::explicit_read(ExplicitReadBound::checkout_then_statement(
-                    Duration::from_secs(2),
-                    Duration::from_secs(5),
-                )),
-                DeadlineClass::ExplicitRead,
-                Duration::from_secs(7),
             ),
             (
                 WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
@@ -477,19 +406,5 @@ mod tests {
             WorkDeadline::rest_of_start_attempt(START_ATTEMPT_BOUND * 2).left(),
             None
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_explicit_read_caps_its_checkout_and_gives_the_statement_the_rest() {
-        let deadline = WorkDeadline::explicit_read(ExplicitReadBound::checkout_then_statement(
-            Duration::from_secs(2),
-            Duration::from_secs(5),
-        ));
-        assert_eq!(deadline.checkout_left(), Some(Duration::from_secs(2)));
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(deadline.statement_left(), Some(Duration::from_secs(6)));
-        assert_eq!(deadline.statement_bound(), Duration::from_secs(7));
-        let shared = WorkDeadline::explicit_read(ExplicitReadBound::shared(INTERVAL));
-        assert_eq!(shared.checkout_left(), Some(INTERVAL));
     }
 }
