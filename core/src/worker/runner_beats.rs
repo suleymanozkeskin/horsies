@@ -142,9 +142,11 @@ impl LeaseSink for NoopLeaseSink {
     fn on_lease_updated(&self, _lease: Option<Duration>) {}
 }
 
+#[cfg(test)]
 /// Adapter turning a closure into a [`LeaseSink`].
 pub struct FnLeaseSink<F>(pub F);
 
+#[cfg(test)]
 impl<F> LeaseSink for FnLeaseSink<F>
 where
     F: Fn(Option<Duration>) + Send + Sync,
@@ -261,9 +263,11 @@ impl ChildKillHook for NoopChildKillHook {
     }
 }
 
+#[cfg(test)]
 /// Adapter turning a closure into a [`ChildKillHook`].
 pub struct FnChildKillHook<F>(pub F);
 
+#[cfg(test)]
 impl<F> ChildKillHook for FnChildKillHook<F>
 where
     F: Fn(&SelfStopReason, Duration) -> ChildKillOutcome + Send + Sync,
@@ -307,10 +311,12 @@ impl SelfStopHook for ProcessExitSelfStopHook {
     }
 }
 
+#[cfg(test)]
 /// Adapter turning a closure into a [`SelfStopHook`] (used by tests to record
 /// self-stop triggers without exiting the test binary).
 pub struct FnSelfStopHook<F>(pub F);
 
+#[cfg(test)]
 impl<F> SelfStopHook for FnSelfStopHook<F>
 where
     F: Fn(SelfStopTrigger) + Send + Sync,

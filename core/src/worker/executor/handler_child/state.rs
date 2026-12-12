@@ -104,29 +104,3 @@ impl HandlerChildView {
         }
     }
 }
-
-fn boot_cause_name(cause: BootFailureCause) -> &'static str {
-    match cause {
-        BootFailureCause::AppLoadFailed => "app_load_failed",
-        BootFailureCause::ChildPoolSetupFailed => "child_pool_setup_failed",
-        BootFailureCause::TaskLoopCreateFailed => "task_loop_create_failed",
-        BootFailureCause::SpawnFailed => "spawn_failed",
-        BootFailureCause::LostBeforeReady { .. } => "lost_before_ready",
-        BootFailureCause::NotReadyInTime => "not_ready_in_time",
-        BootFailureCause::ProtocolMismatch(_) => "protocol_mismatch",
-        BootFailureCause::ResourceShortage(_) => "resource_shortage",
-        BootFailureCause::ThreadStartRefused => "thread_start_refused",
-    }
-}
-
-fn loss_name(loss: LossCause) -> &'static str {
-    match loss {
-        LossCause::ChildDied => "child_died",
-        LossCause::ChannelLost => "channel_lost",
-        LossCause::ProtocolViolation => "protocol_violation",
-        LossCause::ProtocolMismatch(_) => "protocol_mismatch",
-        LossCause::KilledByParent => "killed_by_worker",
-        LossCause::SlotDefect => "slot_defect",
-        LossCause::SpawnerStopped => "spawner_stopped",
-    }
-}

@@ -64,12 +64,14 @@ static LIST_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
      ORDER BY retention_class_id",
     &[],
 );
+#[cfg(test)]
 
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "partition_admit_id_ranges",
     "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
+#[cfg(test)]
 
 static LOOKUP_RANGE_FOR_ID: TypedStatement = TypedStatement::new(
     "partition_lookup_range_for_id",

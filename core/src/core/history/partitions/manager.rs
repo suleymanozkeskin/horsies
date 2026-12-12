@@ -94,6 +94,7 @@ static FIND_UNANALYZED_GROWN_LEAVES: TypedStatement = TypedStatement::new(
     ],
 );
 
+#[cfg(test)]
 /// Result of ensuring one specific aligned range is physically covered and
 /// cataloged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,10 +277,12 @@ async fn cover_window(
     Ok(())
 }
 
+#[cfg(test)]
 /// How many times an explicit coverage call tries again while another worker
 /// holds the lock of a DDL that it needs.
 const EXPLICIT_COVERAGE_ATTEMPTS: usize = 100;
 
+#[cfg(test)]
 /// The wait between two tries of an explicit coverage call.
 const EXPLICIT_COVERAGE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 

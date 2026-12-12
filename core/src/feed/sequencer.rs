@@ -42,6 +42,7 @@ use crate::db::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SequenceBatch(i32);
 
+#[cfg(test)]
 /// A batch outside 1 to [`FEED_SEQUENCE_BATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a sequencer batch is 1 to {FEED_SEQUENCE_BATCH} writing transactions, not {requested}")]
@@ -53,6 +54,7 @@ impl SequenceBatch {
     /// The batch of the design.
     pub(crate) const DESIGN: SequenceBatch = SequenceBatch(FEED_SEQUENCE_BATCH as i32);
 
+    #[cfg(test)]
     /// A batch of `requested` writing transactions. Pure.
     pub(crate) fn new(requested: usize) -> Result<SequenceBatch, SequenceBatchOutOfRange> {
         match i32::try_from(requested) {
@@ -266,9 +268,11 @@ pub(crate) async fn sequence_once(
     Ok(outcome)
 }
 
+#[cfg(test)]
 /// The most sequencer transactions that [`sequence_until_idle`] runs.
 pub(crate) const SEQUENCE_PASS_LIMIT: u32 = 10_000;
 
+#[cfg(test)]
 /// Why [`sequence_until_idle`] stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdleStop {
@@ -279,6 +283,7 @@ pub(crate) enum IdleStop {
     PassLimitReached,
 }
 
+#[cfg(test)]
 /// What [`sequence_until_idle`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UntilIdle {

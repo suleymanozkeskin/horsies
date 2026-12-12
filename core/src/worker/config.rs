@@ -62,13 +62,16 @@ pub struct ServedQueue {
 }
 
 impl ServedQueue {
+    #[cfg(test)]
     pub fn name(&self) -> &str {
         &self.name
     }
+    #[cfg(test)]
 
     pub fn priority(&self) -> QueuePriority {
         self.priority
     }
+    #[cfg(test)]
 
     pub fn cap(&self) -> Cap {
         self.cap

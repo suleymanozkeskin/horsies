@@ -228,6 +228,7 @@ impl ModePools {
             * (u64::from(self.per_child) + u64::from(self.database_step_connections))
     }
 
+    #[cfg(test)]
     /// Total database-step connections across all children of this mode at
     /// the drain peak.
     pub fn database_step_total(&self) -> u64 {
@@ -437,6 +438,7 @@ pub enum WorkerWorkloadKind {
     WithWorkflows,
 }
 
+#[cfg(test)]
 /// Wake-up seat count and child database pool sizing for one execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeUpSeatPoolSizing {
@@ -450,6 +452,7 @@ pub struct WakeUpSeatPoolSizing {
     pub database_step_connections: u32,
 }
 
+#[cfg(test)]
 impl WakeUpSeatPoolSizing {
     /// Total concurrent wake-up seats across all children of this mode.
     pub fn total_wake_up_seats(&self) -> u32 {
@@ -464,6 +467,7 @@ impl WakeUpSeatPoolSizing {
     }
 }
 
+#[cfg(test)]
 /// Computes wake-up seat and child database pool sizing per enabled child mode. Pure.
 pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing> {
     let mut out = Vec::new();
@@ -601,6 +605,7 @@ fn exceeds_server_text(need: &WorkerConnectionNeed, limit: ServerConnectionLimit
     )
 }
 
+#[cfg(test)]
 /// Compares one worker profile's connection need against `limit`. Pure.
 pub fn compare_connections(
     profile: &WorkerProfile,
@@ -613,6 +618,7 @@ pub fn compare_connections(
         false => ConnectionFit::Fits { need, limit },
     }
 }
+#[cfg(test)]
 
 fn exceeds_server_error(
     name: &str,
@@ -630,6 +636,7 @@ fn exceeds_server_error(
     .with_help(CONNECTIONS_HELP)
 }
 
+#[cfg(test)]
 /// Returns one error per profile whose worker exceeds `limit.usable()`, in name order. Pure.
 pub fn worker_connection_errors(
     profiles: &BTreeMap<String, WorkerProfile>,

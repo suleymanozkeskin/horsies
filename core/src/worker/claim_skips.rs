@@ -40,6 +40,7 @@ pub(crate) struct LearnedCounts {
     pub(crate) refused: usize,
 }
 
+#[cfg(test)]
 /// Snapshot view of `tasks_without_body` for `horsies_worker_states`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct MissingBodySnapshot {

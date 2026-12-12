@@ -37,12 +37,15 @@ use crate::core::defaults::{
     FEED_EVENT_DATA_MAXIMUM, FEED_GROUP_EVENTS_MAXIMUM, FEED_REASON_MAXIMUM,
 };
 
+#[cfg(test)]
 /// The bytes of one event without its data and its reason.
 pub(crate) const FIXED_EVENT_BYTES: usize = 58;
 
+#[cfg(test)]
 /// The bytes of the head: kind, subject, other, code, detail, number, at.
 const HEAD_BYTES: usize = 54;
 
+#[cfg(test)]
 /// The bytes of a length field.
 const LENGTH_BYTES: usize = 2;
 
@@ -314,6 +317,7 @@ pub(crate) fn decode_group(
     }
 }
 
+#[cfg(test)]
 /// Why an event cannot be packed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum PackedEncodeError {

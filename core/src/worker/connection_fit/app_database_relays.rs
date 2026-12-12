@@ -70,6 +70,7 @@ impl AppDatabaseRelayConnections {
     }
 }
 
+#[cfg(test)]
 /// The relay connections of one worker to each separate app database of
 /// `app_databases`, in name order. An entry on the horsies database opens
 /// none. Pure.

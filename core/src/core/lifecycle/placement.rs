@@ -30,6 +30,7 @@ impl SlotWait {
         self.0
     }
 
+    #[cfg(test)]
     /// The wait in whole microseconds, the unit of the `p_slot_wait_us`
     /// argument of the writer functions. 2^63 - 1 microseconds (about
     /// 292,000 years) cannot pass in one worker process, so a longer wait
@@ -39,6 +40,7 @@ impl SlotWait {
     }
 }
 
+#[cfg(test)]
 /// Whether the writer of an attempt row observed the placement of the
 /// attempt on a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,11 +54,14 @@ pub enum AttemptPlacement {
     NotObserved,
 }
 
+#[cfg(test)]
 /// The kind argument of [`AttemptPlacement::Placed`].
 const PLACED_KIND: &str = "PLACED";
+#[cfg(test)]
 /// The kind argument of [`AttemptPlacement::NotObserved`].
 const NOT_OBSERVED_KIND: &str = "NOT_OBSERVED";
 
+#[cfg(test)]
 impl AttemptPlacement {
     /// The `p_placement_kind` argument of the writer functions: `PLACED` or
     /// `NOT_OBSERVED`. Pure.

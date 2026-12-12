@@ -173,14 +173,17 @@ impl ApiError {
             format!("{what}: the commit reply was lost; repeat with the same command_id"),
         )
     }
+    #[cfg(test)]
 
     pub(crate) fn detail(&self) -> &str {
         &self.detail
     }
+    #[cfg(test)]
 
     pub(crate) const fn status(&self) -> StatusCode {
         self.status
     }
+    #[cfg(test)]
 
     pub(crate) const fn code(&self) -> ApiCode {
         self.code

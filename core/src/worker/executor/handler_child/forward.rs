@@ -55,6 +55,7 @@ pub const NOTICE_BATCH_QUEUE: NonZeroUsize = match NonZeroUsize::new(1_024) {
     None => panic!("1,024 is not zero"),
 };
 
+#[cfg(test)]
 /// What the forwarder did, since it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NoticeStatsSnapshot {
