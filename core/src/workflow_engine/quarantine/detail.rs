@@ -777,6 +777,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseSchemaNotOwnChain => 31,
         DeployCode::DatabaseSchemaVersionDiffersFromClient => 32,
         DeployCode::DatabaseOfOtherClientFamily => 33,
+        DeployCode::DatabaseConnectionSettingsUnreadable => 34,
     }
 }
 
