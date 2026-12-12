@@ -1745,6 +1745,7 @@ DECLARE
     v_final_result bytea;
     v_event_seq bigint;
     v_event_code smallint := coalesce(p_ending_cause, 18::smallint);
+    v_feed_code smallint;
     v_end_kind smallint;
     v_rowcount integer;
     v_child_lock_key integer;
@@ -2014,6 +2015,30 @@ BEGIN
 
     v_event_seq := nextval('horsies_workflow_run_event_seq');
 
+    -- The feed event of the end never holds the cause 'ended' (18), which names no end cause. A run that went
+    -- through ending carries the cause of the event that entered it: the newest state change event that names an
+    -- end, that is every cause code of 1..23 except the pauses (1, 3, 14), the resumes (4, 5, 12), the unblocks
+    -- (6, 7) and 'ended' (18). A run that ended with no ending ends by its own return (8).
+    v_feed_code := v_event_code;
+    IF v_event_code = 18 AND v_run.ending_started_at IS NULL THEN
+        v_feed_code := 8;
+    ELSIF v_event_code = 18 THEN
+        EXECUTE format(
+            'SELECT code FROM %I
+             WHERE workflow_run_id = $1 AND retention_class_id = $2 AND kind = 1::smallint
+               AND code <> ALL ($3::smallint[])
+             ORDER BY seq DESC LIMIT 1',
+            v_event_leaf
+        )
+        INTO v_feed_code
+        USING p_workflow_run_id, p_retention_class_id,
+              ARRAY[1, 3, 4, 5, 6, 7, 12, 14, 18]::smallint[];
+        IF v_feed_code IS NULL THEN
+            RAISE EXCEPTION 'horsies_end_workflow_run: run % in ending has no event that entered it',
+                p_workflow_run_id;
+        END IF;
+    END IF;
+
     EXECUTE format(
         'WITH ev AS (
             INSERT INTO %I (
@@ -2033,7 +2058,7 @@ BEGIN
                 ev.workflow_run_id,
                 NULL::uuid,
                 ev.kind,
-                ev.code,
+                $10::smallint,
                 ev.seq,
                 ev.at,
                 horsies_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint),
@@ -2051,7 +2076,8 @@ BEGIN
         p_event_data,
         p_operator_reason,
         v_xact_id,
-        p_end_state;
+        p_end_state,
+        v_feed_code;
 
     -- Each signal that no wait consumed gets one event "signal not consumed" (kind 4) with its feed event:
     -- data holds the signal name id, the signal_seq and the dedup digest. The buffer limits bound the rows.

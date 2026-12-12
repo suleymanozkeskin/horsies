@@ -21,7 +21,7 @@ use super::schema::{
 use crate::catalog::{
     BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
     DeadlineCause, EnumValues, QuarantineReason, RunEndKind, SeatEndCode, TerminalStates,
-    WorkflowRunStateCode, WorkflowStateChangeCause,
+    WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::config::bounded::BoundedU32;
 use crate::worker::executor::protocol::BoundedText;
@@ -162,6 +162,7 @@ catalog_code_value!(
     QuarantineReason,
     RunEndKind,
     SeatEndCode,
+    WorkflowFailureCause,
     WorkflowRunStateCode,
     WorkflowStateChangeCause,
 );
@@ -325,6 +326,8 @@ pub enum WorkflowEndCauseNotice {
     BuiltIn { code: BuiltInCode },
     /// The run failed with a code that its code declared.
     DeclaredError { code: DeclaredCodeText },
+    /// The run failed with a cause that the engine gives a failed run.
+    WorkflowFailure { cause: WorkflowFailureCause },
     /// The cause that the engine stored with the end, when the end has no
     /// error code of the run's code.
     Stored { cause: WorkflowStateChangeCause },

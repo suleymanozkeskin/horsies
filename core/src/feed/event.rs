@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowStateChangeCause,
+    SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
@@ -114,9 +114,13 @@ pub(crate) enum WorkflowRunEndCause {
     BuiltIn(BuiltInCode),
     /// The run failed with a code that its code declared.
     DeclaredError(DeclaredErrorCode),
+    /// The run failed with a cause that the engine gives a failed run in the
+    /// error code of its end (an end join that was not met).
+    WorkflowFailure(WorkflowFailureCause),
     /// The cause that the engine stored with the end: why the run ended, when
     /// no error code of its code is packed (an operator or a run that failed
-    /// it, a cancel, a deadline, a join that was not met).
+    /// it, a cancel, a deadline). For a run that went through its ending it
+    /// is the cause of the event that entered the ending, never 'ended'.
     Stored(WorkflowStateChangeCause),
 }
 

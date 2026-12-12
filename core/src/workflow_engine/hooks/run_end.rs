@@ -298,10 +298,12 @@ pub(crate) async fn end_workflow_run_with_plan_in(
 }
 
 /// The data of the end event of `end`: the data that the caller gave; or,
-/// for a failed run whose stored error is an envelope with an error code of
-/// its code, the id of that code (4 bytes), so that the feed event of the end
-/// carries the code; otherwise none. The code is registered in
-/// `horsies_error_codes` in `tx` when it is new.
+/// for a failed run whose error is an envelope with an error code of its
+/// code, the id of that code (4 bytes), so that the feed event of the end
+/// carries the code; otherwise none. The error is the one that the end
+/// gives, or, when it gives none, the one that the run stored when it
+/// entered its ending. The code is registered in `horsies_error_codes` in
+/// `tx` when it is new.
 ///
 /// Errors: [`BrokerError`] for a statement that failed, and
 /// [`BrokerError::HistoryReadContract`] for a stored error that has the
@@ -315,10 +317,16 @@ async fn end_event_data_in(
     if let Some(data) = &end.event_data {
         return Ok(Some(data.clone()));
     }
-    let failed = end.end_state == WorkflowRunState::Failed;
-    let envelope = match (&end.result_or_error, failed) {
-        (Some(bytes), true) if is_step_error_envelope(bytes) => bytes,
-        _ => return Ok(None),
+    if end.end_state != WorkflowRunState::Failed {
+        return Ok(None);
+    }
+    let error = match &end.result_or_error {
+        Some(given) => Some(given.clone()),
+        None => read_stored_run_error_in(tx, log, end.run, deadline).await?,
+    };
+    let envelope = match &error {
+        Some(bytes) if is_step_error_envelope(bytes) => bytes,
+        Some(_) | None => return Ok(None),
     };
     let decoded = decode_step_error_envelope(envelope).map_err(|cause| {
         BrokerError::HistoryReadContract(format!(
@@ -328,6 +336,40 @@ async fn end_event_data_in(
     })?;
     let id = lookup_error_code_id_in(tx, log, &decoded.code, deadline).await?;
     Ok(Some(id.to_be_bytes().to_vec()))
+}
+
+/// The `result_or_error` that the run row of `run` holds now: the error that
+/// a run stored when it entered its ending. `None`: the run has no row or
+/// stores nothing. Reads only.
+async fn read_stored_run_error_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<Option<Vec<u8>>, BrokerError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT result_or_error FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+        leaves.run
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "end_hooks_read_stored_run_error",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&run.workflow_run_id, &run.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    Ok(row
+        .try_get("result_or_error")
+        .unwrap_or_else(|cause| panic!("end hooks: stored run error column: {cause}")))
 }
 
 async fn call_end_function_in(

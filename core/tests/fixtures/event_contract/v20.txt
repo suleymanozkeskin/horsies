@@ -97,6 +97,7 @@ variants WorkflowEndCauseNotice
   NoCause
   BuiltIn(code: Codes(BuiltInCode))
   DeclaredError(code: Text(128))
+  WorkflowFailure(cause: Codes(WorkflowFailureCause))
   Stored(cause: Codes(WorkflowStateChangeCause))
 
 variants CommandIssuerNotice
@@ -146,6 +147,8 @@ codes BuiltInCode: BuiltInCode
 codes CancelCause: CancelCause
 
 codes DeadlineCause: DeadlineCause
+
+codes WorkflowFailureCause: WorkflowFailureCause
 
 codes WorkflowStateChangeCause: WorkflowStateChangeCause
 

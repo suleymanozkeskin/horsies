@@ -28,7 +28,7 @@ use super::support::{
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowStateChangeCause,
+    SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
@@ -106,6 +106,7 @@ fn facts() -> DecodeFacts {
             (44, "DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned()),
             (45, "NOT_A_CANCEL_CAUSE".to_owned()),
             (46, "TASK_CANCELLED".to_owned()),
+            (47, "END_JOIN_NOT_MET".to_owned()),
         ]),
         signal_names: HashMap::from([(51, "approval".to_owned())]),
         incidents: HashMap::from([(61, vec![suspect_group()])]),
@@ -978,7 +979,7 @@ fn a_state_change_into_a_terminal_state_is_the_end_of_the_run_with_its_end_kind_
 #[test]
 fn a_failed_end_that_packs_an_error_code_gives_a_declared_error_or_a_built_in_code() {
     let declared = state_change(
-        WorkflowStateChangeCause::Ended,
+        WorkflowStateChangeCause::EndingByReturn,
         42_i32.to_be_bytes().to_vec(),
         8,
     );
@@ -996,7 +997,7 @@ fn a_failed_end_that_packs_an_error_code_gives_a_declared_error_or_a_built_in_co
         })
     );
     let built_in = state_change(
-        WorkflowStateChangeCause::Ended,
+        WorkflowStateChangeCause::EndingByReturn,
         41_i32.to_be_bytes().to_vec(),
         8,
     );
@@ -1016,13 +1017,13 @@ fn a_failed_end_that_packs_an_error_code_gives_a_declared_error_or_a_built_in_co
 #[test]
 fn a_packed_error_code_that_no_registry_row_names_or_on_an_end_that_did_not_fail_is_refused() {
     let unknown = state_change(
-        WorkflowStateChangeCause::Ended,
+        WorkflowStateChangeCause::EndingByReturn,
         99_i32.to_be_bytes().to_vec(),
         8,
     );
     assert!(decode_event(&unknown, &facts()).is_err());
     let completed_with_a_code = state_change(
-        WorkflowStateChangeCause::Ended,
+        WorkflowStateChangeCause::EndingByReturn,
         42_i32.to_be_bytes().to_vec(),
         7,
     );
@@ -1030,6 +1031,43 @@ fn a_packed_error_code_that_no_registry_row_names_or_on_an_end_that_did_not_fail
         decode_event(&completed_with_a_code, &facts()),
         Err(EventDecodeError::DataShape { bytes: 4, .. })
     ));
+}
+
+#[test]
+fn a_failed_end_that_packs_the_end_join_code_gives_the_workflow_failure_cause() {
+    let unmet = state_change(
+        WorkflowStateChangeCause::EndingByReturn,
+        47_i32.to_be_bytes().to_vec(),
+        8,
+    );
+    assert!(matches!(
+        decoded(&unmet),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
+            end: RunEndKind::Failed,
+            cause: WorkflowRunEndCause::WorkflowFailure(WorkflowFailureCause::EndJoinNotMet),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_end_event_that_holds_the_cause_ended_is_refused() {
+    for (end_code, data) in [
+        (7, Vec::new()),
+        (8, Vec::new()),
+        (8, 42_i32.to_be_bytes().to_vec()),
+        (9, Vec::new()),
+        (10, Vec::new()),
+    ] {
+        let ended = state_change(WorkflowStateChangeCause::Ended, data, end_code);
+        assert!(
+            matches!(
+                decode_event(&ended, &facts()),
+                Err(EventDecodeError::EndEventHoldsEndedCause { event_seq: 200 })
+            ),
+            "state {end_code}"
+        );
+    }
 }
 
 #[test]
