@@ -67,12 +67,10 @@ impl ServedQueue {
         &self.name
     }
     #[cfg(test)]
-
     pub fn priority(&self) -> QueuePriority {
         self.priority
     }
     #[cfg(test)]
-
     pub fn cap(&self) -> Cap {
         self.cap
     }

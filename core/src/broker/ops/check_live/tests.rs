@@ -725,11 +725,11 @@ async fn route_findings_of(
         LiveCheckAnswer::Passed => Vec::new(),
         LiveCheckAnswer::Problems(findings) => findings
             .into_iter()
-            .filter_map(|finding| match finding {
-                LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } => {
-                    Some((queue, execution))
-                }
-                _ => None,
+            .filter_map(|finding| {
+                let LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } = finding else {
+                    return None;
+                };
+                Some((queue, execution))
             })
             .collect(),
     }

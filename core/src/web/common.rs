@@ -174,17 +174,14 @@ impl ApiError {
         )
     }
     #[cfg(test)]
-
     pub(crate) fn detail(&self) -> &str {
         &self.detail
     }
     #[cfg(test)]
-
     pub(crate) const fn status(&self) -> StatusCode {
         self.status
     }
     #[cfg(test)]
-
     pub(crate) const fn code(&self) -> ApiCode {
         self.code
     }

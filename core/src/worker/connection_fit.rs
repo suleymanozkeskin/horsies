@@ -619,7 +619,6 @@ pub fn compare_connections(
     }
 }
 #[cfg(test)]
-
 fn exceeds_server_error(
     name: &str,
     need: &WorkerConnectionNeed,
