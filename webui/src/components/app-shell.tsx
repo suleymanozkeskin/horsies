@@ -1,9 +1,10 @@
 // Application chrome and the boot-time gates.
 //
-// Four conditions stop the UI before any surface renders: the viewer is not
-// authorized, /api/meta is unreachable, the database has no horsies schema, or
-// its schema state could not be determined at all. A schema mismatch refuses
-// every read, so it stops the UI too, with the versions in words.
+// Conditions that stop the UI before any surface renders: the viewer is not
+// authorized, /api/meta answers a failure (its code and detail are shown),
+// or the schema of the database is not the one of this build. Each schema
+// state has its own screen: no schema, a ledger with no version, a newer
+// schema, an older schema.
 //
 // Layout: a static backdrop fills the viewport. The top bar sits on it as
 // glass capsules (brand, page switch, status). Every page renders in one
@@ -12,7 +13,7 @@
 
 import type { ReactNode } from 'react';
 
-import { AlertTriangle, Database, DatabaseZap, ShieldOff } from 'lucide-react';
+import { AlertTriangle, Database, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
 import logoUrl from '@/assets/horsies-logo.svg';
@@ -24,10 +25,10 @@ import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
 import { useMeta } from '@/hooks/use-meta';
 import { ApiError } from '@/lib/http';
 import {
-  mismatchMessage,
+  LEDGER_EMPTY_MESSAGE,
   NO_SCHEMA_MESSAGE,
-  SCHEMA_UNREACHABLE_MESSAGE,
   shellGate,
+  versionMessage,
 } from '@/lib/schema-state';
 import type { Meta } from '@/types/api';
 
@@ -156,24 +157,28 @@ function gateScreen(meta: Meta): ReactNode {
   switch (shellGate(meta)) {
     case 'open':
       return null;
-    case 'unknown':
-      // Checked before `absent`: an unreachable database must never be
-      // reported as an uninitialized one.
-      return (
-        <FullScreen icon={DatabaseZap} title="Database unreachable">
-          <p className="text-sm text-muted-foreground">{SCHEMA_UNREACHABLE_MESSAGE}</p>
-        </FullScreen>
-      );
     case 'absent':
       return (
         <FullScreen icon={Database} title="No horsies schema">
           <p className="text-sm text-muted-foreground">{NO_SCHEMA_MESSAGE}</p>
         </FullScreen>
       );
-    case 'mismatch':
+    case 'ledger-empty':
       return (
-        <FullScreen icon={AlertTriangle} title="Schema version differs">
-          <p className="text-sm text-muted-foreground">{mismatchMessage(meta)}</p>
+        <FullScreen icon={AlertTriangle} title="Schema has no version">
+          <p className="text-sm text-muted-foreground">{LEDGER_EMPTY_MESSAGE}</p>
+        </FullScreen>
+      );
+    case 'newer':
+      return (
+        <FullScreen icon={AlertTriangle} title="Schema is newer than this build">
+          <p className="text-sm text-muted-foreground">{versionMessage(meta)}</p>
+        </FullScreen>
+      );
+    case 'older':
+      return (
+        <FullScreen icon={AlertTriangle} title="Schema is older than this build">
+          <p className="text-sm text-muted-foreground">{versionMessage(meta)}</p>
         </FullScreen>
       );
   }

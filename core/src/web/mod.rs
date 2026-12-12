@@ -45,6 +45,9 @@ mod tests;
 mod db_tests;
 
 #[cfg(test)]
+mod schema_gate_tests;
+
+#[cfg(test)]
 mod fleet_tests;
 
 #[cfg(test)]

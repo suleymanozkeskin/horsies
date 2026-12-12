@@ -132,20 +132,20 @@ async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_aga
     assert_eq!(first_body["code"], "DATABASE_UNAVAILABLE");
     assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(second_body["code"], "DATABASE_UNAVAILABLE");
-    // The schema gate answers: the probe of the schema could not read. The
-    // answer of the pools that cannot open has the same code and another
-    // detail text.
+    // The schema gate answers: a statement of the probe failed and may
+    // clear. The pools that cannot open answer the same code with the
+    // detail text `the pools cannot open`.
     for body in [&first_body, &second_body] {
         let detail = body["detail"].as_str().expect("a detail text");
         assert!(
-            detail.contains("did not answer the schema probe"),
+            detail.contains("the schema probe failed"),
             "the answer of the schema gate: {detail}"
         );
     }
 }
 
 #[tokio::test]
-async fn the_meta_route_reports_an_unknown_schema_and_disabled_actions() {
+async fn the_meta_route_answers_a_failed_schema_probe_with_its_own_code() {
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let grant = AccessGrant {
         view: Verdict::Allowed,
@@ -154,11 +154,8 @@ async fn the_meta_route_reports_an_unknown_schema_and_disabled_actions() {
 
     let (status, body) = answer(&handler, get_request("/api/meta"), grant).await;
 
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["actions"], "DISABLED");
-    assert_eq!(body["actions_disabled_reason"], "DATABASE_UNKNOWN");
-    assert_eq!(body["schema"]["state"], "UNKNOWN");
-    assert_eq!(body["can_act"], true);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["code"], "DATABASE_UNAVAILABLE");
 }
 
 #[tokio::test]

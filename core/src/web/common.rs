@@ -71,8 +71,16 @@ pub(crate) enum ApiCode {
     RequestRecordLostToRetention,
     /// The task run is a step of a workflow run: command the workflow run.
     TaskRunIsStepOfWorkflowRun,
-    /// The database holds no schema of this build.
-    SchemaIncompatible,
+    /// The database holds no horsies schema, or an empty one.
+    DatabaseSchemaObjectMissing,
+    /// The schema holds no version row: it is not the chain of this build.
+    DatabaseSchemaNotOwnChain,
+    /// The schema is of a version above the one of this build.
+    DatabaseSchemaNewerThanClient,
+    /// The schema is of a version below the one of this build.
+    DatabaseSchemaOlderThanClient,
+    /// A row of the schema probe did not decode; repeating does not help.
+    DatabaseSchemaRowUnreadable,
     /// The database did not answer; the same request may succeed later.
     DatabaseUnavailable,
     /// The commit reply was lost; repeat with the same command id.

@@ -2,7 +2,8 @@
 //! web routes. It runs two catalog reads and no DDL. It keeps only a
 //! verdict that matched; a verdict that did not match, and a read that
 //! failed, are read again by the next request, so a database that comes
-//! back or gets installed is served at once.
+//! back or gets installed is served at once. A read that failed is an
+//! error of its own ([`SchemaProbeError`]), never a verdict.
 
 #![deny(
     clippy::too_many_lines,
@@ -19,9 +20,11 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, one_row, query_on, RowDecodeError, StatementLog,
+};
 use crate::broker::migrations::expected_schema_version;
-use crate::broker::pools::CoreHandle;
+use crate::broker::pools::{CoreHandle, PoolSettingsError};
 use crate::broker::BrokerError;
 use crate::db::{CorePool, TypedStatement};
 
@@ -42,26 +45,44 @@ static LEDGER_VERSION: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// What the probe found.
+/// What the ledger of the database says. One variant per cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum SchemaState {
     /// The ledger holds the version that this build expects.
     Match,
-    /// The ledger holds another version, or no version.
-    Mismatch,
     /// The database holds no horsies ledger.
     Absent,
-    /// The database did not answer: nothing is known.
-    Unknown,
+    /// The ledger exists and holds no version row.
+    LedgerEmpty,
+    /// The ledger holds a version above the one that this build expects.
+    Newer,
+    /// The ledger holds a version below the one that this build expects.
+    Older,
+}
+
+/// Why a probe read gave no verdict. One variant per cause; the read is
+/// asked again by the next request.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SchemaProbeError {
+    /// The pools of the handle cannot open: its settings are refused.
+    #[error("the pools cannot open: {0}")]
+    PoolsCannotOpen(#[from] PoolSettingsError),
+    /// A checkout or a statement of the probe failed. The cause says whether
+    /// it may clear ([`BrokerError::is_retryable`]).
+    #[error("the schema probe statement failed: {0}")]
+    StatementFailed(BrokerError),
+    /// A row of the probe did not decode.
+    #[error("a row of the schema probe did not decode: {0}")]
+    RowUndecodable(#[from] RowDecodeError),
 }
 
 /// The verdict of one probe read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct SchemaStatus {
     pub state: SchemaState,
-    /// The ledger's highest version; `None` when the state is not
-    /// `Match` or `Mismatch`, or the ledger is empty.
+    /// The ledger's highest version; `None` when the state is `Absent` or
+    /// `LedgerEmpty`.
     pub version: Option<i64>,
     pub expected_version: i64,
 }
@@ -73,6 +94,19 @@ impl SchemaStatus {
             version,
             expected_version: crate::broker::migrations::BASELINE_MIGRATION_VERSION,
         }
+    }
+}
+
+/// The state of a ledger whose highest version is `version`, against the
+/// version `expected`. Pure.
+pub(crate) fn state_of_version(version: Option<i64>, expected: i64) -> SchemaState {
+    match version {
+        None => SchemaState::LedgerEmpty,
+        Some(found) => match found.cmp(&expected) {
+            std::cmp::Ordering::Equal => SchemaState::Match,
+            std::cmp::Ordering::Greater => SchemaState::Newer,
+            std::cmp::Ordering::Less => SchemaState::Older,
+        },
     }
 }
 
@@ -90,54 +124,53 @@ impl SchemaProbe {
         }
     }
 
-    /// The status now. Reads the database unless a match is kept. Never
-    /// fails: a read that fails is [`SchemaState::Unknown`], and is not kept.
-    pub(crate) async fn status(&self) -> SchemaStatus {
+    /// The status now. Reads the database unless a match is kept. Only a
+    /// match is kept; a verdict that is not a match and an error are read
+    /// again by the next call.
+    ///
+    /// Errors: [`SchemaProbeError`]; nothing is kept.
+    pub(crate) async fn status(&self) -> Result<SchemaStatus, SchemaProbeError> {
         let mut kept = self.kept.lock().await;
         if let Some((read_at, status)) = *kept {
             if read_at.elapsed() < SCHEMA_MATCH_KEPT_FOR {
-                return status;
+                return Ok(status);
             }
         }
-        let status = self.read().await;
+        let status = self.read().await?;
         *kept = match status.state {
             SchemaState::Match => Some((Instant::now(), status)),
-            SchemaState::Mismatch | SchemaState::Absent | SchemaState::Unknown => None,
+            SchemaState::Absent
+            | SchemaState::LedgerEmpty
+            | SchemaState::Newer
+            | SchemaState::Older => None,
         };
-        status
+        Ok(status)
     }
 
-    async fn read(&self) -> SchemaStatus {
-        let pools = match self.handle.pools() {
-            Ok(pools) => pools,
-            Err(error) => {
-                tracing::warn!("the web schema probe cannot open its pools: {error}");
-                return SchemaStatus::of(SchemaState::Unknown, None);
-            }
-        };
-        match read_status(pools.main()).await {
-            Ok(status) => status,
-            Err(error) => {
-                tracing::warn!("the web schema probe read failed: {error}");
-                SchemaStatus::of(SchemaState::Unknown, None)
-            }
-        }
+    async fn read(&self) -> Result<SchemaStatus, SchemaProbeError> {
+        let pools = self.handle.pools()?;
+        read_status(pools.main()).await
     }
 }
 
 /// The status of the database that `pool` reaches.
 ///
-/// Errors: a failed statement or a row that does not decode.
-async fn read_status(pool: &CorePool) -> Result<SchemaStatus, BrokerError> {
+/// Errors: [`SchemaProbeError::StatementFailed`] for a failed checkout or
+/// statement; [`SchemaProbeError::RowUndecodable`] for a row that does not
+/// decode.
+async fn read_status(pool: &CorePool) -> Result<SchemaStatus, SchemaProbeError> {
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LEDGER_PRESENT, deadline).await?;
+    let mut conn = checkout_batch(pool, &LEDGER_PRESENT, deadline)
+        .await
+        .map_err(SchemaProbeError::StatementFailed)?;
     let rows = query_on(
         &mut conn,
         StatementLog::Off,
         &LEDGER_PRESENT.bind().finish(),
         deadline,
     )
-    .await?;
+    .await
+    .map_err(|failure| SchemaProbeError::StatementFailed(failure.into()))?;
     let present: bool = column(&one_row(rows, &LEDGER_PRESENT)?, &LEDGER_PRESENT, "present")?;
     if !present {
         return Ok(SchemaStatus::of(SchemaState::Absent, None));
@@ -148,12 +181,10 @@ async fn read_status(pool: &CorePool) -> Result<SchemaStatus, BrokerError> {
         &LEDGER_VERSION.bind().finish(),
         deadline,
     )
-    .await?;
+    .await
+    .map_err(|failure| SchemaProbeError::StatementFailed(failure.into()))?;
     let version: Option<i64> =
         column(&one_row(rows, &LEDGER_VERSION)?, &LEDGER_VERSION, "version")?;
-    let state = match version == Some(expected_schema_version()) {
-        true => SchemaState::Match,
-        false => SchemaState::Mismatch,
-    };
+    let state = state_of_version(version, expected_schema_version());
     Ok(SchemaStatus::of(state, version))
 }

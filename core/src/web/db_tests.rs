@@ -240,7 +240,7 @@ async fn a_read_on_a_database_with_no_schema_answers_409_and_creates_nothing() {
     let (meta_status, meta) = get_meta(&handler).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "SCHEMA_INCOMPATIBLE");
+    assert_eq!(body["code"], "DATABASE_SCHEMA_OBJECT_MISSING");
     assert_eq!(meta_status, StatusCode::OK);
     assert_eq!(meta["schema"]["state"], "ABSENT");
     assert_eq!(meta["actions_disabled_reason"], "SCHEMA_INCOMPATIBLE");
@@ -290,8 +290,8 @@ async fn a_cold_failure_of_the_schema_probe_is_not_kept() {
     proxy.restore_connections();
     let (back, back_body) = get_meta(&handler).await;
 
-    assert_eq!(cold, StatusCode::OK);
-    assert_eq!(cold_body["schema"]["state"], "UNKNOWN");
+    assert_eq!(cold, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(cold_body["code"], "DATABASE_UNAVAILABLE");
     assert_eq!(back, StatusCode::OK);
     assert_eq!(back_body["schema"]["state"], "MATCH", "{back_body}");
     let count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")

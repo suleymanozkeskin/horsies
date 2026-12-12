@@ -10,23 +10,34 @@ afterEach(() => {
 });
 
 describe('the boot gates of the shell', () => {
-  it('stops with its own screen for an absent schema, and never for an unknown one', async () => {
+  it('stops with its own screen for an absent schema', async () => {
     stubServer({ '/meta': { ...meta, schema: { state: 'ABSENT', version: null, expected_version: 1 } } });
     renderWithQueries(<AppShell />);
     expect(await screen.findByText('No horsies schema')).toBeTruthy();
   });
 
-  it('says that the database is unreachable, not that it is empty', async () => {
-    stubServer({ '/meta': { ...meta, schema: { state: 'UNKNOWN', version: null, expected_version: 1 } } });
+  it('shows the code of a failed probe, never an empty-schema screen', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ code: 'DATABASE_UNAVAILABLE', detail: 'down' }), { status: 503 }))
+    );
     renderWithQueries(<AppShell />);
-    expect(await screen.findByText('Database unreachable')).toBeTruthy();
+    // The meta query retries a failure twice before the shell shows it.
+    expect(await screen.findByText('DATABASE_UNAVAILABLE: down', {}, { timeout: 6000 })).toBeTruthy();
     expect(screen.queryByText('No horsies schema')).toBeNull();
-  });
+  }, 10000);
 
-  it('names both versions of a mismatch', async () => {
-    stubServer({ '/meta': { ...meta, schema: { state: 'MISMATCH', version: 2, expected_version: 1 } } });
-    renderWithQueries(<AppShell />);
-    expect(await screen.findByText('Schema version differs')).toBeTruthy();
+  it('has a screen for each schema state that differs', async () => {
+    for (const [state, version, title] of [
+      ['LEDGER_EMPTY', null, 'Schema has no version'],
+      ['NEWER', 2, 'Schema is newer than this build'],
+      ['OLDER', 0, 'Schema is older than this build'],
+    ] as const) {
+      stubServer({ '/meta': { ...meta, schema: { state, version, expected_version: 1 } } });
+      const { unmount } = renderWithQueries(<AppShell />);
+      expect(await screen.findByText(title)).toBeTruthy();
+      unmount();
+    }
   });
 
   it('shows the authorization verdict as its own screen', async () => {

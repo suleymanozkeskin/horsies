@@ -34,7 +34,7 @@ use super::fleet_route::{fleet_metrics, FleetMetrics};
 use super::handler::Actions;
 use super::ops_routes;
 use super::routes;
-use super::schema::{SchemaProbe, SchemaState, SchemaStatus};
+use super::schema::{SchemaProbe, SchemaProbeError, SchemaState, SchemaStatus};
 use super::spa::{
     inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
 };
@@ -64,10 +64,9 @@ pub(crate) struct MetaResponse {
 pub(crate) enum ActionsDisabledReason {
     /// The deployment turned the actions off.
     DeploymentSwitch,
-    /// The database holds no schema of this build.
+    /// The schema of the database is not the one of this build; the
+    /// schema state of `/api/meta` names the cause.
     SchemaIncompatible,
-    /// The database did not answer.
-    DatabaseUnknown,
 }
 
 #[derive(Clone)]
@@ -93,30 +92,49 @@ pub(crate) struct WebState {
 impl WebState {
     /// The open pools of a read or a command, after the schema gate.
     ///
-    /// Errors: 409 `SCHEMA_INCOMPATIBLE` when the database holds no schema
-    /// of this build; 503 `DATABASE_UNAVAILABLE` when the pools cannot open
-    /// or the probe cannot read. Neither answer is kept: the next request
-    /// asks again.
+    /// Errors, one code per cause (see [`schema_refusal`] and
+    /// [`probe_failure`]): 409 for a schema that is not of this build, 503
+    /// `DATABASE_UNAVAILABLE` when the pools cannot open or a failed probe
+    /// statement may clear, 500 `READ_FAILED` when it stays, 500
+    /// `DATABASE_SCHEMA_ROW_UNREADABLE` for a probe row that does not
+    /// decode. No answer is kept: the next request asks again.
     pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
-        let status = self.schema_probe.status().await;
-        match status.state {
-            SchemaState::Match => {}
-            SchemaState::Mismatch | SchemaState::Absent => {
-                return Err(ApiError::conflict(
-                    ApiCode::SchemaIncompatible,
-                    schema_detail(status),
-                ))
-            }
-            SchemaState::Unknown => {
-                return Err(ApiError::unavailable(
-                    "the database did not answer the schema probe",
-                ))
-            }
+        let status = self.schema_probe.status().await.map_err(probe_failure)?;
+        if let Some(refusal) = schema_refusal(status) {
+            return Err(refusal);
         }
         self.handle
             .pools()
-            .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
+            .map_err(|error| probe_failure(SchemaProbeError::PoolsCannotOpen(error)))
     }
+}
+
+/// The answer for a probe that gave no verdict: one code per cause.
+pub(super) fn probe_failure(error: SchemaProbeError) -> ApiError {
+    match error {
+        SchemaProbeError::PoolsCannotOpen(_) => ApiError::unavailable(error.to_string()),
+        SchemaProbeError::StatementFailed(ref cause) => {
+            ApiError::from_broker("the schema probe", cause)
+        }
+        SchemaProbeError::RowUndecodable(_) => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiCode::DatabaseSchemaRowUnreadable,
+            error.to_string(),
+        ),
+    }
+}
+
+/// The 409 answer for a schema that is not of this build: one code per
+/// state. `None` for a match.
+pub(super) fn schema_refusal(status: SchemaStatus) -> Option<ApiError> {
+    let code = match status.state {
+        SchemaState::Match => return None,
+        SchemaState::Absent => ApiCode::DatabaseSchemaObjectMissing,
+        SchemaState::LedgerEmpty => ApiCode::DatabaseSchemaNotOwnChain,
+        SchemaState::Newer => ApiCode::DatabaseSchemaNewerThanClient,
+        SchemaState::Older => ApiCode::DatabaseSchemaOlderThanClient,
+    };
+    Some(ApiError::conflict(code, schema_detail(status)))
 }
 
 fn schema_detail(status: SchemaStatus) -> String {
@@ -225,10 +243,13 @@ fn disabled_reason(actions: Actions, schema: SchemaStatus) -> Option<ActionsDisa
     match (actions, schema.state) {
         (Actions::Disabled, _) => Some(ActionsDisabledReason::DeploymentSwitch),
         (Actions::Enabled, SchemaState::Match) => None,
-        (Actions::Enabled, SchemaState::Mismatch | SchemaState::Absent) => {
-            Some(ActionsDisabledReason::SchemaIncompatible)
-        }
-        (Actions::Enabled, SchemaState::Unknown) => Some(ActionsDisabledReason::DatabaseUnknown),
+        (
+            Actions::Enabled,
+            SchemaState::Absent
+            | SchemaState::LedgerEmpty
+            | SchemaState::Newer
+            | SchemaState::Older,
+        ) => Some(ActionsDisabledReason::SchemaIncompatible),
     }
 }
 
@@ -237,7 +258,10 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
         .authorization_policy
         .can_act(WebRequest::from_request(&request))
         .await;
-    let schema = state.schema_probe.status().await;
+    let schema = match state.schema_probe.status().await {
+        Ok(schema) => schema,
+        Err(error) => return probe_failure(error).into_response(),
+    };
     let reason = disabled_reason(state.actions, schema);
     Json(MetaResponse {
         horsies_version: state.client_version.clone(),

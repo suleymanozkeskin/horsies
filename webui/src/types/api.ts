@@ -4,12 +4,9 @@
 
 export type Instant = string;
 
-export type SchemaState = 'MATCH' | 'MISMATCH' | 'ABSENT' | 'UNKNOWN';
+export type SchemaState = 'MATCH' | 'ABSENT' | 'LEDGER_EMPTY' | 'NEWER' | 'OLDER';
 
-export type ActionsDisabledReason =
-  | 'DEPLOYMENT_SWITCH'
-  | 'SCHEMA_INCOMPATIBLE'
-  | 'DATABASE_UNKNOWN';
+export type ActionsDisabledReason = 'DEPLOYMENT_SWITCH' | 'SCHEMA_INCOMPATIBLE';
 
 export interface Meta {
   horsies_version: string;

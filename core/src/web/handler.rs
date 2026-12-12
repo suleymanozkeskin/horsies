@@ -232,7 +232,8 @@ impl WebHandler {
     ///
     /// Every expected outcome is a status and a body: the refusals of the
     /// guards (403), a path that is not a valid request path (400), the
-    /// schema gate (409 `SCHEMA_INCOMPATIBLE`), a request body over
+    /// schema gate (409, one code per cause, for example
+    /// `DATABASE_SCHEMA_OBJECT_MISSING`), a request body over
     /// [`MAX_REQUEST_BODY_BYTES`] when no verdict refused (413), validation
     /// (400), a response body
     /// over [`MAX_RESPONSE_BYTES`] (500) and the missing page (503). An
