@@ -393,6 +393,8 @@ struct LivenessInner {
     drain_requested_at: OnceLock<DateTime<Utc>>,
     drain_token: CancellationToken,
     end_path_stop: OnceLock<EndPathStop>,
+    /// The beats that failed to commit.
+    failed_beats: AtomicU64,
 }
 
 impl LivenessInner {
@@ -406,6 +408,7 @@ impl LivenessInner {
             drain_requested_at: OnceLock::new(),
             drain_token,
             end_path_stop: OnceLock::new(),
+            failed_beats: AtomicU64::new(0),
         }
     }
 
@@ -508,6 +511,16 @@ impl LivenessState {
             initial_beat_sent_at,
             drain_token,
         )))
+    }
+
+    /// Notes one beat that failed to commit.
+    pub fn note_failed_beat(&self) {
+        let _before = self.0.failed_beats.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The beats that failed to commit since the worker started.
+    pub fn failed_beats(&self) -> u64 {
+        self.0.failed_beats.load(Ordering::Relaxed)
     }
 
     /// Returns a cloneable [`LivenessGate`] sharing this liveness state.

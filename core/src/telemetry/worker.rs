@@ -25,19 +25,21 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
 use crate::broker::schedules::ScheduleRefusalCause;
-use crate::catalog::SeatEndCode;
+use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::core::task::Execution;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent, WorkerIdText};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{self, DeclaredValue, ErrorCodeValue};
+use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
-    ClaimPassResult, EventDropCause, HeldEndBound, MemoryProcess, PassFailure, ReaperAction,
-    RelayResult, RelaySource, ReleaseReason, ReplaceReason, ResendCause, WakeUpUnwrittenCause,
+    ClaimPassResult, ClaimReleaseReason, EventDropCause, HeldEndBound, ListenerEvent,
+    MemoryProcess, PassFailure, ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause,
+    RunFamily, WakeUpUnwrittenCause,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
 };
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::TaskAttemptOutcome;
 
 mod end_points;
@@ -52,9 +54,10 @@ mod snapshot_points;
 mod tests;
 mod workflow_points;
 
-pub(crate) use feed_points::{FeedKindCounts, PinnedReading};
+pub(crate) use feed_points::{FeedHeadRow, FeedHeaderCounts, FeedKindCounts, PinnedReading};
 pub(crate) use points::QueueWaitFacts;
 pub(crate) use snapshot_points::SeatsInUse;
+pub(crate) use workflow_points::RefusedSchedule;
 
 /// The most events that wait in the event queue of a worker. An offer to a
 /// full queue drops its event.
@@ -155,34 +158,32 @@ type TaskLabel = DeclaredValue<declared::TaskName>;
 type QueueLabel = DeclaredValue<declared::QueueName>;
 /// The value of the `schedule` label.
 type ScheduleLabel = DeclaredValue<declared::ScheduleName>;
+/// The value of the `workflow` label.
+type WorkflowLabel = DeclaredValue<declared::WorkflowName>;
 
 /// The metric handles that the points of a worker record.
 struct PointMetrics {
-    attempts: Counter<(
-        TaskLabel,
-        QueueLabel,
-        Execution,
-        TaskAttemptOutcome,
-        ErrorCodeValue,
-    )>,
+    attempts: Counter<(TaskLabel, Execution, TaskAttemptOutcome, ErrorCodeValue)>,
     end_not_known: Counter<(TaskLabel, QueueLabel, Execution)>,
-    run_duration: Histogram<(TaskLabel, QueueLabel, Execution, TaskAttemptOutcome)>,
+    run_duration: Histogram<(TaskLabel, Execution, TaskAttemptOutcome)>,
     queue_duration: Histogram<(QueueLabel, Execution)>,
     slot_wait: Histogram<(Execution,)>,
     record_duration: Histogram<(Execution,)>,
-    retries: Counter<(TaskLabel, QueueLabel, ErrorCodeValue)>,
-    claims_released: Counter<(ReleaseReason,)>,
-    finalize_retries: Counter<(ResendCause,)>,
-    finalize_held_bytes: Gauge<()>,
-    finalize_held_ends: Gauge<()>,
-    finalize_held_ends_refused: Counter<(HeldEndBound,)>,
-    finalize_span_ended: Counter<()>,
+    retries: Counter<(TaskLabel, QueueLabel, CauseCodeValue)>,
+    claims_released: Counter<(ClaimReleaseReason,)>,
+    end_path_retries: Counter<(ResendCause,)>,
+    end_path_held_bytes: Gauge<()>,
+    end_path_held_ends: Gauge<()>,
+    end_path_held_ends_refused: Counter<(HeldEndBound,)>,
+    end_path_span_ended: Counter<()>,
     claim_passes: Counter<(ClaimPassResult,)>,
+    beats_failed: Counter<()>,
+    listener_events: Counter<(ListenerEvent,)>,
     recovery_rows: Counter<(ReaperAction,)>,
     recovery_failures: Counter<(PassFailure,)>,
-    wake_ups: Counter<(SeatEndCode,)>,
+    wake_ups: Counter<(WorkflowLabel, SeatEndCode)>,
     wake_ups_unwritten: Counter<(WakeUpUnwrittenCause,)>,
-    wake_up_duration: Histogram<()>,
+    wake_up_duration: Histogram<(WorkflowLabel, Execution)>,
     steps_recorded: Counter<()>,
     fires_refused: Counter<(ScheduleLabel, ScheduleRefusalCause)>,
     relay_commands: Counter<(RelaySource, RelayResult)>,
@@ -198,6 +199,9 @@ struct PointMetrics {
     feed_sequencer_groups: Counter<()>,
     feed_sequencer_stalled_for: Gauge<()>,
     feed_pending_groups: Gauge<()>,
+    runs_ended: Counter<(RunFamily, RunEndKind)>,
+    workflow_quarantines: Counter<(QuarantineReason,)>,
+    hooks_not_started: Counter<(HookNotStartedCause,)>,
     retention_pinned_ranges: Gauge<()>,
     retention_pinned_oldest_open_age: Gauge<()>,
 }
@@ -217,12 +221,14 @@ impl PointMetrics {
             record_duration: registry.histogram(MetricId::TaskRecordDuration)?,
             retries: registry.counter(MetricId::TaskRetries)?,
             claims_released: registry.counter(MetricId::TaskClaimsReleased)?,
-            finalize_retries: registry.counter(MetricId::FinalizeRetries)?,
-            finalize_held_bytes: registry.gauge(MetricId::FinalizeHeldBytes)?,
-            finalize_held_ends: registry.gauge(MetricId::FinalizeHeldEnds)?,
-            finalize_held_ends_refused: registry.counter(MetricId::FinalizeHeldEndsRefused)?,
-            finalize_span_ended: registry.counter(MetricId::FinalizeSpanEnded)?,
+            end_path_retries: registry.counter(MetricId::EndPathRetries)?,
+            end_path_held_bytes: registry.gauge(MetricId::EndPathHeldBytes)?,
+            end_path_held_ends: registry.gauge(MetricId::EndPathHeldEnds)?,
+            end_path_held_ends_refused: registry.counter(MetricId::EndPathHeldEndsRefused)?,
+            end_path_span_ended: registry.counter(MetricId::EndPathSpanEnded)?,
             claim_passes: registry.counter(MetricId::ClaimPasses)?,
+            beats_failed: registry.counter(MetricId::BeatsFailed)?,
+            listener_events: registry.counter(MetricId::ListenerEvents)?,
             recovery_rows: registry.counter(MetricId::RecoveryRows)?,
             recovery_failures: registry.counter(MetricId::RecoveryPassFailures)?,
             wake_ups: registry.counter(MetricId::WorkflowWakeUps)?,
@@ -243,6 +249,9 @@ impl PointMetrics {
             feed_sequencer_groups: registry.counter(MetricId::FeedSequencerGroups)?,
             feed_sequencer_stalled_for: registry.gauge(MetricId::FeedSequencerStalledFor)?,
             feed_pending_groups: registry.gauge(MetricId::FeedPendingGroups)?,
+            runs_ended: registry.counter(MetricId::RunsEnded)?,
+            workflow_quarantines: registry.counter(MetricId::WorkflowQuarantines)?,
+            hooks_not_started: registry.counter(MetricId::WorkflowHooksNotStarted)?,
             retention_pinned_ranges: registry.gauge(MetricId::RetentionPinnedRanges)?,
             retention_pinned_oldest_open_age: registry
                 .gauge(MetricId::RetentionPinnedOldestOpenAge)?,

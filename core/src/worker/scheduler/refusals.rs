@@ -15,15 +15,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::db::{CorePool, ParameterType, TypedStatement};
-use crate::telemetry::worker::WorkerTelemetry;
-
-/// The name that stands for a schedule whose name was not read: no declared
-/// schedule has it, so the `schedule` label takes its fallback value.
-pub(crate) const SCHEDULE_NAME_NOT_READ: &str = "";
+use crate::telemetry::worker::{RefusedSchedule, WorkerTelemetry};
 
 /// One fire that a tick refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,19 +30,39 @@ pub(crate) struct RefusedFire {
 
 static READ_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
     "scheduler_read_refused_schedule_name",
-    "SELECT name FROM horsies.horsies_schedule_names WHERE schedule_name_id = $1",
+    "SELECT n.name, d.owner FROM horsies.horsies_schedule_names n \
+     LEFT JOIN horsies.horsies_schedule_definitions d USING (schedule_name_id) \
+     WHERE n.schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
-/// The name of the schedule `schedule_name_id`, or `None` when no such
-/// schedule exists (it was removed after the refusal).
+/// The owner of a schedule definition (`horsies_schedule_definitions.owner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScheduleOwner {
+    Code,
+    Data,
+}
+
+impl ScheduleOwner {
+    fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Code),
+            2 => Some(Self::Data),
+            _ => None,
+        }
+    }
+}
+
+/// The schedule `schedule_name_id`, or `None` when no such schedule name
+/// exists.
 ///
-/// Errors: [`BrokerError`] when the read fails. A read has no effect.
-async fn read_schedule_name(
+/// Errors: [`BrokerError`] when the read fails, or when the stored owner is
+/// no owner. A read has no effect.
+async fn read_schedule(
     pool: &CorePool,
     log: StatementLog,
     schedule_name_id: i32,
-) -> Result<Option<String>, BrokerError> {
+) -> Result<Option<RefusedSchedule>, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout_batch(pool, &READ_SCHEDULE_NAME, deadline).await?;
     let rows = query_on(
@@ -56,16 +72,29 @@ async fn read_schedule_name(
         deadline,
     )
     .await?;
-    match rows.first() {
-        Some(row) => Ok(Some(column(row, &READ_SCHEDULE_NAME, "name")?)),
-        None => Ok(None),
-    }
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let name: String = column(row, &READ_SCHEDULE_NAME, "name")?;
+    let owner: Option<i16> = column(row, &READ_SCHEDULE_NAME, "owner")?;
+    let schedule = match owner.map(ScheduleOwner::from_db_code) {
+        None => RefusedSchedule::Removed { name },
+        Some(Some(ScheduleOwner::Code)) => RefusedSchedule::OwnedByCode { name },
+        Some(Some(ScheduleOwner::Data)) => RefusedSchedule::OwnedByData,
+        Some(None) => {
+            return Err(BrokerError::from(RowDecodeError::Shape {
+                statement: READ_SCHEDULE_NAME.name(),
+                reason: format!("the schedule {schedule_name_id} has an owner code of no owner"),
+            }))
+        }
+    };
+    Ok(Some(schedule))
 }
 
-/// Counts each fire of `refused` in `telemetry`, under its schedule name and
-/// its cause. A name that cannot be read counts under
-/// [`SCHEDULE_NAME_NOT_READ`], and the failure is logged: the count is
-/// never lost for a failed name read.
+/// Counts each fire of `refused` in `telemetry`, under its schedule and its
+/// cause. A schedule that cannot be read counts under the fallback value of
+/// the label, and the failure is logged: the count is never lost for a
+/// failed read.
 pub(crate) async fn count_refused_fires(
     pool: &CorePool,
     log: StatementLog,
@@ -73,19 +102,19 @@ pub(crate) async fn count_refused_fires(
     refused: &[RefusedFire],
 ) {
     for fire in refused {
-        let name = match read_schedule_name(pool, log, fire.schedule_name_id).await {
-            Ok(Some(name)) => name,
-            Ok(None) => SCHEDULE_NAME_NOT_READ.to_owned(),
+        let schedule = match read_schedule(pool, log, fire.schedule_name_id).await {
+            Ok(Some(schedule)) => schedule,
+            Ok(None) => RefusedSchedule::NotRead,
             Err(error) => {
                 tracing::warn!(
                     schedule_name_id = fire.schedule_name_id,
                     %error,
-                    "the name of a schedule with a refused fire was not read ({error}); the \
-                     refusal counts under no schedule name"
+                    "the schedule of a refused fire was not read ({error}); the refusal counts \
+                     under the fallback schedule value"
                 );
-                SCHEDULE_NAME_NOT_READ.to_owned()
+                RefusedSchedule::NotRead
             }
         };
-        telemetry.schedule_fire_refused(&name, fire.cause);
+        telemetry.schedule_fire_refused(&schedule, fire.cause);
     }
 }

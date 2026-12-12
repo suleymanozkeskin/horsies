@@ -13,20 +13,23 @@
 use std::time::Duration;
 
 use crate::broker::schedules::ScheduleRefusalCause;
-use crate::catalog::SeatEndCode;
+use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
-    ClaimPassResult, DeclaredSource, EventDropCause, FleetQuery, FleetWorkerState, HeldEndBound,
-    LabelName, LabelValue, LabelValues, LiveTaskStatus, LiveWorkflowStatus, MemoryProcess,
-    PassFailure, ProcessFact, ReaperAction, RelayResult, RelaySource, ReleaseReason, ReplaceReason,
-    ResendCause, SpanReadFailure, TelemetryPart, WakeUpUnwrittenCause, ERROR_CODE_VALUES,
-    SEND_RESULT_VALUES,
+    CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
+    FleetWorkerState, HeldEndBound, LabelName, LabelValue, LabelValues, ListenerEvent,
+    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, PassFailure, ProcessFact, ReaperAction,
+    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, WakeUpUnwrittenCause,
+    CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{Execution, TaskAttemptOutcome};
 
-/// The upper bounds of the buckets of every duration histogram. A duration
-/// above the last bound counts only in the `+Inf` bucket. The bounds reach
-/// one day; the longest task timeout is about 49.7 days.
+/// The upper bounds of the buckets of the histograms of the durations that
+/// run for a task or a wake-up (`horsies.task.run.duration`,
+/// `horsies.task.queue.duration`, `horsies.workflow.wake_up.duration`). A
+/// duration above the last bound counts only in the `+Inf` bucket. The
+/// bounds reach one day; the longest task timeout is about 49.7 days.
 pub const DURATION_BUCKET_BOUNDS: [Duration; 21] = [
     Duration::from_millis(5),
     Duration::from_millis(10),
@@ -49,6 +52,27 @@ pub const DURATION_BUCKET_BOUNDS: [Duration; 21] = [
     Duration::from_secs(7_200),
     Duration::from_secs(21_600),
     Duration::from_secs(86_400),
+];
+
+/// The upper bounds of the buckets of the histograms of the short durations
+/// of the core and of a call (`horsies.task.slot_wait.duration`,
+/// `horsies.task.record.duration`, `horsies.worker.child.boot.duration`,
+/// `horsies.task.send.duration`, `horsies.workflow.start.duration`,
+/// `horsies.fleet.query.duration`): 11 bounds from 1 ms to 60 s. A series of
+/// this set is 14 lines of the exposition; a series of
+/// [`DURATION_BUCKET_BOUNDS`] is 24.
+pub const COMPACT_BUCKET_BOUNDS: [Duration; 11] = [
+    Duration::from_millis(1),
+    Duration::from_millis(5),
+    Duration::from_millis(10),
+    Duration::from_millis(25),
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(60),
 ];
 
 /// The kind of a metric.
@@ -206,11 +230,11 @@ pub enum MetricId {
     TaskRecordDuration,
     TaskRetries,
     TaskClaimsReleased,
-    FinalizeRetries,
-    FinalizeHeldBytes,
-    FinalizeHeldEnds,
-    FinalizeHeldEndsRefused,
-    FinalizeSpanEnded,
+    EndPathRetries,
+    EndPathHeldBytes,
+    EndPathHeldEnds,
+    EndPathHeldEndsRefused,
+    EndPathSpanEnded,
     RecoveryRows,
     RecoveryPassFailures,
     WorkflowWakeUps,
@@ -226,25 +250,33 @@ pub enum MetricId {
     SeatsInUse,
     SlotsDown,
     ClaimPasses,
+    BeatsFailed,
+    ListenerEvents,
     MemoryRss,
     PoolOversizedEvictions,
     FeedEvents,
     FeedSequencerGroups,
     FeedSequencerStalledFor,
     FeedPendingGroups,
+    RunsEnded,
+    WorkflowQuarantines,
+    WorkflowHooksNotStarted,
     RetentionPinnedRanges,
     RetentionPinnedOldestOpenAge,
     EventsDropped,
     SeriesDropped,
     HandlerErrors,
     HandlerDropped,
-    SpanReadFailures,
     WorkerInfo,
     TaskSent,
     TaskSendDuration,
+    WorkflowStarted,
+    WorkflowStartDuration,
     QueueTasks,
-    QueuePendingMoreThan,
-    QueueOldestPendingAge,
+    QueueWaitingMoreThan,
+    QueueOldestWaitingAge,
+    WorkflowWakeUpsWaiting,
+    WorkflowWakeUpsOldestWaitingAge,
     FleetWorkers,
     FleetWorkersTelemetryDown,
     FleetSeats,
@@ -252,15 +284,14 @@ pub enum MetricId {
     FleetUnservedClasses,
     Workflows,
     ScheduleLastRunAge,
-    SchemaVersion,
-    CollectDuration,
-    CollectErrors,
-    CollectFailed,
+    FleetQueryDuration,
+    FleetQueryErrors,
+    FleetQueryFailed,
 }
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 65] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -269,11 +300,11 @@ impl MetricId {
         Self::TaskRecordDuration,
         Self::TaskRetries,
         Self::TaskClaimsReleased,
-        Self::FinalizeRetries,
-        Self::FinalizeHeldBytes,
-        Self::FinalizeHeldEnds,
-        Self::FinalizeHeldEndsRefused,
-        Self::FinalizeSpanEnded,
+        Self::EndPathRetries,
+        Self::EndPathHeldBytes,
+        Self::EndPathHeldEnds,
+        Self::EndPathHeldEndsRefused,
+        Self::EndPathSpanEnded,
         Self::RecoveryRows,
         Self::RecoveryPassFailures,
         Self::WorkflowWakeUps,
@@ -289,25 +320,33 @@ impl MetricId {
         Self::SeatsInUse,
         Self::SlotsDown,
         Self::ClaimPasses,
+        Self::BeatsFailed,
+        Self::ListenerEvents,
         Self::MemoryRss,
         Self::PoolOversizedEvictions,
         Self::FeedEvents,
         Self::FeedSequencerGroups,
         Self::FeedSequencerStalledFor,
         Self::FeedPendingGroups,
+        Self::RunsEnded,
+        Self::WorkflowQuarantines,
+        Self::WorkflowHooksNotStarted,
         Self::RetentionPinnedRanges,
         Self::RetentionPinnedOldestOpenAge,
         Self::EventsDropped,
         Self::SeriesDropped,
         Self::HandlerErrors,
         Self::HandlerDropped,
-        Self::SpanReadFailures,
         Self::WorkerInfo,
         Self::TaskSent,
         Self::TaskSendDuration,
+        Self::WorkflowStarted,
+        Self::WorkflowStartDuration,
         Self::QueueTasks,
-        Self::QueuePendingMoreThan,
-        Self::QueueOldestPendingAge,
+        Self::QueueWaitingMoreThan,
+        Self::QueueOldestWaitingAge,
+        Self::WorkflowWakeUpsWaiting,
+        Self::WorkflowWakeUpsOldestWaitingAge,
         Self::FleetWorkers,
         Self::FleetWorkersTelemetryDown,
         Self::FleetSeats,
@@ -315,10 +354,9 @@ impl MetricId {
         Self::FleetUnservedClasses,
         Self::Workflows,
         Self::ScheduleLastRunAge,
-        Self::SchemaVersion,
-        Self::CollectDuration,
-        Self::CollectErrors,
-        Self::CollectFailed,
+        Self::FleetQueryDuration,
+        Self::FleetQueryErrors,
+        Self::FleetQueryFailed,
     ];
 
     /// The catalog entry of the metric.
@@ -332,11 +370,11 @@ impl MetricId {
             Self::TaskRecordDuration => &TASK_RECORD_DURATION,
             Self::TaskRetries => &TASK_RETRIES,
             Self::TaskClaimsReleased => &TASK_CLAIMS_RELEASED,
-            Self::FinalizeRetries => &FINALIZE_RETRIES,
-            Self::FinalizeHeldBytes => &FINALIZE_HELD_BYTES,
-            Self::FinalizeHeldEnds => &FINALIZE_HELD_ENDS,
-            Self::FinalizeHeldEndsRefused => &FINALIZE_HELD_ENDS_REFUSED,
-            Self::FinalizeSpanEnded => &FINALIZE_SPAN_ENDED,
+            Self::EndPathRetries => &END_PATH_RETRIES,
+            Self::EndPathHeldBytes => &END_PATH_HELD_BYTES,
+            Self::EndPathHeldEnds => &END_PATH_HELD_ENDS,
+            Self::EndPathHeldEndsRefused => &END_PATH_HELD_ENDS_REFUSED,
+            Self::EndPathSpanEnded => &END_PATH_SPAN_ENDED,
             Self::RecoveryRows => &RECOVERY_ROWS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::WorkflowWakeUps => &WORKFLOW_WAKE_UPS,
@@ -352,25 +390,33 @@ impl MetricId {
             Self::SeatsInUse => &SEATS_IN_USE,
             Self::SlotsDown => &SLOTS_DOWN,
             Self::ClaimPasses => &CLAIM_PASSES,
+            Self::BeatsFailed => &BEATS_FAILED,
+            Self::ListenerEvents => &LISTENER_EVENTS,
             Self::MemoryRss => &MEMORY_RSS,
             Self::PoolOversizedEvictions => &POOL_OVERSIZED_EVICTIONS,
             Self::FeedEvents => &FEED_EVENTS,
             Self::FeedSequencerGroups => &FEED_SEQUENCER_GROUPS,
             Self::FeedSequencerStalledFor => &FEED_SEQUENCER_STALLED_FOR,
             Self::FeedPendingGroups => &FEED_PENDING_GROUPS,
+            Self::RunsEnded => &RUNS_ENDED,
+            Self::WorkflowQuarantines => &WORKFLOW_QUARANTINES,
+            Self::WorkflowHooksNotStarted => &WORKFLOW_HOOKS_NOT_STARTED,
             Self::RetentionPinnedRanges => &RETENTION_PINNED_RANGES,
             Self::RetentionPinnedOldestOpenAge => &RETENTION_PINNED_OLDEST_OPEN_AGE,
             Self::EventsDropped => &EVENTS_DROPPED,
             Self::SeriesDropped => &SERIES_DROPPED,
             Self::HandlerErrors => &HANDLER_ERRORS,
             Self::HandlerDropped => &HANDLER_DROPPED,
-            Self::SpanReadFailures => &SPAN_READ_FAILURES,
             Self::WorkerInfo => &WORKER_INFO,
             Self::TaskSent => &TASK_SENT,
             Self::TaskSendDuration => &TASK_SEND_DURATION,
+            Self::WorkflowStarted => &WORKFLOW_STARTED,
+            Self::WorkflowStartDuration => &WORKFLOW_START_DURATION,
             Self::QueueTasks => &QUEUE_TASKS,
-            Self::QueuePendingMoreThan => &QUEUE_PENDING_MORE_THAN,
-            Self::QueueOldestPendingAge => &QUEUE_OLDEST_PENDING_AGE,
+            Self::QueueWaitingMoreThan => &QUEUE_WAITING_MORE_THAN,
+            Self::QueueOldestWaitingAge => &QUEUE_OLDEST_WAITING_AGE,
+            Self::WorkflowWakeUpsWaiting => &WORKFLOW_WAKE_UPS_WAITING,
+            Self::WorkflowWakeUpsOldestWaitingAge => &WORKFLOW_WAKE_UPS_OLDEST_WAITING_AGE,
             Self::FleetWorkers => &FLEET_WORKERS,
             Self::FleetWorkersTelemetryDown => &FLEET_WORKERS_TELEMETRY_DOWN,
             Self::FleetSeats => &FLEET_SEATS,
@@ -378,10 +424,9 @@ impl MetricId {
             Self::FleetUnservedClasses => &FLEET_UNSERVED_CLASSES,
             Self::Workflows => &WORKFLOWS,
             Self::ScheduleLastRunAge => &SCHEDULE_LAST_RUN_AGE,
-            Self::SchemaVersion => &SCHEMA_VERSION,
-            Self::CollectDuration => &COLLECT_DURATION,
-            Self::CollectErrors => &COLLECT_ERRORS,
-            Self::CollectFailed => &COLLECT_FAILED,
+            Self::FleetQueryDuration => &FLEET_QUERY_DURATION,
+            Self::FleetQueryErrors => &FLEET_QUERY_ERRORS,
+            Self::FleetQueryFailed => &FLEET_QUERY_FAILED,
         }
     }
 }
@@ -397,6 +442,14 @@ const TASK: LabelSpec = LabelSpec {
 const QUEUE: LabelSpec = LabelSpec {
     name: LabelName::Queue,
     values: LabelValues::Declared(DeclaredSource::QueueNames),
+};
+const WORKFLOW: LabelSpec = LabelSpec {
+    name: LabelName::Workflow,
+    values: LabelValues::Declared(DeclaredSource::WorkflowNames),
+};
+const SCHEDULE: LabelSpec = LabelSpec {
+    name: LabelName::Schedule,
+    values: LabelValues::Declared(DeclaredSource::ScheduleNames),
 };
 const EXECUTION: LabelSpec = LabelSpec {
     name: LabelName::Execution,
@@ -414,9 +467,10 @@ const ERROR_CODE: LabelSpec = LabelSpec {
     name: LabelName::ErrorCode,
     values: ERROR_CODE_VALUES,
 };
-const HANDLER: LabelSpec = LabelSpec {
-    name: LabelName::Handler,
-    values: LabelValues::Declared(DeclaredSource::HandlerNames),
+/// The `error_code` label of a retry: never the empty text.
+const CAUSE_CODE: LabelSpec = LabelSpec {
+    name: LabelName::ErrorCode,
+    values: CAUSE_CODE_VALUES,
 };
 const QUERY: LabelSpec = LabelSpec {
     name: LabelName::Query,
@@ -424,7 +478,7 @@ const QUERY: LabelSpec = LabelSpec {
 };
 
 // ---------------------------------------------------------------------------
-// Worker metrics
+// Metrics
 // ---------------------------------------------------------------------------
 
 static TASK_ATTEMPTS: MetricSpec = MetricSpec {
@@ -432,8 +486,8 @@ static TASK_ATTEMPTS: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempts that ended with a known outcome, by outcome and error code.",
-    labels: &[TASK, QUEUE, EXECUTION, OUTCOME, ERROR_CODE],
+    help: "Attempts that ended with a known outcome, by task, execution class, outcome and error code. A stopped attempt (outcome CANCELLED) has no error code.",
+    labels: &[TASK, EXECUTION, OUTCOME, ERROR_CODE],
 };
 
 static TASK_ATTEMPTS_END_NOT_KNOWN: MetricSpec = MetricSpec {
@@ -450,8 +504,8 @@ static TASK_RUN_DURATION: MetricSpec = MetricSpec {
     kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
-    help: "Time from the placement of an attempt on a child to the end that the worker saw, with the frame transit and the start write.",
-    labels: &[TASK, QUEUE, EXECUTION, OUTCOME],
+    help: "Time from the placement of an attempt on a child to the end that the worker saw, with the frame transit.",
+    labels: &[TASK, EXECUTION, OUTCOME],
 };
 
 static TASK_QUEUE_DURATION: MetricSpec = MetricSpec {
@@ -465,7 +519,7 @@ static TASK_QUEUE_DURATION: MetricSpec = MetricSpec {
 
 static TASK_SLOT_WAIT_DURATION: MetricSpec = MetricSpec {
     name: "horsies.task.slot_wait.duration",
-    kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
+    kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
     help: "Time from the claim result in the worker to the placement of the attempt on a child.",
@@ -474,7 +528,7 @@ static TASK_SLOT_WAIT_DURATION: MetricSpec = MetricSpec {
 
 static TASK_RECORD_DURATION: MetricSpec = MetricSpec {
     name: "horsies.task.record.duration",
-    kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
+    kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
     help: "Time from the end that the worker saw to the end of the outcome write.",
@@ -486,8 +540,8 @@ static TASK_RETRIES: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempts whose outcome write scheduled a retry, by error code.",
-    labels: &[TASK, QUEUE, ERROR_CODE],
+    help: "Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.",
+    labels: &[TASK, QUEUE, CAUSE_CODE],
 };
 
 static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
@@ -498,58 +552,62 @@ static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
     help: "Claimed tasks that the worker released before they ran, by reason.",
     labels: &[LabelSpec {
         name: LabelName::Reason,
-        values: <ReleaseReason as LabelValue>::VALUES,
+        values: <ClaimReleaseReason as LabelValue>::VALUES,
     }],
 };
 
-static FINALIZE_RETRIES: MetricSpec = MetricSpec {
-    name: "horsies.finalize.retries",
+static END_PATH_RETRIES: MetricSpec = MetricSpec {
+    name: "horsies.end_path.retries",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt end writes that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.",
-    labels: &[LabelSpec {
-        name: LabelName::ResendCause,
-        values: <ResendCause as LabelValue>::VALUES,
-    }],
+    help: "End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::ResendCause,
+            values: <ResendCause as LabelValue>::VALUES,
+        },
+    ],
 };
 
-static FINALIZE_HELD_BYTES: MetricSpec = MetricSpec {
-    name: "horsies.finalize.held_bytes",
+static END_PATH_HELD_BYTES: MetricSpec = MetricSpec {
+    name: "horsies.end_path.held_bytes",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
-    help: "Bytes of attempt ends that the worker holds while their writes run, at most the byte bound of its held end store.",
+    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.",
     labels: &[],
 };
 
-static FINALIZE_HELD_ENDS: MetricSpec = MetricSpec {
-    name: "horsies.finalize.held_ends",
+static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
+    name: "horsies.end_path.held_ends",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends that the worker holds while their writes run, at most the count bound of its held end store.",
+    help: "Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.",
     labels: &[],
 };
 
-static FINALIZE_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.finalize.held_ends.refused",
+static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.end_path.held_ends.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
-    labels: &[LabelSpec {
-        name: LabelName::Bound,
-        values: <HeldEndBound as LabelValue>::VALUES,
-    }],
+    help: "Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Bound,
+            values: <HeldEndBound as LabelValue>::VALUES,
+        },
+    ],
 };
 
-static FINALIZE_SPAN_ENDED: MetricSpec = MetricSpec {
-    name: "horsies.finalize.span_ended",
+static END_PATH_SPAN_ENDED: MetricSpec = MetricSpec {
+    name: "horsies.end_path.span_ended",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends whose end-write span ended before a send applied; stale recovery decides each row.",
+    help: "Ends whose end-write span ended before a send applied; stale recovery decides each row.",
     labels: &[],
 };
 
@@ -582,11 +640,14 @@ static WORKFLOW_WAKE_UPS: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Wake-ups of workflow runs whose end this worker wrote, by seat end. The seat end tells if the run waits, ended, or was quarantined.",
-    labels: &[LabelSpec {
-        name: LabelName::SeatEnd,
-        values: <SeatEndCode as LabelValue>::VALUES,
-    }],
+    help: "Wake-ups of workflow runs whose end this worker saw, by workflow and seat end. The seat end tells if the run waits, ended, or was quarantined. This worker wrote the end, or settled the child exit that owed it.",
+    labels: &[
+        WORKFLOW,
+        LabelSpec {
+            name: LabelName::SeatEnd,
+            values: <SeatEndCode as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
@@ -594,11 +655,13 @@ static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Wake-ups whose end this worker did not write; recovery decides each run. By cause.",
-    labels: &[LabelSpec {
-        name: LabelName::WakeUpCause,
-        values: <WakeUpUnwrittenCause as LabelValue>::VALUES,
-    }],
+    help: "Wake-ups for which this worker holds no written end; recovery decides each run. By cause: the end is not known, the wake-up was not dispatched, or it was not begun.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::WakeUpCause,
+            values: <WakeUpUnwrittenCause as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {
@@ -606,8 +669,8 @@ static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {
     kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
-    help: "Time from the placement of a wake-up on a child to its end that the worker saw.",
-    labels: &[],
+    help: "Time from the placement of a wake-up on a child to its end that the worker saw, by workflow and execution class.",
+    labels: &[WORKFLOW, EXECUTION],
 };
 
 static WORKFLOW_STEPS_RECORDED: MetricSpec = MetricSpec {
@@ -624,12 +687,9 @@ static SCHEDULE_FIRES_REFUSED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Fire times of schedules that the scheduler of this worker refused, by schedule and cause. The schedule moves on and never fires the slot again.",
+    help: "Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.",
     labels: &[
-        LabelSpec {
-            name: LabelName::Schedule,
-            values: LabelValues::Declared(DeclaredSource::ScheduleNames),
-        },
+        SCHEDULE,
         LabelSpec {
             name: LabelName::RefusalCause,
             values: <ScheduleRefusalCause as LabelValue>::VALUES,
@@ -681,7 +741,7 @@ static CHILDREN_REPLACED: MetricSpec = MetricSpec {
 
 static CHILD_BOOT_DURATION: MetricSpec = MetricSpec {
     name: "horsies.worker.child.boot.duration",
-    kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
+    kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
     help: "Time from the start of a child process to its ready frame, by execution class.",
@@ -702,7 +762,7 @@ static SEATS_IN_USE: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Seats that hold a task, by execution class.",
+    help: "Seats that hold a task or a workflow wake-up, by execution class.",
     labels: &[EXECUTION],
 };
 
@@ -727,16 +787,41 @@ static CLAIM_PASSES: MetricSpec = MetricSpec {
     }],
 };
 
+static BEATS_FAILED: MetricSpec = MetricSpec {
+    name: "horsies.worker.beats.failed",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Beats of this worker that failed to commit. The worker stops itself when no beat commits for its self-stop time.",
+    labels: &[],
+};
+
+static LISTENER_EVENTS: MetricSpec = MetricSpec {
+    name: "horsies.worker.listener.events",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Events of the notice listener of the claim wakes, by event. After a reconnect, notices may be lost and the claim loop polls until the listener serves again; after a stop, the worker stops.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Event,
+            values: <ListenerEvent as LabelValue>::VALUES,
+        },
+    ],
+};
+
 static MEMORY_RSS: MetricSpec = MetricSpec {
     name: "horsies.worker.memory.rss",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
     help: "Resident memory of the worker parent, of the task children together, and of the handler child.",
-    labels: &[LabelSpec {
-        name: LabelName::Process,
-        values: <MemoryProcess as LabelValue>::VALUES,
-    }],
+    labels: &[
+        LabelSpec {
+            name: LabelName::Process,
+            values: <MemoryProcess as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static POOL_OVERSIZED_EVICTIONS: MetricSpec = MetricSpec {
@@ -754,10 +839,12 @@ static FEED_EVENTS: MetricSpec = MetricSpec {
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
     help: "Feed events that the sequencer of this worker moved into the feed, by kind. Only the sequencer that holds the sequencer lock moves events, so the sum over the workers is each event once.",
-    labels: &[LabelSpec {
-        name: LabelName::Kind,
-        values: <FeedEventKind as LabelValue>::VALUES,
-    }],
+    labels: &[
+        LabelSpec {
+            name: LabelName::Kind,
+            values: <FeedEventKind as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static FEED_SEQUENCER_GROUPS: MetricSpec = MetricSpec {
@@ -787,6 +874,52 @@ static FEED_PENDING_GROUPS: MetricSpec = MetricSpec {
     labels: &[],
 };
 
+static RUNS_ENDED: MetricSpec = MetricSpec {
+    name: "horsies.runs.ended",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Runs that ended, by family and end kind, counted by the worker whose sequencer moved the event. The sum over the workers is each end once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Family,
+            values: <RunFamily as LabelValue>::VALUES,
+        },
+        LabelSpec {
+            name: LabelName::End,
+            values: <RunEndKind as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static WORKFLOW_QUARANTINES: MetricSpec = MetricSpec {
+    name: "horsies.workflow.quarantines",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Reason,
+            values: <QuarantineReason as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.hooks.not_started",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "End hooks that started no run, by cause, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::HookCause,
+            values: <HookNotStartedCause as LabelValue>::VALUES,
+        },
+    ],
+};
+
 static RETENTION_PINNED_RANGES: MetricSpec = MetricSpec {
     name: "horsies.retention.pinned.ranges",
     kind: MetricKind::Gauge,
@@ -810,7 +943,7 @@ static EVENTS_DROPPED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Lifecycle events that did not reach the handler child, by cause.",
+    help: "Notices (on_notice) that did not reach the handler child, by cause.",
     labels: &[LabelSpec {
         name: LabelName::Cause,
         values: <EventDropCause as LabelValue>::VALUES,
@@ -823,10 +956,12 @@ static SERIES_DROPPED: MetricSpec = MetricSpec {
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
     help: "Samples that were dropped because their metric holds its greatest number of series, by metric.",
-    labels: &[LabelSpec {
-        name: LabelName::Metric,
-        values: <MetricId as LabelValue>::VALUES,
-    }],
+    labels: &[
+        LabelSpec {
+            name: LabelName::Metric,
+            values: <MetricId as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static HANDLER_ERRORS: MetricSpec = MetricSpec {
@@ -834,8 +969,8 @@ static HANDLER_ERRORS: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Events for which an event handler failed, by handler.",
-    labels: &[HANDLER],
+    help: "Notices for which an on_notice handler failed.",
+    labels: &[],
 };
 
 static HANDLER_DROPPED: MetricSpec = MetricSpec {
@@ -843,20 +978,8 @@ static HANDLER_DROPPED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Events that the full queue of an event handler dropped, by handler.",
-    labels: &[HANDLER],
-};
-
-static SPAN_READ_FAILURES: MetricSpec = MetricSpec {
-    name: "horsies.spans.worker_ended.read_failures",
-    kind: MetricKind::Counter,
-    unit: MetricUnit::Count,
-    recorder: Recorder::Worker,
-    help: "Spans of attempts of workflow tasks that the worker ended, made with no workflow node, by reason.",
-    labels: &[LabelSpec {
-        name: LabelName::Reason,
-        values: <SpanReadFailure as LabelValue>::VALUES,
-    }],
+    help: "Notices that the full queue of an on_notice handler dropped.",
+    labels: &[],
 };
 
 static WORKER_INFO: MetricSpec = MetricSpec {
@@ -864,7 +987,7 @@ static WORKER_INFO: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Always 1. The labels hold the version, the profile and the id of the worker.",
+    help: "Always 1. The labels hold the version and the profile of the worker.",
     labels: &[
         LabelSpec {
             name: LabelName::Version,
@@ -874,16 +997,8 @@ static WORKER_INFO: MetricSpec = MetricSpec {
             name: LabelName::Profile,
             values: LabelValues::OneProcessValue(ProcessFact::Profile),
         },
-        LabelSpec {
-            name: LabelName::WorkerId,
-            values: LabelValues::OneProcessValue(ProcessFact::WorkerId),
-        },
     ],
 };
-
-// ---------------------------------------------------------------------------
-// Producer metrics
-// ---------------------------------------------------------------------------
 
 static TASK_SENT: MetricSpec = MetricSpec {
     name: "horsies.task.sent",
@@ -896,30 +1011,50 @@ static TASK_SENT: MetricSpec = MetricSpec {
         QUEUE,
         LabelSpec {
             name: LabelName::Result,
-            values: SEND_RESULT_VALUES,
+            values: <CallResult as LabelValue>::VALUES,
         },
     ],
 };
 
 static TASK_SEND_DURATION: MetricSpec = MetricSpec {
     name: "horsies.task.send.duration",
-    kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
+    kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Producer,
     help: "Time of one send from this producer.",
     labels: &[QUEUE],
 };
 
-// ---------------------------------------------------------------------------
-// Fleet metrics
-// ---------------------------------------------------------------------------
+static WORKFLOW_STARTED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.started",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Producer,
+    help: "Starts of workflow runs from this producer, by workflow and result.",
+    labels: &[
+        WORKFLOW,
+        LabelSpec {
+            name: LabelName::Result,
+            values: <CallResult as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static WORKFLOW_START_DURATION: MetricSpec = MetricSpec {
+    name: "horsies.workflow.start.duration",
+    kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
+    unit: MetricUnit::Seconds,
+    recorder: Recorder::Producer,
+    help: "Time of one start of a workflow run from this producer.",
+    labels: &[WORKFLOW],
+};
 
 static QUEUE_TASKS: MetricSpec = MetricSpec {
     name: "horsies.queue.tasks",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Live task rows, by queue, execution class and status; a PENDING count past the count limit is in horsies.queue.pending.more_than instead.",
+    help: "Live task runs, by queue, execution class and state; a WAITING count past the count limit is in horsies.queue.waiting.more_than instead.",
     labels: &[
         QUEUE,
         EXECUTION,
@@ -930,21 +1065,39 @@ static QUEUE_TASKS: MetricSpec = MetricSpec {
     ],
 };
 
-static QUEUE_PENDING_MORE_THAN: MetricSpec = MetricSpec {
-    name: "horsies.queue.pending.more_than",
+static QUEUE_WAITING_MORE_THAN: MetricSpec = MetricSpec {
+    name: "horsies.queue.waiting.more_than",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "PENDING tasks of a queue and execution class whose count passed the count limit: the count is more than this value.",
+    help: "WAITING tasks of a queue and execution class whose count passed the count limit: the count is more than this value.",
     labels: &[QUEUE, EXECUTION],
 };
 
-static QUEUE_OLDEST_PENDING_AGE: MetricSpec = MetricSpec {
-    name: "horsies.queue.oldest_pending.age",
+static QUEUE_OLDEST_WAITING_AGE: MetricSpec = MetricSpec {
+    name: "horsies.queue.oldest_waiting.age",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
-    help: "Age of the oldest due PENDING task, by queue and execution class.",
+    help: "Age of the oldest due WAITING task, by queue and execution class.",
+    labels: &[QUEUE, EXECUTION],
+};
+
+static WORKFLOW_WAKE_UPS_WAITING: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_ups.waiting",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::FleetCollector,
+    help: "Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.",
+    labels: &[QUEUE, EXECUTION],
+};
+
+static WORKFLOW_WAKE_UPS_OLDEST_WAITING_AGE: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_ups.oldest_waiting.age",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Seconds,
+    recorder: Recorder::FleetCollector,
+    help: "Age of the oldest due workflow wake-up that waits to be claimed, by queue and execution class.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -953,7 +1106,7 @@ static FLEET_WORKERS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Workers with a snapshot inside the live window, by state.",
+    help: "Workers that are alive (the reaper declared no death), by state.",
     labels: &[LabelSpec {
         name: LabelName::State,
         values: <FleetWorkerState as LabelValue>::VALUES,
@@ -965,11 +1118,8 @@ static FLEET_WORKERS_TELEMETRY_DOWN: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Live workers whose telemetry part is down, by part.",
-    labels: &[LabelSpec {
-        name: LabelName::Part,
-        values: <TelemetryPart as LabelValue>::VALUES,
-    }],
+    help: "Live workers whose metrics endpoint is down.",
+    labels: &[],
 };
 
 static FLEET_SEATS: MetricSpec = MetricSpec {
@@ -986,7 +1136,7 @@ static FLEET_SEATS_IN_USE: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Seats of the live workers that hold a task, by execution class.",
+    help: "Seats of the live workers that hold a task or a workflow wake-up, by execution class.",
     labels: &[EXECUTION],
 };
 
@@ -995,8 +1145,7 @@ static FLEET_UNSERVED_CLASSES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help:
-        "1 for each queue and execution class with PENDING tasks and no live worker that serves it.",
+    help: "1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1005,7 +1154,7 @@ static WORKFLOWS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Workflows that are not terminal, by status.",
+    help: "Workflow runs that have not ended, by state.",
     labels: &[LabelSpec {
         name: LabelName::Status,
         values: <LiveWorkflowStatus as LabelValue>::VALUES,
@@ -1017,33 +1166,21 @@ static SCHEDULE_LAST_RUN_AGE: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
-    help: "Time since the last run of a schedule, by schedule.",
-    labels: &[LabelSpec {
-        name: LabelName::Schedule,
-        values: LabelValues::Declared(DeclaredSource::ScheduleNames),
-    }],
+    help: "Time since the last run of a schedule, by schedule. The schedules that data owns count together under (data_schedule), with the age of the newest run among them.",
+    labels: &[SCHEDULE],
 };
 
-static SCHEMA_VERSION: MetricSpec = MetricSpec {
-    name: "horsies.schema.version",
-    kind: MetricKind::Gauge,
-    unit: MetricUnit::Count,
-    recorder: Recorder::FleetCollector,
-    help: "The schema version of the database.",
-    labels: &[],
-};
-
-static COLLECT_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.exporter.collect.duration",
-    kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
+static FLEET_QUERY_DURATION: MetricSpec = MetricSpec {
+    name: "horsies.fleet.query.duration",
+    kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
     help: "Time of one query of the fleet collector, by query.",
     labels: &[QUERY],
 };
 
-static COLLECT_ERRORS: MetricSpec = MetricSpec {
-    name: "horsies.exporter.collect.errors",
+static FLEET_QUERY_ERRORS: MetricSpec = MetricSpec {
+    name: "horsies.fleet.query.errors",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1051,8 +1188,8 @@ static COLLECT_ERRORS: MetricSpec = MetricSpec {
     labels: &[QUERY],
 };
 
-static COLLECT_FAILED: MetricSpec = MetricSpec {
-    name: "horsies.exporter.collect.failed",
+static FLEET_QUERY_FAILED: MetricSpec = MetricSpec {
+    name: "horsies.fleet.query.failed",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1080,8 +1217,17 @@ mod tests {
                 .join(" ")
         };
         let declared = |source: DeclaredSource| -> String {
+            let closed: Vec<String> = source
+                .closed_values_after_fallback()
+                .iter()
+                .map(|text| format!("{text:?}"))
+                .collect();
+            let closed_text = match closed.is_empty() {
+                true => String::new(),
+                false => format!(", then {}", closed.join(" ")),
+            };
             format!(
-                "declared {}, fallback {:?}",
+                "declared {}, fallback {:?}{closed_text}",
                 source.description(),
                 source.fallback()
             )
@@ -1210,8 +1356,10 @@ mod tests {
 
     #[test]
     fn bucket_bounds_increase_and_print_as_seconds() {
-        for pair in DURATION_BUCKET_BOUNDS.windows(2) {
-            assert!(pair[0] < pair[1], "{pair:?}");
+        for bounds in [&DURATION_BUCKET_BOUNDS[..], &COMPACT_BUCKET_BOUNDS[..]] {
+            for pair in bounds.windows(2) {
+                assert!(pair[0] < pair[1], "{pair:?}");
+            }
         }
         assert_eq!(seconds_text(Duration::from_millis(5)), "0.005");
         assert_eq!(seconds_text(Duration::from_millis(2_500)), "2.5");
@@ -1243,12 +1391,12 @@ mod tests {
     #[test]
     fn the_prometheus_name_does_not_repeat_a_unit_that_ends_the_name() {
         assert_eq!(
-            MetricId::FinalizeHeldBytes.spec().prometheus_name(),
-            "horsies_finalize_held_bytes"
+            MetricId::EndPathHeldBytes.spec().prometheus_name(),
+            "horsies_end_path_held_bytes"
         );
         let unit_inside_a_word = MetricSpec {
             name: "horsies.test.megabytes",
-            ..*MetricId::FinalizeHeldBytes.spec()
+            ..*MetricId::EndPathHeldBytes.spec()
         };
         assert_eq!(
             unit_inside_a_word.prometheus_name(),

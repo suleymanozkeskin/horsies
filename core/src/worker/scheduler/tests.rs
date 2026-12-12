@@ -433,7 +433,7 @@ async fn a_tick_that_refuses_a_fire_counts_it_under_its_schedule_name_and_cause(
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
         queues: DeclaredNames::none(),
-        handlers: DeclaredNames::none(),
+        workflows: DeclaredNames::none(),
         schedules: DeclaredNames::new(["refused.nightly", "served.hourly"]).declared,
         error_codes: ErrorCodeValues::new([&DeclaredErrorCodes::parse(["X"]).unwrap()]).declared,
         process: ProcessFacts::Worker(WorkerFacts {

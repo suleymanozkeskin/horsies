@@ -30,6 +30,7 @@ use super::auth::{
 use super::commands;
 use super::common::{ApiCode, ApiError};
 use super::feed_stream;
+use super::fleet_route::{fleet_metrics, FleetMetrics};
 use super::handler::Actions;
 use super::ops_routes;
 use super::routes;
@@ -85,6 +86,8 @@ pub(crate) struct WebState {
     pub stream_limits: feed_stream::StreamLimits,
     /// The first-seen times of the pending feed groups, kept across health reads.
     pub sequencer_watch: Arc<FeedSequencerWatch>,
+    /// The last render of the fleet gauges of `/metrics`.
+    pub fleet: Arc<FleetMetrics>,
 }
 
 impl WebState {
@@ -147,8 +150,12 @@ pub(crate) fn build_router(state: WebState) -> Router {
     let action_routes = commands::action_router()
         .route_layer(middleware::from_fn_with_state(state.clone(), action_guard));
     let api = read_routes.merge(action_routes).fallback(api_not_found);
+    let metrics = Router::new()
+        .route("/metrics", get(fleet_metrics))
+        .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));
     Router::new()
         .nest("/api", api)
+        .merge(metrics)
         .route("/", get(serve_spa))
         .fallback(serve_spa)
         .with_state(state)

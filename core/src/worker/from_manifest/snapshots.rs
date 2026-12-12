@@ -64,6 +64,8 @@ const PINNED_READ_INTERVAL: Duration = Duration::from_secs(60);
 struct SnapshotMemory {
     /// The pool evictions counted by the last snapshot.
     evictions_seen: u64,
+    /// The failed beats counted by the last snapshot.
+    failed_beats_seen: u64,
     /// When the pinned ranges were last read.
     pinned_read_at: Option<Instant>,
 }
@@ -166,6 +168,7 @@ impl SnapshotLoop {
         &self,
         stop: &CancellationToken,
         pool_evictions: &(dyn Fn() -> u64 + Sync),
+        failed_beats: &(dyn Fn() -> u64 + Sync),
     ) {
         let mut system = match System::new() {
             Ok(system) => Some(system),
@@ -180,17 +183,18 @@ impl SnapshotLoop {
         };
         let mut memory = SnapshotMemory {
             evictions_seen: pool_evictions(),
+            failed_beats_seen: failed_beats(),
             pinned_read_at: None,
         };
         loop {
-            self.snapshot_once(system.as_mut(), pool_evictions, &mut memory)
+            self.snapshot_once(system.as_mut(), (pool_evictions, failed_beats), &mut memory)
                 .await;
             tokio::select! {
                 () = stop.cancelled() => break,
                 () = tokio::time::sleep(self.every) => {}
             }
         }
-        self.snapshot_once(system.as_mut(), pool_evictions, &mut memory)
+        self.snapshot_once(system.as_mut(), (pool_evictions, failed_beats), &mut memory)
             .await;
     }
 
@@ -198,7 +202,7 @@ impl SnapshotLoop {
     async fn snapshot_once(
         &self,
         system: Option<&mut System>,
-        pool_evictions: &(dyn Fn() -> u64 + Sync),
+        counters: (&(dyn Fn() -> u64 + Sync), &(dyn Fn() -> u64 + Sync)),
         memory: &mut SnapshotMemory,
     ) {
         let board = self.children.board_facts();
@@ -217,10 +221,15 @@ impl SnapshotLoop {
             None => ResourceMetrics::default(),
         };
         self.record_gauges(&board, held, resources);
+        let (pool_evictions, failed_beats) = counters;
         let evictions_now = pool_evictions();
         self.telemetry
             .pool_evictions_read(evictions_now.saturating_sub(memory.evictions_seen));
         memory.evictions_seen = evictions_now;
+        let failed_beats_now = failed_beats();
+        self.telemetry
+            .beats_failed_read(failed_beats_now.saturating_sub(memory.failed_beats_seen));
+        memory.failed_beats_seen = failed_beats_now;
         self.read_pinned_ranges(memory).await;
         let snapshot = snapshot_of(
             self.coordinator.worker_id(),

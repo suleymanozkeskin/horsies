@@ -75,7 +75,7 @@ use super::workflows::modes_of_budget;
 use super::{WorkerRunEnd, WorkerStopped};
 use crate::catalog::BuiltInCode;
 use crate::db::WakeSubscription;
-use crate::telemetry::labels::ClaimPassResult;
+use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
@@ -212,6 +212,7 @@ async fn run_services(
     let drain = booted.beats.liveness.drain_token();
     let connection = &booted.connection;
     let pool_evictions = || connection.core().oversized_evictions();
+    let failed_beats = || booted.beats.liveness.failed_beats();
     let parts = &mut booted.serving;
     let serve_stop = stop.child_token();
     let supervision = Supervision {
@@ -266,7 +267,7 @@ async fn run_services(
         ),
         supervision.run(
             ServiceLoop::WorkerStateSnapshots,
-            snapshots.run(&serve_stop, &pool_evictions)
+            snapshots.run(&serve_stop, &pool_evictions, &failed_beats)
         ),
         supervision.run(
             ServiceLoop::FeedSequencer,
@@ -1020,11 +1021,15 @@ async fn wait_for_work(
     match woke {
         WorkWake::Other => {}
         WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
+            if wake == ClaimWake::Reconnected {
+                serving.telemetry.listener_event(ListenerEvent::Reconnected);
+            }
             note_wake(&mut rung, wake);
             gap = ListenerGap::of(wake);
             let _taken: usize = wakes.take_pending(DOORBELLS_TAKEN_PER_WAKE, &mut rung, &mut gap);
         }
         WorkWake::Claim(ClaimWake::ListenerStopped) => {
+            serving.telemetry.listener_event(ListenerEvent::Stopped);
             wakes.note_listener_stopped();
             serving
                 .deaths

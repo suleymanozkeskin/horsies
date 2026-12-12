@@ -10,50 +10,50 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  - name: HorsiesOldestPendingTaskTooOld fires per queue and class after 5 minutes, once for two fleet collectors
+  - name: HorsiesOldestWaitingTaskTooOld fires per queue and class after 5 minutes, once for two fleet collectors
     interval: 1m
     input_series:
-      - series: 'horsies_queue_oldest_pending_age_seconds{job="horsies-fleet", instance="fleet-1:9465", queue="reports", execution="ISOLATED"}'
+      - series: 'horsies_queue_oldest_waiting_age_seconds{job="horsies-fleet", instance="fleet-1:9465", queue="reports", execution="ISOLATED"}'
         values: '400x10'
-      - series: 'horsies_queue_oldest_pending_age_seconds{job="horsies-fleet", instance="fleet-2:9465", queue="reports", execution="ISOLATED"}'
+      - series: 'horsies_queue_oldest_waiting_age_seconds{job="horsies-fleet", instance="fleet-2:9465", queue="reports", execution="ISOLATED"}'
         values: '380x10'
-      - series: 'horsies_queue_oldest_pending_age_seconds{job="horsies-fleet", instance="fleet-1:9465", queue="default", execution="SHARED_ASYNC"}'
+      - series: 'horsies_queue_oldest_waiting_age_seconds{job="horsies-fleet", instance="fleet-1:9465", queue="default", execution="SHARED_ASYNC"}'
         values: '10x10'
     alert_rule_test:
       - eval_time: 4m
-        alertname: HorsiesOldestPendingTaskTooOld
+        alertname: HorsiesOldestWaitingTaskTooOld
         exp_alerts: []
       - eval_time: 6m
-        alertname: HorsiesOldestPendingTaskTooOld
+        alertname: HorsiesOldestWaitingTaskTooOld
         exp_alerts:
           - exp_labels:
               severity: warning
               queue: reports
               execution: ISOLATED
             exp_annotations:
-              summary: "The oldest pending task of queue reports (ISOLATED) waits 6m 40s."
+              summary: "The oldest waiting task of queue reports (ISOLATED) waits 6m 40s."
               description: "A task of this queue and execution class is due and not claimed for more than 5 minutes. Check the workers that serve the class, their seats in use, and HorsiesUnservedClass."
 
   - name: HorsiesTaskFailureRatioHigh fires for a task with more than 10% of at least 10 attempts failed
     interval: 1m
     input_series:
       # send_email: 5 completed and 5 failed attempts a minute.
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", queue="default", execution="ISOLATED", outcome="COMPLETED"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", execution="ISOLATED", outcome="COMPLETED"}'
         values: '0+5x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", queue="default", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
         values: '0+5x20'
       # resize: no failed attempt.
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", queue="default", execution="ISOLATED", outcome="COMPLETED"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", execution="ISOLATED", outcome="COMPLETED"}'
         values: '0+10x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", queue="default", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
         values: '0x20'
       # report: half of the attempts are cancelled; a cancel is not a failure.
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", queue="default", execution="ISOLATED", outcome="COMPLETED"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", execution="ISOLATED", outcome="COMPLETED"}'
         values: '0+5x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", queue="default", execution="ISOLATED", outcome="CANCELLED"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", execution="ISOLATED", outcome="CANCELLED"}'
         values: '0+5x20'
       # rare: every attempt fails, but fewer than 10 attempts in 10 minutes.
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="rare", queue="default", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="rare", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
         values: '0+0.5x20'
     alert_rule_test:
       # send_email is pending from the second minute: not firing before 5 minutes.
@@ -65,10 +65,9 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              queue: default
               task: send_email
             exp_annotations:
-              summary: "50% of the attempts of task send_email on queue default failed in the last 10 minutes."
+              summary: "50% of the attempts of task send_email failed in the last 10 minutes."
               description: "More than 10% of at least 10 attempts ended FAILED or WORKER_FAILURE; a CANCELLED attempt is not counted. horsies_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\"} by error_code shows the causes."
 
   - name: HorsiesNoLiveWorker fires once when every fleet collector counts no live worker
@@ -77,6 +76,8 @@ tests:
       - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="serving"}'
         values: '0x10'
       - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="degraded"}'
+        values: '0x10'
+      - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="draining"}'
         values: '0x10'
       - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-2:9465", state="serving"}'
         values: '0x10'
@@ -92,7 +93,7 @@ tests:
           - exp_labels:
               severity: critical
             exp_annotations:
-              summary: "No live worker: no worker wrote a snapshot inside the live window."
+              summary: "No live worker: no worker row is alive."
               description: "No task is claimed until a worker starts. The fleet collector still answers, so the database is reachable."
 
   - name: HorsiesNoLiveWorker stays quiet with one degraded worker
@@ -126,8 +127,8 @@ tests:
               queue: reports
               execution: SHARED_THREAD
             exp_annotations:
-              summary: "Queue reports has pending SHARED_THREAD tasks, and no live worker serves this queue and class."
-              description: "These tasks stay PENDING until a worker whose profile serves the queue and the execution class starts."
+              summary: "Queue reports has waiting SHARED_THREAD tasks or wake-ups, and no live worker serves this queue and class."
+              description: "These tasks and wake-ups stay WAITING until a worker whose profile serves the queue and the execution class starts."
 
   - name: HorsiesEventsDropped fires at the first dropped event of a worker and cause
     interval: 1m
@@ -149,16 +150,16 @@ tests:
               instance: "worker-1:9464"
               cause: queue_full
             exp_annotations:
-              summary: "A worker dropped lifecycle events in the last 10 minutes (cause queue_full)."
-              description: "queue_full: the handler child reads slower than the worker sends. child_down: the handler child is not running. Task outcomes do not change; the event handlers miss these events."
+              summary: "A worker dropped notices in the last 10 minutes (cause queue_full)."
+              description: "queue_full: the handler child reads slower than the worker sends. child_down: the handler child is not running. Task outcomes do not change; the on_notice handlers miss these notices."
 
-  - name: HorsiesTelemetryDown fires for the telemetry part that live workers have down
+  - name: HorsiesTelemetryDown fires once for the live workers that have their metrics endpoint down
     interval: 1m
     input_series:
-      - series: 'horsies_fleet_workers_telemetry_down{job="horsies-fleet", instance="fleet-1:9465", part="endpoint"}'
+      - series: 'horsies_fleet_workers_telemetry_down{job="horsies-fleet", instance="fleet-1:9465"}'
         values: '2x10'
-      - series: 'horsies_fleet_workers_telemetry_down{job="horsies-fleet", instance="fleet-1:9465", part="handler_child"}'
-        values: '0x10'
+      - series: 'horsies_fleet_workers_telemetry_down{job="horsies-fleet", instance="fleet-2:9465"}'
+        values: '2x10'
     alert_rule_test:
       - eval_time: 4m
         alertname: HorsiesTelemetryDown
@@ -168,17 +169,16 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              part: endpoint
             exp_annotations:
-              summary: "2 live workers have their endpoint down."
-              description: "endpoint: the metrics endpoint of the worker does not serve. handler_child: the event handler child does not run. The workers still run their tasks."
+              summary: "2 live workers have their metrics endpoint down."
+              description: "The metrics endpoint of the worker does not serve. The workers still run their tasks."
 
   - name: HorsiesFleetQueryFailed fires for the failed query of its fleet collector
     interval: 1m
     input_series:
-      - series: 'horsies_exporter_collect_failed{job="horsies-fleet", instance="fleet-1:9465", query="oldest_pending"}'
+      - series: 'horsies_fleet_query_failed{job="horsies-fleet", instance="fleet-1:9465", query="oldest_waiting"}'
         values: '1x10'
-      - series: 'horsies_exporter_collect_failed{job="horsies-fleet", instance="fleet-1:9465", query="workers"}'
+      - series: 'horsies_fleet_query_failed{job="horsies-fleet", instance="fleet-1:9465", query="workers"}'
         values: '0x10'
     alert_rule_test:
       - eval_time: 4m
@@ -191,17 +191,17 @@ tests:
               severity: warning
               job: horsies-fleet
               instance: "fleet-1:9465"
-              query: oldest_pending
+              query: oldest_waiting
             exp_annotations:
-              summary: "The fleet collector query oldest_pending failed or passed its time limit at its last run."
-              description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of horsies metrics has the cause."
+              summary: "The fleet collector query oldest_waiting failed or passed its time limit at its last run."
+              description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of the web process has the cause."
 
   - name: HorsiesHeldEndsRefused fires on a refused end and stays quiet with none
     interval: 1m
     input_series:
-      - series: 'horsies_finalize_held_ends_refused_total{job="horsies-worker", instance="worker-1:9464", bound="bytes"}'
+      - series: 'horsies_end_path_held_ends_refused_total{job="horsies-worker", instance="worker-1:9464", bound="bytes"}'
         values: '0 0 1 1 1 1 1 1 1 1 1 1 1 1'
-      - series: 'horsies_finalize_held_ends_refused_total{job="horsies-worker", instance="worker-2:9464", bound="count"}'
+      - series: 'horsies_end_path_held_ends_refused_total{job="horsies-worker", instance="worker-2:9464", bound="count"}'
         values: '0x13'
     alert_rule_test:
       - eval_time: 4m
@@ -211,28 +211,28 @@ tests:
               severity: critical
               bound: bytes
             exp_annotations:
-              summary: "A worker refused to hold an attempt end at its bytes bound, and stops."
+              summary: "A worker refused to hold an end at its bytes bound, and stops."
               description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
       - eval_time: 13m
         alertname: HorsiesHeldEndsRefused
         exp_alerts: []
 
-  - name: HorsiesWorkflowRunQuarantined fires for a quarantine and stays quiet for a suspend
+  - name: HorsiesWorkflowRunQuarantined fires for a quarantine by reason and stays quiet for a run that ended
     interval: 1m
     input_series:
-      - series: 'horsies_workflow_wake_ups_total{job="horsies-worker", instance="worker-1:9464", seat_end="QUARANTINED_WORKFLOW_RUN"}'
+      - series: 'horsies_workflow_quarantines_total{job="horsies-worker", instance="worker-1:9464", reason="JOURNAL_MISMATCH"}'
         values: '0 0 1 1 1 1 1'
-      - series: 'horsies_workflow_wake_ups_total{job="horsies-worker", instance="worker-1:9464", seat_end="SUSPENDED"}'
-        values: '0+5x6'
+      - series: 'horsies_workflow_quarantines_total{job="horsies-worker", instance="worker-1:9464", reason="SEGMENT_FULL"}'
+        values: '0x6'
     alert_rule_test:
       - eval_time: 3m
         alertname: HorsiesWorkflowRunQuarantined
         exp_alerts:
           - exp_labels:
               severity: warning
-              seat_end: QUARANTINED_WORKFLOW_RUN
+              reason: JOURNAL_MISMATCH
             exp_annotations:
-              summary: "A worker quarantined a workflow run in the last 10 minutes."
+              summary: "A workflow run was quarantined in the last 10 minutes (reason JOURNAL_MISMATCH)."
               description: "A quarantined run waits for an operator. The history of the run names the reason."
 
   - name: HorsiesFeedSequencerStalled fires once for the workers that all see the stall, and stays quiet while the sequencer moves
@@ -254,3 +254,42 @@ tests:
             exp_annotations:
               summary: "The oldest pending feed group has waited 2m 31s to be sequenced."
               description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
+
+  - name: HorsiesWorkerBeatsFailing fires for a worker with a failed beat and stays quiet for the others
+    interval: 1m
+    input_series:
+      - series: 'horsies_worker_beats_failed_total{job="horsies-worker", instance="worker-1:9464"}'
+        values: '0 0 2 2 2 2 2 2 2 2'
+      - series: 'horsies_worker_beats_failed_total{job="horsies-worker", instance="worker-2:9464"}'
+        values: '0x9'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HorsiesWorkerBeatsFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "worker-1:9464"
+            exp_annotations:
+              summary: "Beats of worker worker-1:9464 failed in the last 5 minutes."
+              description: "The worker stops itself when no beat commits for its self-stop time. Check the database and the network of the worker."
+      - eval_time: 9m
+        alertname: HorsiesWorkerBeatsFailing
+        exp_alerts: []
+
+  - name: HorsiesListenerStopped fires for a stopped listener and stays quiet for a reconnect
+    interval: 1m
+    input_series:
+      - series: 'horsies_worker_listener_events_total{job="horsies-worker", instance="worker-1:9464", event="stopped"}'
+        values: '0 0 1 1 1 1'
+      - series: 'horsies_worker_listener_events_total{job="horsies-worker", instance="worker-2:9464", event="reconnected"}'
+        values: '0 0 3 3 3 3'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HorsiesListenerStopped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "worker-1:9464"
+            exp_annotations:
+              summary: "The notice listener of worker worker-1:9464 stopped."
+              description: "The worker stops with its claim wake listener. Check the database connection of the worker."

@@ -91,7 +91,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Queues and execution classes with PENDING tasks and no live worker that serves them (horsies_fleet_unserved_classes).",
+      "description": "Queues and execution classes with WAITING tasks and no live worker that serves them (horsies_fleet_unserved_classes).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -159,7 +159,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "The longest wait of a due PENDING task over all queues (horsies_queue_oldest_pending_age_seconds).",
+      "description": "The longest wait of a due WAITING task over all queues (horsies_queue_oldest_waiting_age_seconds).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -208,14 +208,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(horsies_queue_oldest_pending_age_seconds)",
+          "expr": "max(horsies_queue_oldest_waiting_age_seconds)",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "title": "Oldest pending task",
+      "title": "Oldest waiting task",
       "type": "stat"
     },
     {
@@ -223,7 +223,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Queries of the fleet collector whose last run failed or passed its time limit (horsies_exporter_collect_failed). Their gauges have no series.",
+      "description": "Queries of the fleet collector whose last run failed or passed its time limit (horsies_fleet_query_failed). Their gauges have no series.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -276,7 +276,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (query) (horsies_exporter_collect_failed))",
+          "expr": "sum(max by (query) (horsies_fleet_query_failed))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -291,7 +291,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Live workers whose metrics endpoint or event handler child is down (horsies_fleet_workers_telemetry_down).",
+      "description": "Live workers whose metrics endpoint is down (horsies_fleet_workers_telemetry_down).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -344,7 +344,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (part) (horsies_fleet_workers_telemetry_down))",
+          "expr": "max(horsies_fleet_workers_telemetry_down)",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -359,7 +359,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "The newest successful migration of the database (horsies_schema_version).",
+      "description": "The longest wait of a due workflow wake-up over all queues (horsies_workflow_wake_ups_oldest_waiting_age_seconds).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -408,14 +408,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(horsies_schema_version)",
+          "expr": "max(horsies_workflow_wake_ups_oldest_waiting_age_seconds)",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "title": "Schema version",
+      "title": "Oldest waiting wake-up",
       "type": "stat"
     },
     {
@@ -423,7 +423,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Age of the oldest due PENDING task, by queue and execution class. The backlog alert uses it: the queue depth is exact only up to 1,000.",
+      "description": "Age of the oldest due WAITING task, by queue and execution class. The backlog alert uses it: the queue depth stops at 100,000.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -467,13 +467,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (queue, execution) (horsies_queue_oldest_pending_age_seconds{queue=~\"$queue\"})",
+          "expr": "max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue=~\"$queue\"})",
           "legendFormat": "{{queue}} {{execution}}",
           "refId": "A",
           "range": true
         }
       ],
-      "title": "Oldest pending task age",
+      "title": "Oldest waiting task age",
       "type": "timeseries"
     },
     {
@@ -481,7 +481,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Live task rows by queue, execution class and status. A PENDING count past 1,000 is in \"more than\" instead.",
+      "description": "Live task runs by queue, execution class and state. A WAITING count past 100,000 is in \"more than\" instead.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -535,8 +535,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (queue, execution) (horsies_queue_pending_more_than{queue=~\"$queue\"})",
-          "legendFormat": "{{queue}} {{execution}} PENDING more than",
+          "expr": "max by (queue, execution) (horsies_queue_waiting_more_than{queue=~\"$queue\"})",
+          "legendFormat": "{{queue}} {{execution}} WAITING more than",
           "refId": "B",
           "range": true
         }
@@ -835,7 +835,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (query, le) (rate(horsies_exporter_collect_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (query, le) (rate(horsies_fleet_query_duration_seconds_bucket[$__rate_interval])))",
           "legendFormat": "{{query}} p95",
           "refId": "A",
           "range": true
@@ -845,7 +845,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (query) (increase(horsies_exporter_collect_errors_total[$__rate_interval]))",
+          "expr": "sum by (query) (increase(horsies_fleet_query_errors_total[$__rate_interval]))",
           "legendFormat": "{{query}} failed runs",
           "refId": "B",
           "range": true
@@ -916,7 +916,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (rate(horsies_task_attempts_total{queue=~\"$queue\", task=~\"$task\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(horsies_task_attempts_total{task=~\"$task\"}[$__rate_interval]))",
           "legendFormat": "{{outcome}}",
           "refId": "A",
           "range": true
@@ -974,8 +974,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (queue, task) (rate(horsies_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\", queue=~\"$queue\", task=~\"$task\"}[$__rate_interval])) / sum by (queue, task) (rate(horsies_task_attempts_total{queue=~\"$queue\", task=~\"$task\"}[$__rate_interval]))",
-          "legendFormat": "{{queue}} {{task}}",
+          "expr": "sum by (task) (rate(horsies_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\", task=~\"$task\"}[$__rate_interval])) / sum by (task) (rate(horsies_task_attempts_total{task=~\"$task\"}[$__rate_interval]))",
+          "legendFormat": "{{task}}",
           "refId": "A",
           "range": true
         }
@@ -1032,7 +1032,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(10, sum by (error_code) (rate(horsies_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\", queue=~\"$queue\", task=~\"$task\"}[$__rate_interval])))",
+          "expr": "topk(10, sum by (error_code) (rate(horsies_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\", task=~\"$task\"}[$__rate_interval])))",
           "legendFormat": "{{error_code}}",
           "refId": "A",
           "range": true
@@ -1148,7 +1148,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(horsies_task_run_duration_seconds_bucket{queue=~\"$queue\", task=~\"$task\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(horsies_task_run_duration_seconds_bucket{task=~\"$task\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true
@@ -1158,7 +1158,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(horsies_task_run_duration_seconds_bucket{queue=~\"$queue\", task=~\"$task\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(horsies_task_run_duration_seconds_bucket{task=~\"$task\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B",
           "range": true
@@ -1168,7 +1168,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(horsies_task_run_duration_seconds_bucket{queue=~\"$queue\", task=~\"$task\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(horsies_task_run_duration_seconds_bucket{task=~\"$task\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C",
           "range": true
@@ -1859,7 +1859,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (cause) (increase(horsies_finalize_retries_total[$__rate_interval]))",
+          "expr": "sum by (cause) (increase(horsies_end_path_retries_total[$__rate_interval]))",
           "legendFormat": "write retry {{cause}}",
           "refId": "C",
           "range": true
@@ -1869,7 +1869,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (bound) (increase(horsies_finalize_held_ends_refused_total[$__rate_interval]))",
+          "expr": "sum by (bound) (increase(horsies_end_path_held_ends_refused_total[$__rate_interval]))",
           "legendFormat": "held end refused {{bound}}",
           "refId": "D",
           "range": true
@@ -1905,7 +1905,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (worker_id, version, profile) (horsies_worker_info)",
+          "expr": "max by (version, profile) (horsies_worker_info)",
           "legendFormat": "__auto",
           "refId": "A",
           "format": "table",
@@ -1945,7 +1945,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Lifecycle events that did not reach the handler child, by cause.",
+      "description": "Notices (on_notice) that did not reach the handler child, by cause.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -2061,7 +2061,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Events for which a handler failed, and events that the full queue of a handler dropped.",
+      "description": "Notices for which an on_notice handler failed, and notices that the full queue of a handler dropped.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -2105,8 +2105,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (handler) (increase(horsies_telemetry_handler_errors_total[$__rate_interval]))",
-          "legendFormat": "errors {{handler}}",
+          "expr": "sum(increase(horsies_telemetry_handler_errors_total[$__rate_interval]))",
+          "legendFormat": "errors",
           "refId": "A",
           "range": true
         },
@@ -2115,13 +2115,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (handler) (increase(horsies_telemetry_handler_dropped_total[$__rate_interval]))",
-          "legendFormat": "dropped {{handler}}",
+          "expr": "sum(increase(horsies_telemetry_handler_dropped_total[$__rate_interval]))",
+          "legendFormat": "dropped",
           "refId": "B",
           "range": true
         }
       ],
-      "title": "Event handler errors and drops",
+      "title": "on_notice handler errors and drops",
       "type": "timeseries"
     },
     {
@@ -2367,7 +2367,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(horsies_finalize_held_ends)",
+          "expr": "sum(horsies_end_path_held_ends)",
           "legendFormat": "held ends",
           "refId": "A",
           "range": true
@@ -2377,13 +2377,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(horsies_finalize_held_bytes)",
+          "expr": "sum(horsies_end_path_held_bytes)",
           "legendFormat": "held bytes",
           "refId": "B",
           "range": true
         }
       ],
-      "title": "Held attempt ends",
+      "title": "Held ends",
       "type": "timeseries"
     },
     {
@@ -2612,14 +2612,14 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(horsies_task_attempts_total, queue)",
-        "description": "Queues with attempts. \"All\" also matches queues that have none yet.",
+        "definition": "label_values(horsies_task_queue_duration_seconds_count, queue)",
+        "description": "Queues with claimed tasks. \"All\" also matches queues that have none yet.",
         "includeAll": true,
         "label": "Queue",
         "multi": true,
         "name": "queue",
         "options": [],
-        "query": "label_values(horsies_task_attempts_total, queue)",
+        "query": "label_values(horsies_task_queue_duration_seconds_count, queue)",
         "refresh": 2,
         "regex": "",
         "sort": 1,
@@ -2632,14 +2632,14 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(horsies_task_attempts_total{queue=~\"$queue\"}, task)",
-        "description": "Tasks with attempts on the chosen queues.",
+        "definition": "label_values(horsies_task_attempts_total, task)",
+        "description": "Tasks with attempts.",
         "includeAll": true,
         "label": "Task",
         "multi": true,
         "name": "task",
         "options": [],
-        "query": "label_values(horsies_task_attempts_total{queue=~\"$queue\"}, task)",
+        "query": "label_values(horsies_task_attempts_total, task)",
         "refresh": 2,
         "regex": "",
         "sort": 1,

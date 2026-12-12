@@ -1,11 +1,11 @@
 # Prometheus alert rules for horsies.
 #
 # The series come from two scrape jobs: the worker endpoints
-# (`horsies worker ... --metrics-listen HOST:PORT`) and the fleet collector
-# (`horsies metrics ... --metrics-listen HOST:PORT`). Each metric name and label is in
-# core/src/telemetry/catalog_snapshot.txt.
+# (`horsies worker ... --metrics-listen HOST:PORT`) and the `/metrics` route
+# of the web handler, which serves the fleet gauges. Each metric name and
+# label is in core/src/telemetry/catalog_snapshot.txt.
 #
-# The fleet series are aggregated with `max`, so two fleet collectors give
+# The fleet series are aggregated with `max`, so two web processes give
 # one alert. The worker series are added up with `sum` over the workers.
 #
 # The thresholds are starting points. Change them for your queues; see
@@ -14,32 +14,32 @@
 groups:
   - name: horsies
     rules:
-      # The backlog alert. The queue depth is exact only up to 1,000 per
-      # queue and execution class (horsies_queue_pending_more_than holds the
-      # rest), so the backlog is the age of the oldest due PENDING task.
-      - alert: HorsiesOldestPendingTaskTooOld
-        expr: max by (queue, execution) (horsies_queue_oldest_pending_age_seconds) > 300
+      # The backlog alert. The queue depth stops at 100,000 per queue and
+      # execution class (horsies_queue_waiting_more_than holds the rest), so
+      # the backlog is the age of the oldest due WAITING task.
+      - alert: HorsiesOldestWaitingTaskTooOld
+        expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds) > 300
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "The oldest pending task of queue {{ $labels.queue }} ({{ $labels.execution }}) waits {{ $value | humanizeDuration }}."
+          summary: "The oldest waiting task of queue {{ $labels.queue }} ({{ $labels.execution }}) waits {{ $value | humanizeDuration }}."
           description: "A task of this queue and execution class is due and not claimed for more than 5 minutes. Check the workers that serve the class, their seats in use, and HorsiesUnservedClass."
 
       - alert: HorsiesTaskFailureRatioHigh
         expr: |
           (
-            sum by (queue, task) (rate(horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}[10m]))
+            sum by (task) (rate(horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}[10m]))
             /
-            sum by (queue, task) (rate(horsies_task_attempts_total[10m]))
+            sum by (task) (rate(horsies_task_attempts_total[10m]))
           ) > 0.1
           and
-          sum by (queue, task) (increase(horsies_task_attempts_total[10m])) >= 10
+          sum by (task) (increase(horsies_task_attempts_total[10m])) >= 10
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $value | humanizePercentage }} of the attempts of task {{ $labels.task }} on queue {{ $labels.queue }} failed in the last 10 minutes."
+          summary: "{{ $value | humanizePercentage }} of the attempts of task {{ $labels.task }} failed in the last 10 minutes."
           description: "More than 10% of at least 10 attempts ended FAILED or WORKER_FAILURE; a CANCELLED attempt is not counted. horsies_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\"} by error_code shows the causes."
 
       - alert: HorsiesNoLiveWorker
@@ -48,7 +48,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "No live worker: no worker wrote a snapshot inside the live window."
+          summary: "No live worker: no worker row is alive."
           description: "No task is claimed until a worker starts. The fleet collector still answers, so the database is reachable."
 
       - alert: HorsiesUnservedClass
@@ -57,41 +57,41 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Queue {{ $labels.queue }} has pending {{ $labels.execution }} tasks, and no live worker serves this queue and class."
-          description: "These tasks stay PENDING until a worker whose profile serves the queue and the execution class starts."
+          summary: "Queue {{ $labels.queue }} has waiting {{ $labels.execution }} tasks or wake-ups, and no live worker serves this queue and class."
+          description: "These tasks and wake-ups stay WAITING until a worker whose profile serves the queue and the execution class starts."
 
       - alert: HorsiesEventsDropped
         expr: increase(horsies_telemetry_events_dropped_total[10m]) > 0
         labels:
           severity: warning
         annotations:
-          summary: "A worker dropped lifecycle events in the last 10 minutes (cause {{ $labels.cause }})."
-          description: "queue_full: the handler child reads slower than the worker sends. child_down: the handler child is not running. Task outcomes do not change; the event handlers miss these events."
+          summary: "A worker dropped notices in the last 10 minutes (cause {{ $labels.cause }})."
+          description: "queue_full: the handler child reads slower than the worker sends. child_down: the handler child is not running. Task outcomes do not change; the on_notice handlers miss these notices."
 
       - alert: HorsiesTelemetryDown
-        expr: max by (part) (horsies_fleet_workers_telemetry_down) > 0
+        expr: max(horsies_fleet_workers_telemetry_down) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $value }} live workers have their {{ $labels.part }} down."
-          description: "endpoint: the metrics endpoint of the worker does not serve. handler_child: the event handler child does not run. The workers still run their tasks."
+          summary: "{{ $value }} live workers have their metrics endpoint down."
+          description: "The metrics endpoint of the worker does not serve. The workers still run their tasks."
 
       - alert: HorsiesFleetQueryFailed
-        expr: horsies_exporter_collect_failed == 1
+        expr: horsies_fleet_query_failed == 1
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "The fleet collector query {{ $labels.query }} failed or passed its time limit at its last run."
-          description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of horsies metrics has the cause."
+          description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of the web process has the cause."
 
       - alert: HorsiesWorkflowRunQuarantined
-        expr: sum by (seat_end) (increase(horsies_workflow_wake_ups_total{seat_end="QUARANTINED_WORKFLOW_RUN"}[10m])) > 0
+        expr: sum by (reason) (increase(horsies_workflow_quarantines_total[10m])) > 0
         labels:
           severity: warning
         annotations:
-          summary: "A worker quarantined a workflow run in the last 10 minutes."
+          summary: "A workflow run was quarantined in the last 10 minutes (reason {{ $labels.reason }})."
           description: "A quarantined run waits for an operator. The history of the run names the reason."
 
       - alert: HorsiesScheduleFireRefused
@@ -103,11 +103,11 @@ groups:
           description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
       - alert: HorsiesHeldEndsRefused
-        expr: sum by (bound) (increase(horsies_finalize_held_ends_refused_total[10m])) > 0
+        expr: sum by (bound) (increase(horsies_end_path_held_ends_refused_total[10m])) > 0
         labels:
           severity: critical
         annotations:
-          summary: "A worker refused to hold an attempt end at its {{ $labels.bound }} bound, and stops."
+          summary: "A worker refused to hold an end at its {{ $labels.bound }} bound, and stops."
           description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
 
       - alert: HorsiesReaperPassFailing
@@ -134,3 +134,19 @@ groups:
         annotations:
           summary: "The metric {{ $labels.metric }} holds its greatest number of series."
           description: "A worker drops the samples of new series. Aggregate over the task label or declare fewer names."
+
+      - alert: HorsiesWorkerBeatsFailing
+        expr: sum by (instance) (increase(horsies_worker_beats_failed_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Beats of worker {{ $labels.instance }} failed in the last 5 minutes."
+          description: "The worker stops itself when no beat commits for its self-stop time. Check the database and the network of the worker."
+
+      - alert: HorsiesListenerStopped
+        expr: sum by (instance) (increase(horsies_worker_listener_events_total{event="stopped"}[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The notice listener of worker {{ $labels.instance }} stopped."
+          description: "The worker stops with its claim wake listener. Check the database connection of the worker."

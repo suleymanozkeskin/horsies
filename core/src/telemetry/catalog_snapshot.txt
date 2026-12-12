@@ -3,9 +3,8 @@ horsies.task.attempts
   kind: counter
   unit: 1
   recorder: worker
-  help: Attempts that ended with a known outcome, by outcome and error code.
+  help: Attempts that ended with a known outcome, by task, execution class, outcome and error code. A stopped attempt (outcome CANCELLED) has no error code.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
-  label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
   label outcome (horsies.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE" "CANCELLED"
   label error_code (error.type): "" "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "DEADLINE_PASSED_BEFORE_ATTEMPT" "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" then declared custom error codes, fallback "undeclared"
@@ -23,10 +22,9 @@ horsies.task.run.duration
   kind: histogram
   unit: s
   recorder: worker
-  help: Time from the placement of an attempt on a child to the end that the worker saw, with the frame transit and the start write.
+  help: Time from the placement of an attempt on a child to the end that the worker saw, with the frame transit.
   buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
-  label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
   label outcome (horsies.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE" "CANCELLED"
 horsies.task.queue.duration
@@ -44,7 +42,7 @@ horsies.task.slot_wait.duration
   unit: s
   recorder: worker
   help: Time from the claim result in the worker to the placement of the attempt on a child.
-  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.task.record.duration
   prometheus: horsies_task_record_duration_seconds
@@ -52,56 +50,56 @@ horsies.task.record.duration
   unit: s
   recorder: worker
   help: Time from the end that the worker saw to the end of the outcome write.
-  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.task.retries
   prometheus: horsies_task_retries_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Attempts whose outcome write scheduled a retry, by error code.
+  help: Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
-  label error_code (error.type): "" "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "DEADLINE_PASSED_BEFORE_ATTEMPT" "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" then declared custom error codes, fallback "undeclared"
+  label error_code (error.type): "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "DEADLINE_PASSED_BEFORE_ATTEMPT" "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" then declared custom error codes, fallback "undeclared"
 horsies.task.claims.released
   prometheus: horsies_task_claims_released_total
   kind: counter
   unit: 1
   recorder: worker
   help: Claimed tasks that the worker released before they ran, by reason.
-  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed" "held_for_queue_cap" "workflow_not_runnable" "returned_as_isolated" "registered_elsewhere" "awaiting_capable_worker"
-horsies.finalize.retries
-  prometheus: horsies_finalize_retries_total
+  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed"
+horsies.end_path.retries
+  prometheus: horsies_end_path_retries_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Attempt end writes that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.
-  label cause (horsies.finalize.resend_cause): "send_failed" "queue_full"
-horsies.finalize.held_bytes
-  prometheus: horsies_finalize_held_bytes
+  help: End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.
+  label cause (horsies.end_path.resend_cause): "send_failed" "queue_full"
+horsies.end_path.held_bytes
+  prometheus: horsies_end_path_held_bytes
   kind: gauge
   unit: By
   recorder: worker
-  help: Bytes of attempt ends that the worker holds while their writes run, at most the byte bound of its held end store.
-horsies.finalize.held_ends
-  prometheus: horsies_finalize_held_ends
+  help: Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.
+horsies.end_path.held_ends
+  prometheus: horsies_end_path_held_ends
   kind: gauge
   unit: 1
   recorder: worker
-  help: Attempt ends that the worker holds while their writes run, at most the count bound of its held end store.
-horsies.finalize.held_ends.refused
-  prometheus: horsies_finalize_held_ends_refused_total
+  help: Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.
+horsies.end_path.held_ends.refused
+  prometheus: horsies_end_path_held_ends_refused_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Attempt ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
-  label bound (horsies.finalize.bound): "count" "bytes"
-horsies.finalize.span_ended
-  prometheus: horsies_finalize_span_ended_total
+  help: Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
+  label bound (horsies.end_path.bound): "count" "bytes"
+horsies.end_path.span_ended
+  prometheus: horsies_end_path_span_ended_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Attempt ends whose end-write span ended before a send applied; stale recovery decides each row.
+  help: Ends whose end-write span ended before a send applied; stale recovery decides each row.
 horsies.recovery.rows
   prometheus: horsies_recovery_rows_total
   kind: counter
@@ -121,22 +119,25 @@ horsies.workflow.wake_ups
   kind: counter
   unit: 1
   recorder: worker
-  help: Wake-ups of workflow runs whose end this worker wrote, by seat end. The seat end tells if the run waits, ended, or was quarantined.
+  help: Wake-ups of workflow runs whose end this worker saw, by workflow and seat end. The seat end tells if the run waits, ended, or was quarantined. This worker wrote the end, or settled the child exit that owed it.
+  label workflow (horsies.workflow.name): declared workflow names, fallback "(unregistered)"
   label seat_end (horsies.workflow.seat_end): "SUSPENDED" "RE_ARMED" "YIELDED" "WORKFLOW_RUN_ENDED" "QUARANTINED_WORKFLOW_RUN" "NEW_SEGMENT" "WORKER_SHUTDOWN_DRAIN_BOUND" "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS" "TIME_LIMIT_ALONE_IN_OWN_CODE" "WORKER_LOST" "LOST_WITH_SHARED_CHILD_PROCESS" "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP" "BLOCKED_SHARED_EVENT_LOOP" "STUCK_CHILD_KILLED" "END_NOT_RECORDED" "LOST_IN_REUSED_CHILD_PROCESS" "TIME_LIMIT_ON_SHARED_SEAT" "TIME_LIMIT_IN_DATABASE_CALL" "BODY_ENDED" "STOPPED_AT_STOP_REQUEST" "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "STORED_INPUT_UNREADABLE" "SEAT_OCCUPANT_LEASE_EXPIRED" "SEAT_DEFECT"
 horsies.workflow.wake_ups.unwritten
   prometheus: horsies_workflow_wake_ups_unwritten_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Wake-ups whose end this worker did not write; recovery decides each run. By cause.
-  label cause (horsies.workflow.wake_up.cause): "lost_with_child" "end_unknown" "not_dispatched" "not_begun"
+  help: Wake-ups for which this worker holds no written end; recovery decides each run. By cause: the end is not known, the wake-up was not dispatched, or it was not begun.
+  label cause (horsies.workflow.wake_up.cause): "end_unknown" "not_dispatched" "not_begun" "write_failed"
 horsies.workflow.wake_up.duration
   prometheus: horsies_workflow_wake_up_duration_seconds
   kind: histogram
   unit: s
   recorder: worker
-  help: Time from the placement of a wake-up on a child to its end that the worker saw.
+  help: Time from the placement of a wake-up on a child to its end that the worker saw, by workflow and execution class.
   buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  label workflow (horsies.workflow.name): declared workflow names, fallback "(unregistered)"
+  label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflow.steps.recorded
   prometheus: horsies_workflow_steps_recorded_total
   kind: counter
@@ -148,8 +149,8 @@ horsies.schedule.fires.refused
   kind: counter
   unit: 1
   recorder: worker
-  help: Fire times of schedules that the scheduler of this worker refused, by schedule and cause. The schedule moves on and never fires the slot again.
-  label schedule (horsies.schedule): declared schedule names, fallback "(unknown)"
+  help: Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.
+  label schedule (horsies.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
   label cause (horsies.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_HELD_BY_ANOTHER_RUN"
 horsies.relay.commands
   prometheus: horsies_relay_commands_total
@@ -180,7 +181,7 @@ horsies.worker.child.boot.duration
   unit: s
   recorder: worker
   help: Time from the start of a child process to its ready frame, by execution class.
-  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
   label execution (horsies.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.worker.seats
   prometheus: horsies_worker_seats
@@ -194,7 +195,7 @@ horsies.worker.seats.in_use
   kind: gauge
   unit: 1
   recorder: worker
-  help: Seats that hold a task, by execution class.
+  help: Seats that hold a task or a workflow wake-up, by execution class.
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.worker.slots.down
   prometheus: horsies_worker_slots_down
@@ -210,6 +211,19 @@ horsies.worker.claim.passes
   recorder: worker
   help: Passes of the claim loop, by result.
   label result (horsies.result): "claimed" "empty" "failed"
+horsies.worker.beats.failed
+  prometheus: horsies_worker_beats_failed_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Beats of this worker that failed to commit. The worker stops itself when no beat commits for its self-stop time.
+horsies.worker.listener.events
+  prometheus: horsies_worker_listener_events_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Events of the notice listener of the claim wakes, by event. After a reconnect, notices may be lost and the claim loop polls until the listener serves again; after a stop, the worker stops.
+  label event (horsies.listener.event): "reconnected" "stopped"
 horsies.worker.memory.rss
   prometheus: horsies_worker_memory_rss_bytes
   kind: gauge
@@ -248,6 +262,28 @@ horsies.feed.pending.groups
   unit: 1
   recorder: worker
   help: Feed groups that wait to be sequenced at the last read of this worker; the count stops at 100000.
+horsies.runs.ended
+  prometheus: horsies_runs_ended_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Runs that ended, by family and end kind, counted by the worker whose sequencer moved the event. The sum over the workers is each end once.
+  label family (horsies.run.family): "task" "workflow"
+  label end (horsies.run.end): "COMPLETED" "FAILED" "CANCELLED" "DEADLINE_PASSED"
+horsies.workflow.quarantines
+  prometheus: horsies_workflow_quarantines_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.
+  label reason (horsies.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILDER_NOT_ON_WORKER" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM"
+horsies.workflow.hooks.not_started
+  prometheus: horsies_workflow_hooks_not_started_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: End hooks that started no run, by cause, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
+  label cause (horsies.workflow.hook.cause): "DEPTH_LIMIT_REACHED" "RUN_LIMIT_FULL" "TARGET_IS_NOT_A_QUEUED_TASK"
 horsies.retention.pinned.ranges
   prometheus: horsies_retention_pinned_ranges
   kind: gauge
@@ -265,7 +301,7 @@ horsies.telemetry.events.dropped
   kind: counter
   unit: 1
   recorder: worker
-  help: Lifecycle events that did not reach the handler child, by cause.
+  help: Notices (on_notice) that did not reach the handler child, by cause.
   label cause (horsies.drop.cause): "queue_full" "child_down"
 horsies.telemetry.series.dropped
   prometheus: horsies_telemetry_series_dropped_total
@@ -273,37 +309,27 @@ horsies.telemetry.series.dropped
   unit: 1
   recorder: worker
   help: Samples that were dropped because their metric holds its greatest number of series, by metric.
-  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.finalize.retries" "horsies.finalize.held_bytes" "horsies.finalize.held_ends" "horsies.finalize.held_ends.refused" "horsies.finalize.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.spans.worker_ended.read_failures" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.queue.tasks" "horsies.queue.pending.more_than" "horsies.queue.oldest_pending.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.schema.version" "horsies.exporter.collect.duration" "horsies.exporter.collect.errors" "horsies.exporter.collect.failed"
+  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.end_path.retries" "horsies.end_path.held_bytes" "horsies.end_path.held_ends" "horsies.end_path.held_ends.refused" "horsies.end_path.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.beats.failed" "horsies.worker.listener.events" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.runs.ended" "horsies.workflow.quarantines" "horsies.workflow.hooks.not_started" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.workflow.started" "horsies.workflow.start.duration" "horsies.queue.tasks" "horsies.queue.waiting.more_than" "horsies.queue.oldest_waiting.age" "horsies.workflow.wake_ups.waiting" "horsies.workflow.wake_ups.oldest_waiting.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.fleet.query.duration" "horsies.fleet.query.errors" "horsies.fleet.query.failed"
 horsies.telemetry.handler.errors
   prometheus: horsies_telemetry_handler_errors_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Events for which an event handler failed, by handler.
-  label handler (horsies.handler): declared handler names, fallback "(unknown)"
+  help: Notices for which an on_notice handler failed.
 horsies.telemetry.handler.dropped
   prometheus: horsies_telemetry_handler_dropped_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Events that the full queue of an event handler dropped, by handler.
-  label handler (horsies.handler): declared handler names, fallback "(unknown)"
-horsies.spans.worker_ended.read_failures
-  prometheus: horsies_spans_worker_ended_read_failures_total
-  kind: counter
-  unit: 1
-  recorder: worker
-  help: Spans of attempts of workflow tasks that the worker ended, made with no workflow node, by reason.
-  label reason (horsies.reason): "read_failed" "not_read"
+  help: Notices that the full queue of an on_notice handler dropped.
 horsies.worker.info
   prometheus: horsies_worker_info
   kind: gauge
   unit: 1
   recorder: worker
-  help: Always 1. The labels hold the version, the profile and the id of the worker.
+  help: Always 1. The labels hold the version and the profile of the worker.
   label version (horsies.version): the version of the process
   label profile (horsies.worker.profile): the profile of the process
-  label worker_id (horsies.worker.id): the worker id of the process
 horsies.task.sent
   prometheus: horsies_task_sent_total
   kind: counter
@@ -312,38 +338,70 @@ horsies.task.sent
   help: Sends of tasks from this producer, by result.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
-  label result (horsies.result): "ok" "SEND_SUPPRESSED" "ASYNC_CONTEXT" "VALIDATION_FAILED" "ENQUEUE_FAILED" "PAYLOAD_MISMATCH" "IDEMPOTENCY_KEY_CONFLICT" "PAYLOAD_TOO_LARGE"
+  label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "OUTCOME_UNKNOWN" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR"
 horsies.task.send.duration
   prometheus: horsies_task_send_duration_seconds
   kind: histogram
   unit: s
   recorder: producer
   help: Time of one send from this producer.
-  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
+horsies.workflow.started
+  prometheus: horsies_workflow_started_total
+  kind: counter
+  unit: 1
+  recorder: producer
+  help: Starts of workflow runs from this producer, by workflow and result.
+  label workflow (horsies.workflow.name): declared workflow names, fallback "(unregistered)"
+  label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "OUTCOME_UNKNOWN" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR"
+horsies.workflow.start.duration
+  prometheus: horsies_workflow_start_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: producer
+  help: Time of one start of a workflow run from this producer.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label workflow (horsies.workflow.name): declared workflow names, fallback "(unregistered)"
 horsies.queue.tasks
   prometheus: horsies_queue_tasks
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Live task rows, by queue, execution class and status; a PENDING count past the count limit is in horsies.queue.pending.more_than instead.
+  help: Live task runs, by queue, execution class and state; a WAITING count past the count limit is in horsies.queue.waiting.more_than instead.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
-  label status (horsies.status): "PENDING" "CLAIMED" "RUNNING"
-horsies.queue.pending.more_than
-  prometheus: horsies_queue_pending_more_than
+  label status (horsies.status): "WAITING" "WAITS_FOR_WORKFLOW_RUN" "CLAIMED" "RUNNING" "CANCELLING"
+horsies.queue.waiting.more_than
+  prometheus: horsies_queue_waiting_more_than
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: PENDING tasks of a queue and execution class whose count passed the count limit: the count is more than this value.
+  help: WAITING tasks of a queue and execution class whose count passed the count limit: the count is more than this value.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
-horsies.queue.oldest_pending.age
-  prometheus: horsies_queue_oldest_pending_age_seconds
+horsies.queue.oldest_waiting.age
+  prometheus: horsies_queue_oldest_waiting_age_seconds
   kind: gauge
   unit: s
   recorder: fleet collector
-  help: Age of the oldest due PENDING task, by queue and execution class.
+  help: Age of the oldest due WAITING task, by queue and execution class.
+  label queue (horsies.queue): declared queue names, fallback "(unknown)"
+  label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+horsies.workflow.wake_ups.waiting
+  prometheus: horsies_workflow_wake_ups_waiting
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.
+  label queue (horsies.queue): declared queue names, fallback "(unknown)"
+  label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+horsies.workflow.wake_ups.oldest_waiting.age
+  prometheus: horsies_workflow_wake_ups_oldest_waiting_age_seconds
+  kind: gauge
+  unit: s
+  recorder: fleet collector
+  help: Age of the oldest due workflow wake-up that waits to be claimed, by queue and execution class.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.fleet.workers
@@ -351,15 +409,14 @@ horsies.fleet.workers
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Workers with a snapshot inside the live window, by state.
-  label state (horsies.worker.state): "serving" "degraded"
+  help: Workers that are alive (the reaper declared no death), by state.
+  label state (horsies.worker.state): "serving" "degraded" "draining"
 horsies.fleet.workers.telemetry_down
   prometheus: horsies_fleet_workers_telemetry_down
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Live workers whose telemetry part is down, by part.
-  label part (horsies.telemetry.part): "endpoint" "handler_child"
+  help: Live workers whose metrics endpoint is down.
 horsies.fleet.seats
   prometheus: horsies_fleet_seats
   kind: gauge
@@ -372,14 +429,14 @@ horsies.fleet.seats.in_use
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Seats of the live workers that hold a task, by execution class.
+  help: Seats of the live workers that hold a task or a workflow wake-up, by execution class.
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.fleet.unserved_classes
   prometheus: horsies_fleet_unserved_classes
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 for each queue and execution class with PENDING tasks and no live worker that serves it.
+  help: 1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflows
@@ -387,40 +444,34 @@ horsies.workflows
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Workflows that are not terminal, by status.
-  label status (horsies.status): "RUNNING" "PAUSED"
+  help: Workflow runs that have not ended, by state.
+  label status (horsies.status): "ACTIVE" "PAUSED" "QUARANTINED" "QUARANTINED_WHILE_PAUSED" "ENDING" "QUARANTINED_WHILE_ENDING"
 horsies.schedule.last_run.age
   prometheus: horsies_schedule_last_run_age_seconds
   kind: gauge
   unit: s
   recorder: fleet collector
-  help: Time since the last run of a schedule, by schedule.
-  label schedule (horsies.schedule): declared schedule names, fallback "(unknown)"
-horsies.schema.version
-  prometheus: horsies_schema_version
-  kind: gauge
-  unit: 1
-  recorder: fleet collector
-  help: The schema version of the database.
-horsies.exporter.collect.duration
-  prometheus: horsies_exporter_collect_duration_seconds
+  help: Time since the last run of a schedule, by schedule. The schedules that data owns count together under (data_schedule), with the age of the newest run among them.
+  label schedule (horsies.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
+horsies.fleet.query.duration
+  prometheus: horsies_fleet_query_duration_seconds
   kind: histogram
   unit: s
   recorder: fleet collector
   help: Time of one query of the fleet collector, by query.
-  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
-  label query (horsies.collector.query): "queue_tasks" "oldest_pending" "workers" "class_coverage" "workflows" "schedules" "schema_version"
-horsies.exporter.collect.errors
-  prometheus: horsies_exporter_collect_errors_total
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+horsies.fleet.query.errors
+  prometheus: horsies_fleet_query_errors_total
   kind: counter
   unit: 1
   recorder: fleet collector
   help: Queries of the fleet collector that failed or passed their time limit, by query.
-  label query (horsies.collector.query): "queue_tasks" "oldest_pending" "workers" "class_coverage" "workflows" "schedules" "schema_version"
-horsies.exporter.collect.failed
-  prometheus: horsies_exporter_collect_failed
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+horsies.fleet.query.failed
+  prometheus: horsies_fleet_query_failed
   kind: gauge
   unit: 1
   recorder: fleet collector
   help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query.
-  label query (horsies.collector.query): "queue_tasks" "oldest_pending" "workers" "class_coverage" "workflows" "schedules" "schema_version"
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"

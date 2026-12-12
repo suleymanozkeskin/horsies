@@ -8,6 +8,8 @@
 //! | [`WorkerTelemetry::released`] | `horsies.task.claims.released` |
 //! | [`WorkerTelemetry::claim_pass`] | `horsies.worker.claim.passes` |
 //! | [`WorkerTelemetry::attempt_placed`] | `horsies.task.slot_wait.duration` |
+//! | [`WorkerTelemetry::beats_failed_read`] | `horsies.worker.beats.failed` |
+//! | [`WorkerTelemetry::listener_event`] | `horsies.worker.listener.events` |
 
 #![deny(
     clippy::too_many_lines,
@@ -24,7 +26,7 @@ use chrono::{DateTime, Utc};
 
 use super::{QueueLabel, TaskLabel, TelemetryOn, WorkerTelemetry};
 use crate::core::lifecycle::SlotWait;
-use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
+use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, ExecutionClass, Placed,
 };
@@ -51,7 +53,7 @@ impl WorkerTelemetry {
 
     /// The worker released a claimed task before it reached a child, for
     /// `reason`.
-    pub(crate) fn released(&self, reason: ReleaseReason) {
+    pub(crate) fn released(&self, reason: ClaimReleaseReason) {
         match self {
             Self::Off => {}
             Self::On(on) => {
@@ -71,6 +73,26 @@ impl WorkerTelemetry {
         match (self, placement) {
             (Self::Off, _) | (_, ChildPlacement::NotPlaced) => {}
             (Self::On(on), ChildPlacement::Placed(placed)) => on.placed(task, read, placed),
+        }
+    }
+
+    /// The worker beats failed `failed` more times since the last read.
+    pub(crate) fn beats_failed_read(&self, failed: u64) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.beats_failed.add((), failed);
+            }
+        }
+    }
+
+    /// The claim wakes of the worker saw the listener event `event`.
+    pub(crate) fn listener_event(&self, event: ListenerEvent) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.listener_events.add((event,), 1);
+            }
         }
     }
 

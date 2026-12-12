@@ -99,6 +99,11 @@ pub(super) fn telemetry_parts_of(
         .into_iter()
         .map(|queue| queue.name)
         .collect();
+    let workflows: Vec<String> = definitions
+        .workflows
+        .iter()
+        .map(|workflow| workflow.name.clone())
+        .collect();
     let schedules: Vec<String> = definitions
         .code_schedules
         .iter()
@@ -109,7 +114,7 @@ pub(super) fn telemetry_parts_of(
         WorkerNames {
             tasks: &tasks,
             queues: &queues,
-            handlers: &[],
+            workflows: &workflows,
             schedules: &schedules,
             error_codes: &codes,
         },

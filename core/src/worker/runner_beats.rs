@@ -694,6 +694,7 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
                 return;
             }
             Err(error) => {
+                args.liveness.note_failed_beat();
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 if failure_log.due(Instant::now()) {
                     tracing::warn!(

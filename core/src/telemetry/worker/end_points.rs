@@ -6,10 +6,10 @@
 //! | [`WorkerTelemetry::attempt_ended`], a task that reached no child | `horsies.task.claims.released` |
 //! | [`WorkerTelemetry::attempt_ended`], a run | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration` |
 //! | [`WorkerTelemetry::attempt_recorded`] | `horsies.task.record.duration`, `horsies.task.retries` |
-//! | [`WorkerTelemetry::finalize_retried`] | `horsies.finalize.retries` |
-//! | [`WorkerTelemetry::held_ends_changed`] | `horsies.finalize.held_ends`, `horsies.finalize.held_bytes` |
-//! | [`WorkerTelemetry::held_end_refused`] | `horsies.finalize.held_ends.refused` |
-//! | [`WorkerTelemetry::end_write_span_ended`] | `horsies.finalize.span_ended` |
+//! | [`WorkerTelemetry::end_retried`] | `horsies.end_path.retries` |
+//! | [`WorkerTelemetry::held_ends_changed`] | `horsies.end_path.held_ends`, `horsies.end_path.held_bytes` |
+//! | [`WorkerTelemetry::held_end_refused`] | `horsies.end_path.held_ends.refused` |
+//! | [`WorkerTelemetry::end_write_span_ended`] | `horsies.end_path.span_ended` |
 //!
 //! A run that the stop request of an operator or of a workflow stopped
 //! counts with the outcome `CANCELLED` and no error code. A run that the
@@ -30,8 +30,8 @@ use tokio::time::Instant;
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::catalog::{BuiltInCode, SeatEndCode, PROCESS_LOSS_CODES};
 use crate::core::config::ByteSize;
-use crate::telemetry::declared::ErrorCodeValue;
-use crate::telemetry::labels::{HeldEndBound, ReleaseReason, ResendCause};
+use crate::telemetry::declared::{ErrorCodeValue, NoCauseCode};
+use crate::telemetry::labels::{ClaimReleaseReason, HeldEndBound, ResendCause};
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimedTask, NotRunCause, Placed, Settlement, TerminalState, WrittenEnd,
@@ -54,13 +54,13 @@ pub(crate) enum EndNoted {
 }
 
 /// The release reason of a task that reached no child. Pure.
-pub(crate) fn release_reason_of(cause: NotRunCause) -> ReleaseReason {
+pub(crate) fn release_reason_of(cause: NotRunCause) -> ClaimReleaseReason {
     match cause {
-        NotRunCause::PoolStopping => ReleaseReason::PoolStopping,
-        NotRunCause::PoolFailed => ReleaseReason::PoolFailed,
-        NotRunCause::QueueFull => ReleaseReason::QueueFull,
-        NotRunCause::NoChildOfItsKind => ReleaseReason::NoChildOfItsKind,
-        NotRunCause::RunnerBeatsFailedClosed => ReleaseReason::RunnerBeatsFailedClosed,
+        NotRunCause::PoolStopping => ClaimReleaseReason::PoolStopping,
+        NotRunCause::PoolFailed => ClaimReleaseReason::PoolFailed,
+        NotRunCause::QueueFull => ClaimReleaseReason::QueueFull,
+        NotRunCause::NoChildOfItsKind => ClaimReleaseReason::NoChildOfItsKind,
+        NotRunCause::RunnerBeatsFailedClosed => ClaimReleaseReason::RunnerBeatsFailedClosed,
     }
 }
 
@@ -133,11 +133,11 @@ impl WorkerTelemetry {
     }
 
     /// An end write is sent again, for `cause`.
-    pub(crate) fn finalize_retried(&self, cause: ResendCause) {
+    pub(crate) fn end_retried(&self, cause: ResendCause) {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let _recorded = on.metrics.finalize_retries.add((cause,), 1);
+                let _recorded = on.metrics.end_path_retries.add((cause,), 1);
             }
         }
     }
@@ -149,10 +149,10 @@ impl WorkerTelemetry {
             Self::On(on) => {
                 // A gauge holds an `f64`: exact up to 2^53, above every held
                 // results budget and every seat count.
-                let _count = on.metrics.finalize_held_ends.set((), count as f64);
+                let _count = on.metrics.end_path_held_ends.set((), count as f64);
                 let _bytes = on
                     .metrics
-                    .finalize_held_bytes
+                    .end_path_held_bytes
                     .set((), held.size_bytes() as f64);
             }
         }
@@ -163,7 +163,7 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let _recorded = on.metrics.finalize_held_ends_refused.add((bound,), 1);
+                let _recorded = on.metrics.end_path_held_ends_refused.add((bound,), 1);
             }
         }
     }
@@ -173,7 +173,7 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let _recorded = on.metrics.finalize_span_ended.add((), 1);
+                let _recorded = on.metrics.end_path_span_ended.add((), 1);
             }
         }
     }
@@ -253,13 +253,12 @@ impl TelemetryOn {
     fn ran(&self, task: &ClaimedTask, placed: &Placed, end: &ReadEnd, seen: Instant) -> EndNoted {
         let (outcome, error_code) = self.outcome_of(end);
         let task_label = self.task_label(&task.task_name);
-        let queue_label = self.queue_label(&task.queue_name);
-        let _counted = self.metrics.attempts.add(
-            (task_label, queue_label, task.execution, outcome, error_code),
-            1,
-        );
+        let _counted = self
+            .metrics
+            .attempts
+            .add((task_label, task.execution, outcome, error_code), 1);
         let _timed = self.metrics.run_duration.observe(
-            (task_label, queue_label, task.execution, outcome),
+            (task_label, task.execution, outcome),
             seen.saturating_duration_since(placed.at),
         );
         EndNoted::Seen { seen, error_code }
@@ -276,16 +275,7 @@ impl TelemetryOn {
             Settlement::Written(written) => {
                 self.record_time(task, seen);
                 match written {
-                    WrittenEnd::RetryScheduled { .. } => {
-                        let _retried = self.metrics.retries.add(
-                            (
-                                self.task_label(&task.task_name),
-                                self.queue_label(&task.queue_name),
-                                error_code,
-                            ),
-                            1,
-                        );
-                    }
+                    WrittenEnd::RetryScheduled { .. } => self.count_retry(task, error_code),
                     WrittenEnd::Terminal(TerminalState::Completed)
                     | WrittenEnd::Terminal(TerminalState::Failed)
                     | WrittenEnd::ClaimReleased => {}
@@ -298,6 +288,36 @@ impl TelemetryOn {
             | Settlement::HeldEndsAtBound
             | Settlement::WriteFailed => {}
         }
+    }
+
+    /// One retry, under the code that ended the attempt. A retry has a
+    /// cause: an end with no code that schedules a retry is a defect of the
+    /// end path. It is logged, and the retry counts under `undeclared`, never
+    /// under the empty text.
+    fn count_retry(&self, task: &ClaimedTask, error_code: ErrorCodeValue) {
+        let cause = match error_code.as_cause() {
+            Ok(cause) => cause,
+            Err(NoCauseCode) => {
+                tracing::error!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    "the retry of task {} has no error code; it counts under undeclared",
+                    task.task_id,
+                );
+                match self.registry.labels().error_codes.undeclared().as_cause() {
+                    Ok(undeclared) => undeclared,
+                    Err(NoCauseCode) => unreachable!("undeclared is a code"),
+                }
+            }
+        };
+        let _retried = self.metrics.retries.add(
+            (
+                self.task_label(&task.task_name),
+                self.queue_label(&task.queue_name),
+                cause,
+            ),
+            1,
+        );
     }
 
     /// One record time: from the end that the worker saw to now.

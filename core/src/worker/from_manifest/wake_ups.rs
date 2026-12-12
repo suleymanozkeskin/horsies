@@ -162,7 +162,9 @@ async fn settle_wake_up(
 ) {
     let end = wake_up_end(submitted).await;
     dispatch.freed.notify_one();
-    dispatch.telemetry.wake_up_ended(&end, dispatched_at);
+    dispatch
+        .telemetry
+        .wake_up_ended(&end, &wake_up, dispatched_at);
     let after = settle_end(&dispatch, &wake_up, end).await;
     after_settled(&dispatch, wake_up, after);
 }

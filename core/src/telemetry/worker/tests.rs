@@ -188,7 +188,7 @@ use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::ByteSize;
 use crate::telemetry::labels::{
-    ClaimPassResult, HeldEndBound, RelaySource, ReleaseReason, ResendCause,
+    ClaimPassResult, ClaimReleaseReason, HeldEndBound, RelaySource, ResendCause,
 };
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
@@ -221,6 +221,39 @@ fn claimed_task(execution: Execution) -> ClaimedTask {
     }
 }
 
+/// A begun wake-up of the workflow `workflow_name` on a route of `mode`.
+fn begun_wake_up(
+    workflow_name: &str,
+    mode: crate::broker::registries::ExecutionMode,
+) -> crate::worker::claim_pass::PreparedBegunWakeUp {
+    use crate::broker::registries::WorkflowForm;
+    use crate::catalog::WorkflowRunState;
+    crate::worker::claim_pass::PreparedBegunWakeUp {
+        workflow_run_id: uuid::Uuid::from_u128(1),
+        worker_id: 1,
+        claim_generation: 1,
+        retention_class_id: 1,
+        route_id: 1,
+        queue_id: 1,
+        execution_mode: mode,
+        workflow_version_id: 1,
+        pending_version_id: None,
+        workflow_name: workflow_name.to_owned(),
+        workflow_version: 1,
+        form: WorkflowForm::Graph,
+        run_state: WorkflowRunState::Active,
+        priority: 50,
+        claimed_at: Utc::now(),
+        began_at: Utc::now(),
+        wake_up_placement: 1,
+        wake_up_crash_count: 0,
+        wake_up_suspect_count: 0,
+        deadline: None,
+        end_window_ends_at: None,
+        had_older_running_defect: false,
+    }
+}
+
 /// A placement of a task on an isolated child, `after` after `read`.
 fn placed_after(read: ClaimRead, after: Duration) -> Placed {
     Placed {
@@ -241,7 +274,7 @@ fn declaring_telemetry() -> WatchedTelemetry {
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::new(["app.tasks.send_email"]).declared,
         queues: DeclaredNames::new(["default"]).declared,
-        handlers: DeclaredNames::none(),
+        workflows: DeclaredNames::new(["wf.orders"]).declared,
         schedules: DeclaredNames::new(["nightly"]).declared,
         error_codes: ErrorCodeValues::new([&declared]).declared,
         process: ProcessFacts::Worker(WorkerFacts {
@@ -344,9 +377,9 @@ fn a_claimed_row_gives_its_queue_wait_and_a_due_time_after_the_claim_gives_no_wa
 #[test]
 fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
     let watched = WatchedTelemetry::new();
-    watched.telemetry.released(ReleaseReason::QueueFull);
-    watched.telemetry.released(ReleaseReason::QueueFull);
-    watched.telemetry.released(ReleaseReason::PoolStopping);
+    watched.telemetry.released(ClaimReleaseReason::QueueFull);
+    watched.telemetry.released(ClaimReleaseReason::QueueFull);
+    watched.telemetry.released(ClaimReleaseReason::PoolStopping);
     watched.telemetry.claim_pass(ClaimPassResult::Empty);
     WorkerTelemetry::Off.claim_pass(ClaimPassResult::Empty);
 
@@ -393,59 +426,28 @@ fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
         counter_of(&watched, MetricId::TaskAttempts),
         vec![
             (
-                texts(&[
-                    "app.tasks.send_email",
-                    "default",
-                    "ISOLATED",
-                    "CANCELLED",
-                    ""
-                ]),
+                texts(&["app.tasks.send_email", "ISOLATED", "CANCELLED", ""]),
                 2
             ),
             (
-                texts(&[
-                    "app.tasks.send_email",
-                    "default",
-                    "ISOLATED",
-                    "COMPLETED",
-                    ""
-                ]),
+                texts(&["app.tasks.send_email", "ISOLATED", "COMPLETED", ""]),
+                1
+            ),
+            (
+                texts(&["app.tasks.send_email", "ISOLATED", "FAILED", "RATE_LIMITED"]),
+                1
+            ),
+            (
+                texts(&["app.tasks.send_email", "ISOLATED", "FAILED", "TASK_TIMEOUT"]),
+                1
+            ),
+            (
+                texts(&["app.tasks.send_email", "ISOLATED", "FAILED", "undeclared"]),
                 1
             ),
             (
                 texts(&[
                     "app.tasks.send_email",
-                    "default",
-                    "ISOLATED",
-                    "FAILED",
-                    "RATE_LIMITED"
-                ]),
-                1
-            ),
-            (
-                texts(&[
-                    "app.tasks.send_email",
-                    "default",
-                    "ISOLATED",
-                    "FAILED",
-                    "TASK_TIMEOUT"
-                ]),
-                1
-            ),
-            (
-                texts(&[
-                    "app.tasks.send_email",
-                    "default",
-                    "ISOLATED",
-                    "FAILED",
-                    "undeclared"
-                ]),
-                1
-            ),
-            (
-                texts(&[
-                    "app.tasks.send_email",
-                    "default",
                     "ISOLATED",
                     "WORKER_FAILURE",
                     "ATTEMPT_LOST_WITH_WORKER"
@@ -458,7 +460,7 @@ fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
         watched
             .series(MetricId::TaskRunDuration)
             .iter()
-            .map(|(labels, _)| labels[3].clone())
+            .map(|(labels, _)| labels[2].clone())
             .collect::<Vec<_>>(),
         vec!["CANCELLED", "COMPLETED", "FAILED", "WORKER_FAILURE"]
     );
@@ -488,7 +490,7 @@ fn the_error_code_label_holds_the_built_in_codes_of_the_closed_catalog() {
 
     let codes: Vec<String> = counter_of(&watched, MetricId::TaskAttempts)
         .into_iter()
-        .map(|(labels, _)| labels[4].clone())
+        .map(|(labels, _)| labels[3].clone())
         .collect();
     for code in BuiltInCode::ALL {
         assert!(codes.iter().any(|label| label == code.as_str()), "{code:?}");
@@ -585,12 +587,12 @@ fn each_settlement_gives_a_record_time_and_only_a_scheduled_retry_counts_a_retry
 }
 
 #[test]
-fn the_finalize_points_count_resends_refusals_and_span_ends_and_set_the_held_gauges() {
+fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gauges() {
     let watched = WatchedTelemetry::new();
 
-    watched.telemetry.finalize_retried(ResendCause::SendFailed);
-    watched.telemetry.finalize_retried(ResendCause::QueueFull);
-    watched.telemetry.finalize_retried(ResendCause::QueueFull);
+    watched.telemetry.end_retried(ResendCause::SendFailed);
+    watched.telemetry.end_retried(ResendCause::QueueFull);
+    watched.telemetry.end_retried(ResendCause::QueueFull);
     watched.telemetry.held_end_refused(HeldEndBound::Bytes);
     watched.telemetry.end_write_span_ended();
     watched
@@ -602,23 +604,23 @@ fn the_finalize_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     WorkerTelemetry::Off.held_end_refused(HeldEndBound::Count);
 
     assert_eq!(
-        counter_of(&watched, MetricId::FinalizeRetries),
+        counter_of(&watched, MetricId::EndPathRetries),
         vec![(texts(&["queue_full"]), 2), (texts(&["send_failed"]), 1)]
     );
     assert_eq!(
-        counter_of(&watched, MetricId::FinalizeHeldEndsRefused),
+        counter_of(&watched, MetricId::EndPathHeldEndsRefused),
         vec![(texts(&["bytes"]), 1)]
     );
     assert_eq!(
-        counter_of(&watched, MetricId::FinalizeSpanEnded),
+        counter_of(&watched, MetricId::EndPathSpanEnded),
         vec![(Vec::new(), 1)]
     );
     assert_eq!(
-        watched.series(MetricId::FinalizeHeldEnds),
+        watched.series(MetricId::EndPathHeldEnds),
         vec![(Vec::new(), SampleValue::Gauge(2.0))]
     );
     assert_eq!(
-        watched.series(MetricId::FinalizeHeldBytes),
+        watched.series(MetricId::EndPathHeldBytes),
         vec![(Vec::new(), SampleValue::Gauge(1_024.0))]
     );
 }
@@ -720,11 +722,15 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
 }
 
 #[test]
-fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_a_lost_one_its_cause() {
+fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten_one_its_cause() {
     use crate::worker::executor::protocol::{
         ChildAfterFrame, RssReading, WakeUpEndedFrame, WakeUpPhase,
     };
-    let watched = WatchedTelemetry::new();
+    let watched = declaring_telemetry();
+    let wake_up = begun_wake_up(
+        "wf.orders",
+        crate::broker::registries::ExecutionMode::SharedAsync,
+    );
     let frame = |ended_how: SeatEndCode, steps: i32| WakeUpEndedFrame {
         dispatch: None,
         workflow_run_id: uuid::Uuid::from_u128(1),
@@ -748,14 +754,16 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_a_lost_one_i
         WakeUpEnd::NotDispatched(NotRunCause::PoolStopping),
         WakeUpEnd::NotBegun,
     ] {
-        watched.telemetry.wake_up_ended(&end, dispatched_at);
+        watched
+            .telemetry
+            .wake_up_ended(&end, &wake_up, dispatched_at);
     }
 
     assert_eq!(
         counter_of(&watched, MetricId::WorkflowWakeUps),
         vec![
-            (texts(&["SUSPENDED"]), 2),
-            (texts(&["WORKFLOW_RUN_ENDED"]), 1)
+            (texts(&["wf.orders", "SUSPENDED"]), 2),
+            (texts(&["wf.orders", "WORKFLOW_RUN_ENDED"]), 1)
         ]
     );
     assert_eq!(
@@ -771,7 +779,8 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_a_lost_one_i
         vec![(Vec::new(), 3)]
     );
     match watched.series(MetricId::WorkflowWakeUpDuration).as_slice() {
-        [(_, SampleValue::Histogram { buckets, .. })] => {
+        [(labels, SampleValue::Histogram { buckets, .. })] => {
+            assert_eq!(labels, &texts(&["wf.orders", "SHARED_ASYNC"]));
             assert_eq!(buckets.iter().sum::<u64>(), 3);
         }
         other => panic!("one wake-up duration series, not {other:?}"),
@@ -784,6 +793,10 @@ fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
         ChildAfterFrame, RssReading, WakeUpEndedFrame, WakeUpPhase,
     };
     let watched = WatchedTelemetry::new();
+    let wake_up = begun_wake_up(
+        "wf.orders",
+        crate::broker::registries::ExecutionMode::Isolated,
+    );
     let end = WakeUpEnd::Ended(WakeUpEndedFrame {
         dispatch: None,
         workflow_run_id: uuid::Uuid::from_u128(1),
@@ -796,7 +809,9 @@ fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
         child: ChildAfterFrame::ServesOn,
     });
 
-    watched.telemetry.wake_up_ended(&end, Instant::now());
+    watched
+        .telemetry
+        .wake_up_ended(&end, &wake_up, Instant::now());
 
     assert!(watched.series(MetricId::WorkflowWakeUps).is_empty());
     assert!(watched.series(MetricId::WorkflowStepsRecorded).is_empty());
@@ -804,25 +819,94 @@ fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
 
 #[test]
 fn a_refused_schedule_fire_counts_under_its_schedule_and_cause() {
+    use super::workflow_points::RefusedSchedule;
     let watched = declaring_telemetry();
+    let code = |name: &str| RefusedSchedule::OwnedByCode {
+        name: name.to_owned(),
+    };
 
-    watched
-        .telemetry
-        .schedule_fire_refused("nightly", ScheduleRefusalCause::RunLimitFull);
-    watched
-        .telemetry
-        .schedule_fire_refused("nightly", ScheduleRefusalCause::RunLimitFull);
-    watched
-        .telemetry
-        .schedule_fire_refused("ghost", ScheduleRefusalCause::IdRangeClosed);
-    WorkerTelemetry::Off.schedule_fire_refused("nightly", ScheduleRefusalCause::IdRangeClosed);
+    for (schedule, cause) in [
+        (code("nightly"), ScheduleRefusalCause::RunLimitFull),
+        (code("nightly"), ScheduleRefusalCause::RunLimitFull),
+        (code("ghost"), ScheduleRefusalCause::IdRangeClosed),
+        (
+            RefusedSchedule::OwnedByData,
+            ScheduleRefusalCause::IdRangeClosed,
+        ),
+        (
+            RefusedSchedule::Removed {
+                name: "nightly".to_owned(),
+            },
+            ScheduleRefusalCause::IdRangeClosed,
+        ),
+        (
+            RefusedSchedule::NotRead,
+            ScheduleRefusalCause::IdRangeClosed,
+        ),
+    ] {
+        watched.telemetry.schedule_fire_refused(&schedule, cause);
+    }
+    WorkerTelemetry::Off
+        .schedule_fire_refused(&code("nightly"), ScheduleRefusalCause::IdRangeClosed);
 
     assert_eq!(
         counter_of(&watched, MetricId::ScheduleFiresRefused),
         vec![
-            (texts(&["(unknown)", "ID_RANGE_CLOSED"]), 1),
+            (texts(&["(data_schedule)", "ID_RANGE_CLOSED"]), 1),
+            (texts(&["(unknown)", "ID_RANGE_CLOSED"]), 2),
+            (texts(&["nightly", "ID_RANGE_CLOSED"]), 1),
             (texts(&["nightly", "RUN_LIMIT_FULL"]), 2),
         ]
+    );
+}
+
+/// A wake-up that a child exit took counts under the seat end that the
+/// settlement wrote, once; a settlement that wrote nothing counts as
+/// unwritten, and the time of the wake-up is observed either way.
+#[test]
+fn a_wake_up_lost_with_its_child_counts_under_its_settled_seat_end_and_not_as_unwritten() {
+    use crate::worker::executor::slots::WakeUpSettlement;
+    use crate::workflow_engine::wake_up::WakeUpReleaseOutcome;
+    let watched = declaring_telemetry();
+    let wake_up = begun_wake_up(
+        "wf.orders",
+        crate::broker::registries::ExecutionMode::Isolated,
+    );
+
+    for (seat_end, settlement) in [
+        (
+            SeatEndCode::CrashedAloneInFreshChildProcess,
+            WakeUpSettlement::Released(WakeUpReleaseOutcome::Released),
+        ),
+        (
+            SeatEndCode::LostWithSharedChildProcess,
+            WakeUpSettlement::Released(WakeUpReleaseOutcome::Quarantined),
+        ),
+        (SeatEndCode::StuckChildKilled, WakeUpSettlement::NotWritten),
+    ] {
+        watched
+            .telemetry
+            .wake_up_exit_settled(&wake_up, seat_end, &settlement);
+    }
+    WorkerTelemetry::Off.wake_up_exit_settled(
+        &wake_up,
+        SeatEndCode::StuckChildKilled,
+        &WakeUpSettlement::NotWritten,
+    );
+
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowWakeUps),
+        vec![
+            (
+                texts(&["wf.orders", "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS"]),
+                1
+            ),
+            (texts(&["wf.orders", "LOST_WITH_SHARED_CHILD_PROCESS"]), 1),
+        ]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowWakeUpsUnwritten),
+        vec![(texts(&["write_failed"]), 1)]
     );
 }
 
@@ -851,5 +935,101 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
             (texts(&["horsies_database", "refused"]), 2),
             (texts(&["horsies_database", "replayed"]), 1),
         ]
+    );
+}
+
+/// A stopped attempt (outcome `CANCELLED`) has no error code, whatever code
+/// its end carries: a code of the stop (`TASK_CANCELLED`) never becomes a
+/// label value of `horsies.task.attempts`.
+#[test]
+fn an_attempt_with_the_outcome_cancelled_always_counts_with_the_empty_error_code() {
+    let watched = declaring_telemetry();
+    let task = claimed_task(Execution::Isolated);
+    let read = ClaimRead::now();
+    let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
+
+    for end in [
+        failed_end(SeatEndCode::StoppedAtStopRequest, "TASK_CANCELLED"),
+        failed_end(SeatEndCode::StoppedAtStopRequest, "CANCELLED_BY_RUN"),
+        failed_end(SeatEndCode::StoppedAtStopRequest, "RATE_LIMITED"),
+        ReadEnd::Cancelled,
+    ] {
+        let _noted = watched.telemetry.attempt_ended(&task, &placement, &end);
+    }
+
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskAttempts),
+        vec![(
+            texts(&["app.tasks.send_email", "ISOLATED", "CANCELLED", ""]),
+            4
+        )]
+    );
+}
+
+/// A retry has a cause: `horsies.task.retries` never holds the empty text.
+/// An end with no code that schedules a retry counts under `undeclared`.
+#[test]
+fn a_retry_never_counts_with_the_empty_error_code() {
+    let watched = declaring_telemetry();
+    let task = claimed_task(Execution::Isolated);
+    let retry = Settlement::Written(WrittenEnd::RetryScheduled {
+        retry_count: 3,
+        next_retry_at: Utc::now(),
+    });
+    let codes = &watched.registry.labels().error_codes;
+
+    for error_code in [
+        codes.value_of_code("RATE_LIMITED"),
+        codes.value_of_code(BuiltInCode::TaskTimeout.as_str()),
+        crate::telemetry::declared::ErrorCodeValue::NO_ERROR_CODE,
+    ] {
+        let noted = EndNoted::Seen {
+            seen: Instant::now(),
+            error_code,
+        };
+        watched.telemetry.attempt_recorded(&task, noted, retry);
+    }
+
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskRetries),
+        vec![
+            (
+                texts(&["app.tasks.send_email", "default", "RATE_LIMITED"]),
+                1
+            ),
+            (
+                texts(&["app.tasks.send_email", "default", "TASK_TIMEOUT"]),
+                1
+            ),
+            (texts(&["app.tasks.send_email", "default", "undeclared"]), 1),
+        ]
+    );
+    let retry_codes: Vec<String> = counter_of(&watched, MetricId::TaskRetries)
+        .into_iter()
+        .map(|(labels, _)| labels[2].clone())
+        .collect();
+    assert!(retry_codes.iter().all(|code| !code.is_empty()));
+}
+
+#[test]
+fn the_beat_and_listener_points_count_failed_beats_and_listener_events() {
+    use crate::telemetry::labels::ListenerEvent;
+    let watched = WatchedTelemetry::new();
+
+    watched.telemetry.beats_failed_read(2);
+    watched.telemetry.beats_failed_read(0);
+    watched.telemetry.listener_event(ListenerEvent::Reconnected);
+    watched.telemetry.listener_event(ListenerEvent::Reconnected);
+    watched.telemetry.listener_event(ListenerEvent::Stopped);
+    WorkerTelemetry::Off.beats_failed_read(7);
+    WorkerTelemetry::Off.listener_event(ListenerEvent::Stopped);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::BeatsFailed),
+        vec![(Vec::new(), 2)]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::ListenerEvents),
+        vec![(texts(&["reconnected"]), 2), (texts(&["stopped"]), 1)]
     );
 }

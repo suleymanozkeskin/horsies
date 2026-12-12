@@ -200,7 +200,9 @@ async fn settle_confirmation(
             dispatch.dispatched.wake_ups.forget(run);
         }
         (end, Some(begun)) => {
-            dispatch.telemetry.wake_up_ended(&end, dispatched_at);
+            dispatch
+                .telemetry
+                .wake_up_ended(&end, &begun, dispatched_at);
             let after: AfterWakeUp = settle_end(&dispatch, &begun, end).await;
             after_settled(&dispatch, begun, after);
         }

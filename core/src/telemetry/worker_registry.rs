@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::core::task::DeclaredErrorCodes;
 use crate::telemetry::declared::{
-    DeclaredNames, ErrorCodeValues, FoldedNames, HandlerName, QueueName, ScheduleName, TaskName,
+    DeclaredNames, ErrorCodeValues, FoldedNames, QueueName, ScheduleName, TaskName, WorkflowName,
 };
 use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
 
@@ -29,9 +29,8 @@ pub struct WorkerNames<'a> {
     pub tasks: &'a [String],
     /// The queues of the app.
     pub queues: &'a [String],
-    /// The event handlers of the app: the values of the `handler` label of
-    /// the metrics of the handler child.
-    pub handlers: &'a [String],
+    /// The workflows of the app: the values of the `workflow` label.
+    pub workflows: &'a [String],
     /// The schedules of the app: the values of the `schedule` label.
     pub schedules: &'a [String],
     /// The custom error codes that the app declares: the values of the
@@ -48,19 +47,19 @@ pub struct WorkerNames<'a> {
 pub fn worker_registry(names: WorkerNames<'_>, facts: WorkerFacts) -> WorkerRegistry {
     let task_names = DeclaredNames::<TaskName>::new(names.tasks);
     let queue_names = DeclaredNames::<QueueName>::new(names.queues);
-    let handler_names = DeclaredNames::<HandlerName>::new(names.handlers);
+    let workflow_names = DeclaredNames::<WorkflowName>::new(names.workflows);
     let schedule_names = DeclaredNames::<ScheduleName>::new(names.schedules);
     let error_codes = ErrorCodeValues::new([names.error_codes]);
     let folded = task_names
         .folded
         .and(queue_names.folded)
-        .and(handler_names.folded)
+        .and(workflow_names.folded)
         .and(schedule_names.folded)
         .and(error_codes.folded);
     let labels = RegistryLabels {
         tasks: task_names.declared,
         queues: queue_names.declared,
-        handlers: handler_names.declared,
+        workflows: workflow_names.declared,
         schedules: schedule_names.declared,
         error_codes: error_codes.declared,
         process: ProcessFacts::Worker(facts),
@@ -106,7 +105,7 @@ mod tests {
         WorkerNames {
             tasks,
             queues,
-            handlers: &[],
+            workflows: &[],
             schedules: &[],
             error_codes: &NO_CODES,
         }
@@ -126,7 +125,7 @@ mod tests {
             WorkerNames {
                 tasks: &tasks,
                 queues: &queues,
-                handlers: &[],
+                workflows: &[],
                 schedules: &schedules,
                 error_codes: &app_codes,
             },

@@ -369,8 +369,8 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts_its_bou
     );
     let gauges = || {
         (
-            watched.series(MetricId::FinalizeHeldEnds),
-            watched.series(MetricId::FinalizeHeldBytes),
+            watched.series(MetricId::EndPathHeldEnds),
+            watched.series(MetricId::EndPathHeldBytes),
         )
     };
 
@@ -387,7 +387,7 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts_its_bou
     let refused = ends.hold(EndSubject::TaskRun(uuid::Uuid::from_u128(9)), bytes(1));
     assert!(matches!(refused, Err(HeldEndsAtBound::Count { .. })));
     assert_eq!(
-        watched.series(MetricId::FinalizeHeldEndsRefused),
+        watched.series(MetricId::EndPathHeldEndsRefused),
         vec![(vec!["count".to_owned()], SampleValue::Counter(1))]
     );
 
