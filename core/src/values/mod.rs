@@ -1,0 +1,21 @@
+//! The stored values of an app: the codec boundary and the value bounds.
+//!
+//! The types live in the core; this module is the one public path.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+pub use crate::core::codec::{JsonText, JsonTextRefused};
+pub use crate::core::value_codec::{
+    decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecOperation,
+    CodecRole, NoValueCodec, ValueCodec, ValueCodecError, ValueErased, KEY_TEXT_PLAIN_MAXIMUM,
+    KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MATCH_KEY_STORED_MAXIMUM,
+    OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
+};
