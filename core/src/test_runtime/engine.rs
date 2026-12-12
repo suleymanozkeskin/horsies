@@ -301,6 +301,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
+        crate::telemetry::worker::WorkerTelemetry::Off,
     )
 }
 
