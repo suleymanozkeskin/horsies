@@ -2806,3 +2806,51 @@ async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
         "a repeated registration does not change the time"
     );
 }
+
+#[test]
+fn a_registration_that_declares_an_error_code_outside_the_error_code_text_is_refused_by_name() {
+    let longest = "C".repeat(64);
+    let mut accepted = empty_request("code-shape-accepted");
+    accepted.error_codes = vec![longest.clone(), "A".to_owned(), "RATE_LIMITED_2".to_owned()];
+    assert!(validate_registration_request(&accepted).is_ok());
+
+    let over_bound = "C".repeat(65);
+    for refused_code in [over_bound.as_str(), "", "rate_limited", "RATE-LIMITED", "RATE LIMITED"] {
+        let mut request = empty_request("code-shape-refused");
+        request.error_codes = vec!["FINE".to_owned(), refused_code.to_owned()];
+        match validate_registration_request(&request) {
+            Err(RegistrationError::InvalidDeclaration(text)) => {
+                assert!(text.starts_with("error code"), "{text}");
+            }
+            other => panic!("the code {refused_code:?} is not refused by name: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writes_and_refuses_a_text_outside_the_error_code_text(
+) {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut request = empty_request("engine-codes-worker");
+    request.error_codes = crate::catalog::engine_written_error_codes()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let ids = register_worker(&mut client, &request)
+        .await
+        .expect("every engine-written code registers");
+    assert_eq!(ids.error_codes.len(), request.error_codes.len());
+
+    let refused = client
+        .execute(
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (900000, $1)",
+            &[&"c".repeat(65)],
+        )
+        .await
+        .expect_err("the check refuses a code of 65 bytes");
+    let constraint = refused
+        .as_db_error()
+        .and_then(|database_error| database_error.constraint().map(str::to_owned));
+    assert_eq!(constraint.as_deref(), Some("horsies_error_codes_code_shape"));
+}

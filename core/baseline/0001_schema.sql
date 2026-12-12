@@ -445,13 +445,14 @@ CREATE UNIQUE INDEX horsies_retention_classes_period_identity ON horsies_retenti
 CREATE UNIQUE INDEX horsies_retention_classes_forever_identity ON horsies_retention_classes (family) WHERE kind = 2;
 
 -- One error code text. The engine writes the public names of its own codes; the declared codes of the app are
--- registered beside them.
+-- registered beside them. A code is 1 to 64 bytes of A-Z, 0-9 and _ (API v9), so the wire form of a feed event
+-- (a text of at most 64 characters) holds every registered code.
 CREATE TABLE horsies_error_codes (
     error_code_id integer NOT NULL,
     code text NOT NULL,
     CONSTRAINT horsies_error_codes_pkey PRIMARY KEY (error_code_id),
     CONSTRAINT horsies_error_codes_code_key UNIQUE (code),
-    CONSTRAINT horsies_error_codes_code_length CHECK (octet_length(code) BETWEEN 1 AND 255)
+    CONSTRAINT horsies_error_codes_code_shape CHECK (code ~ '^[A-Z0-9_]{1,64}$')
 );
 
 -- every durable function workflow has the reserved name 'horsies.end_request' (the built-in signal END_REQUEST,

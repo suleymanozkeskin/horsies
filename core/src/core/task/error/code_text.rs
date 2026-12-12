@@ -4,16 +4,93 @@
 //! Python applies the rule to the codes of `RetryPolicy.retry_for`
 //! (`validate_error_code_fields`, `core/models/tasks.py:593-600`), to the
 //! codes of an exception mapper and to `default_unhandled_error_code`. It
-//! does not apply it to the code of a `TaskError`, which may be any text that
-//! is not a built-in or reserved name, such as `my_user_code`. So
-//! [`super::CustomCode::parse`] does not apply it either: that parse also reads
-//! the stored errors that Python tasks write.
+//! does not apply the exception-class and reserved-name checks to the code of
+//! a `TaskError`. A `TaskError` code is held to the shape of an
+//! [`ErrorCodeText`] only (1 to 64 bytes of `A-Z`, `0-9` and `_`, API v9),
+//! which [`super::CustomCode::parse`] checks: the stored catalog of error
+//! codes refuses any other text.
 //!
 //! Callers: the stored retry policy reader of the worker
 //! (`worker/retry/stored_policy.rs`) and the check of a task's
 //! `retry_for` in the Rust client (`clients/rust/horsies/src/check.rs`).
 
 use super::RESERVED_NON_TASK_CODES;
+use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
+
+/// Maximum UTF-8 byte length of an error code text: the rule of API v9
+/// (`A-Z`, `0-9`, `_`; 1 to 64 bytes). The stored catalog of error codes
+/// (`horsies_error_codes_code_shape`) and the wire form of a feed event hold
+/// the same bound.
+pub const ERROR_CODE_TEXT_MAX_BYTES: usize = DECLARED_ERROR_CODE_MAX_BYTES;
+
+/// An error code text that the stored catalog of error codes accepts: 1 to
+/// [`ERROR_CODE_TEXT_MAX_BYTES`] bytes of `A-Z`, `0-9` and `_`. Only
+/// [`ErrorCodeText::parse`] and [`ErrorCodeText::engine_written`] build one,
+/// so a code that is registered in `horsies_error_codes` always has a wire
+/// form in a feed event.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ErrorCodeText(String);
+
+/// Why a text is not an [`ErrorCodeText`]. The checks run in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ErrorCodeTextRefusal {
+    /// The text is empty.
+    #[error("an error code must not be empty")]
+    Empty,
+    /// The text is longer than [`ERROR_CODE_TEXT_MAX_BYTES`].
+    #[error("an error code is at most {ERROR_CODE_TEXT_MAX_BYTES} bytes; the text has {bytes}")]
+    OverBound { bytes: usize },
+    /// The byte at `offset` is not `A-Z`, `0-9` or `_`.
+    #[error("an error code holds only A-Z, 0-9 and _; the byte at offset {offset} is not one")]
+    OutsideCharacterSet { offset: usize },
+}
+
+impl ErrorCodeText {
+    /// The error code text of `text`. Pure.
+    ///
+    /// Errors: [`ErrorCodeTextRefusal`], the first check that refuses.
+    pub fn parse(text: &str) -> Result<Self, ErrorCodeTextRefusal> {
+        match text.len() {
+            0 => return Err(ErrorCodeTextRefusal::Empty),
+            bytes if bytes > ERROR_CODE_TEXT_MAX_BYTES => {
+                return Err(ErrorCodeTextRefusal::OverBound { bytes })
+            }
+            _ => {}
+        }
+        match text
+            .bytes()
+            .position(|byte| !matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_'))
+        {
+            Some(offset) => Err(ErrorCodeTextRefusal::OutsideCharacterSet { offset }),
+            None => Ok(Self(text.to_owned())),
+        }
+    }
+
+    /// The text of a code that the engine itself writes (the catalogs of
+    /// [`crate::catalog::engine_written_error_codes`]). Pure.
+    ///
+    /// # Panics
+    ///
+    /// When `text` is not an error code text: an engine code that does not fit
+    /// is a defect of its catalog, which a test of the catalog finds.
+    pub fn engine_written(text: &'static str) -> Self {
+        match Self::parse(text) {
+            Ok(code) => code,
+            Err(refusal) => panic!("the engine-written error code {text:?} is refused: {refusal}"),
+        }
+    }
+
+    /// The code text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ErrorCodeText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
 
 /// Why a text is not an error code that retry matching can name. The checks
 /// run in Python's order, and the first one that refuses gives the refusal.
@@ -26,6 +103,9 @@ pub enum CodeTextRefusal {
     ExceptionClassName,
     /// The text does not match `^[A-Z][A-Z0-9_]*$` (`ERROR_CODE_RE`).
     NotUpperSnakeCase,
+    /// The text is longer than [`ERROR_CODE_TEXT_MAX_BYTES`]: no stored code
+    /// has that length, so no retry rule or declared set can name it.
+    OverBound,
     /// The text is in [`RESERVED_NON_TASK_CODES`].
     ReservedName,
 }
@@ -42,6 +122,9 @@ impl CodeTextRefusal {
             Self::NotUpperSnakeCase => format!(
                 "{field_name} '{code}' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED)"
             ),
+            Self::OverBound => format!(
+                "{field_name} '{code}' is longer than {ERROR_CODE_TEXT_MAX_BYTES} bytes"
+            ),
             Self::ReservedName => format!(
                 "{field_name} '{code}' is a reserved error code name and is not a task code; use \
                  another UPPER_SNAKE_CASE code"
@@ -55,6 +138,7 @@ impl CodeTextRefusal {
 pub fn check_error_code_text(code: &str) -> Result<(), CodeTextRefusal> {
     match code {
         "" => Err(CodeTextRefusal::Empty),
+        _ if code.len() > ERROR_CODE_TEXT_MAX_BYTES => Err(CodeTextRefusal::OverBound),
         _ if looks_like_exception_class_name(code) => Err(CodeTextRefusal::ExceptionClassName),
         _ if !is_upper_snake_case(code) => Err(CodeTextRefusal::NotUpperSnakeCase),
         _ if RESERVED_NON_TASK_CODES.contains(&code) => Err(CodeTextRefusal::ReservedName),
@@ -181,20 +265,92 @@ mod tests {
         }
     }
 
-    /// The two rules differ, as in Python: a task error may carry
-    /// `my_user_code` (Python `clients/python/tests/unit/test_typed_codec.py:529`), and a
-    /// stored error with that code reads, while `retry_for` refuses it.
+    /// A task error code is held to the shape of an error code text, which is
+    /// stricter than Python's free text and looser than the retry rule: it has
+    /// no exception-class check.
     #[test]
-    fn a_task_error_code_is_not_held_to_the_retry_code_rule() {
-        let code = CustomCode::parse("my_user_code").expect("a task error accepts any free text");
-        assert_eq!(code.as_str(), "my_user_code");
+    fn a_task_error_code_is_an_error_code_text_and_not_held_to_the_retry_code_rule() {
+        assert!(CustomCode::parse("RATE_LIMITED_ERROR").is_ok());
+        assert!(matches!(
+            CustomCode::parse("my_user_code"),
+            Err(super::super::CustomCodeRefused::Shape(
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 }
+            ))
+        ));
         assert_eq!(
-            serde_json::from_str::<TaskErrorCode>(r#""my_user_code""#).ok(),
-            Some(TaskErrorCode::Custom(code))
+            check_error_code_text("RateLimitError"),
+            Err(CodeTextRefusal::ExceptionClassName)
         );
+    }
+
+    #[test]
+    fn an_error_code_text_is_one_to_sixty_four_bytes_of_upper_case_digits_and_underscore() {
+        let longest = "A".repeat(ERROR_CODE_TEXT_MAX_BYTES);
+        let over = "A".repeat(ERROR_CODE_TEXT_MAX_BYTES + 1);
+        let cases = [
+            ("", ErrorCodeTextRefusal::Empty),
+            (
+                over.as_str(),
+                ErrorCodeTextRefusal::OverBound {
+                    bytes: ERROR_CODE_TEXT_MAX_BYTES + 1,
+                },
+            ),
+            (
+                "ab",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
+            ),
+            (
+                "A-B",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 1 },
+            ),
+            (
+                "A\u{c4}",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 1 },
+            ),
+            (
+                "A\n",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 1 },
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(ErrorCodeText::parse(text).err(), Some(expected), "{text:?}");
+        }
+        for fits in [longest.as_str(), "A", "_", "9", "RATE_LIMITED_2"] {
+            assert_eq!(
+                ErrorCodeText::parse(fits).map(|code| code.to_string()),
+                Ok(fits.to_owned())
+            );
+        }
+    }
+
+    /// Every code that the engine writes passes the check of the stored
+    /// catalog of error codes, so no engine write is refused.
+    #[test]
+    fn every_code_that_the_engine_writes_is_an_error_code_text() {
+        let workflow_codes = [
+            crate::workflow_engine::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+            crate::workflow_engine::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+            crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+            crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+        ];
+        let engine = crate::catalog::engine_written_error_codes();
+        assert!(!engine.is_empty());
+        for code in engine.into_iter().chain(workflow_codes) {
+            assert_eq!(
+                ErrorCodeText::parse(code).map(|text| text.to_string()),
+                Ok(code.to_owned()),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_retry_code_over_sixty_four_bytes_is_refused_by_the_text_rule() {
+        let over = "A".repeat(ERROR_CODE_TEXT_MAX_BYTES + 1);
+        assert_eq!(check_error_code_text(&over), Err(CodeTextRefusal::OverBound));
         assert_eq!(
-            check_error_code_text("my_user_code"),
-            Err(CodeTextRefusal::NotUpperSnakeCase)
+            check_error_code_text(&"A".repeat(ERROR_CODE_TEXT_MAX_BYTES)),
+            Ok(())
         );
     }
 }

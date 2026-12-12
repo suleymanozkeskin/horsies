@@ -1091,9 +1091,7 @@ async fn assert_the_ends_are_events_with_their_causes(
         end_of(failed),
         Some((
             RunEndKind::Failed,
-            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
-                code: "USER_ERR".to_owned()
-            })
+            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode::of("USER_ERR"))
         )),
         "{events:?}"
     );

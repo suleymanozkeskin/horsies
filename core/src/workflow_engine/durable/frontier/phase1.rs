@@ -601,7 +601,8 @@ async fn insert_child_failed_outcome(
     child_run: DurableRunRow,
 ) -> Result<(), BrokerError> {
     let (code_str, env) = child_failure_of(child_run);
-    let err_id = lookup_error_code_id_in(tx, cx.log, &code_str, cx.deadline).await?;
+    let code = stored_error_code_of(&code_str)?;
+    let err_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
     let ins_out_sql = format!(
         "INSERT INTO horsies.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \

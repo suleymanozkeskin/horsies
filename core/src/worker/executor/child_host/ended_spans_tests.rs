@@ -26,10 +26,15 @@ use super::handlers::EventHandlerSet;
 use super::link::FrameWriter;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
 use crate::core::task::Execution;
 use crate::events::{
-    AttemptNumber, FeedEventNotice, FeedNotice, RunTrace, TaskEndCauseNotice, TaskRunNotice,
+    notice_of, AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
+    SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, MAX_EVENT_NAME_CHARS,
+    MAX_EVENT_SUSPECT_RUNS,
+};
+use crate::feed::event::{
+    ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects, SuspectGroup,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::trace_carrier::{
@@ -164,7 +169,7 @@ impl MadeSpan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
     Span(MadeSpan),
-    Handled,
+    Handled(FeedNotice),
 }
 
 /// A client that sends each span that it gets to a channel.
@@ -240,8 +245,11 @@ impl Serving {
         let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
         let handler_seen = Mutex::new(seen_tx);
         let mut set = EventHandlerSet::new();
-        set.add_blocking::<FeedNotice>("events".to_owned(), move |_event| {
-            let _sent = handler_seen.lock().unwrap().send(Seen::Handled);
+        set.add_blocking::<FeedNotice>("events".to_owned(), move |event| {
+            let _sent = handler_seen
+                .lock()
+                .unwrap()
+                .send(Seen::Handled(event.clone()));
             Ok(())
         })
         .unwrap();
@@ -357,8 +365,95 @@ async fn a_feed_event_reaches_its_handler_and_makes_no_span() {
     let values = tokio::task::block_in_place(|| next_values(&seen, 1));
     serving.stop().await;
 
-    assert_eq!(values, vec![Seen::Handled]);
+    assert_eq!(values, vec![Seen::Handled(feed_event())]);
     assert!(seen.try_recv().is_err(), "no span for an event");
+}
+
+/// The suspects of an incident as the feed holds them: a group of task runs
+/// that fills the list of run ids of a group, a group of workflow runs with
+/// its version, and a group with the largest name.
+fn incident_suspects() -> Vec<SuspectGroup> {
+    let runs = |first: u128, count: usize| -> Vec<Uuid> {
+        (0..count).map(|at| Uuid::from_u128(first + at as u128)).collect()
+    };
+    vec![
+        SuspectGroup::TaskRuns {
+            name: TASK_NAME.to_owned(),
+            count: 90,
+            already_suspects: 4,
+            runs: runs(1_000, MAX_EVENT_SUSPECT_RUNS),
+        },
+        SuspectGroup::WorkflowRuns {
+            name: "billing.monthly".to_owned(),
+            version: 3,
+            count: 2,
+            already_suspects: 0,
+            runs: runs(2_000, 2),
+        },
+        SuspectGroup::TaskRuns {
+            name: "n".repeat(MAX_EVENT_NAME_CHARS),
+            count: 1,
+            already_suspects: 1,
+            runs: Vec::new(),
+        },
+    ]
+}
+
+fn incident_of(suspects: IncidentSuspects) -> FeedEvent {
+    FeedEvent::ChildProcessIncident(ChildProcessIncident {
+        incident_id: 77,
+        at: started_at(),
+        execution_mode: IncidentExecutionMode::SharedAsync,
+        exit_kind: ChildProcessExitKind::OsSignal,
+        worker_id: 5,
+        exit_value: Some(11),
+        suspect_count: 93,
+        suspects,
+    })
+}
+
+/// An incident that holds suspect groups reaches a handler with every group
+/// and every run id of each, in the order of the feed event; an incident whose
+/// row was swept reaches it as `DroppedByRetention`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_incident_reaches_its_handler_with_every_suspect_group() {
+    let groups = incident_suspects();
+    let with_groups = notice_of(&incident_of(IncidentSuspects::Groups(groups.clone())))
+        .expect("an incident with suspects has a wire form");
+    let swept = notice_of(&incident_of(IncidentSuspects::DroppedByRetention))
+        .expect("an incident without suspects has a wire form");
+    let (seen_tx, seen) = channel::<Seen>();
+    let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
+
+    serving.send_event(with_groups.clone()).await;
+    serving.send_event(swept.clone()).await;
+    let values = tokio::task::block_in_place(|| next_values(&seen, 2));
+    serving.stop().await;
+
+    assert_eq!(
+        values,
+        vec![Seen::Handled(with_groups), Seen::Handled(swept)]
+    );
+    let Seen::Handled(FeedNotice {
+        event:
+            FeedEventNotice::ChildProcessIncident {
+                suspects: IncidentSuspectsNotice::Groups { groups: received },
+                ..
+            },
+    }) = &values[0]
+    else {
+        panic!("the handler got no suspect groups: {:?}", values[0]);
+    };
+    assert_eq!(received.items().len(), groups.len());
+    let [SuspectGroupNotice::TaskRuns { runs, count, .. }, SuspectGroupNotice::WorkflowRuns { version, .. }, SuspectGroupNotice::TaskRuns { name, .. }] =
+        received.items()
+    else {
+        panic!("the groups are not in the order of the feed event: {received:?}");
+    };
+    assert_eq!(runs.items().len(), MAX_EVENT_SUSPECT_RUNS);
+    assert_eq!(count.get(), 90);
+    assert_eq!(version.get(), 3);
+    assert_eq!(name.as_str().len(), MAX_EVENT_NAME_CHARS);
 }
 
 #[test]

@@ -72,16 +72,23 @@ fn all_fields() -> Vec<EventField> {
 fn named_forms(fields: &[EventField]) -> Vec<&'static str> {
     fields
         .iter()
-        .filter_map(|field| match field.form {
-            ValueForm::Named(name) => Some(name),
-            ValueForm::Uuid
-            | ValueForm::Text { .. }
-            | ValueForm::WholeNumber { .. }
-            | ValueForm::Duration
-            | ValueForm::Time
-            | ValueForm::Codes(_) => None,
-        })
+        .filter_map(|field| named_in(field.form))
         .collect()
+}
+
+/// The name of the closed type that `form` is, or that the items of its list
+/// are.
+fn named_in(form: ValueForm) -> Option<&'static str> {
+    match form {
+        ValueForm::Named(name) => Some(name),
+        ValueForm::List { item, .. } => named_in(*item),
+        ValueForm::Uuid
+        | ValueForm::Text { .. }
+        | ValueForm::WholeNumber { .. }
+        | ValueForm::Duration
+        | ValueForm::Time
+        | ValueForm::Codes(_) => None,
+    }
 }
 
 #[test]
@@ -94,6 +101,11 @@ fn every_field_has_a_closed_or_bounded_form() {
             }
             ValueForm::WholeNumber { min, max } => assert!(min <= max, "{}", field.name),
             ValueForm::Codes(union) => assert!(!union.catalogs.is_empty(), "{}", field.name),
+            ValueForm::List {
+                max_items,
+                max_wire_bytes,
+                ..
+            } => assert!(max_items > 0 && max_wire_bytes > 0, "{}", field.name),
             ValueForm::Named(name) => match value_type(name).shape {
                 NamedShape::Choice { values } => assert!(!values.is_empty(), "{name}"),
                 NamedShape::Variants { variants } => assert!(!variants.is_empty(), "{name}"),
@@ -597,6 +609,37 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
                 worker_id: 3,
                 exit_value: OptionalCount::Absent,
                 suspect_count: number(2),
+                suspects: IncidentSuspectsNotice::Groups {
+                    groups: SuspectGroupList::new(vec![
+                        SuspectGroupNotice::TaskRuns {
+                            name: text("jobs.send_mail"),
+                            count: number(3),
+                            already_suspects: number(1),
+                            runs: SuspectRunIds::new(vec![vector_run(), other_run()]).unwrap(),
+                        },
+                        SuspectGroupNotice::WorkflowRuns {
+                            name: text("billing.monthly"),
+                            version: number(2),
+                            count: number(1),
+                            already_suspects: number(0),
+                            runs: SuspectRunIds::new(vec![vector_run()]).unwrap(),
+                        },
+                    ])
+                    .unwrap(),
+                },
+            }),
+        ),
+        (
+            "child_process_incident_dropped_by_retention",
+            notice(FeedEventNotice::ChildProcessIncident {
+                incident_id: 22,
+                at: time(VECTOR_AT),
+                execution_mode: IncidentModeNotice::SharedAsync,
+                exit_kind: ChildProcessExitKind::ALL[0],
+                worker_id: 3,
+                exit_value: OptionalCount::Present { value: 11 },
+                suspect_count: number(2),
+                suspects: IncidentSuspectsNotice::DroppedByRetention,
             }),
         ),
         (
@@ -957,9 +1000,7 @@ fn task_ended(cause: TaskRunEndCause) -> FeedEvent {
 
 #[test]
 fn a_declared_error_is_its_code_and_nothing_else_on_the_wire() {
-    let event = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode {
-        code: "QUOTA_EXHAUSTED".to_owned(),
-    }));
+    let event = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode::of("QUOTA_EXHAUSTED")));
     let wire = encode_event(&AnyEvent::from(notice_of(&event).unwrap())).unwrap();
     let text = wire.to_string();
     assert!(text.contains("QUOTA_EXHAUSTED"));
@@ -1094,6 +1135,26 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
 }
 
 #[test]
+fn the_longest_error_code_text_has_a_wire_form_in_every_place_that_carries_a_declared_code() {
+    let longest = "C".repeat(MAX_EVENT_DECLARED_CODE_CHARS);
+    let declared = || DeclaredErrorCode::of(&longest);
+    let events = [
+        task_ended(TaskRunEndCause::DeclaredError(declared())),
+        FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
+            run: vector_run(),
+            attempt: 1,
+            ended_how: SeatEndCode::ALL[0],
+            code: FeedField::Known(AttemptFailureCode::DeclaredError(declared())),
+        }),
+    ];
+    for event in &events {
+        let notice = notice_of(event).expect("the longest declared code has a wire form");
+        let wire = encode_event(&AnyEvent::from(notice)).expect("the notice encodes");
+        assert!(wire.to_string().contains(&longest));
+    }
+}
+
+#[test]
 fn a_name_over_its_bound_refuses_the_conversion_with_its_field() {
     let event = FeedEvent::ScheduleFireRefused(ScheduleFireRefused {
         schedule: "s".repeat(MAX_EVENT_NAME_CHARS + 1),
@@ -1115,16 +1176,6 @@ fn a_name_over_its_bound_refuses_the_conversion_with_its_field() {
         }
         other => panic!("{other:?}"),
     }
-    let failure = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode {
-        code: "c".repeat(MAX_EVENT_DECLARED_CODE_CHARS + 1),
-    }));
-    assert!(matches!(
-        notice_of(&failure),
-        Err(NoticeRefusal::TextOverBound {
-            field: "declared error code",
-            ..
-        })
-    ));
     let attempt = FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
         run: vector_run(),
         attempt: 70_000,
@@ -1168,6 +1219,15 @@ fn most_wire_bytes(form: ValueForm, depth: usize) -> usize {
             .map(|member| member.value.len() + 2)
             .max()
             .expect("a code union has a member"),
+        ValueForm::List {
+            item,
+            max_items,
+            max_wire_bytes,
+        } => {
+            let each = most_wire_bytes(*item, depth + 1);
+            let joined = 2 + max_items * each + max_items.saturating_sub(1);
+            joined.min(max_wire_bytes)
+        }
         ValueForm::Named(name) => match value_type(name).shape {
             NamedShape::Choice { values } => values
                 .iter()
@@ -1209,11 +1269,14 @@ fn largest_wire_event_bytes() -> usize {
         .expect("the contract has an event type")
 }
 
-/// The largest wire event of contract 20, computed by walking the closed
+/// The largest wire event of contract 21, computed by walking the closed
 /// types (every text at its bound, at 6 JSON bytes per character; every
-/// number with its most digits). The doc of `MAX_EVENT_WIRE_BYTES` states
-/// this sum.
-const LARGEST_WIRE_EVENT_BYTES: usize = 7_183;
+/// number with its most digits; a list at the smaller of its item bound and
+/// its byte bound). It is the event of a child process incident with the
+/// largest suspect list: the 65,536 bytes of the stored suspect payload, and
+/// 172 bytes for the other fields and the tags. The doc of
+/// `MAX_EVENT_WIRE_BYTES` states this sum.
+const LARGEST_WIRE_EVENT_BYTES: usize = 65_708;
 
 #[test]
 fn the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it() {
@@ -1225,6 +1288,90 @@ fn the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_
         bound - largest < 2 * 1024,
         "the bound {bound} is more than 2 KiB over the largest event {largest}"
     );
+}
+
+/// A stored incident payload at the most that its column holds (65,536 bytes):
+/// task groups with the longest name and a full list of run ids, then
+/// workflow groups. Its suspect groups convert to a wire event that the
+/// `events` frame takes, and the wire form of its groups is no larger than
+/// the stored payload.
+#[test]
+fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound() {
+    use crate::feed::incident_suspects::suspect_groups_of;
+    use crate::worker::executor::protocol::WireEvent;
+    use crate::worker::probation::{
+        encode_incident_suspects, IncidentSuspectGroup, IncidentSuspectsPayload,
+        WakeUpIncidentSuspectGroup,
+    };
+    let ids = |first: u128, count: usize| -> Vec<Uuid> {
+        (0..count).map(|at| Uuid::from_u128(first + at as u128)).collect()
+    };
+    let mut payload = IncidentSuspectsPayload {
+        groups: Vec::new(),
+        workflow_groups: Vec::new(),
+    };
+    let stored = loop {
+        let at = payload.groups.len() + payload.workflow_groups.len();
+        let adds_task_group = at % 2 == 0;
+        match adds_task_group {
+            true => payload.groups.push(IncidentSuspectGroup {
+                task_name_id: 1,
+                task_name: format!("{at:0>3}{}", "t".repeat(MAX_EVENT_NAME_CHARS - 3)),
+                count: u32::MAX,
+                already_suspects: u32::MAX,
+                task_run_ids: ids(at as u128 * 100, MAX_EVENT_SUSPECT_RUNS),
+                omitted_ids: u32::MAX,
+            }),
+            false => payload.workflow_groups.push(WakeUpIncidentSuspectGroup {
+                workflow_version_id: 9,
+                workflow_name: format!("{at:0>3}{}", "w".repeat(MAX_EVENT_NAME_CHARS - 3)),
+                count: u32::MAX,
+                already_suspects: u32::MAX,
+                workflow_run_ids: ids(at as u128 * 100, MAX_EVENT_SUSPECT_RUNS),
+                omitted_ids: u32::MAX,
+            }),
+        }
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        if bytes.len() > crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM {
+            match adds_task_group {
+                true => drop(payload.groups.pop()),
+                false => drop(payload.workflow_groups.pop()),
+            }
+            break encode_incident_suspects(&payload).unwrap();
+        }
+    };
+    assert!(stored.len() <= crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM);
+    let versions = std::collections::HashMap::from([(9, ("w".to_owned(), u16::MAX))]);
+    let groups = suspect_groups_of(1, &payload, &versions).unwrap();
+    let incident = FeedEvent::ChildProcessIncident(ChildProcessIncident {
+        incident_id: i64::MAX,
+        at: time(VECTOR_AT),
+        execution_mode: IncidentExecutionMode::SharedAsync,
+        exit_kind: ChildProcessExitKind::ALL[0],
+        worker_id: i32::MAX,
+        exit_value: Some(i32::MIN),
+        suspect_count: 1_000,
+        suspects: IncidentSuspects::Groups(groups.clone()),
+    });
+    let event = AnyEvent::from(notice_of(&incident).expect("the incident converts"));
+    let wire = WireEvent::of(&event).expect("the event is inside the frame bound");
+    assert!(wire.as_str().len() <= largest_wire_event_bytes());
+    let list_bytes = match &event {
+        AnyEvent::FeedNotice(FeedNotice {
+            event:
+                FeedEventNotice::ChildProcessIncident {
+                    suspects: IncidentSuspectsNotice::Groups { groups },
+                    ..
+                },
+        }) => groups.to_wire().unwrap().to_string().len(),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        list_bytes <= stored.len(),
+        "the wire form of the groups ({list_bytes}) is larger than the stored payload ({})",
+        stored.len()
+    );
+    assert_eq!(decode_event(&encode_event(&event).unwrap()).unwrap(), event);
 }
 
 #[test]
@@ -1253,6 +1400,14 @@ fn form_text(form: ValueForm) -> String {
         ValueForm::Time => "Time".to_owned(),
         ValueForm::Codes(union) => format!("Codes({})", union.alias_name),
         ValueForm::Named(name) => name.to_owned(),
+        ValueForm::List {
+            item,
+            max_items,
+            max_wire_bytes,
+        } => format!(
+            "List({}, {max_items} items, {max_wire_bytes} bytes)",
+            form_text(*item)
+        ),
     }
 }
 
@@ -1324,8 +1479,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 20);
+fn the_contract_version_of_the_feed_notice_is_twenty_one() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 21);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {

@@ -971,6 +971,19 @@ SELECT ddl_case('F', 'error codes: the public names of the engine codes', 'ACCEP
        (916, 'CHILD_VERSION_NOT_REGISTERED'), (917, 'STEP_INPUT_REFUSED'), (918, 'VALUE_TOO_LARGE_TO_PUBLISH')$q$);
 SELECT ddl_case('F', 'error codes: a name is registered once (a second TASK_STUCK is refused)', 'REFUSE horsies_error_codes_code_key',
     $q$INSERT INTO horsies_error_codes VALUES (920, 'TASK_STUCK')$q$);
+-- a code is 1 to 64 bytes of A-Z, 0-9 and _ (the wire form of a feed event holds every registered code)
+SELECT ddl_case('F', 'error codes: 64 bytes of A-Z, 0-9 and _', 'ACCEPT',
+    $q$INSERT INTO horsies_error_codes VALUES (921, repeat('A', 60) || '_Z09')$q$);
+SELECT ddl_case('F', 'error codes: 65 bytes', 'REFUSE horsies_error_codes_code_shape',
+    $q$INSERT INTO horsies_error_codes VALUES (922, repeat('A', 65))$q$);
+SELECT ddl_case('F', 'error codes: empty', 'REFUSE horsies_error_codes_code_shape',
+    $q$INSERT INTO horsies_error_codes VALUES (923, '')$q$);
+SELECT ddl_case('F', 'error codes: a lower case letter', 'REFUSE horsies_error_codes_code_shape',
+    $q$INSERT INTO horsies_error_codes VALUES (924, 'My_code')$q$);
+SELECT ddl_case('F', 'error codes: a hyphen', 'REFUSE horsies_error_codes_code_shape',
+    $q$INSERT INTO horsies_error_codes VALUES (925, 'RATE-LIMITED')$q$);
+SELECT ddl_case('F', 'error codes: a trailing line feed', 'REFUSE horsies_error_codes_code_shape',
+    $q$INSERT INTO horsies_error_codes VALUES (926, E'RATE_LIMITED\n')$q$);
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Part G: the CHECKs of. test suite.

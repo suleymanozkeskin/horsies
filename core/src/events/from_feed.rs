@@ -27,18 +27,21 @@ use uuid::Uuid;
 use super::feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
+    IncidentSuspectsNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
     NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
     OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField, SignalDeliveryNotice,
     SmallNumber, SmallNumberField, StateField, StepField, StepNumber, TaskEndCauseNotice,
     TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use super::records::FeedNotice;
+use super::schema::ListRefusal;
 use crate::catalog::WorkflowRunStateCode;
 use crate::core::config::bounded::BoundedU32;
+use crate::core::task::error::ErrorCodeText;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
     FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, RunOrigin,
-    ScheduleFireRefused, SignalDelivery, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
+    IncidentSuspects, ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
     WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::worker::executor::protocol::BoundedText;
@@ -57,6 +60,12 @@ pub(crate) enum NoticeRefusal {
     /// A number is outside the bound of its field.
     #[error("the field {field} holds {value}, which is outside its bound")]
     NumberOutOfBound { field: &'static str, value: i64 },
+    /// A list is over the count or the wire bytes of its field.
+    #[error("the list {field} is refused: {refusal}")]
+    ListOverBound {
+        field: &'static str,
+        refusal: ListRefusal,
+    },
 }
 
 /// The wire event of `event`. Pure.
@@ -230,52 +239,56 @@ fn origin(source: &RunOrigin) -> Result<OriginNotice, NoticeRefusal> {
     })
 }
 
-fn declared(code: &str) -> Result<DeclaredCodeText, NoticeRefusal> {
-    text("declared error code", code)
+/// The wire text of a declared code. An error code text is at most as long as
+/// the wire bound, so the text is kept whole. Pure.
+fn declared(code: &ErrorCodeText) -> DeclaredCodeText {
+    DeclaredCodeText::cut(code.as_str())
 }
 
-fn end_cause(source: &TaskRunEndCause) -> Result<TaskEndCauseNotice, NoticeRefusal> {
-    Ok(match source {
+fn end_cause(source: &TaskRunEndCause) -> TaskEndCauseNotice {
+    match source {
         TaskRunEndCause::NoCause => TaskEndCauseNotice::NoCause,
         TaskRunEndCause::BuiltIn(code) => TaskEndCauseNotice::BuiltIn { code: *code },
         TaskRunEndCause::Cancel(cause) => TaskEndCauseNotice::Cancel { cause: *cause },
         TaskRunEndCause::StoppedAtStopRequest => TaskEndCauseNotice::StoppedAtStopRequest,
         TaskRunEndCause::Deadline(cause) => TaskEndCauseNotice::Deadline { cause: *cause },
         TaskRunEndCause::DeclaredError(declared_error) => TaskEndCauseNotice::DeclaredError {
-            code: declared(&declared_error.code)?,
+            code: declared(&declared_error.code),
         },
-    })
+    }
 }
 
-fn workflow_end_cause(
-    source: &WorkflowRunEndCause,
-) -> Result<WorkflowEndCauseNotice, NoticeRefusal> {
-    Ok(match source {
+fn workflow_end_cause(source: &WorkflowRunEndCause) -> WorkflowEndCauseNotice {
+    match source {
         WorkflowRunEndCause::NoCause => WorkflowEndCauseNotice::NoCause,
         WorkflowRunEndCause::BuiltIn(code) => WorkflowEndCauseNotice::BuiltIn { code: *code },
         WorkflowRunEndCause::DeclaredError(declared_error) => {
             WorkflowEndCauseNotice::DeclaredError {
-                code: declared(&declared_error.code)?,
+                code: declared(&declared_error.code),
             }
         }
         WorkflowRunEndCause::WorkflowFailure(cause) => {
             WorkflowEndCauseNotice::WorkflowFailure { cause: *cause }
         }
         WorkflowRunEndCause::Stored(cause) => WorkflowEndCauseNotice::Stored { cause: *cause },
-    })
+    }
 }
 
-fn failure_field(source: &FeedField<AttemptFailureCode>) -> Result<FailureField, NoticeRefusal> {
-    Ok(field_of!(
-        FailureField,
-        source,
-        |value: &AttemptFailureCode| match value {
-            AttemptFailureCode::BuiltIn(code) => Ok(FailureNotice::BuiltIn { code: *code }),
-            AttemptFailureCode::DeclaredError(declared_error) => {
-                declared(&declared_error.code).map(|code| FailureNotice::DeclaredError { code })
+fn failure_field(source: &FeedField<AttemptFailureCode>) -> FailureField {
+    match source {
+        FeedField::Known(AttemptFailureCode::BuiltIn(code)) => FailureField::Known {
+            value: FailureNotice::BuiltIn { code: *code },
+        },
+        FeedField::Known(AttemptFailureCode::DeclaredError(declared_error)) => {
+            FailureField::Known {
+                value: FailureNotice::DeclaredError {
+                    code: declared(&declared_error.code),
+                },
             }
         }
-    ))
+        FeedField::NotPacked => FailureField::NotPacked,
+        FeedField::FactRowGone => FailureField::DroppedByRetention,
+    }
 }
 
 fn task_run(source: &TaskRunEvent) -> Result<TaskRunNotice, NoticeRefusal> {
@@ -292,7 +305,7 @@ fn task_run(source: &TaskRunEvent) -> Result<TaskRunNotice, NoticeRefusal> {
         TaskRunEvent::Ended { run, end, cause } => TaskRunNotice::Ended {
             run: *run,
             end: *end,
-            cause: end_cause(cause)?,
+            cause: end_cause(cause),
         },
         TaskRunEvent::AttemptSuperseded {
             run,
@@ -303,7 +316,7 @@ fn task_run(source: &TaskRunEvent) -> Result<TaskRunNotice, NoticeRefusal> {
             run: *run,
             attempt: small("attempt", *attempt)?,
             ended_how: *ended_how,
-            code: failure_field(code)?,
+            code: failure_field(code),
         },
     })
 }
@@ -439,7 +452,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             run: *run,
             event_seq: *event_seq,
             end: *end,
-            cause: workflow_end_cause(cause)?,
+            cause: workflow_end_cause(cause),
             command: command(issued),
             reason: optional_reason("reason", reason)?,
         }),
@@ -572,6 +585,62 @@ fn incident_notice(source: &ChildProcessIncident) -> Result<FeedEventNotice, Not
             Some(value) => OptionalCount::Present { value },
         },
         suspect_count: small("suspect_count", u32::from(source.suspect_count))?,
+        suspects: suspects_notice(&source.suspects)?,
+    })
+}
+
+fn suspects_notice(source: &IncidentSuspects) -> Result<IncidentSuspectsNotice, NoticeRefusal> {
+    match source {
+        IncidentSuspects::DroppedByRetention => Ok(IncidentSuspectsNotice::DroppedByRetention),
+        IncidentSuspects::Groups(groups) => {
+            let notices = groups
+                .iter()
+                .map(suspect_group_notice)
+                .collect::<Result<Vec<SuspectGroupNotice>, NoticeRefusal>>()?;
+            let groups = SuspectGroupList::new(notices).map_err(|refusal| {
+                NoticeRefusal::ListOverBound {
+                    field: "suspects",
+                    refusal,
+                }
+            })?;
+            Ok(IncidentSuspectsNotice::Groups { groups })
+        }
+    }
+}
+
+fn suspect_group_notice(source: &SuspectGroup) -> Result<SuspectGroupNotice, NoticeRefusal> {
+    match source {
+        SuspectGroup::TaskRuns {
+            name: group_name,
+            count,
+            already_suspects,
+            runs,
+        } => Ok(SuspectGroupNotice::TaskRuns {
+            name: name("suspects.name", group_name)?,
+            count: number("suspects.count", *count)?,
+            already_suspects: number("suspects.already_suspects", *already_suspects)?,
+            runs: suspect_runs(runs)?,
+        }),
+        SuspectGroup::WorkflowRuns {
+            name: group_name,
+            version,
+            count,
+            already_suspects,
+            runs,
+        } => Ok(SuspectGroupNotice::WorkflowRuns {
+            name: name("suspects.name", group_name)?,
+            version: small("suspects.version", u32::from(*version))?,
+            count: number("suspects.count", *count)?,
+            already_suspects: number("suspects.already_suspects", *already_suspects)?,
+            runs: suspect_runs(runs)?,
+        }),
+    }
+}
+
+fn suspect_runs(runs: &[Uuid]) -> Result<SuspectRunIds, NoticeRefusal> {
+    SuspectRunIds::new(runs.to_vec()).map_err(|refusal| NoticeRefusal::ListOverBound {
+        field: "suspects.runs",
+        refusal,
     })
 }
 

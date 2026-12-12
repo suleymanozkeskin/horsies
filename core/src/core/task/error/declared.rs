@@ -92,7 +92,8 @@ impl DeclaredCodeRefusal {
                 refusal:
                     CodeTextRefusal::Empty
                     | CodeTextRefusal::ExceptionClassName
-                    | CodeTextRefusal::NotUpperSnakeCase,
+                    | CodeTextRefusal::NotUpperSnakeCase
+                    | CodeTextRefusal::OverBound,
                 ..
             } => HorsiesErrorCode::TaskInvalidErrorCode,
             Self::Repeated { .. } => HorsiesErrorCode::TaskDuplicateErrorCode,
@@ -498,7 +499,7 @@ mod tests {
     #[test]
     fn an_undeclared_custom_code_is_undeclared() {
         let codes = declared(&["RATE_LIMITED"]);
-        for text in ["CARD_DECLINED", "my_user_code", "RATE_LIMITED_2"] {
+        for text in ["CARD_DECLINED", "MY_USER_CODE", "RATE_LIMITED_2"] {
             let code = user(text);
             let label = error_code_label(&codes, &code);
             assert_eq!(label, ErrorCodeLabel::Undeclared, "{text}");

@@ -41,7 +41,7 @@ use crate::workflow_engine::durable::replay::{
 };
 use crate::workflow_engine::durable::waits::ReceivedSignal;
 use crate::workflow_engine::durable::{
-    lookup_error_code_id_in, DurableBodyError, DurableReplayOp, DurableStepKind,
+    lookup_engine_error_code_id_in, DurableBodyError, DurableReplayOp, DurableStepKind,
     DurableStepMetadata, DurableStepState,
 };
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
@@ -258,7 +258,7 @@ impl DurableContext {
                 (DurableStepState::Succeeded, 1_i16, None, bytes.clone())
             }
             RecordedOutcome::Refused { code, detail } => {
-                let id = lookup_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
+                let id = lookup_engine_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
                 let envelope = encode_step_error_envelope(code.as_str(), None, Some(detail));
                 (DurableStepState::Failed, 2_i16, Some(id), envelope)
             }

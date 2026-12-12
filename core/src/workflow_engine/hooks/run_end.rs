@@ -18,7 +18,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
-use crate::workflow_engine::durable::lookup_error_code_id_in;
+use crate::workflow_engine::durable::{lookup_error_code_id_in, stored_error_code_of};
 use crate::workflow_engine::hooks::model::{
     DeclaredEndHooks, EndHookList, HookOwnerRun, HookStartReport, HookSubject,
 };
@@ -326,7 +326,8 @@ async fn end_event_data_in(
             end.run.workflow_run_id
         ))
     })?;
-    let id = lookup_error_code_id_in(tx, log, &decoded.code, deadline).await?;
+    let code = stored_error_code_of(&decoded.code)?;
+    let id = lookup_error_code_id_in(tx, log, &code, deadline).await?;
     Ok(Some(id.to_be_bytes().to_vec()))
 }
 

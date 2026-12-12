@@ -33,7 +33,8 @@ use crate::broker::workflow_start::{
     StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartItem,
 };
 use crate::catalog::{
-    BuiltInCode, EndingTaskPolicy, RunEndKind, WorkflowFailureCause, WorkflowRunState,
+    BuiltInCode, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowFailureCause,
+    WorkflowRunState,
     WorkflowStateChangeCause,
 };
 use crate::db::{CheckoutClass, IsolationLevel};
@@ -57,9 +58,8 @@ const TOO_LARGE_RESULT_BYTES: usize = 9_000_000;
 const DEADLINE_SECONDS: u64 = 60;
 /// A clock step that passes the deadline and the sleep of the body.
 const PAST_THE_SLEEP_SECONDS: i64 = 61;
-/// A declared error code over the bound of the notice wire (128 characters)
-/// and inside the stored bound of an error code (255 bytes).
-const LONG_DECLARED_CODE_CHARS: usize = 200;
+/// A declared error code one byte over the bound of an error code text.
+const OVER_BOUND_DECLARED_CODE_BYTES: usize = 65;
 /// The most wake-ups that one drain runs.
 const DRAIN_BOUND: usize = 8;
 
@@ -75,7 +75,8 @@ async fn harness() -> GraphTestHarness {
 enum BodyEnd {
     ReturnsTooLargeResult,
     ReturnsDeclaredError,
-    ReturnsDeclaredErrorWithALongCode,
+    ReturnsDeclaredErrorOverTheBound,
+    ReturnsDeclaredErrorOutsideTheCharacterSet,
     SleepsOn,
 }
 
@@ -97,8 +98,13 @@ async fn starts_a_step_sleeps_and_ends(
             error_message: None,
             error_data: None,
         },
-        BodyEnd::ReturnsDeclaredErrorWithALongCode => DurableBodyResult::Failed {
-            error_code: "L".repeat(LONG_DECLARED_CODE_CHARS),
+        BodyEnd::ReturnsDeclaredErrorOverTheBound => DurableBodyResult::Failed {
+            error_code: "L".repeat(OVER_BOUND_DECLARED_CODE_BYTES),
+            error_message: None,
+            error_data: None,
+        },
+        BodyEnd::ReturnsDeclaredErrorOutsideTheCharacterSet => DurableBodyResult::Failed {
+            error_code: "user_err".to_owned(),
             error_message: None,
             error_data: None,
         },
@@ -299,9 +305,7 @@ async fn a_durable_return_of_a_declared_error_with_open_steps_ends_with_its_erro
         end_in_the_feed(&h, run).await,
         (
             RunEndKind::Failed,
-            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
-                code: "USER_ERR".to_owned()
-            })
+            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode::of("USER_ERR"))
         )
     );
     h.teardown().await;
@@ -752,49 +756,63 @@ async fn an_end_to_cancelled_with_the_default_cause_on_a_run_that_is_ending_keep
     h.teardown().await;
 }
 
-#[tokio::test]
-async fn a_run_that_fails_with_a_declared_code_over_the_wire_bound_has_a_feed_event_with_no_notice_form(
-) {
+/// Ends the body of a run with `first_turn`, turns the run once, and returns
+/// the outcome and the codes of `horsies_error_codes` that no engine catalog
+/// names.
+async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, WorkflowRunState, i64) {
     let h = harness().await;
     h.install_test_clock().await;
-    let (run, running) =
-        run_with_a_running_step(&h, None, BodyEnd::ReturnsDeclaredErrorWithALongCode).await;
+    let (run, _running) = run_with_a_running_step(&h, None, first_turn).await;
     h.advance_clock(PAST_THE_SLEEP_SECONDS).await;
-    let returned = h
-        .durable_turn_of(
-            MAIN,
-            body_ending(BodyEnd::ReturnsDeclaredErrorWithALongCode),
+    let returned = h.durable_turn_of(MAIN, body_ending(first_turn)).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let unknown_codes: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_error_codes \
+             WHERE code = ANY($1::text[])",
+            &[&vec!["L".repeat(OVER_BOUND_DECLARED_CODE_BYTES), "user_err".to_owned()]],
         )
-        .await;
-    assert!(
-        matches!(returned.outcome, DurableTurnOutcome::Ending { .. }),
-        "{:?}",
-        returned.outcome
-    );
-    finish_late(&h, &running).await;
-    drain(&h).await;
-    assert_eq!(state_of(&h, run).await, WorkflowRunState::Failed);
-    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
-    let ended: Vec<&FeedEvent> = events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                FeedEvent::WorkflowRun(WorkflowRunEvent::Ended { run: ended, .. }) if *ended == run
-            )
-        })
-        .collect();
-    assert_eq!(ended.len(), 1, "one end event of the run");
+        .await
+        .expect("the count reads")
+        .get(0);
+    let state = state_of(&h, run).await;
+    h.teardown().await;
+    (returned.outcome, state, unknown_codes)
+}
+
+#[tokio::test]
+async fn a_durable_body_that_fails_with_a_code_over_the_bound_is_quarantined_and_registers_no_code() {
+    let (outcome, state, registered) =
+        turn_that_ends_with(BodyEnd::ReturnsDeclaredErrorOverTheBound).await;
     assert!(
         matches!(
-            crate::events::notice_of(ended[0]),
-            Err(crate::events::NoticeRefusal::TextOverBound {
-                field: "declared error code",
-                chars: LONG_DECLARED_CODE_CHARS,
+            outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
                 ..
-            })
+            }
         ),
-        "the end event decodes but has no notice form"
+        "{outcome:?}"
     );
-    h.teardown().await;
+    assert_eq!(state, WorkflowRunState::Quarantined);
+    assert_eq!(registered, 0);
+}
+
+#[tokio::test]
+async fn a_durable_body_that_fails_with_a_code_outside_the_character_set_is_quarantined_and_registers_no_code(
+) {
+    let (outcome, state, registered) =
+        turn_that_ends_with(BodyEnd::ReturnsDeclaredErrorOutsideTheCharacterSet).await;
+    assert!(
+        matches!(
+            outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(state, WorkflowRunState::Quarantined);
+    assert_eq!(registered, 0);
 }

@@ -12,7 +12,7 @@ use super::decode::{decode_event, needs_of, read_facts, DecodeFacts, EventDecode
 use super::event::{
     ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode, FeedEvent,
     FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
-    ScheduleFireRefused, SignalDelivery, SuspectGroup, SuspectRun, TaskRunEndCause, TaskRunEvent,
+    ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
     WorkflowRunEndCause, WorkflowRunEvent,
 };
 use super::packed::{FeedEventKind, PackedEvent};
@@ -75,12 +75,11 @@ fn stored_event(code: i16, detail: i16, number: i64, body: Vec<u8>) -> PackedEve
 }
 
 fn suspect_group() -> SuspectGroup {
-    SuspectGroup {
+    SuspectGroup::TaskRuns {
         name: "jobs.send_mail".to_owned(),
-        workflow_version: None,
         count: 4,
         already_suspects: 1,
-        runs: vec![SuspectRun::Task(run(5))],
+        runs: vec![run(5)],
     }
 }
 
@@ -180,9 +179,7 @@ fn a_task_run_end_gives_its_cause_by_the_end_kind_and_a_declared_error_is_its_co
         cause_of(2, 42),
         (
             RunEndKind::Failed,
-            TaskRunEndCause::DeclaredError(DeclaredErrorCode {
-                code: "OVER_QUOTA".to_owned()
-            })
+            TaskRunEndCause::DeclaredError(DeclaredErrorCode::of("OVER_QUOTA"))
         )
     );
     assert_eq!(
@@ -1044,9 +1041,7 @@ fn a_failed_end_that_packs_an_error_code_gives_a_declared_error_or_a_built_in_co
             run: run(1),
             event_seq: 200,
             end: RunEndKind::Failed,
-            cause: WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
-                code: "OVER_QUOTA".to_owned()
-            }),
+            cause: WorkflowRunEndCause::DeclaredError(DeclaredErrorCode::of("OVER_QUOTA")),
             command: None,
             reason: None,
         })
