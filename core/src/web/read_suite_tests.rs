@@ -516,7 +516,7 @@ async fn an_input_value_key_that_names_no_key_is_refused() {
     for refused in [no_value, both, not_a_number, stray, no_field] {
         assert_eq!(refused, StatusCode::BAD_REQUEST);
     }
-    assert_eq!(no_field_body["code"], "LIMIT_HAS_NO_KEY_FIELD");
+    assert_eq!(no_field_body["code"], "RUN_LIMIT_HAS_NO_KEY_FIELD");
     assert_eq!(unknown, StatusCode::NOT_FOUND);
 }
 
@@ -541,6 +541,11 @@ async fn a_key_that_does_not_fit_the_scope_of_a_limit_answers_its_own_code() {
         "/api/run-limits/wait_per_field/runs?key=CREATED_BY_NO_RUN",
     )
     .await;
+    let (whole_status, whole_body) = get(
+        &handler,
+        "/api/run-limits/wait_per_creating_run/runs?key=WHOLE_LIMIT",
+    )
+    .await;
     let (every_status, every_body) = get(
         &handler,
         "/api/run-limits/wait_per_creating_run/runs?key=EVERY_KEY",
@@ -548,11 +553,13 @@ async fn a_key_that_does_not_fit_the_scope_of_a_limit_answers_its_own_code() {
     .await;
 
     assert_eq!(value_status, StatusCode::BAD_REQUEST, "{value_body}");
-    assert_eq!(value_body["code"], "LIMIT_HAS_NO_KEY_FIELD");
+    assert_eq!(value_body["code"], "RUN_LIMIT_HAS_NO_KEY_FIELD");
     assert_eq!(run_status, StatusCode::BAD_REQUEST, "{run_body}");
-    assert_eq!(run_body["code"], "LIMIT_NOT_KEYED_BY_CREATING_RUN");
+    assert_eq!(run_body["code"], "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN");
     assert_eq!(no_run_status, StatusCode::BAD_REQUEST, "{no_run_body}");
-    assert_eq!(no_run_body["code"], "LIMIT_NOT_KEYED_BY_CREATING_RUN");
+    assert_eq!(no_run_body["code"], "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN");
+    assert_eq!(whole_status, StatusCode::BAD_REQUEST, "{whole_body}");
+    assert_eq!(whole_body["code"], "RUN_LIMIT_NOT_KEYED_BY_WHOLE_LIMIT");
     assert_eq!(every_status, StatusCode::OK, "{every_body}");
 }
 

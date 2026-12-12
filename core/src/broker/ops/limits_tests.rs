@@ -71,6 +71,9 @@ async fn page(
         LimitRunsRead::LimitNotKeyedByCreatingRun { name } => {
             panic!("limit {name} is not keyed by the creating run")
         }
+        LimitRunsRead::LimitNotKeyedByWholeLimit { name } => {
+            panic!("limit {name} is not keyed by the whole limit")
+        }
     }
 }
 
@@ -330,6 +333,20 @@ async fn a_creating_run_key_of_a_limit_of_another_scope_is_named() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_whole_limit_key_of_a_limit_of_another_scope_is_named() {
+    let fixture = TaskSendFixture::new().await;
+    for limit in ["wait_per_field", "wait_per_creating_run"] {
+        let read = read_with_key(&fixture, limit, LimitKeyFilter::WholeLimit).await;
+        assert!(
+            matches!(read, LimitRunsRead::LimitNotKeyedByWholeLimit { ref name } if name == limit),
+            "{limit}: {read:?}"
+        );
+    }
+    let fitting = read_with_key(&fixture, "wait_whole", LimitKeyFilter::WholeLimit).await;
+    assert!(matches!(fitting, LimitRunsRead::Page(_)), "{fitting:?}");
 }
 
 #[tokio::test]

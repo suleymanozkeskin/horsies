@@ -43,10 +43,13 @@ pub(crate) enum ApiCode {
     RunNotFoundMayStillCommit,
     /// A key value names no key of a run limit whose scope is not the input
     /// field.
-    LimitHasNoKeyField,
+    RunLimitHasNoKeyField,
     /// A creating-run key names no key of a run limit whose scope is not the
     /// creating run.
-    LimitNotKeyedByCreatingRun,
+    RunLimitNotKeyedByCreatingRun,
+    /// The whole-limit key names no key of a run limit whose scope is not the
+    /// whole limit.
+    RunLimitNotKeyedByWholeLimit,
     /// A named object (queue, schedule, step) is not registered.
     ObjectNotFound,
     /// The schedule was removed.
