@@ -1,4 +1,4 @@
-// Typed fetch wrapper for the monitoring API.
+// Typed fetch wrapper for the web API.
 //
 // Two deliberate properties:
 //   1. HTTP status is preserved on the thrown error. 404 (retention removed the
@@ -18,24 +18,20 @@ export type QueryParams = Record<string, QueryValue>;
 /** The server answered with a non-2xx status. */
 export class ApiError extends Error {
   readonly status: number;
-  /** Machine-readable code from a 400/409 body, else null. */
+  /** The closed code of the refusal body, else null. */
   readonly code: string | null;
-  /** Freshly re-read entity status from a 409 body, else null. */
-  readonly currentStatus: string | null;
   /** Human-readable `detail` from the body, else null. */
   readonly detail: string | null;
 
   constructor(args: {
     status: number;
     code: string | null;
-    currentStatus: string | null;
     detail: string | null;
   }) {
     super(args.detail ?? args.code ?? `HTTP ${args.status}`);
     this.name = 'ApiError';
     this.status = args.status;
     this.code = args.code;
-    this.currentStatus = args.currentStatus;
     this.detail = args.detail;
   }
 }
@@ -52,8 +48,7 @@ export class NetworkError extends Error {
 }
 
 /**
- * Repeated-key serialization: `?status=A&status=B`, which is what FastAPI's
- * `list[str] = Query()` reads. Empty arrays, null and undefined are omitted so
+ * Repeated-key serialization: `?status=A&status=B`. Empty arrays, null and undefined are omitted so
  * an unset dimension never reaches the server as an empty filter.
  */
 export function serializeParams(params: QueryParams): string {
@@ -77,19 +72,16 @@ export function serializeParams(params: QueryParams): string {
 /** Pull `{code, current_status, detail}` out of an error body, tolerating any shape. */
 function parseErrorBody(body: unknown): {
   code: string | null;
-  currentStatus: string | null;
   detail: string | null;
 } {
   if (body === null || typeof body !== 'object') {
-    return { code: null, currentStatus: null, detail: null };
+    return { code: null, detail: null };
   }
   const record = body as Record<string, unknown>;
   const detail = record.detail;
   const code = record.code;
-  const currentStatus = record.current_status;
   return {
     code: typeof code === 'string' ? code : null,
-    currentStatus: typeof currentStatus === 'string' ? currentStatus : null,
     detail: typeof detail === 'string' ? detail : null,
   };
 }

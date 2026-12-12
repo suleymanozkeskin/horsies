@@ -1,0 +1,852 @@
+//! The JSON views of the web routes: one frozen record per read, built from
+//! the typed read results. A view carries ids, codes, counts and times. It
+//! never carries a user value: a stored value is a size, or an erasure.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::broker::published_values::{PublishedValueData, TaskPublishedValue};
+use crate::broker::registries::{RunLimitWhenFull, WorkflowForm};
+use crate::broker::run_limits::RunLimitFacts;
+use crate::broker::schedules::{ScheduleFiringState, ScheduleOwner, ScheduleRecord};
+use crate::broker::workflow_reads::{
+    LiveWakeUpFacts, WorkflowListEntry, WorkflowListPage, WorkflowRunDetail,
+    WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepRecord, WorkflowStepState,
+};
+use crate::catalog::{
+    AttemptEndedBy, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason,
+    RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowOrigin,
+    WorkflowRunState, WorkflowRunStateCode,
+};
+use crate::core::history::reads::{
+    DecodedValue, LiveAttemptFacts, TaskAttemptEntryStatus, TaskListEntry, TaskListPage,
+    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
+};
+use crate::core::task::TaskRunOrigin;
+use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
+use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
+use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
+
+use super::time_text::{optional_utc, utc};
+
+/// A stored value as a view shows it: its size, or its erasure. The value
+/// itself is never in a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ValueView {
+    /// Bytes are stored; `bytes` counts the stored form.
+    Stored { bytes: usize },
+    /// The key of the run tree was destroyed.
+    Erased,
+}
+
+impl ValueView {
+    pub(crate) fn of(value: &DecodedValue) -> Self {
+        match value {
+            DecodedValue::Decoded(bytes) => Self::Stored { bytes: bytes.len() },
+            DecodedValue::Erased(_) => Self::Erased,
+        }
+    }
+
+    fn of_published(value: &PublishedValueData) -> Self {
+        match value {
+            PublishedValueData::Decoded(bytes) => Self::Stored { bytes: bytes.len() },
+            PublishedValueData::Erased(_) => Self::Erased,
+        }
+    }
+}
+
+fn value_of(value: Option<&DecodedValue>) -> Option<ValueView> {
+    value.map(ValueView::of)
+}
+
+/// The text of a unit variant by its name, in SCREAMING_SNAKE_CASE, for the
+/// stored enums that have no serde form of their own.
+fn variant_text(name: &str) -> String {
+    let mut text = String::with_capacity(name.len() + 4);
+    for (index, character) in name.chars().enumerate() {
+        if character.is_ascii_uppercase() && index > 0 {
+            text.push('_');
+        }
+        text.push(character.to_ascii_uppercase());
+    }
+    text
+}
+
+fn form_text(form: WorkflowForm) -> &'static str {
+    match form {
+        WorkflowForm::Graph => "GRAPH",
+        WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+    }
+}
+
+fn when_full_text(when_full: RunLimitWhenFull) -> &'static str {
+    match when_full {
+        RunLimitWhenFull::Wait => "WAIT",
+        RunLimitWhenFull::Refuse => "REFUSE",
+    }
+}
+
+fn owner_text(owner: ScheduleOwner) -> &'static str {
+    match owner {
+        ScheduleOwner::Code => "CODE",
+        ScheduleOwner::Data => "DATA",
+    }
+}
+
+fn firing_text(state: ScheduleFiringState) -> &'static str {
+    match state {
+        ScheduleFiringState::Firing => "FIRING",
+        ScheduleFiringState::Paused => "PAUSED",
+    }
+}
+
+// ---- task runs ----
+
+#[derive(Debug, Serialize)]
+pub(crate) struct TaskEntryView {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub task_name: String,
+    pub origin: TaskRunOrigin,
+    pub priority: i16,
+    pub max_attempts: i16,
+    #[serde(serialize_with = "utc")]
+    pub sent_at: DateTime<Utc>,
+    #[serde(serialize_with = "utc")]
+    pub due_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub deadline: Option<DateTime<Utc>>,
+    pub state: TaskRunStateCode,
+    pub end_outcome: Option<RunEndKind>,
+    #[serde(serialize_with = "optional_utc")]
+    pub ended_at: Option<DateTime<Utc>>,
+    pub rerun_of_task_run_id: Option<Uuid>,
+}
+
+impl From<&TaskListEntry> for TaskEntryView {
+    fn from(entry: &TaskListEntry) -> Self {
+        Self {
+            task_run_id: entry.task_run_id,
+            retention_class_id: entry.retention_class_id,
+            task_name: entry.task_name.clone(),
+            origin: entry.origin,
+            priority: entry.priority,
+            max_attempts: entry.max_attempts,
+            sent_at: entry.sent_at,
+            due_at: entry.due_at,
+            deadline: entry.deadline,
+            state: entry.state_code,
+            end_outcome: entry.end_outcome,
+            ended_at: entry.ended_at,
+            rerun_of_task_run_id: entry.rerun_of_task_run_id,
+        }
+    }
+}
+
+/// One page of a list: its rows, the cursor of the next page, and whether a
+/// next page exists.
+#[derive(Debug, Serialize)]
+pub(crate) struct PageView<T> {
+    pub entries: Vec<T>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+pub(crate) fn task_page(page: &TaskListPage, cursor: Option<String>) -> PageView<TaskEntryView> {
+    PageView {
+        entries: page.entries.iter().map(TaskEntryView::from).collect(),
+        next_cursor: cursor,
+        has_more: page.has_more,
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct LiveAttemptView {
+    pub state: &'static str,
+    pub state_code: TaskRunStateCode,
+    pub limit_place: LimitPlace,
+    pub attempt: i16,
+    pub claims: i16,
+    pub suspect_count: i16,
+    #[serde(serialize_with = "utc")]
+    pub due_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub arrives_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub begun_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub lease_until: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub stop_requested_at: Option<DateTime<Utc>>,
+    pub worker_id: Option<i32>,
+    pub claim_generation: Option<i64>,
+}
+
+impl From<&LiveAttemptFacts> for LiveAttemptView {
+    fn from(live: &LiveAttemptFacts) -> Self {
+        Self {
+            state: live.state.as_str(),
+            state_code: live.state_code,
+            limit_place: live.limit_place,
+            attempt: live.attempt,
+            claims: live.claims,
+            suspect_count: live.suspect_count,
+            due_at: live.due_at,
+            arrives_at: live.arrives_at,
+            claimed_at: live.claimed_at,
+            begun_at: live.begun_at,
+            lease_until: live.lease_until,
+            stop_requested_at: live.stop_requested_at,
+            worker_id: live.worker_id,
+            claim_generation: live.claim_generation,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct EndedRunView {
+    pub outcome: RunEndKind,
+    pub ended_by: AttemptEndedBy,
+    #[serde(serialize_with = "utc")]
+    pub ended_at: DateTime<Utc>,
+    pub final_attempt: Option<i16>,
+    pub claims: Option<i16>,
+    pub worker_id: Option<i32>,
+    #[serde(serialize_with = "optional_utc")]
+    pub began_at: Option<DateTime<Utc>>,
+    pub exit_kind: Option<i16>,
+    pub exit_value: Option<i32>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub result: Option<ValueView>,
+    pub error_data: Option<ValueView>,
+}
+
+impl From<&TaskRunEndRecord> for EndedRunView {
+    fn from(end: &TaskRunEndRecord) -> Self {
+        Self {
+            outcome: end.outcome,
+            ended_by: end.ended_by,
+            ended_at: end.ended_at,
+            final_attempt: end.final_attempt,
+            claims: end.claims,
+            worker_id: end.worker_id,
+            began_at: end.began_at,
+            exit_kind: end.exit_kind,
+            exit_value: end.exit_value,
+            error_code: end.error_code.clone(),
+            error_message: end.error_message.clone(),
+            result: value_of(end.result.as_ref()),
+            error_data: value_of(end.error_data.as_ref()),
+        }
+    }
+}
+
+/// The lifecycle of a task run: a live attempt, or its end.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum LifecycleView {
+    Live(LiveAttemptView),
+    Ended(EndedRunView),
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct TaskRunView {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub task_name: String,
+    pub queue_name: Option<String>,
+    pub run_limit_id: Option<i32>,
+    pub priority: i16,
+    pub max_attempts: i16,
+    pub origin: TaskRunOrigin,
+    pub workflow_run_id: Option<Uuid>,
+    pub step_seq: Option<i32>,
+    pub sent_by_workflow_run_id: Option<Uuid>,
+    pub rerun_of_task_run_id: Option<Uuid>,
+    pub rerun_root_task_run_id: Option<Uuid>,
+    pub trace_id: Option<Uuid>,
+    #[serde(serialize_with = "utc")]
+    pub sent_at: DateTime<Utc>,
+    #[serde(serialize_with = "utc")]
+    pub due_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub deadline: Option<DateTime<Utc>>,
+    pub lifecycle: LifecycleView,
+}
+
+impl From<&TaskRunDetail> for TaskRunView {
+    fn from(detail: &TaskRunDetail) -> Self {
+        let run = &detail.run;
+        let lifecycle = match &detail.state {
+            TaskRunLifecycleState::Live(live) => LifecycleView::Live(live.into()),
+            TaskRunLifecycleState::Ended(end) => LifecycleView::Ended(end.as_ref().into()),
+        };
+        Self {
+            task_run_id: run.task_run_id,
+            retention_class_id: run.retention_class_id,
+            task_name: run.task_name.clone(),
+            queue_name: run.queue_name.clone(),
+            run_limit_id: run.run_limit_id,
+            priority: run.priority,
+            max_attempts: run.max_attempts,
+            origin: run.origin,
+            workflow_run_id: run.workflow_run_id,
+            step_seq: run.step_seq,
+            sent_by_workflow_run_id: run.sent_by_workflow_run_id,
+            rerun_of_task_run_id: run.rerun_of_task_run_id,
+            rerun_root_task_run_id: run.rerun_root_task_run_id,
+            trace_id: run.trace_id,
+            sent_at: run.sent_at,
+            due_at: run.due_at,
+            deadline: run.deadline,
+            lifecycle,
+        }
+    }
+}
+
+/// Where an attempt stands: queued or running, replaced by a retry, or the
+/// final attempt of an ended run.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum AttemptStatusView {
+    Live { state: &'static str },
+    Superseded,
+    Final { outcome: RunEndKind },
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AttemptView {
+    pub attempt: i16,
+    pub status: AttemptStatusView,
+    pub claims: i16,
+    pub worker_id: Option<i32>,
+    #[serde(serialize_with = "optional_utc")]
+    pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub began_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub retry_due_at: Option<DateTime<Utc>>,
+    pub ended_by: Option<AttemptEndedBy>,
+    pub exit_kind: Option<i16>,
+    pub exit_value: Option<i32>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
+impl From<&TaskRunAttemptEntry> for AttemptView {
+    fn from(entry: &TaskRunAttemptEntry) -> Self {
+        let status = match entry.status {
+            TaskAttemptEntryStatus::Live(state) => AttemptStatusView::Live {
+                state: state.as_str(),
+            },
+            TaskAttemptEntryStatus::Superseded => AttemptStatusView::Superseded,
+            TaskAttemptEntryStatus::Final(outcome) => AttemptStatusView::Final { outcome },
+        };
+        Self {
+            attempt: entry.attempt,
+            status,
+            claims: entry.claims,
+            worker_id: entry.worker_id,
+            claimed_at: entry.claimed_at,
+            began_at: entry.began_at,
+            ended_at: entry.ended_at,
+            retry_due_at: entry.retry_due_at,
+            ended_by: entry.ended_by,
+            exit_kind: entry.exit_kind,
+            exit_value: entry.exit_value,
+            error_code: entry.error_code.clone(),
+            error_message: entry.error_message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PublishedValueView {
+    pub value_name_id: i32,
+    pub publish_count: i32,
+    pub attempt: i16,
+    #[serde(serialize_with = "utc")]
+    pub published_at: DateTime<Utc>,
+    pub value: ValueView,
+}
+
+impl From<&TaskPublishedValue> for PublishedValueView {
+    fn from(value: &TaskPublishedValue) -> Self {
+        Self {
+            value_name_id: value.value_name_id,
+            publish_count: value.publish_count,
+            attempt: value.attempt,
+            published_at: value.published_at,
+            value: ValueView::of_published(&value.value),
+        }
+    }
+}
+
+/// The detail of a task run: the run, its attempts and its published values.
+#[derive(Debug, Serialize)]
+pub(crate) struct TaskDetailView {
+    pub run: TaskRunView,
+    pub attempts: Vec<AttemptView>,
+    pub published_values: Vec<PublishedValueView>,
+}
+
+// ---- durable functions and graphs ----
+
+#[derive(Debug, Serialize)]
+pub(crate) struct WorkflowEntryView {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: &'static str,
+    pub origin: WorkflowOrigin,
+    pub depth: i16,
+    pub state: WorkflowRunState,
+    pub state_code: WorkflowRunStateCode,
+    pub end_kind: Option<RunEndKind>,
+    pub limit_place: LimitPlace,
+    pub build_stage: Option<GraphBuildStage>,
+    #[serde(serialize_with = "utc")]
+    pub started_at: DateTime<Utc>,
+    #[serde(serialize_with = "utc")]
+    pub due_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub deadline: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+impl From<&WorkflowListEntry> for WorkflowEntryView {
+    fn from(entry: &WorkflowListEntry) -> Self {
+        Self {
+            workflow_run_id: entry.workflow_run_id,
+            retention_class_id: entry.retention_class_id,
+            workflow_name: entry.workflow_name.clone(),
+            version: entry.version,
+            form: form_text(entry.form),
+            origin: entry.origin,
+            depth: entry.depth,
+            state: entry.state,
+            state_code: entry.state_code,
+            end_kind: entry.end_kind,
+            limit_place: entry.limit_place,
+            build_stage: entry.build_stage,
+            started_at: entry.started_at,
+            due_at: entry.due_at,
+            deadline: entry.deadline,
+            ended_at: entry.ended_at,
+        }
+    }
+}
+
+pub(crate) fn workflow_page(
+    page: &WorkflowListPage,
+    cursor: Option<String>,
+) -> PageView<WorkflowEntryView> {
+    PageView {
+        entries: page.entries.iter().map(WorkflowEntryView::from).collect(),
+        next_cursor: cursor,
+        has_more: page.has_more,
+    }
+}
+
+/// The wake-up of a durable function run, or of a graph run's engine turn.
+#[derive(Debug, Serialize)]
+pub(crate) struct WakeUpView {
+    pub queue_state: WakeUpQueueState,
+    #[serde(serialize_with = "utc")]
+    pub due_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub claim_generation: Option<i64>,
+    pub worker_id: Option<i32>,
+    pub priority: i16,
+}
+
+impl From<&LiveWakeUpFacts> for WakeUpView {
+    fn from(live: &LiveWakeUpFacts) -> Self {
+        Self {
+            queue_state: live.state,
+            due_at: live.due_at,
+            claimed_at: live.claimed_at,
+            claim_generation: live.claim_generation,
+            worker_id: live.worker_id,
+            priority: live.priority,
+        }
+    }
+}
+
+/// The wake-up counters that the run row keeps, whether or not a wake-up is
+/// queued.
+#[derive(Debug, Serialize)]
+pub(crate) struct WakeUpCountersView {
+    pub generation: Option<i64>,
+    pub crash_count: i16,
+    pub suspect_count: i16,
+    pub worker_id: Option<i32>,
+    #[serde(serialize_with = "optional_utc")]
+    pub began_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FailureView {
+    pub code: String,
+    pub message: Option<String>,
+    pub data: Option<ValueView>,
+}
+
+impl From<&WorkflowRunFailureRead> for FailureView {
+    fn from(failure: &WorkflowRunFailureRead) -> Self {
+        Self {
+            code: failure.code.clone(),
+            message: failure.message.clone(),
+            data: value_of(failure.data.as_ref()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct WorkflowRunView {
+    pub workflow_run_id: Uuid,
+    pub root_workflow_run_id: Uuid,
+    pub parent_workflow_run_id: Option<Uuid>,
+    pub parent_step_seq: Option<i32>,
+    pub retention_class_id: i16,
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: &'static str,
+    pub origin: WorkflowOrigin,
+    pub depth: i16,
+    pub state: WorkflowRunState,
+    pub state_code: WorkflowRunStateCode,
+    pub allowed_commands: Vec<WorkflowCommand>,
+    pub end_kind: Option<RunEndKind>,
+    pub limit_place: LimitPlace,
+    pub build_stage: Option<GraphBuildStage>,
+    pub segment: Option<i32>,
+    pub open_steps: i32,
+    pub failed_steps: i32,
+    pub pause_reason: Option<PauseReason>,
+    pub quarantine_reason: Option<QuarantineReason>,
+    #[serde(serialize_with = "optional_utc")]
+    pub quarantined_at: Option<DateTime<Utc>>,
+    pub intended_end: Option<WorkflowRunState>,
+    pub ending_task_policy: Option<EndingTaskPolicy>,
+    pub pending_version_id: Option<i32>,
+    pub run_limit_id: Option<i32>,
+    pub trace_id: Option<Uuid>,
+    #[serde(serialize_with = "utc")]
+    pub started_at: DateTime<Utc>,
+    #[serde(serialize_with = "utc")]
+    pub due_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub deadline: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub end_window_ends_at: Option<DateTime<Utc>>,
+    pub wake_up: Option<WakeUpView>,
+    pub wake_up_counters: WakeUpCountersView,
+    pub result: Option<ValueView>,
+    pub failure: Option<FailureView>,
+}
+
+impl From<&WorkflowRunDetail> for WorkflowRunView {
+    fn from(detail: &WorkflowRunDetail) -> Self {
+        let run = &detail.run;
+        Self {
+            workflow_run_id: run.workflow_run_id,
+            root_workflow_run_id: run.root_workflow_run_id,
+            parent_workflow_run_id: run.parent_workflow_run_id,
+            parent_step_seq: run.parent_step_seq,
+            retention_class_id: run.retention_class_id,
+            workflow_name: run.workflow_name.clone(),
+            version: run.version,
+            form: form_text(run.form),
+            origin: run.origin,
+            depth: run.depth,
+            state: run.state,
+            state_code: run.state_code,
+            allowed_commands: run.allowed_commands.to_vec(),
+            end_kind: run.end_kind,
+            limit_place: run.limit_place,
+            build_stage: run.build_stage,
+            segment: run.segment,
+            open_steps: run.open_steps,
+            failed_steps: run.failed_steps,
+            pause_reason: run.pause_reason,
+            quarantine_reason: run.quarantine_reason,
+            quarantined_at: run.quarantined_at,
+            intended_end: run.intended_end,
+            ending_task_policy: run.ending_task_policy,
+            pending_version_id: run.pending_version_id,
+            run_limit_id: run.run_limit_id,
+            trace_id: run.trace_id,
+            started_at: run.started_at,
+            due_at: run.due_at,
+            ended_at: run.ended_at,
+            deadline: run.deadline,
+            end_window_ends_at: run.end_window_ends_at,
+            wake_up: detail.live_wake_up.as_ref().map(WakeUpView::from),
+            wake_up_counters: WakeUpCountersView {
+                generation: run.wake_up_generation,
+                crash_count: run.wake_up_crash_count,
+                suspect_count: run.wake_up_suspect_count,
+                worker_id: run.wake_up_worker_id,
+                began_at: run.wake_up_began_at,
+            },
+            result: value_of(detail.result_or_error.as_ref()),
+            failure: detail.failure.as_ref().map(FailureView::from),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct StepView {
+    pub step_seq: i32,
+    pub node_id: Option<String>,
+    pub kind: String,
+    pub state: String,
+    pub task_run_id: Option<Uuid>,
+    pub child_workflow_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_utc")]
+    pub due_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub ended_at: Option<DateTime<Utc>>,
+    pub remaining_dependencies: Option<i16>,
+}
+
+impl From<&WorkflowStepRecord> for StepView {
+    fn from(step: &WorkflowStepRecord) -> Self {
+        Self {
+            step_seq: step.step_seq,
+            node_id: step.node_id.clone(),
+            kind: step_kind_text(step.kind),
+            state: step_state_text(step.state),
+            task_run_id: step.task_run_id,
+            child_workflow_run_id: step.child_workflow_run_id,
+            due_at: step.due_at,
+            started_at: step.started_at,
+            ended_at: step.ended_at,
+            remaining_dependencies: step.remaining_dependencies,
+        }
+    }
+}
+
+fn step_kind_text(kind: WorkflowStepKind) -> String {
+    variant_text(&format!("{kind:?}"))
+}
+
+fn step_state_text(state: WorkflowStepState) -> String {
+    variant_text(&format!("{state:?}"))
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct GraphNodeView {
+    pub step_seq: i32,
+    pub node_id: String,
+    pub kind: &'static str,
+    /// The steps that this node waits for, with whether a failure of that
+    /// step still lets this node run.
+    pub depends_on: Vec<GraphEdgeView>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct GraphEdgeView {
+    pub from_step_seq: i32,
+    pub allow_failure: bool,
+}
+
+fn graph_kind_text(kind: &GraphNodeKind) -> &'static str {
+    match kind {
+        GraphNodeKind::Task(_) => "TASK",
+        GraphNodeKind::ChildWorkflow(_) => "CHILD_WORKFLOW",
+        GraphNodeKind::Sleep(_) => "SLEEP",
+        GraphNodeKind::SignalWait(_) => "SIGNAL_WAIT",
+        GraphNodeKind::Join => "JOIN",
+    }
+}
+
+pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
+    shape
+        .nodes
+        .iter()
+        .map(|node| GraphNodeView {
+            step_seq: node.step_seq,
+            node_id: node.node_id.clone(),
+            kind: graph_kind_text(&node.kind),
+            depends_on: node
+                .dependencies
+                .iter()
+                .map(|edge| GraphEdgeView {
+                    from_step_seq: edge.from_step_seq,
+                    allow_failure: edge.allow_failure,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The detail of a workflow run: the run, its steps and, for a graph, its
+/// shape.
+#[derive(Debug, Serialize)]
+pub(crate) struct WorkflowDetailView {
+    pub run: WorkflowRunView,
+    pub steps: Vec<StepView>,
+    pub graph: Option<Vec<GraphNodeView>>,
+}
+
+// ---- quarantines ----
+
+#[derive(Debug, Serialize)]
+pub(crate) struct QuarantineEntryView {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub workflow_name: String,
+    pub version: i16,
+    pub state: WorkflowRunState,
+    pub reason: QuarantineReason,
+    /// The id that an unblock names.
+    pub quarantine_id: i64,
+    #[serde(serialize_with = "utc")]
+    pub since: DateTime<Utc>,
+    #[serde(serialize_with = "utc")]
+    pub started_at: DateTime<Utc>,
+    pub detail: String,
+}
+
+impl From<&QuarantinedRun> for QuarantineEntryView {
+    fn from(run: &QuarantinedRun) -> Self {
+        Self {
+            workflow_run_id: run.run.workflow_run_id,
+            retention_class_id: run.run.retention_class_id,
+            workflow_name: run.workflow_name.clone(),
+            version: run.version,
+            state: run.state.run_state(),
+            reason: run.quarantine.detail.reason(),
+            quarantine_id: run.quarantine.id.event_seq(),
+            since: run.quarantine.since,
+            started_at: run.started_at,
+            detail: render_quarantine_detail(&run.quarantine.detail),
+        }
+    }
+}
+
+pub(crate) fn quarantine_page(
+    page: &QuarantinedRunPage,
+    cursor: Option<String>,
+) -> PageView<QuarantineEntryView> {
+    PageView {
+        has_more: page.next.is_some(),
+        entries: page.runs.iter().map(QuarantineEntryView::from).collect(),
+        next_cursor: cursor,
+    }
+}
+
+// ---- run limits ----
+
+#[derive(Debug, Serialize)]
+pub(crate) struct RunLimitView {
+    pub name: String,
+    pub max_open: i32,
+    pub when_full: &'static str,
+    /// The seconds that a place stays taken after its holder ends; `None`
+    /// when a place is free again at its holder's end.
+    pub place_reuse_after_seconds: Option<f64>,
+    pub holders: i64,
+    pub waiters: i64,
+    pub active_keys: i64,
+}
+
+impl From<&RunLimitFacts> for RunLimitView {
+    fn from(facts: &RunLimitFacts) -> Self {
+        Self {
+            name: facts.name.clone(),
+            max_open: facts.max_open,
+            when_full: when_full_text(facts.when_full),
+            place_reuse_after_seconds: facts.place_reuse_after.map(|after| after.as_secs_f64()),
+            holders: facts.total_holders,
+            waiters: facts.total_waiters,
+            active_keys: facts.active_keys,
+        }
+    }
+}
+
+// ---- data schedules ----
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ScheduleView {
+    pub name: String,
+    pub owner: &'static str,
+    pub firing_state: &'static str,
+    pub pattern: String,
+    pub timezone: String,
+    pub catch_up: i32,
+    pub retention_class_id: i16,
+    #[serde(serialize_with = "utc")]
+    pub next_fire_at: DateTime<Utc>,
+    #[serde(serialize_with = "optional_utc")]
+    pub last_fire_at: Option<DateTime<Utc>>,
+    pub last_fire_subject_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_utc")]
+    pub paused_at: Option<DateTime<Utc>>,
+    pub fire_count: i32,
+    pub skipped_since_fire: i32,
+}
+
+impl From<&ScheduleRecord> for ScheduleView {
+    fn from(record: &ScheduleRecord) -> Self {
+        Self {
+            name: record.name.clone(),
+            owner: owner_text(record.owner),
+            firing_state: firing_text(record.firing_state),
+            pattern: record.pattern_text.clone(),
+            timezone: record.timezone.clone(),
+            catch_up: record.catch_up,
+            retention_class_id: record.retention_class_id,
+            next_fire_at: record.next_fire_at,
+            last_fire_at: record.last_fire_at,
+            last_fire_subject_id: record.last_fire_subject_id,
+            paused_at: record.paused_at,
+            fire_count: record.fire_count,
+            skipped_since_fire: record.skipped_since_fire,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_variant_name_becomes_screaming_snake_text() {
+        assert_eq!(variant_text("QueuedTask"), "QUEUED_TASK");
+        assert_eq!(variant_text("Pending"), "PENDING");
+    }
+
+    #[test]
+    fn an_erased_value_has_no_size_and_a_stored_value_has_no_bytes() {
+        let stored = serde_json::to_string(&ValueView::Stored { bytes: 3 }).expect("json");
+        assert_eq!(stored, r#"{"kind":"stored","bytes":3}"#);
+        let erased = serde_json::to_string(&ValueView::Erased).expect("json");
+        assert_eq!(erased, r#"{"kind":"erased"}"#);
+    }
+}

@@ -58,13 +58,13 @@ describe('error mapping', () => {
     expect((error as ApiError).code).toBeNull();
   });
 
-  it('preserves 409 with the code and the re-read status', async () => {
+  it('preserves 409 with the closed code and its detail', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
         jsonResponse(409, {
-          code: 'TASK_NOT_CANCELLABLE',
-          current_status: 'COMPLETED',
+          code: 'RUN_ALREADY_ENDED',
+          detail: 'task run ended as COMPLETED',
         })
       )
     );
@@ -72,8 +72,8 @@ describe('error mapping', () => {
       (caught: unknown) => caught
     )) as ApiError;
     expect(error.status).toBe(409);
-    expect(error.code).toBe('TASK_NOT_CANCELLABLE');
-    expect(error.currentStatus).toBe('COMPLETED');
+    expect(error.code).toBe('RUN_ALREADY_ENDED');
+    expect(error.detail).toBe('task run ended as COMPLETED');
   });
 
   it('preserves 503 distinctly from a client error', async () => {

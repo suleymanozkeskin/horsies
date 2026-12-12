@@ -13,8 +13,7 @@ autotests = false
 [lib]
 name = "horsies_core"
 
-# Active integration tests; unported tests (`web_public_api`) stay on disk and
-# are re-enabled in their phases.
+# Active integration tests.
 [[test]]
 name = "db_statement_layer"
 path = "tests/db_statement_layer.rs"
@@ -34,6 +33,11 @@ path = "tests/partition_seed_guard.rs"
 [[test]]
 name = "user_value_text"
 path = "tests/user_value_text.rs"
+
+[[test]]
+name = "web_public_api"
+path = "tests/web_public_api.rs"
+required-features = ["web"]
 
 [[test]]
 name = "writer_inventory"
@@ -64,14 +68,13 @@ pgbouncer-fixture-tests = []
 sync-standby-fixture-tests = []
 # The HTTP server of a metrics endpoint: `horsies metrics` serves the fleet
 # collector's `GET /metrics` with it (`telemetry::endpoint`,
-# `monitoring::fleet::serve_fleet_metrics`). The server runs each connection
+# the fleet collector of a later step). The server runs each connection
 # on hyper's HTTP/1 builder, which sets the header read timeout and the read
 # buffer bound that `axum::serve` does not expose. axum builds hyper and
 # hyper-util with these features already, so no crate is added.
 metrics-endpoint = ["dep:axum", "dep:hyper", "dep:hyper-util", "tokio/net"]
-# The monitoring handler. It turns `metrics-endpoint` on too: the core tests
-# run with `--features web`, and the Python bridge, which builds `web`, serves
-# `horsies metrics`.
+# The web handler. It turns `metrics-endpoint` on too: the core tests of the
+# handler run with `--features web`.
 web = [
     "metrics-endpoint",
     "dep:async-stream",
@@ -150,9 +153,8 @@ libc = "0.2"
 workspace = true
 
 [dev-dependencies]
-# The JSON schema of the monitoring models, for the contract test with the
-# Pydantic models (`src/monitoring/model_contract_tests.rs`). Tests only: the
-# shipped core does not depend on it.
+# The JSON schema derive of the class coverage models (`cfg_attr(test)`).
+# Tests only: the shipped core does not depend on it.
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
 serial_test = "3"
