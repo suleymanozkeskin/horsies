@@ -258,6 +258,9 @@ fn workflow_end_cause(
                 code: declared(&declared_error.code)?,
             }
         }
+        WorkflowRunEndCause::WorkflowFailure(cause) => {
+            WorkflowEndCauseNotice::WorkflowFailure { cause: *cause }
+        }
         WorkflowRunEndCause::Stored(cause) => WorkflowEndCauseNotice::Stored { cause: *cause },
     })
 }

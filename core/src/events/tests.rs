@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::*;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowRunStateCode, WorkflowStateChangeCause,
+    SeatEndCode, WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
@@ -414,6 +414,19 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 end: RunEndKind::Failed,
                 cause: WorkflowEndCauseNotice::DeclaredError {
                     code: text("QUOTA_EXHAUSTED"),
+                },
+                command: CommandNotice::NoCommand,
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
+            "workflow_ended_failed_with_a_workflow_failure_cause",
+            workflow_notice(WorkflowRunNotice::Ended {
+                run: vector_run(),
+                event_seq: 21,
+                end: RunEndKind::Failed,
+                cause: WorkflowEndCauseNotice::WorkflowFailure {
+                    cause: WorkflowFailureCause::EndJoinNotMet,
                 },
                 command: CommandNotice::NoCommand,
                 reason: OptionalReason::Absent,

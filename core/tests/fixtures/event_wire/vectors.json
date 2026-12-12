@@ -419,6 +419,31 @@
       ]
     },
     {
+      "name": "workflow_ended_failed_with_a_workflow_failure_cause",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            21,
+            "FAILED",
+            [
+              "WorkflowFailure",
+              "END_JOIN_NOT_MET"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "workflow_ended_cancelled_by_a_command",
       "wire": [
         "FeedNotice",

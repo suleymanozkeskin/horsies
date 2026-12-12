@@ -29,8 +29,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
-    WorkflowStateChangeCause, TASK_CANCELLED_CODE,
+    SeatEndCode, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
+    WorkflowRunStateCode, WorkflowStateChangeCause, TASK_CANCELLED_CODE,
 };
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
@@ -74,6 +74,11 @@ pub(crate) enum EventDecodeError {
     },
     #[error("the end kind {end:?} names the code {text:?}, which is not in its catalog")]
     EndCodeNotInCatalog { end: RunEndKind, text: String },
+    #[error(
+        "the end event {event_seq} of a workflow run holds the cause 'ended', which names no end \
+         cause: the end of a run that went through its ending carries the cause that entered it"
+    )]
+    EndEventHoldsEndedCause { event_seq: i64 },
     #[error("a {kind:?} event holds the number {value} for {field}, outside its range")]
     NumberOutOfRange {
         kind: FeedEventKind,
@@ -1177,6 +1182,11 @@ fn ended(
             code: i64::from(event.detail),
         },
     )?;
+    if stored == WorkflowStateChangeCause::Ended {
+        return Err(EventDecodeError::EndEventHoldsEndedCause {
+            event_seq: event.number,
+        });
+    }
     let (cause, command) = match (end, event.data.len()) {
         (RunEndKind::Failed, 4) => {
             let id = i32_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
@@ -1185,11 +1195,7 @@ fn ended(
                 bytes: event.data.len(),
             })?;
             let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
-            let cause = BuiltInCode::from_str_code(&text).map_or(
-                WorkflowRunEndCause::DeclaredError(DeclaredErrorCode { code: text }),
-                WorkflowRunEndCause::BuiltIn,
-            );
-            (cause, None)
+            (failed_end_cause_of_code(text), None)
         }
         (RunEndKind::Completed, _) => (WorkflowRunEndCause::NoCause, command_facts(event)?),
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, _) => {
@@ -1204,6 +1210,24 @@ fn ended(
         command,
         reason: event.reason.clone(),
     })
+}
+
+/// The cause of a failed run that ended with the error code `text`: a code
+/// that horsies wrote for a task or a run, a cause that the engine gives a
+/// failed run, or else a code that the run's own code declared. Pure.
+fn failed_end_cause_of_code(text: String) -> WorkflowRunEndCause {
+    match (
+        BuiltInCode::from_str_code(&text),
+        WorkflowFailureCause::from_str_code(&text),
+    ) {
+        (Some(code), None) => WorkflowRunEndCause::BuiltIn(code),
+        (None, Some(cause)) => WorkflowRunEndCause::WorkflowFailure(cause),
+        (None, None) => WorkflowRunEndCause::DeclaredError(DeclaredErrorCode { code: text }),
+        (Some(code), Some(cause)) => panic!(
+            "the code {text:?} is both the built-in code {code:?} and the workflow failure cause \
+             {cause:?}: the catalog keeps each code once"
+        ),
+    }
 }
 
 /// The id of the error code that the end event of a failed workflow run
