@@ -16,8 +16,8 @@ INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, nam
 ON CONFLICT DO NOTHING;
 INSERT INTO horsies_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) VALUES
     (1, NULL, 1, 1, 'progress'), (2, 2, NULL, 2, 'progress') ON CONFLICT DO NOTHING;
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name) VALUES
-    (1, 1, NULL, 2, 'refuse.one'), (2, 1, NULL, 1, 'wait.one') ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope) VALUES
+    (1, 1, NULL, 2, 'refuse.one', 'tenant', 2), (2, 1, NULL, 1, 'wait.one', 'tenant', 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name)
 VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.refused'), (5, 1, 1, 2, 1, 1, 1, 2, 'bench.waited') ON CONFLICT DO NOTHING;
@@ -29,7 +29,7 @@ INSERT INTO horsies_workflows VALUES (3, 2, 'bench.refused_flow') ON CONFLICT DO
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
     run_deadline_kind, registered_at)
-VALUES (4, 3, 1, 2, 50, 1, 2, 1, NULL, 2, horsies_now()) ON CONFLICT DO NOTHING;
+VALUES (4, 3, 1, 2, 50, 1, 2, 2, NULL, 2, horsies_now()) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_claim_routes VALUES (7, 3, 2, 2, 2), (8, 4, 2, 2, 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_route_priorities VALUES (7, 50), (8, 50) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (1, 'nightly'), (2, 'removed.one')
@@ -367,13 +367,14 @@ END $f$;
 
 -- The registration of a run limit (1.1): a new name is written; a found name with another place_reuse_after or
 -- another when_full is refused (RUN_LIMIT_DEFINITION_CONFLICT); max_open is the seed only.
-CREATE FUNCTION z57_register_limit(p_limit int, p_seed int, p_reuse interval, p_when_full smallint, p_name text)
+CREATE FUNCTION z57_register_limit(p_limit int, p_seed int, p_reuse interval, p_when_full smallint, p_name text,
+                                   p_key_field text DEFAULT NULL, p_scope smallint DEFAULT 1)
 RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE l horsies_run_limits%ROWTYPE;
 BEGIN
     SELECT * INTO l FROM horsies_run_limits WHERE name = p_name;
     IF NOT FOUND THEN
-        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name);
+        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope);
         RETURN 'registered';
     END IF;
     IF l.place_reuse_after IS DISTINCT FROM p_reuse OR l.when_full <> p_when_full THEN

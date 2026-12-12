@@ -118,6 +118,10 @@ CREATE FUNCTION ddl_seed() RETURNS void LANGUAGE sql AS $$
         (2, 2, NULL, NULL, 1, 50, 100, 2, NULL, 2, NULL, NULL, horsies_now()) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_retention_classes VALUES (1, 1, 1, 30, 2), (3, 2, 1, 30, 2) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_task_names VALUES (1, 1, 7, NULL, 1, 1, 2, NULL, 'ddl.seed.task') ON CONFLICT DO NOTHING;
+    -- the run limits that a binding of scope 2 and of scope 3 names: a binding carries the scope of its limit
+    INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope)
+        VALUES (9301, 5, NULL, 1, 'ddl.seed.limit.field', 'tenant', 2),
+               (9302, 5, NULL, 1, 'ddl.seed.limit.creating_run', NULL, 3) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_schedule_names SELECT k, 'ddl.seed.schedule.' || k
         FROM (SELECT generate_series(2, 13) AS k UNION ALL SELECT 40 UNION ALL SELECT 41) s ON CONFLICT DO NOTHING;
 $$;
@@ -1756,13 +1760,13 @@ SELECT ddl_case('I', 'run limit: an empty name', 'REFUSE horsies_run_limits_name
 SELECT ddl_case('I', 'run limit: a second limit with the same name', 'REFUSE horsies_run_limits_name_key',
     $q$INSERT INTO horsies_run_limits VALUES (9, 5, NULL, 1, 'vendor-x')$q$);
 SELECT ddl_case('I', 'task name: a queued task that names a limit per input field', 'ACCEPT',
-    $q$INSERT INTO horsies_task_names VALUES (701, 1, 7, 1, 1, 1, 2, 2, 'limited.task')$q$);
+    $q$INSERT INTO horsies_task_names VALUES (701, 1, 7, 9301, 1, 1, 2, 2, 'limited.task')$q$);
 SELECT ddl_case('I', 'task name: a limit with no scope', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (702, 1, 7, 1, 1, 1, 2, NULL, 'limited.noscope')$q$);
 SELECT ddl_case('I', 'task name: a scope with no limit', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (703, 1, 7, NULL, 1, 1, 2, 1, 'limited.nolimit')$q$);
 SELECT ddl_case('I', 'task name: scope 3 is the creating run', 'ACCEPT',
-    $q$INSERT INTO horsies_task_names VALUES (704, 1, 7, 1, 1, 1, 2, 3, 'limited.scope3')$q$);
+    $q$INSERT INTO horsies_task_names VALUES (704, 1, 7, 9302, 1, 1, 2, 3, 'limited.scope3')$q$);
 SELECT ddl_case('I', 'task name: a database step task that names a limit', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (705, 1, 7, 1, NULL, 2, NULL, 1, 'limited.dbstep')$q$);
 SELECT ddl_case('I', 'version: a workflow that names a limit for the whole limit', 'ACCEPT',
@@ -1770,7 +1774,7 @@ SELECT ddl_case('I', 'version: a workflow that names a limit for the whole limit
 SELECT ddl_case('I', 'version: a scope with no limit', 'REFUSE horsies_workflow_versions_run_limit_shape',
     $q$INSERT INTO horsies_workflow_versions VALUES (302, 3, NULL, NULL, 1, 50, 2, 1, 1, 2, NULL, NULL, horsies_now())$q$);
 SELECT ddl_case('I', 'version: scope 3 is the creating run', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (303, 3, NULL, 1, 1, 50, 3, 1, 3, 2, NULL, NULL, horsies_now())$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (303, 3, NULL, 9302, 1, 50, 3, 1, 3, 2, NULL, NULL, horsies_now())$q$);
 SELECT ddl_case('I', 'version: the refuse-only workflow run limit is removed: no column run_limit_policy', 'REFUSE undefined_column:run_limit_policy',
     $q$INSERT INTO horsies_workflow_versions (run_limit_policy) VALUES (2)$q$);
 SELECT ddl_case('I', 'version: no column max_open (the count is in horsies_run_limits)', 'REFUSE undefined_column:max_open',
@@ -2271,13 +2275,13 @@ CREATE TABLE horsies_workflow_run_signal_replies_c3 PARTITION OF horsies_workflo
 
 -- (16): the creating-run scope; the wait edges of a version; the cycle function on the rows of this check
 SELECT ddl_case('J', 'task name: scope 3 (the creating run) on a queued task', 'ACCEPT',
-    $q$INSERT INTO horsies_task_names VALUES (801, 1, 7, 1, 1, 1, 2, 3, 'v55.limited.creating')$q$);
+    $q$INSERT INTO horsies_task_names VALUES (801, 1, 7, 9302, 1, 1, 2, 3, 'v55.limited.creating')$q$);
 SELECT ddl_case('J', 'task name: scope 4 (unknown)', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (802, 1, 7, 1, 1, 1, 2, 4, 'v55.limited.scope4')$q$);
 SELECT ddl_case('J', 'task name: scope 3 on a database step task', 'REFUSE horsies_task_names_run_limit_shape',
     $q$INSERT INTO horsies_task_names VALUES (803, 1, 7, 1, NULL, 2, NULL, 3, 'v55.limited.dbstep')$q$);
 SELECT ddl_case('J', 'version: scope 3 (the creating run)', 'ACCEPT',
-    $q$INSERT INTO horsies_workflow_versions VALUES (901, 9, NULL, 1, 1, 50, 1, 1, 3, 2, NULL, NULL, horsies_now())$q$);
+    $q$INSERT INTO horsies_workflow_versions VALUES (901, 9, NULL, 9302, 1, 50, 1, 1, 3, 2, NULL, NULL, horsies_now())$q$);
 SELECT ddl_case('J', 'version: scope 4 (unknown)', 'REFUSE horsies_workflow_versions_run_limit_shape',
     $q$INSERT INTO horsies_workflow_versions VALUES (902, 9, NULL, 1, 1, 50, 2, 1, 4, 2, NULL, NULL, horsies_now())$q$);
 SELECT ddl_case('J', 'wait edge: creates and waits for a task', 'ACCEPT',
@@ -2296,9 +2300,9 @@ SELECT ddl_case('J', 'wait edge: the same edge twice', 'REFUSE horsies_workflow_
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 801, 1, 1, NULL)$q$);
 SELECT ddl_case('J', 'wait edge: no edge kind', 'REFUSE not_null:edge_kind',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 803, NULL, 1, NULL)$q$);
-SELECT ddl_case('J', 'the cycle function finds the cycle of the limit vendor-x: version 901 (limit 1) waits for the end of a run of its own workflow (edge kind 2: not tree-safe)', 'ACCEPT',
+SELECT ddl_case('J', 'the cycle function finds the cycle of the limit ddl.seed.limit.creating_run: version 901 (limit 9302) waits for the end of a run of its own workflow (edge kind 2: not tree-safe)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF horsies_limit_wait_cycle() IS DISTINCT FROM 'vendor-x -> vendor-x' THEN
+        IF horsies_limit_wait_cycle() IS DISTINCT FROM 'ddl.seed.limit.creating_run -> ddl.seed.limit.creating_run' THEN
             RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = 'z1_cycle_not_found';
         END IF;
     END $d$$q$);

@@ -897,6 +897,10 @@ pub enum RegistrationError {
     #[error(
         "{owner} binds run limit `{limit_name}` with scope {binding_scope:?}, but the limit has scope {limit_scope:?}"
     )]
+    /// A binding whose scope differs from the scope of its limit. In the
+    /// client API the binding's scope comes from its `RunLimit` declaration,
+    /// so this is two declarations of one limit that disagree: the API answers
+    /// it as `RUN_LIMIT_DEFINITION_CONFLICT` with the field `scope`.
     RunLimitBindingScopeConflict {
         /// The task or workflow version that holds the binding.
         owner: String,

@@ -2685,6 +2685,74 @@ async fn a_binding_of_another_scope_than_its_limit_is_refused_for_a_task_and_a_w
     ));
 }
 
+/// The constraint that refused `outcome`, or its text when no constraint did.
+fn refusing_constraint(outcome: Result<u64, tokio_postgres::Error>) -> String {
+    let error = outcome.expect_err("the database refuses the row");
+    error
+        .as_db_error()
+        .and_then(|db_error| db_error.constraint().map(str::to_owned))
+        .unwrap_or_else(|| format!("{error:?}"))
+}
+
+#[tokio::test]
+async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_limit() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut request = empty_request("binding-key-worker");
+    request.queues.push(uncapped_queue("default", 50));
+    request
+        .run_limits
+        .push(scoped_limit("lim.whole", RunLimitScope::WholeLimit));
+    let mut task = queued_task("task.bound", "default", ExecutionMode::Isolated);
+    task.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.whole".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    request.tasks.push(task);
+    request
+        .workflows
+        .push(simple_workflow("wf.bound", WorkflowForm::DurableFunction));
+    let mut version = simple_version("wf.bound", 1, "default", ExecutionMode::Isolated);
+    version.run_limit = Some(RunLimitBinding {
+        limit_name: "lim.whole".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    request.workflow_versions.push(version);
+    register_worker(&mut client, &request).await.unwrap();
+
+    let creating_run = RunLimitScope::CreatingRun.as_i16();
+    let task_refusal = client
+        .execute(
+            "UPDATE horsies.horsies_task_names SET run_limit_scope = $1 WHERE name = 'task.bound'",
+            &[&creating_run],
+        )
+        .await;
+    assert_eq!(
+        refusing_constraint(task_refusal),
+        "horsies_task_names_run_limit_fkey"
+    );
+    let version_refusal = client
+        .execute(
+            "UPDATE horsies.horsies_workflow_versions SET run_limit_scope = $1",
+            &[&creating_run],
+        )
+        .await;
+    assert_eq!(
+        refusing_constraint(version_refusal),
+        "horsies_workflow_versions_run_limit_fkey"
+    );
+    let limit_refusal = client
+        .execute(
+            "UPDATE horsies.horsies_run_limits SET scope = $1 WHERE name = 'lim.whole'",
+            &[&creating_run],
+        )
+        .await;
+    assert_eq!(
+        refusing_constraint(limit_refusal),
+        "horsies_task_names_run_limit_fkey"
+    );
+}
+
 #[tokio::test]
 async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
     let db = TestDatabase::create().await;

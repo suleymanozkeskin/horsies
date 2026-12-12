@@ -152,9 +152,10 @@ CREATE TABLE horsies_task_names (
     run_limit_scope smallint NULL,        -- with run_limit_id: 1 one key for the whole limit, 2 the value of one
                                           -- top-level field of the input; 3 the creating run (the key is the id of
                                           -- the run that created the limited run, computed by the engine). Always
-                                          -- the scope of the limit (horsies_run_limits.scope): the registration refuses
-                                          -- another. The column is a copy that the send, start and step statements
-                                          -- read from the binding row without a join
+                                          -- the scope of the limit (horsies_run_limits.scope): the composite key of the
+                                          -- limit refuses another, and so does the registration. The column is a copy
+                                          -- that the send, start and step statements read from the binding row
+                                          -- without a join
     name text NOT NULL,
     CONSTRAINT horsies_task_names_pkey PRIMARY KEY (task_name_id),
     CONSTRAINT horsies_task_names_name_key UNIQUE (name),
@@ -210,7 +211,8 @@ CREATE TABLE horsies_workflow_versions (
                                           -- thread
     run_limit_scope smallint NULL,        -- with run_limit_id: 1 one key for the whole limit, 2 the value of one
                                           -- top-level field of the input; 3 the creating run. Always the scope of
-                                          -- the limit (horsies_run_limits.scope), as for a task name
+                                          -- the limit (horsies_run_limits.scope), as for a task name (the composite
+                                          -- key of the limit refuses another)
     run_deadline_kind smallint NOT NULL,  -- the run deadline of the definition: 1 after a length, 2 none. A run that
                                           -- the engine starts (a child, a hook workflow run) and a start with no
                                           -- deadline of its own take it. Part of the version's definition
@@ -296,6 +298,9 @@ CREATE TABLE horsies_run_limits (
                                           -- (RUN_LIMIT_DEFINITION_CONFLICT), and so is a binding of another scope. The
                                           -- default is for a row inserted by hand; the registration writes it
     CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
+    -- the target of the composite keys of the bindings: a binding stores a copy of its limit's scope, and the key
+    -- makes a copy that differs from the limit's scope unrepresentable
+    CONSTRAINT horsies_run_limits_id_scope_key UNIQUE (run_limit_id, scope),
     CONSTRAINT horsies_run_limits_when_full_known CHECK (when_full IN (1, 2)),
     CONSTRAINT horsies_run_limits_name_key UNIQUE (name),
     CONSTRAINT horsies_run_limits_name_length CHECK (octet_length(name) BETWEEN 1 AND 255),
@@ -2680,11 +2685,13 @@ CREATE UNLOGGED TABLE horsies_notice_overflow (
 ALTER TABLE horsies_task_names
     ADD CONSTRAINT horsies_task_names_options_fkey FOREIGN KEY (options_id) REFERENCES horsies_task_options,
     ADD CONSTRAINT horsies_task_names_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers,
-    ADD CONSTRAINT horsies_task_names_run_limit_fkey FOREIGN KEY (run_limit_id) REFERENCES horsies_run_limits,
+    ADD CONSTRAINT horsies_task_names_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope)
+        REFERENCES horsies_run_limits (run_limit_id, scope),
     ADD CONSTRAINT horsies_task_names_queue_fkey FOREIGN KEY (queue_id) REFERENCES horsies_queues;
 ALTER TABLE horsies_workflow_versions
     ADD CONSTRAINT horsies_workflow_versions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows,
-    ADD CONSTRAINT horsies_workflow_versions_run_limit_fkey FOREIGN KEY (run_limit_id) REFERENCES horsies_run_limits,
+    ADD CONSTRAINT horsies_workflow_versions_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope)
+        REFERENCES horsies_run_limits (run_limit_id, scope),
     ADD CONSTRAINT horsies_workflow_versions_queue_fkey FOREIGN KEY (wake_up_queue_id) REFERENCES horsies_queues;
 ALTER TABLE horsies_hook_targets
     ADD CONSTRAINT horsies_hook_targets_task_fkey FOREIGN KEY (task_name_id) REFERENCES horsies_task_names,

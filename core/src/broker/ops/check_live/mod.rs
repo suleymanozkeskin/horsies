@@ -152,15 +152,6 @@ pub enum LiveFinding {
         live_max_open: i32,
         seed_max_open: i32,
     },
-    /// A task or a workflow version binds a run limit with a scope other than
-    /// the scope of the limit. Registration refuses it, so only a row written
-    /// by hand has it.
-    RunLimitBindingScopeDiffersFromLimit {
-        limit: String,
-        owner: BindingOwner,
-        binding_scope: RunLimitScope,
-        limit_scope: RunLimitScope,
-    },
     /// A sampled stored result cannot be decoded with the app's codec.
     ValueCodecCannotDecode {
         task_run_id: uuid::Uuid,
@@ -204,13 +195,6 @@ pub enum LiveFinding {
         queue: String,
         execution: crate::core::task::Execution,
     },
-}
-
-/// The task or the workflow version that holds a run limit binding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BindingOwner {
-    Task { name: String },
-    WorkflowVersion { workflow: String, version: i16 },
 }
 
 /// Why a task is referenced by a version.

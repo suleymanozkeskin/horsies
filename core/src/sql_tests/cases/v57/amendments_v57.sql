@@ -173,8 +173,8 @@ SELECT z57_check('L9c the CHECK refuses a when_full outside 1 and 2',
 -- now is fixed in the transaction), rolled back, so the clock and the rows do not reach the later cases.
 BEGIN;
 \ir test_clock_install.sql
-SELECT z57_register_limit(21, 1, interval '1 hour', 2::smallint, 'refuse.reuse')
-    || ' / ' || z57_register_limit(22, 1, interval '1 hour', 1::smallint, 'wait.reuse');
+SELECT z57_register_limit(21, 1, interval '1 hour', 2::smallint, 'refuse.reuse', 'tenant', 2::smallint)
+    || ' / ' || z57_register_limit(22, 1, interval '1 hour', 1::smallint, 'wait.reuse', 'tenant', 2::smallint);
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name)
 VALUES (21, 1, 1, 21, 1, 1, 1, 2, 'bench.refused_reuse'), (22, 1, 1, 22, 1, 1, 1, 2, 'bench.waited_reuse');
