@@ -1,0 +1,235 @@
+//! What a dispatched operation runs on: the connection of a client, or the
+//! wake-up pool of a child.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio_util::sync::CancellationToken;
+
+use crate::broker::connect::ProcessConnection;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::{OpenPools, PoolSettingsError};
+use crate::broker::process_listener::ProcessListener;
+use crate::core::value_codec::ValueCodec;
+use crate::feed::reader::FeedPositionSaves;
+use crate::refusal::NameKind;
+
+/// The id that the registry gave to a registered name. A registry row is never
+/// deleted, so an id never goes stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegistryId(i64);
+
+impl RegistryId {
+    /// The id `id` of a registry row.
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    /// The id as a number.
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// What the cache did with a name that an operation gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remembered {
+    /// The name is in the cache now.
+    Stored,
+    /// The cache holds as many names as the definitions have: the name is not
+    /// one of them, so it is not stored.
+    NotStoredAtCapacity { capacity: usize },
+}
+
+/// The registered names of a client and their registry ids. A miss reads the
+/// registry. The cache holds at most as many names as the definitions of the
+/// client hold: a name that the definitions do not hold is not cached.
+pub struct RegisteredNameCache {
+    capacity: usize,
+    ids: Mutex<HashMap<(NameKind, String), RegistryId>>,
+}
+
+impl RegisteredNameCache {
+    /// An empty cache for `capacity` names, the count of names in the
+    /// definitions of the client.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            ids: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The id of the name `name` of `kind`, when the cache holds it.
+    pub fn lookup(&self, kind: NameKind, name: &str) -> Option<RegistryId> {
+        let ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.get(&(kind, name.to_owned())).copied()
+    }
+
+    /// Keeps `id` as the id of the name `name` of `kind`, unless the cache is
+    /// full of other names.
+    pub fn remember(&self, kind: NameKind, name: &str, id: RegistryId) -> Remembered {
+        let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (kind, name.to_owned());
+        match ids.contains_key(&key) || ids.len() < self.capacity {
+            true => {
+                ids.insert(key, id);
+                Remembered::Stored
+            }
+            false => Remembered::NotStoredAtCapacity {
+                capacity: self.capacity,
+            },
+        }
+    }
+
+    /// How many names the cache holds.
+    pub fn len(&self) -> usize {
+        self.ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Whether the cache holds no name.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// What a connected client or a wake-up child holds.
+pub(crate) enum ConnectedScope {
+    /// A client's own connection: pools, notice pump, listener, installation
+    /// id, statement log.
+    Client(Box<ProcessConnection>),
+    /// The wake-up pool of a child (an inline step's `attempt.app`). No
+    /// listener: only no-wait operations run here.
+    WakeUpChild {
+        pools: Arc<OpenPools>,
+        log: StatementLog,
+    },
+}
+
+/// The listener that a waiting operation subscribes on.
+pub(crate) enum ListenerAccess<'a> {
+    /// The process listener of a client.
+    Listener(&'a ProcessListener),
+    /// The scope has no listener: no operation that waits runs here.
+    NoListener,
+}
+
+/// What a dispatched operation runs on. Public and opaque: it appears in the
+/// sealed `CoreOperation::apply`; no field is public.
+pub struct Connected {
+    scope: ConnectedScope,
+    codec: Arc<dyn ValueCodec>,
+    feed_saves: FeedPositionSaves,
+    names: RegisteredNameCache,
+    calls: CancellationToken,
+}
+
+impl Connected {
+    /// A connected scope with the app codec `codec` and a name cache for
+    /// `name_capacity` names.
+    pub(crate) fn new(
+        scope: ConnectedScope,
+        codec: Arc<dyn ValueCodec>,
+        name_capacity: usize,
+    ) -> Connected {
+        Connected {
+            scope,
+            codec,
+            feed_saves: FeedPositionSaves::of_design(),
+            names: RegisteredNameCache::with_capacity(name_capacity),
+            calls: CancellationToken::new(),
+        }
+    }
+
+    /// The pools that operations run on.
+    ///
+    /// Errors: [`PoolSettingsError`] when closed pools cannot open again.
+    pub(crate) fn open_pools(&self) -> Result<Arc<OpenPools>, PoolSettingsError> {
+        match &self.scope {
+            ConnectedScope::Client(connection) => connection.core().pools(),
+            ConnectedScope::WakeUpChild { pools, .. } => Ok(Arc::clone(pools)),
+        }
+    }
+
+    /// The statement log of the client.
+    pub(crate) fn statement_log(&self) -> StatementLog {
+        match &self.scope {
+            ConnectedScope::Client(connection) => connection.statement_log(),
+            ConnectedScope::WakeUpChild { log, .. } => *log,
+        }
+    }
+
+    /// The listener that a waiting operation subscribes on.
+    pub(crate) fn listener(&self) -> ListenerAccess<'_> {
+        match &self.scope {
+            ConnectedScope::Client(connection) => ListenerAccess::Listener(connection.listener()),
+            ConnectedScope::WakeUpChild { .. } => ListenerAccess::NoListener,
+        }
+    }
+
+    /// The app codec: `NoValueCodec` for plain values.
+    pub fn codec(&self) -> &Arc<dyn ValueCodec> {
+        &self.codec
+    }
+
+    /// The saves of the feed positions of this client.
+    pub(crate) fn feed_saves(&self) -> &FeedPositionSaves {
+        &self.feed_saves
+    }
+
+    /// The registered names of this client and their ids.
+    pub fn names(&self) -> &RegisteredNameCache {
+        &self.names
+    }
+
+    /// The token that close cancels: a wait in flight ends when it fires.
+    pub fn calls(&self) -> &CancellationToken {
+        &self.calls
+    }
+
+    /// The scope of this value.
+    pub(crate) fn scope(&self) -> &ConnectedScope {
+        &self.scope
+    }
+}
+
+#[cfg(test)]
+impl Connected {
+    /// A client scope on the migrated test database at `url`, with plain
+    /// values and room for `name_capacity` names.
+    pub(crate) async fn for_test_url(url: &str, name_capacity: usize) -> Connected {
+        use crate::broker::client_family::ClientFamily;
+        use crate::broker::connect::{connect_process, ConnectingProcess};
+        use crate::core::value_codec::NoValueCodec;
+        use crate::manifest::SchemaMode;
+
+        let mut config = crate::core::PostgresConfig::from_database_url(url);
+        config.pool_size = 4;
+        config.max_overflow = 0;
+        let connection = connect_process(
+            &config,
+            ClientFamily::Rust,
+            ConnectingProcess::App {
+                schema: SchemaMode::ObserveOnly,
+            },
+        )
+        .await
+        .expect("an app connects to the migrated test database");
+        Connected::new(
+            ConnectedScope::Client(Box::new(connection)),
+            Arc::new(NoValueCodec),
+            name_capacity,
+        )
+    }
+}
