@@ -140,3 +140,32 @@ export function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
     body: JSON.stringify(body),
   });
 }
+
+/**
+ * A GET whose answer is text (the event stream window). `signal` ends a
+ * request that the page no longer needs.
+ */
+export async function apiGetText(
+  path: string,
+  params: QueryParams,
+  signal: AbortSignal
+): Promise<string> {
+  const url = `${uiConfig.apiBase}${path}${serializeParams(params)}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'GET', headers: { Accept: 'text/event-stream' }, signal });
+  } catch (cause) {
+    throw new NetworkError(cause);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      body = { detail: text };
+    }
+    throw new ApiError({ status: response.status, ...parseErrorBody(body) });
+  }
+  return text;
+}

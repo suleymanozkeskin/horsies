@@ -24,12 +24,12 @@ use crate::worker::task_path_fault_tests::TaskFaultProxy;
 /// pool's own bound for a unit of work, with slack for the retries inside it.
 const CUT_DATABASE_REQUEST_BOUND: Duration = Duration::from_secs(45);
 
-const ALLOWED: AccessGrant = AccessGrant {
+pub(super) const ALLOWED: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
     act: Verdict::NotAsked,
 };
 
-fn handler_on(url: &str) -> WebHandler {
+pub(super) fn handler_on(url: &str) -> WebHandler {
     WebHandler::new(
         Arc::new(handle_for_test_url(url)),
         WebHandlerConfig {
@@ -40,7 +40,7 @@ fn handler_on(url: &str) -> WebHandler {
     )
 }
 
-async fn get(handler: &WebHandler, path: &str) -> (StatusCode, serde_json::Value) {
+pub(super) async fn get(handler: &WebHandler, path: &str) -> (StatusCode, serde_json::Value) {
     get_as(handler, path, ALLOWED).await
 }
 
@@ -53,7 +53,7 @@ async fn get_meta(handler: &WebHandler) -> (StatusCode, serde_json::Value) {
     get_as(handler, "/api/meta", grant).await
 }
 
-async fn get_as(
+pub(super) async fn get_as(
     handler: &WebHandler,
     path: &str,
     grant: AccessGrant,
@@ -76,7 +76,7 @@ async fn get_as(
     (parts.status, body)
 }
 
-const BOTH: AccessGrant = AccessGrant {
+pub(super) const BOTH: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
     act: Verdict::Allowed,
 };
@@ -96,7 +96,7 @@ async fn cancel(handler: &WebHandler, id: Uuid) -> (StatusCode, serde_json::Valu
     (parts.status, body)
 }
 
-async fn send_plain_task(fx: &TaskSendFixture) -> Uuid {
+pub(super) async fn send_plain_task(fx: &TaskSendFixture) -> Uuid {
     let item = TaskSendItem::new(
         "plain_task",
         fx.period_14d_class,

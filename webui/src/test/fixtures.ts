@@ -3,9 +3,12 @@
 import type {
   Attempt,
   DataSchedule,
+  Health,
+  LimitedRun,
   Meta,
   Quarantine,
   RunLimit,
+  RunSummary,
   TaskDetail,
   TaskEntry,
   Worker,
@@ -278,14 +281,13 @@ export const schedules: DataSchedule[] = [
 export const workers: Worker[] = [
   {
     worker_id: 7,
-    pid: 4242,
-    hostname: 'host-a',
-    process_name: 'worker',
-    booted_at: EARLIER,
-    alive_at: NOW,
+    started_at: EARLIER,
+    last_beat_at: NOW,
     liveness: { kind: 'draining', requested_at: NOW },
     snapshot: {
       snapshot_at: NOW,
+      hostname: 'host-a',
+      pid: 4242,
       memory_bytes: 1_000_000,
       children_memory_bytes: null,
       cpu_millicores: 250,
@@ -301,17 +303,46 @@ export const workers: Worker[] = [
         { pid: 9001, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0 },
         { pid: 9002, mode: 'ISOLATED', state: 'DRAINING', occupants: 1, stuck: 1 },
       ],
+      tasks_without_body: [],
       tasks_without_body_count: 0,
     },
   },
   {
     worker_id: 6,
-    pid: 4100,
-    hostname: 'host-b',
-    process_name: 'worker',
-    booted_at: EARLIER,
-    alive_at: EARLIER,
+    started_at: EARLIER,
+    last_beat_at: EARLIER,
     liveness: { kind: 'live' },
     snapshot: null,
+  },
+];
+
+export const healthChecks: Health['checks'] = [
+  { name: 'SCHEMA', status: 'PASSING', detail: 'the schema is at version 1' },
+  { name: 'FUTURE_ID_RANGES', status: 'PASSING', detail: '3 classes have their ranges ahead' },
+  { name: 'FEED_READER_LAG', status: 'FAILING', detail: 'reader audit is 900 positions behind' },
+  { name: 'TASK_BODY_MISSING', status: 'PASSING', detail: '1 workers released no task' },
+  { name: 'FEED_SEQUENCER_LAG', status: 'PASSING', detail: 'no group is pending' },
+  { name: 'PINNED_RANGES', status: 'PASSING', detail: 'no range is pinned' },
+  { name: 'ENDING_RUNS', status: 'PASSING', detail: 'no run is ending' },
+];
+
+export const runSummary: RunSummary = {
+  kind: 'TASK_RUN',
+  run_id: RUN_ID,
+  retention_class_id: 1,
+  name: 'send_invoice',
+  workflow_version: null,
+  state: 'WAITING',
+  sent_at: EARLIER,
+  end: null,
+  quarantine: null,
+};
+
+export const limitedRuns: LimitedRun[] = [
+  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1 } },
+  {
+    run: { ...runSummary, run_id: '0190a3c0-0000-7000-8000-000000000002', state: 'CLAIMED' },
+    key_digest: RUN_ID,
+    standing: { kind: 'waits_for_place', arrival_seq: 9 },
   },
 ];

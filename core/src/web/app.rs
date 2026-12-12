@@ -28,7 +28,9 @@ use super::auth::{
 };
 use super::commands;
 use super::common::{ApiCode, ApiError};
+use super::feed_stream;
 use super::handler::Actions;
+use super::ops_routes;
 use super::routes;
 use super::schema::{SchemaProbe, SchemaState, SchemaStatus};
 use super::spa::{
@@ -77,6 +79,11 @@ pub(crate) struct WebState {
     /// The version that `/api/meta` reports: the package version of the
     /// client that serves the app.
     pub client_version: String,
+    /// The seats of the event windows that wait (one seat per request).
+    pub stream_windows: Arc<tokio::sync::Semaphore>,
+    pub stream_limits: feed_stream::StreamLimits,
+    /// What the health read saw of the oldest pending feed group.
+    pub pending_watch: Arc<super::health_inputs::PendingWatch>,
 }
 
 impl WebState {
@@ -132,7 +139,9 @@ pub(crate) struct MountPath(pub(crate) String);
 
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
+        .merge(ops_routes::ops_router())
         .route("/meta", get(read_meta))
+        .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));
     let action_routes = commands::action_router()
         .route_layer(middleware::from_fn_with_state(state.clone(), action_guard));

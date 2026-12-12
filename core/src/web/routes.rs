@@ -51,7 +51,7 @@ use super::view::{
     QuarantineEntryView, RunLimitView, ScheduleView, TaskDetailView, TaskRunView,
     WorkflowDetailView, WorkflowRunView,
 };
-use super::worker_facts::{list_run_limit_names, read_worker_facts, DeadWorkers, WorkerFactsRead};
+use super::worker_facts::list_run_limit_names;
 
 const LOG: StatementLog = StatementLog::Off;
 
@@ -71,7 +71,6 @@ const QUARANTINE_LIST_PARAMETERS: &[&str] =
     &["size", "after", "reason", "workflow_name", "version"];
 const LIMIT_LIST_PARAMETERS: &[&str] = &["size", "after"];
 const SCHEDULE_LIST_PARAMETERS: &[&str] = &["size", "after", "owner", "firing_state"];
-const WORKER_LIST_PARAMETERS: &[&str] = &["dead"];
 const NO_PARAMETERS: &[&str] = &[];
 
 pub(crate) fn read_router() -> Router<WebState> {
@@ -84,10 +83,9 @@ pub(crate) fn read_router() -> Router<WebState> {
         .route("/run-limits", get(list_run_limits))
         .route("/schedules", get(list_data_schedules))
         .route("/queues", get(paused_queues))
-        .route("/workers", get(workers))
 }
 
-fn page_error(error: &PageRequestError) -> ApiError {
+pub(crate) fn page_error(error: &PageRequestError) -> ApiError {
     ApiError::invalid(error.to_string())
 }
 
@@ -148,7 +146,10 @@ pub(crate) fn workflow_read_error(error: &WorkflowReadError) -> ApiError {
     }
 }
 
-fn parse_enum<T: serde::de::DeserializeOwned>(name: &str, raw: &str) -> Result<T, ApiError> {
+pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
+    name: &str,
+    raw: &str,
+) -> Result<T, ApiError> {
     serde_plain::from_str::<T>(raw)
         .map_err(|_| ApiError::invalid(format!("{name} {raw:?} is not a known value")))
 }
@@ -563,21 +564,4 @@ async fn paused_queues(
         .await
         .map_err(|error| queue_error(&error))?;
     Ok(Json(queues.iter().map(PausedQueueView::from).collect()))
-}
-
-async fn workers(
-    State(state): State<WebState>,
-    RawQuery(raw): RawQuery,
-) -> Result<Json<WorkerFactsRead>, ApiError> {
-    let query = QueryValues::parse(raw.as_deref());
-    query.refuse_unknown(WORKER_LIST_PARAMETERS)?;
-    let dead = match query.flag("dead")? {
-        true => DeadWorkers::Included,
-        false => DeadWorkers::Left,
-    };
-    let pools = state.open().await?;
-    let facts = read_worker_facts(pools.main(), LOG, dead)
-        .await
-        .map_err(|error| ApiError::from_broker("worker facts", &error))?;
-    Ok(Json(facts))
 }

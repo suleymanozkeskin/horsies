@@ -8,8 +8,10 @@ import { createRootRoute, createRoute, createRouter } from '@tanstack/react-rout
 
 import { AppShell } from '@/components/app-shell';
 import { DurableFunctionsView } from '@/components/views/durable-functions-view';
+import { HealthView } from '@/components/views/health-view';
 import { QuarantinesView } from '@/components/views/quarantines-view';
 import { RunLimitsView } from '@/components/views/run-limits-view';
+import { RunsView } from '@/components/views/runs-view';
 import { SchedulesView } from '@/components/views/schedules-view';
 import { TasksView } from '@/components/views/tasks-view';
 import { WorkersView } from '@/components/views/workers-view';
@@ -26,7 +28,9 @@ const routeTree = rootRoute.addChildren([
   route('/quarantines', QuarantinesView),
   route('/run-limits', RunLimitsView),
   route('/schedules', SchedulesView),
+  route('/runs', RunsView),
   route('/workers', WorkersView),
+  route('/health', HealthView),
 ]);
 
 export const router = createRouter({

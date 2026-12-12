@@ -1,23 +1,97 @@
 // Run limits: the places of each limit, held and free, and the wait line.
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Hint } from '@/components/ui/hint';
 import { Occupancy, OCCUPANCY_KEY } from '@/components/views/marks';
-import { Key, ListStates } from '@/components/views/shared';
+import { Key, ListStates, ShortId, StateChip, type KeyItem } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatDuration } from '@/lib/format-duration';
-import { listRunLimits } from '@/services/api';
-import type { RunLimit } from '@/types/api';
+import { listLimitRuns, listRunLimits } from '@/services/api';
+import type { LimitedRun, RunLimit } from '@/types/api';
 
 const WHEN_FULL_HINT: Record<RunLimit['when_full'], string> = {
   WAIT: 'A run that finds every place held waits in line for a place.',
   REFUSE: 'A run that finds every place held is refused.',
 };
 
+export const STANDING_KEY: KeyItem[] = [
+  { label: 'holds a place', color: 'var(--info)', hint: 'The run holds one of the places of the key.' },
+  {
+    label: 'waits in line',
+    color: 'var(--warning)',
+    hint: 'The run waits for a place, in the order of its arrival.',
+    style: 'outline',
+  },
+];
+
+/** The holders of a limit first, then its waiters in arrival order. */
+export function LimitRunsPanel({ name }: { name: string }): ReactNode {
+  const pages = usePages<LimitedRun>(
+    `limit-runs-${name}`,
+    { size: 100 },
+    params => listLimitRuns(name, params)
+  );
+  return (
+    <section className="content-surface flex flex-col gap-2 rounded-xl p-4" aria-label={`Runs of ${name}`}>
+      <h2 className="font-mono text-base font-semibold">{name}</h2>
+      <Key items={STANDING_KEY} />
+      <ListStates
+        isLoading={pages.isLoading}
+        error={pages.error}
+        count={pages.entries.length}
+        emptyText="No run holds or awaits a place."
+        hasMore={pages.hasMore}
+        isLoadingMore={pages.isLoadingMore}
+        onLoadMore={pages.loadMore}
+        onRetry={pages.refetch}
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>standing</TableHead>
+              <TableHead>run</TableHead>
+              <TableHead>name</TableHead>
+              <TableHead>state</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {pages.entries.map(item => (
+              <TableRow key={item.run.run_id}>
+                <TableCell>
+                  <span
+                    aria-hidden
+                    className="mr-1.5 inline-block size-2.5 rounded-sm align-middle"
+                    style={
+                      item.standing.kind === 'holds_place'
+                        ? { background: 'var(--info)' }
+                        : { border: '1.5px solid var(--warning)' }
+                    }
+                  />
+                  {item.standing.kind === 'holds_place'
+                    ? `place ${item.standing.place}`
+                    : `arrival ${item.standing.arrival_seq}`}
+                </TableCell>
+                <TableCell>
+                  <ShortId id={item.run.run_id} />
+                </TableCell>
+                <TableCell className="font-mono">{item.run.name}</TableCell>
+                <TableCell>
+                  <StateChip state={item.run.state} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </ListStates>
+    </section>
+  );
+}
+
 export function RunLimitsView(): ReactNode {
+  const [selected, setSelected] = useState<string | null>(null);
   const pages = usePages<RunLimit>('run-limits', { size: 100 }, listRunLimits);
   return (
     <div className="flex flex-col gap-4">
@@ -46,7 +120,11 @@ export function RunLimitsView(): ReactNode {
           <TableBody>
             {pages.entries.map(limit => (
               <TableRow key={limit.name}>
-                <TableCell className="font-mono">{limit.name}</TableCell>
+                <TableCell className="font-mono">
+                  <button type="button" onClick={() => setSelected(limit.name)} className="font-mono underline-offset-2 hover:underline">
+                    {limit.name}
+                  </button>
+                </TableCell>
                 <TableCell>
                   <Occupancy maxOpen={limit.max_open} holders={limit.holders} waiters={limit.waiters} />
                 </TableCell>
@@ -64,6 +142,7 @@ export function RunLimitsView(): ReactNode {
           </TableBody>
         </Table>
       </ListStates>
+      {selected !== null && <LimitRunsPanel name={selected} />}
     </div>
   );
 }

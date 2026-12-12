@@ -11,7 +11,9 @@ import { ErrorState } from '@/components/views/error-state';
 import { childCounts, SEAT_KEY, SeatBar } from '@/components/views/marks';
 import { errorText, Key, StateChip } from '@/components/views/shared';
 import { formatRelative } from '@/lib/format-duration';
-import { listPausedQueues, listWorkers } from '@/services/api';
+import { CommandButton } from '@/components/views/command-button';
+import { useMeta } from '@/hooks/use-meta';
+import { drainWorker, listPausedQueues, listWorkers } from '@/services/api';
 import type { Worker, WorkerLiveness } from '@/types/api';
 
 const REFRESH_MS = 10_000;
@@ -30,11 +32,6 @@ export function livenessChip(liveness: WorkerLiveness): { state: string; hint: s
       return {
         state: 'FAILED',
         hint: `The reaper declared the worker dead ${formatRelative(liveness.dead_at)}; entries of it may wait for the reaper.`,
-      };
-    case 'reaped':
-      return {
-        state: 'ENDED',
-        hint: `Dead, and the reaper finished with it ${formatRelative(liveness.reaped_at)}.`,
       };
   }
 }
@@ -73,6 +70,8 @@ function Children({ worker }: { worker: Worker }): ReactNode {
 function WorkerCard({ worker }: { worker: Worker }): ReactNode {
   const chip = livenessChip(worker.liveness);
   const snapshot = worker.snapshot;
+  const { meta } = useMeta();
+  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const counts = snapshot === null ? null : childCounts(snapshot.children);
   return (
     <section className="content-surface flex flex-col gap-2 rounded-xl p-4" aria-label={`Worker ${worker.worker_id}`}>
@@ -81,10 +80,21 @@ function WorkerCard({ worker }: { worker: Worker }): ReactNode {
           worker {worker.worker_id}
         </h2>
         <StateChip state={chip.state} hint={chip.hint} />
-        <span className="font-mono text-xs text-muted-foreground">
-          {worker.hostname} pid {worker.pid}
-        </span>
-        <span className="text-xs text-muted-foreground">beat {formatRelative(worker.alive_at)}</span>
+        {snapshot !== null && (
+          <span className="font-mono text-xs text-muted-foreground">
+            {snapshot.hostname} pid {snapshot.pid}
+          </span>
+        )}
+        <span className="text-xs text-muted-foreground">beat {formatRelative(worker.last_beat_at)}</span>
+        {worker.liveness.kind === 'live' && (
+          <CommandButton
+            label="Drain worker"
+            hint="Ask this worker to stop its claims and end its running attempts. It ends by itself."
+            enabled={canAct}
+            send={reason => drainWorker(worker.worker_id, reason)}
+            refreshKeys={['workers']}
+          />
+        )}
       </header>
       {snapshot === null ? (
         <p className="text-sm text-muted-foreground">This worker wrote no snapshot yet.</p>
