@@ -1,0 +1,565 @@
+//! The run list against PostgreSQL: every filter, paging, the snapshot
+//! position, the live scan bound and the refusals.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::{
+    list_runs, NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest,
+    RunListRequestError, RunPage, RunPageScan, RunState, RunSubject, RunsBefore, TaskRunScope,
+    TaskTarget, WorkflowRunScope, WorkflowTarget,
+};
+use crate::broker::claims::{
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::registries::ExecutionMode;
+use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
+use crate::catalog::{
+    EndingTaskPolicy, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
+};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::history::reads::pages::PageRequestError;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use crate::workflow_engine::lifecycle::{CommandIssuer, WorkflowRunCommandAction};
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+fn request(filter: RunFilter, size: usize) -> RunListRequest {
+    RunListRequest::new(filter, size, None).expect("a valid request")
+}
+
+fn one_task_graph() -> GraphBlueprint {
+    GraphBlueprint {
+        nodes: vec![GraphNodeSpec::task(
+            0,
+            "only",
+            GraphTaskNodeSpec::new("t.echo"),
+            vec![],
+        )],
+        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+    }
+}
+
+/// A short pause so that two ids minted in turn sort in that order.
+async fn tick() {
+    tokio::time::sleep(Duration::from_millis(3)).await;
+}
+
+async fn feed_head(url: &str) -> i64 {
+    let client = crate::test_support::connect(url).await;
+    client
+        .query_one(
+            "SELECT next_position - 1 FROM horsies.horsies_feed_counter",
+            &[],
+        )
+        .await
+        .expect("read the feed counter")
+        .get(0)
+}
+
+fn ids(page: &RunPage) -> Vec<Uuid> {
+    page.items
+        .iter()
+        .map(|item| match item.subject {
+            RunSubject::TaskRun(id) | RunSubject::WorkflowRun(id) => id,
+        })
+        .collect()
+}
+
+fn workflow_filter(scope: WorkflowRunScope, target: WorkflowTarget) -> RunFilter {
+    RunFilter::WorkflowRuns {
+        target,
+        scope,
+        before: RunsBefore::NoBound,
+    }
+}
+
+async fn page_of(pool: &crate::db::CorePool, filter: RunFilter, size: usize) -> RunPage {
+    list_runs(pool, StatementLog::Off, &request(filter, size))
+        .await
+        .expect("list the runs")
+}
+
+fn named(name: &str) -> WorkflowTarget {
+    WorkflowTarget::AllVersions {
+        name: name.to_owned(),
+    }
+}
+
+/// A harness with two runs of `wf.main`, one of `wf.child` and a paused run
+/// of `wf.grandchild`, in that order.
+async fn four_runs() -> (GraphTestHarness, [Uuid; 4]) {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| Ok(one_task_graph()));
+    let first = h.start_graph("wf.main", 1, b"{}").await;
+    tick().await;
+    let second = h.start_graph("wf.main", 1, b"{}").await;
+    tick().await;
+    let third = h.start_graph("wf.child", 1, b"{}").await;
+    let paused = h.start_graph("wf.grandchild", 1, b"{}").await;
+    h.command_applies(paused, WorkflowRunCommandAction::Pause)
+        .await;
+    (h, [first, second, third, paused])
+}
+
+/// Every workflow filter and the position of the feed.
+#[tokio::test]
+async fn list_runs_all_filter_variants() {
+    let (h, [first, second, third, paused]) = four_runs().await;
+    let head = feed_head(h.db.url()).await;
+    let every_run = workflow_filter(WorkflowRunScope::EveryRun, WorkflowTarget::EveryWorkflow);
+
+    let every = page_of(&h.pool, every_run.clone(), 10).await;
+    assert_eq!(ids(&every), [paused, third, second, first], "newest first");
+    assert_eq!(
+        every.position.0, head,
+        "the page and the position share a snapshot"
+    );
+    assert_eq!(every.scan, RunPageScan::Complete);
+    assert_eq!(every.next_after, None);
+
+    let by_name = page_of(
+        &h.pool,
+        workflow_filter(WorkflowRunScope::EveryRun, named("wf.main")),
+        10,
+    )
+    .await;
+    assert_eq!(ids(&by_name), [second, first]);
+    let version_two = WorkflowTarget::OneVersion {
+        name: "wf.main".to_owned(),
+        version: 2,
+    };
+    let none = page_of(
+        &h.pool,
+        workflow_filter(WorkflowRunScope::EveryRun, version_two),
+        10,
+    )
+    .await;
+    assert!(none.items.is_empty());
+    assert_eq!(
+        none.position.0, head,
+        "an empty page still has its position"
+    );
+
+    let paused_only = page_of(
+        &h.pool,
+        workflow_filter(
+            WorkflowRunScope::InState(WorkflowRunStateCode::Paused),
+            WorkflowTarget::EveryWorkflow,
+        ),
+        10,
+    )
+    .await;
+    assert_eq!(ids(&paused_only), [paused]);
+    assert_eq!(
+        paused_only.items[0].state,
+        RunState::Workflow(WorkflowRunStateCode::Paused)
+    );
+    h.teardown().await;
+}
+
+/// A page with a cursor, through the text form of the cursor.
+#[tokio::test]
+async fn a_workflow_list_pages_with_a_cursor_in_text_form() {
+    let (h, [first, _, _, _]) = four_runs().await;
+    let every_run = workflow_filter(WorkflowRunScope::EveryRun, WorkflowTarget::EveryWorkflow);
+    let first_page = page_of(&h.pool, every_run.clone(), 3).await;
+    let cursor = first_page.next_after.expect("a next page");
+    let parsed = RunListCursor::parse(&cursor.to_text().expect("cursor text")).expect("parses");
+    assert_eq!(parsed, cursor);
+    let second_request = RunListRequest::new(every_run, 3, Some(parsed)).expect("request");
+    let second_page = list_runs(&h.pool, StatementLog::Off, &second_request)
+        .await
+        .expect("second page");
+    assert_eq!(ids(&second_page), [first]);
+    assert_eq!(second_page.next_after, None);
+    h.teardown().await;
+}
+
+/// After the runs end: the ended filter, the steps of a run, and the empty
+/// children and reruns of it.
+#[tokio::test]
+async fn a_completed_run_lists_its_steps_and_has_no_children_or_reruns() {
+    let (h, [first, second, _, _]) = four_runs().await;
+    h.drive_until_quiescent(None, 20).await;
+    let ended = page_of(
+        &h.pool,
+        workflow_filter(
+            WorkflowRunScope::EndedAs(RunEndKind::Completed),
+            named("wf.main"),
+        ),
+        10,
+    )
+    .await;
+    assert_eq!(ids(&ended), [second, first]);
+    assert!(ended
+        .items
+        .iter()
+        .all(|item| item.end == Some(RunEndKind::Completed)));
+
+    let steps = page_of(&h.pool, RunFilter::StepsOf { run: first }, 10).await;
+    assert_eq!(steps.items.len(), 1);
+    assert_eq!(steps.items[0].name, "t.echo");
+    assert_eq!(
+        steps.items[0].state,
+        RunState::Task(TaskRunStateCode::Ended)
+    );
+    assert_eq!(steps.items[0].end, Some(RunEndKind::Completed));
+    let children = page_of(&h.pool, RunFilter::ChildrenOf { parent: first }, 10).await;
+    assert!(children.items.is_empty());
+    let source = RunSubject::WorkflowRun(first);
+    let reruns = page_of(&h.pool, RunFilter::RerunsOf { source }, 10).await;
+    assert!(reruns.items.is_empty());
+    h.teardown().await;
+}
+
+/// A cancelled run lists in the not-completed workflow list, by end.
+#[tokio::test]
+async fn a_cancelled_workflow_run_lists_as_not_completed_and_a_quarantined_one_in_its_own_list() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| Ok(one_task_graph()));
+    let cancelled = h.start_graph("wf.main", 1, b"{}").await;
+    h.command_applies(
+        cancelled,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        },
+    )
+    .await;
+    h.drive_until_quiescent(None, 20).await;
+
+    let not_completed = |end| RunFilter::NotCompletedWorkflowRuns {
+        target: WorkflowTarget::EveryWorkflow,
+        end,
+        before: RunsBefore::NoBound,
+    };
+    let listed = list_runs(
+        &h.pool,
+        StatementLog::Off,
+        &request(not_completed(None), 10),
+    )
+    .await
+    .expect("not completed");
+    assert_eq!(ids(&listed), [cancelled]);
+    assert_eq!(listed.items[0].end, Some(RunEndKind::Cancelled));
+    let failed_only = list_runs(
+        &h.pool,
+        StatementLog::Off,
+        &request(not_completed(Some(NotCompletedEnd::Failed)), 10),
+    )
+    .await
+    .expect("failed only");
+    assert!(failed_only.items.is_empty());
+
+    let quarantined_filter = RunFilter::Quarantined {
+        target: WorkflowTarget::EveryWorkflow,
+        reasons: vec![QuarantineReason::WorkflowCodeRaised],
+        before: RunsBefore::NoBound,
+    };
+    let none = list_runs(&h.pool, StatementLog::Off, &request(quarantined_filter, 10))
+        .await
+        .expect("quarantined");
+    assert!(none.items.is_empty());
+    assert_eq!(none.position.0, feed_head(h.db.url()).await);
+    h.teardown().await;
+}
+
+async fn send_plain(fixture: &TaskSendFixture, name: &str) -> Uuid {
+    let item = TaskSendItem::new(name, fixture.period_14d_class, br#"{"n":1}"#.to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let sent = send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    match sent.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+async fn claim_one(fixture: &TaskSendFixture) {
+    let queue = fixture.ids.queues["default"];
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    let route: i32 = client
+        .query_one(
+            "SELECT route_id FROM horsies.horsies_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&queue],
+        )
+        .await
+        .expect("route")
+        .get(0);
+    let claimed = claim_attempts(
+        &fixture.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fixture.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id: route,
+                queue_id: queue,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: 1,
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim");
+    assert_eq!(claimed.claimed.len(), 1);
+}
+
+fn task_filter(scope: TaskRunScope) -> RunFilter {
+    RunFilter::TaskRuns {
+        target: TaskTarget::EveryTask,
+        scope,
+        before: RunsBefore::NoBound,
+    }
+}
+
+/// The id of the one attempt entry in queue state `state`.
+async fn entry_in_state(fixture: &TaskSendFixture, state: i16) -> Uuid {
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    client
+        .query_one(
+            "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE state = $1 \
+             ORDER BY task_run_id LIMIT 1",
+            &[&state],
+        )
+        .await
+        .expect("an entry in the state")
+        .get(0)
+}
+
+/// Three sent task runs, one claimed and one cancelled; returns the claimed
+/// and the cancelled run.
+async fn claimed_waiting_and_cancelled() -> (TaskSendFixture, Uuid, Uuid) {
+    let fixture = TaskSendFixture::new().await;
+    for _ in 0..3 {
+        send_plain(&fixture, "plain_task").await;
+        tick().await;
+    }
+    claim_one(&fixture).await;
+    let claimed = entry_in_state(&fixture, 2).await;
+    let cancelled = entry_in_state(&fixture, 1).await;
+    let cancel = TaskRunCancel {
+        task_run_id: cancelled,
+        retention_class_id: Some(fixture.period_14d_class),
+        scope: CancelScope::OnlyIfNotRunning,
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "operator".to_owned(),
+        issuer: CommandIssuer::Operator,
+    };
+    cancel_task_run(&fixture.core, StatementLog::Off, &cancel, None)
+        .await
+        .expect("cancel the task run");
+    (fixture, claimed, cancelled)
+}
+
+/// The task run list reads both phases and pages across them with its cursor.
+#[tokio::test]
+async fn the_task_run_list_reads_open_then_ended_runs_across_pages() {
+    let (fixture, claimed, cancelled) = claimed_waiting_and_cancelled().await;
+    let both = page_of(
+        &fixture.core,
+        task_filter(TaskRunScope::OpenAndNotCompleted),
+        10,
+    )
+    .await;
+    assert_eq!(both.items.len(), 3, "{:?}", both.items);
+    assert_eq!(both.items[2].state, RunState::Task(TaskRunStateCode::Ended));
+    assert_eq!(both.items[2].end, Some(RunEndKind::Cancelled));
+    assert!(ids(&both).contains(&claimed));
+
+    let paged = page_of(
+        &fixture.core,
+        task_filter(TaskRunScope::OpenAndNotCompleted),
+        2,
+    )
+    .await;
+    assert_eq!(paged.items.len(), 2);
+    let cursor = paged.next_after.expect("the ended phase follows");
+    assert!(matches!(cursor, RunListCursor::OpenTask { .. }));
+    let parsed = RunListCursor::parse(&cursor.to_text().expect("text")).expect("parse");
+    let rest_request = RunListRequest::new(
+        task_filter(TaskRunScope::OpenAndNotCompleted),
+        2,
+        Some(parsed),
+    )
+    .expect("request");
+    let rest = list_runs(&fixture.core, StatementLog::Off, &rest_request)
+        .await
+        .expect("second page");
+    assert_eq!(ids(&rest), [cancelled]);
+    assert_eq!(rest.next_after, None);
+}
+
+/// The scopes of the task run list, the live list, and the reruns of a run.
+#[tokio::test]
+async fn the_task_lists_read_open_ended_and_live_task_runs() {
+    let (fixture, claimed, cancelled) = claimed_waiting_and_cancelled().await;
+    let pool = &fixture.core;
+    let ended_scope = |end| task_filter(TaskRunScope::NotCompleted(end));
+    let ended_only = page_of(pool, ended_scope(Some(NotCompletedEnd::Cancelled)), 1).await;
+    assert_eq!(ids(&ended_only), [cancelled]);
+    assert_eq!(ended_only.next_after, None);
+    let failed_only = page_of(pool, ended_scope(Some(NotCompletedEnd::Failed)), 10).await;
+    assert!(failed_only.items.is_empty());
+
+    let in_state = |state| task_filter(TaskRunScope::OpenInState(state));
+    let in_claimed = page_of(pool, in_state(OpenTaskState::Claimed), 10).await;
+    assert_eq!(ids(&in_claimed), [claimed]);
+    let in_waiting = page_of(pool, in_state(OpenTaskState::Waiting), 10).await;
+    assert_eq!(in_waiting.items.len(), 1);
+
+    let live_filter = RunFilter::LiveTaskRuns {
+        target: TaskTarget::EveryTask,
+        before: RunsBefore::NoBound,
+    };
+    let live = page_of(pool, live_filter, 10).await;
+    assert_eq!(ids(&live), [claimed]);
+    assert_eq!(
+        live.items[0].state,
+        RunState::Task(TaskRunStateCode::Claimed)
+    );
+    assert_eq!(live.scan, RunPageScan::Complete);
+    let source = RunSubject::TaskRun(cancelled);
+    let reruns = page_of(pool, RunFilter::RerunsOf { source }, 10).await;
+    assert!(reruns.items.is_empty());
+}
+
+#[tokio::test]
+async fn a_page_size_out_of_range_a_bad_name_and_a_cursor_of_another_list_are_refused() {
+    let every = || workflow_filter(WorkflowRunScope::EveryRun, WorkflowTarget::EveryWorkflow);
+    assert!(matches!(
+        RunListRequest::new(every(), 0, None),
+        Err(RunListRequestError::Page(
+            PageRequestError::SizeOutOfRange { size: 0 }
+        ))
+    ));
+    assert!(matches!(
+        RunListRequest::new(every(), 1_001, None),
+        Err(RunListRequestError::Page(
+            PageRequestError::SizeOutOfRange { size: 1_001 }
+        ))
+    ));
+    let nameless = RunFilter::TaskRuns {
+        target: TaskTarget::Task {
+            name: String::new(),
+        },
+        scope: TaskRunScope::OpenAndNotCompleted,
+        before: RunsBefore::NoBound,
+    };
+    assert!(matches!(
+        RunListRequest::new(nameless, 10, None),
+        Err(RunListRequestError::Filter(_))
+    ));
+    let fixture = TaskSendFixture::new().await;
+    let wrong = RunListRequest::new(every(), 10, Some(RunListCursor::Step { step_seq: 3 }))
+        .expect("the request is valid");
+    let refusal = list_runs(&fixture.core, StatementLog::Off, &wrong)
+        .await
+        .expect_err("a step cursor on a run list");
+    assert!(matches!(
+        refusal,
+        super::read::ListRunsError::Page(PageRequestError::CursorOfAnotherList)
+    ));
+}
+
+#[test]
+fn every_cursor_round_trips_through_its_text_form() {
+    let run_id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    for cursor in [
+        RunListCursor::RunId { run_id, class: 3 },
+        RunListCursor::OpenTask { run_id, class: 4 },
+        RunListCursor::EndedRun {
+            end_position: 9_000_000_000,
+            run_id,
+            class: 5,
+        },
+        RunListCursor::Step { step_seq: 12 },
+    ] {
+        let text = cursor.to_text().expect("text");
+        assert_eq!(RunListCursor::parse(&text).expect("parse"), cursor);
+    }
+    assert!(RunListCursor::parse("pc_not-a-cursor").is_err());
+}
+
+/// A live scan that reads its bound of open entries with no live entry among
+/// them answers an empty page, says so, and continues after the last entry
+/// that it scanned.
+#[tokio::test]
+async fn the_live_scan_stops_at_its_bound_and_continues_after_the_last_scanned_entry() {
+    let fixture = TaskSendFixture::new().await;
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        sent.push(send_plain(&fixture, "plain_task").await);
+        tick().await;
+    }
+    let live_request = |after| {
+        RunListRequest::new(
+            RunFilter::LiveTaskRuns {
+                target: TaskTarget::EveryTask,
+                before: RunsBefore::NoBound,
+            },
+            10,
+            after,
+        )
+        .expect("a request")
+    };
+    let target = TaskTarget::EveryTask;
+    let first = super::read::live_page(
+        &fixture.core,
+        StatementLog::Off,
+        &live_request(None),
+        &target,
+        RunsBefore::NoBound,
+        2,
+    )
+    .await
+    .expect("first scan");
+    assert!(first.items.is_empty(), "the 2 newest entries are waiting");
+    assert_eq!(first.scan, RunPageScan::ScanLimitReached);
+    let cursor = first
+        .next_after
+        .expect("a cursor after the scanned entries");
+    let second = super::read::live_page(
+        &fixture.core,
+        StatementLog::Off,
+        &live_request(Some(cursor)),
+        &target,
+        RunsBefore::NoBound,
+        2,
+    )
+    .await
+    .expect("second scan");
+    assert!(second.items.is_empty());
+    assert_eq!(
+        second.scan,
+        RunPageScan::Complete,
+        "one entry is left: under the bound"
+    );
+    assert_eq!(second.next_after, None);
+    drop(sent);
+}

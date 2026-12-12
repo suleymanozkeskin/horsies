@@ -336,28 +336,13 @@ fn comparison_and_boot_connection_log_levels() {
 }
 
 #[tokio::test]
-async fn no_profile_or_transaction_mode_reads_nothing() {
+async fn a_transaction_pooler_reads_no_connection_limit_at_boot() {
     let pool = unreachable_pool();
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
         crate::test_support::TEST_KEY_HORIZON,
     );
-    assert!(
-        check_worker_connections_on(&config, &pool, StatementLog::Off)
-            .await
-            .is_empty()
-    );
-
-    config
-        .worker_profiles
-        .insert("default".to_owned(), isolated_only(1).into());
     config.database.pgbouncer_transaction_mode = true;
-    assert!(
-        check_worker_connections_on(&config, &pool, StatementLog::Off)
-            .await
-            .is_empty()
-    );
-
     let boot = boot_connection_fit_on(
         &isolated_only(1),
         WorkerWorkloadKind::TasksOnly,
@@ -367,101 +352,6 @@ async fn no_profile_or_transaction_mode_reads_nothing() {
     )
     .await;
     assert!(matches!(boot, BootConnectionFit::NotComparedThroughPooler));
-}
-
-#[tokio::test]
-async fn invalid_profile_is_refused_before_querying_server() {
-    let pool = unreachable_pool();
-    let mut config = AppConfig::from_database_url(
-        "postgresql://postgres:none@127.0.0.1:1/none",
-        crate::test_support::TEST_KEY_HORIZON,
-    );
-    let invalid = input::WorkerProfile {
-        isolated: input::IsolatedChildren::new(0).into(),
-        ..input::WorkerProfile::default()
-    };
-    config.worker_profiles.insert("web".to_owned(), invalid);
-
-    let errors = check_worker_connections_on(&config, &pool, StatementLog::Off).await;
-    assert_eq!(errors.len(), 1);
-    assert_eq!(
-        errors[0].code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
-    );
-}
-
-#[tokio::test]
-async fn live_server_connection_limit_and_profile_comparison() {
-    let test_pool = migrated_pool().await;
-    let pool = core_pool_for(test_pool.url(), Duration::from_secs(5));
-    let usable = usable_slots_of_test_server().await;
-
-    let read_limit = read_connection_limit_on(&pool, StatementLog::Off)
-        .await
-        .expect("live server limit read");
-    assert_eq!(read_limit.usable(), usable);
-
-    let parent_pool = (usable + 1).min(MAX_CHILD_POOL_CONNECTIONS);
-    let oversized = WorkerProfile {
-        isolated: isolated(1),
-        pool: ParentPool {
-            max_size: set_pool_size(parent_pool),
-        },
-        ..WorkerProfile::default()
-    };
-    let mut config = AppConfig::from_database_url(
-        test_pool.url().to_owned(),
-        crate::test_support::TEST_KEY_HORIZON,
-    );
-    config.worker_profiles = BTreeMap::from([
-        (
-            "oversized".to_owned(),
-            input::WorkerProfile::from(oversized),
-        ),
-        (
-            "small".to_owned(),
-            input::WorkerProfile::from(isolated_only(1)),
-        ),
-    ]);
-
-    let errors = check_worker_connections_on(&config, &pool, StatementLog::Off).await;
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(
-        errors[0].code,
-        Some(HorsiesErrorCode::CheckWorkerConnections)
-    );
-    assert!(errors[0]
-        .message
-        .starts_with("worker_profiles['oversized']:"));
-    let expected_total = u64::from(parent_pool) + 1 + 1 + 1;
-    assert!(
-        errors[0].notes[0].contains(&format!(
-            "parent pool max_size {parent_pool} + listener 1 + worker beat 1 \
-             + 1 isolated children x isolated.pool max_size 1 = {expected_total}"
-        )),
-        "{}",
-        errors[0].notes[0]
-    );
-    assert!(
-        errors[0].notes[1].contains(&format!(
-            "1 isolated children x isolated.task_send_pool {DEFAULT_TASK_SEND_POOL}"
-        )),
-        "{}",
-        errors[0].notes[1]
-    );
-
-    let fit = boot_connection_fit_on(
-        &isolated_only(1),
-        WorkerWorkloadKind::WithWorkflows,
-        &config.database,
-        &pool,
-        StatementLog::Off,
-    )
-    .await;
-    assert!(matches!(
-        fit,
-        BootConnectionFit::Compared(ConnectionFit::Fits { .. })
-    ));
 }
 
 #[test]

@@ -662,43 +662,6 @@ pub fn connection_limit_unreadable_error(cause: &ConnectionLimitUnreadable) -> H
         .with_help(LIMIT_UNREADABLE_HELP)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LimitRead {
-    NotNeeded,
-    Needed,
-}
-
-fn limit_read(profiles: &BTreeMap<String, WorkerProfile>, broker: &PostgresConfig) -> LimitRead {
-    match (profiles.is_empty(), broker.pgbouncer_transaction_mode) {
-        (true, _) | (_, true) => LimitRead::NotNeeded,
-        (false, false) => LimitRead::Needed,
-    }
-}
-
-/// Live connection check of all profiles in `config` against the server behind `pool`.
-pub async fn check_worker_connections_on(
-    config: &AppConfig,
-    pool: &CorePool,
-    log: StatementLog,
-) -> Vec<HorsiesError> {
-    let profiles = match checked_worker_profiles(&config.worker_profiles) {
-        Ok(profiles) => profiles,
-        Err(refusals) => {
-            return refusals
-                .iter()
-                .map(ProfileValueRefused::to_horsies_error)
-                .collect();
-        }
-    };
-    match limit_read(&profiles, &config.database) {
-        LimitRead::NotNeeded => Vec::new(),
-        LimitRead::Needed => match read_connection_limit_on(pool, log).await {
-            Ok(limit) => worker_connection_errors(&profiles, &config.database, limit),
-            Err(cause) => vec![connection_limit_unreadable_error(&cause)],
-        },
-    }
-}
-
 /// Connection fit outcome read at worker boot.
 #[derive(Debug)]
 pub enum BootConnectionFit {

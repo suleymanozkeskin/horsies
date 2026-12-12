@@ -1,0 +1,356 @@
+//! The runs that hold or wait for the places of a run limit
+//! (`limits().list_runs`).
+//!
+//! One page is one statement: holders first (by key, then place), then waiters
+//! (by key, then arrival). The page and the feed position share one snapshot,
+//! as in the run list.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use super::list_runs::summary::{decode_summary, RunSummary};
+use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::repeat::{
+    BinaryReader, FeedPositionText, PageCursorText, TextFormError, TextFormKind,
+};
+use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use crate::core::history::identity::keys::{
+    creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
+    whole_limit_key_digest,
+};
+use crate::core::history::reads::pages::{validate_page_size, PageRequestError};
+use crate::db::{CorePool, ParameterType, TypedStatement};
+
+/// The format version and list tag of a limit run cursor.
+const LIMIT_RUNS_CURSOR_VERSION: u8 = 1;
+const LIMIT_RUNS_CURSOR_LIST_TAG: u8 = 30;
+
+static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_limit_runs",
+    "WITH lim AS (SELECT l.run_limit_id FROM horsies.horsies_run_limits l WHERE l.name = $1), \
+          pos AS (SELECT next_position - 1 AS feed_position, \
+                         (SELECT count(*) FROM lim) AS limits \
+                  FROM horsies.horsies_feed_counter), \
+          members AS ( \
+            SELECT p.holder_id AS run_id, p.holder_kind AS kind, 1::smallint AS role, \
+                   p.key_digest, p.place::bigint AS ord \
+            FROM horsies.horsies_run_limit_places p \
+            WHERE p.run_limit_id = (SELECT run_limit_id FROM lim) AND p.holder_id IS NOT NULL \
+              AND ($2::uuid IS NULL OR p.key_digest = $2) \
+              AND ($3::smallint IS NULL OR $3 = 1) \
+            UNION ALL \
+            SELECT w.subject_id, w.subject_kind, 2::smallint, w.key_digest, w.arrival_seq \
+            FROM horsies.horsies_run_limit_waiters w \
+            WHERE w.run_limit_id = (SELECT run_limit_id FROM lim) \
+              AND ($2::uuid IS NULL OR w.key_digest = $2) \
+              AND ($3::smallint IS NULL OR $3 = 2) \
+          ), \
+          d AS ( \
+            SELECT * FROM members m \
+            WHERE $4::smallint IS NULL OR (m.role, m.key_digest, m.ord) > ($4, $5::uuid, $6::bigint) \
+            ORDER BY m.role, m.key_digest, m.ord \
+            LIMIT $7::bigint \
+          ), \
+          page AS ( \
+            SELECT d.role AS phase, d.ord AS key_xact, NULL::integer AS key_seq, d.kind, \
+                   d.run_id AS run_id, coalesce(t.retention_class_id, w.retention_class_id) AS class, \
+                   coalesce(tn.name, wf.name) AS name, v.version AS version, \
+                   coalesce(t.sent_at, w.started_at) AS sent_at, q.state AS task_live_state, \
+                   e.outcome AS task_end_outcome, w.state AS wf_state, \
+                   w.quarantine_reason AS q_reason, w.quarantine_event_seq AS q_event_seq, \
+                   w.quarantined_at AS q_at, w.quarantine_detail AS q_detail, \
+                   d.key_digest AS key_digest \
+            FROM d \
+            LEFT JOIN horsies.horsies_task_runs t ON d.kind = 1 AND t.id = d.run_id \
+            LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+            LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+            LEFT JOIN horsies.horsies_task_run_ends e \
+              ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
+            LEFT JOIN horsies.horsies_workflow_runs w ON d.kind = 2 AND w.id = d.run_id \
+            LEFT JOIN horsies.horsies_workflow_versions v \
+              ON v.workflow_version_id = w.workflow_version_id \
+            LEFT JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+          ) \
+     SELECT pos.feed_position, pos.limits, page.* \
+     FROM pos LEFT JOIN page ON true \
+     ORDER BY page.phase, page.key_digest, page.key_xact",
+    &[
+        ParameterType::Text,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Int8,
+        ParameterType::Int8,
+    ],
+);
+
+/// Which keys of a run limit a list reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitKeyFilter {
+    /// Every key of the limit.
+    EveryKey,
+    /// The one key of a limit that has no key field.
+    WholeLimit,
+    /// The key of a limit keyed by a top-level input field: the field name
+    /// and the plain canonical bytes of its value.
+    InputField {
+        field_name: String,
+        canonical_field_bytes: Vec<u8>,
+    },
+    /// The runs created by this run (a limit keyed by the creating run).
+    CreatingRun(Uuid),
+    /// The runs created outside any run (the same limit).
+    CreatedByNoRun,
+}
+
+/// Which members of a key a list reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitRole {
+    HoldsPlace,
+    WaitsForPlace,
+}
+
+/// How a listed run stands at its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitStanding {
+    /// The run holds place number `place`.
+    HoldsPlace { place: i64 },
+    /// The run waits at arrival number `arrival_seq`.
+    WaitsForPlace { arrival_seq: i64 },
+}
+
+/// A listed holder or waiter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitedRun {
+    pub summary: RunSummary,
+    /// The digest of the limit key that the run holds or waits at.
+    pub key_digest: Uuid,
+    pub standing: LimitStanding,
+}
+
+/// Where the next page starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitRunsCursor {
+    role: i16,
+    key_digest: Uuid,
+    ord: i64,
+}
+
+impl LimitRunsCursor {
+    /// The cursor's text form (`pc_...`).
+    ///
+    /// Errors: the text form cannot be built.
+    pub fn to_text(self) -> Result<String, TextFormError> {
+        let mut payload = vec![LIMIT_RUNS_CURSOR_VERSION, LIMIT_RUNS_CURSOR_LIST_TAG];
+        payload.extend_from_slice(&self.role.to_be_bytes());
+        payload.extend_from_slice(self.key_digest.as_bytes());
+        payload.extend_from_slice(&self.ord.to_be_bytes());
+        PageCursorText(payload).to_text()
+    }
+
+    /// The cursor of a text form.
+    ///
+    /// Errors: a malformed or newer text, a cursor of another list.
+    pub fn parse(text: &str) -> Result<Self, PageRequestError> {
+        let wrapped = PageCursorText::parse(text)?;
+        let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::PageCursor);
+        if reader.read_u8()? != LIMIT_RUNS_CURSOR_VERSION {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::PageCursor,
+                reason: "limit run cursor version is not 1",
+            }
+            .into());
+        }
+        if reader.read_u8()? != LIMIT_RUNS_CURSOR_LIST_TAG {
+            return Err(PageRequestError::CursorOfAnotherList);
+        }
+        let cursor = Self {
+            role: reader.read_i16()?,
+            key_digest: reader.read_uuid()?,
+            ord: reader.read_i64()?,
+        };
+        reader.finish()?;
+        Ok(cursor)
+    }
+}
+
+/// One page request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitRunsRequest {
+    pub limit_name: String,
+    pub key: LimitKeyFilter,
+    pub role: Option<LimitRole>,
+    size: usize,
+    pub after: Option<LimitRunsCursor>,
+}
+
+/// Why a request cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LimitRunsRequestError {
+    #[error(transparent)]
+    Page(#[from] PageRequestError),
+    #[error("limit name must be 1..={DEFINITION_NAME_MAX_BYTES} UTF-8 bytes, got {actual_bytes}")]
+    NameOutOfRange { actual_bytes: usize },
+}
+
+impl LimitRunsRequest {
+    /// A request for the page of `size` runs.
+    ///
+    /// Errors: a size outside 1 to `PAGE_MAXIMUM`; a name out of range.
+    pub fn new(
+        limit_name: &str,
+        key: LimitKeyFilter,
+        role: Option<LimitRole>,
+        size: usize,
+        after: Option<LimitRunsCursor>,
+    ) -> Result<Self, LimitRunsRequestError> {
+        validate_page_size(size)?;
+        if limit_name.is_empty() || limit_name.len() > DEFINITION_NAME_MAX_BYTES {
+            return Err(LimitRunsRequestError::NameOutOfRange {
+                actual_bytes: limit_name.len(),
+            });
+        }
+        Ok(Self {
+            limit_name: limit_name.to_owned(),
+            key,
+            role,
+            size,
+            after,
+        })
+    }
+}
+
+/// One page of holders and waiters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitRunsPage {
+    pub runs: Vec<LimitedRun>,
+    pub next: Option<LimitRunsCursor>,
+    pub position: FeedPositionText,
+}
+
+/// The answer of [`list_limit_runs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitRunsRead {
+    Page(LimitRunsPage),
+    /// No run limit has this name.
+    NoSuchLimit {
+        name: String,
+    },
+}
+
+/// The digest of the key that `key` names for the limit `limit_name`.
+fn key_digest_of(limit_name: &str, key: &LimitKeyFilter) -> Option<Uuid> {
+    match key {
+        LimitKeyFilter::EveryKey => None,
+        LimitKeyFilter::WholeLimit => Some(whole_limit_key_digest(limit_name)),
+        LimitKeyFilter::InputField {
+            field_name,
+            canonical_field_bytes,
+        } => Some(input_field_limit_key_digest(
+            limit_name,
+            field_name,
+            canonical_field_bytes,
+        )),
+        LimitKeyFilter::CreatingRun(run) => Some(creating_run_limit_key_digest(*run)),
+        LimitKeyFilter::CreatedByNoRun => Some(no_creating_run_limit_key_digest()),
+    }
+}
+
+/// Reads one page of the holders and waiters of a run limit.
+///
+/// Errors: [`BrokerError`]. Writes nothing.
+///
+/// A holder or waiter whose run row is absent is a row that does not decode
+/// (its name is NULL).
+pub async fn list_limit_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &LimitRunsRequest,
+) -> Result<LimitRunsRead, BrokerError> {
+    let digest = key_digest_of(&request.limit_name, &request.key);
+    let role = request.role.map(|role| match role {
+        LimitRole::HoldsPlace => 1_i16,
+        LimitRole::WaitsForPlace => 2_i16,
+    });
+    let (after_role, after_key, after_ord) = match request.after {
+        None => (None, None, None),
+        Some(cursor) => (Some(cursor.role), Some(cursor.key_digest), Some(cursor.ord)),
+    };
+    let limit = i64::try_from(request.size + 1)
+        .unwrap_or_else(|_| panic!("page size {} passes i64", request.size));
+    let deadline = pool.caller_work_deadline();
+    let statement = &LIST_LIMIT_RUNS;
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let bound = statement
+        .bind()
+        .value(&request.limit_name)
+        .value(&digest)
+        .value(&role)
+        .value(&after_role)
+        .value(&after_key)
+        .value(&after_ord)
+        .value(&limit)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let first = rows.first().ok_or(RowDecodeError::Shape {
+        statement: statement.name(),
+        reason: "no feed counter row: the feed was never seeded".to_owned(),
+    })?;
+    let limits: i64 = column(first, statement, "limits")?;
+    if limits == 0 {
+        return Ok(LimitRunsRead::NoSuchLimit {
+            name: request.limit_name.clone(),
+        });
+    }
+    let position: i64 = column(first, statement, "feed_position")?;
+    let mut runs = Vec::new();
+    for row in &rows {
+        let Some(summary) = decode_summary(statement, row)? else {
+            continue;
+        };
+        let phase: i16 = column(row, statement, "phase")?;
+        let ord: i64 = column(row, statement, "key_xact")?;
+        let standing = match phase {
+            1 => LimitStanding::HoldsPlace { place: ord },
+            _ => LimitStanding::WaitsForPlace { arrival_seq: ord },
+        };
+        runs.push(LimitedRun {
+            summary,
+            key_digest: column(row, statement, "key_digest")?,
+            standing,
+        });
+    }
+    let more = runs.len() > request.size;
+    runs.truncate(request.size);
+    let next = match (more, runs.last()) {
+        (true, Some(last)) => Some(cursor_after(last)),
+        (true, None) | (false, _) => None,
+    };
+    Ok(LimitRunsRead::Page(LimitRunsPage {
+        runs,
+        next,
+        position: FeedPositionText(position),
+    }))
+}
+
+fn cursor_after(last: &LimitedRun) -> LimitRunsCursor {
+    let (role, ord) = match last.standing {
+        LimitStanding::HoldsPlace { place } => (1, place),
+        LimitStanding::WaitsForPlace { arrival_seq } => (2, arrival_seq),
+    };
+    LimitRunsCursor {
+        role,
+        key_digest: last.key_digest,
+        ord,
+    }
+}

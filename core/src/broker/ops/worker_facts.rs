@@ -1,0 +1,317 @@
+//! The typed facts of each unreaped worker: its row of `horsies_workers`
+//! and its latest snapshot of `horsies_worker_states`, with the queue and
+//! task names resolved.
+//!
+//! A worker that never wrote a snapshot has no snapshot facts: it is listed
+//! apart ([`WorkerFactsRead::not_yet_reported`]) and never filled with
+//! invented zeros.
+//!
+//! Reads only. A worker row is kept after its death until the reaper writes
+//! `reaped_at`, so the list holds the live workers and the declared-dead
+//! workers that no reaper finished.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+
+use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::db::{CorePool, ParameterType, Row, TypedStatement};
+use crate::worker::worker_state::{ChildMode, ChildState, TelemetryState, WorkerStateError};
+
+/// The most workers one read lists. A fleet of this size is beyond what a
+/// server's connection limit allows (each worker holds at least five
+/// connections); a read that meets more fails closed instead of growing.
+pub const WORKER_FACTS_MAXIMUM: usize = 10_000;
+
+/// The state of a worker row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerStateOfRow {
+    Live,
+    DrainRequested { requested_at: DateTime<Utc> },
+    DeclaredDead { dead_at: DateTime<Utc> },
+}
+
+/// One child process of a worker snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildProcessFacts {
+    pub pid: i32,
+    pub mode: ChildMode,
+    pub state: ChildState,
+    pub occupants: i16,
+    pub stuck_occupants: i16,
+}
+
+/// The seats that a snapshot declares, by mode, and the seats out of service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeatFacts {
+    pub isolated: u32,
+    pub shared_async: u32,
+    pub shared_thread: u32,
+    pub down: u32,
+}
+
+impl SeatFacts {
+    /// The seats of every mode together.
+    pub fn total(self) -> u64 {
+        u64::from(self.isolated) + u64::from(self.shared_async) + u64::from(self.shared_thread)
+    }
+}
+
+/// The latest snapshot of a worker, with names resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotFacts {
+    pub snapshot_at: DateTime<Utc>,
+    pub hostname: String,
+    pub pid: i32,
+    pub profile: Option<String>,
+    pub memory_bytes: Option<i64>,
+    pub children_memory_bytes: Option<i64>,
+    pub cpu_millicores: Option<i32>,
+    pub attempts_running: u32,
+    pub attempts_claimed: u32,
+    pub wake_ups_running: u32,
+    pub seats: SeatFacts,
+    pub telemetry: TelemetryState,
+    pub queues: Vec<String>,
+    /// The first names of the tasks that the worker released for lack of a
+    /// body (at most the snapshot list cap).
+    pub tasks_without_body: Vec<String>,
+    /// The true total of such tasks, at least `tasks_without_body.len()`.
+    pub tasks_without_body_count: u32,
+    pub child_processes: Vec<ChildProcessFacts>,
+    /// The true total of child processes, at least `child_processes.len()`.
+    pub child_process_count: u32,
+}
+
+/// One worker with its latest snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerFacts {
+    pub worker_id: i32,
+    pub state: WorkerStateOfRow,
+    pub started_at: DateTime<Utc>,
+    pub last_beat_at: DateTime<Utc>,
+    pub snapshot: SnapshotFacts,
+}
+
+/// A worker that has written no snapshot yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreportedWorker {
+    pub worker_id: i32,
+    pub state: WorkerStateOfRow,
+    pub started_at: DateTime<Utc>,
+    pub last_beat_at: DateTime<Utc>,
+}
+
+/// The answer of [`read_worker_facts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerFactsRead {
+    /// Workers with a snapshot, by worker id.
+    pub reported: Vec<WorkerFacts>,
+    /// Workers with no snapshot, by worker id.
+    pub not_yet_reported: Vec<UnreportedWorker>,
+}
+
+/// Why the worker facts cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerFactsError {
+    /// More than [`WORKER_FACTS_MAXIMUM`] unreaped workers exist. Nothing
+    /// is returned.
+    #[error("more than {limit} unreaped workers exist; the worker facts are not listed")]
+    TooManyWorkers { limit: usize },
+    /// A stored code or array is outside what the schema allows.
+    #[error("worker {worker_id}: {cause}")]
+    StoredFact {
+        worker_id: i32,
+        cause: WorkerStateError,
+    },
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+}
+
+static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
+    "ops_read_worker_facts",
+    "SELECT \
+         w.worker_id, w.booted_at, w.alive_at, w.dead_at, w.drain_requested_at, \
+         s.snapshot_at, s.worker_started_at, s.memory_bytes, s.children_memory_bytes, s.pid, \
+         s.cpu_millicores, s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
+         s.seats_isolated, s.seats_shared_async, s.seats_shared_thread, s.seats_down, \
+         s.child_process_count, s.tasks_without_body_count, s.telemetry_state, \
+         s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
+         s.hostname, s.profile_name, \
+         coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM horsies.horsies_queues q \
+                   WHERE q.queue_id = ANY (s.queue_ids)), ARRAY[]::text[]) AS queue_names, \
+         coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM horsies.horsies_task_names t \
+                   WHERE t.task_name_id = ANY (s.tasks_without_body)), ARRAY[]::text[]) \
+             AS task_names_without_body \
+     FROM horsies.horsies_workers w \
+     LEFT JOIN LATERAL ( \
+         SELECT * FROM horsies.horsies_worker_states ws \
+         WHERE ws.worker_id = w.worker_id \
+         ORDER BY ws.snapshot_at DESC LIMIT 1 \
+     ) s ON true \
+     WHERE w.reaped_at IS NULL \
+     ORDER BY w.worker_id \
+     LIMIT $1",
+    &[ParameterType::Int8],
+);
+
+/// Reads the facts of every unreaped worker.
+///
+/// Errors: [`WorkerFactsError`]. Writes nothing.
+pub async fn read_worker_facts(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<WorkerFactsRead, WorkerFactsError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_WORKER_FACTS, deadline).await?;
+    let limit = i64::try_from(WORKER_FACTS_MAXIMUM + 1)
+        .unwrap_or_else(|_| panic!("the worker bound {WORKER_FACTS_MAXIMUM} passes i64"));
+    let bound = READ_WORKER_FACTS.bind().value(&limit).finish();
+    let rows = query_on(&mut conn, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    if rows.len() > WORKER_FACTS_MAXIMUM {
+        return Err(WorkerFactsError::TooManyWorkers {
+            limit: WORKER_FACTS_MAXIMUM,
+        });
+    }
+    let mut read = WorkerFactsRead {
+        reported: Vec::with_capacity(rows.len()),
+        not_yet_reported: Vec::new(),
+    };
+    for row in &rows {
+        decode_worker(row, &mut read)?;
+    }
+    Ok(read)
+}
+
+/// Decodes one row into `read`.
+fn decode_worker(row: &Row, read: &mut WorkerFactsRead) -> Result<(), WorkerFactsError> {
+    let statement = &READ_WORKER_FACTS;
+    let worker_id: i32 = column(row, statement, "worker_id").map_err(BrokerError::from)?;
+    let dead_at: Option<DateTime<Utc>> =
+        column(row, statement, "dead_at").map_err(BrokerError::from)?;
+    let drain_at: Option<DateTime<Utc>> =
+        column(row, statement, "drain_requested_at").map_err(BrokerError::from)?;
+    let state = match (dead_at, drain_at) {
+        (Some(dead_at), _) => WorkerStateOfRow::DeclaredDead { dead_at },
+        (None, Some(requested_at)) => WorkerStateOfRow::DrainRequested { requested_at },
+        (None, None) => WorkerStateOfRow::Live,
+    };
+    let started_at: DateTime<Utc> =
+        column(row, statement, "booted_at").map_err(BrokerError::from)?;
+    let last_beat_at: DateTime<Utc> =
+        column(row, statement, "alive_at").map_err(BrokerError::from)?;
+    let snapshot_at: Option<DateTime<Utc>> =
+        column(row, statement, "snapshot_at").map_err(BrokerError::from)?;
+    match snapshot_at {
+        None => read.not_yet_reported.push(UnreportedWorker {
+            worker_id,
+            state,
+            started_at,
+            last_beat_at,
+        }),
+        Some(snapshot_at) => {
+            let snapshot = decode_snapshot(row, worker_id, snapshot_at)?;
+            read.reported.push(WorkerFacts {
+                worker_id,
+                state,
+                started_at,
+                last_beat_at,
+                snapshot,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A count column as an unsigned count (the CHECK keeps it at least 0).
+fn count(row: &Row, name: &'static str) -> Result<u32, RowDecodeError> {
+    let value: i32 = column(row, &READ_WORKER_FACTS, name)?;
+    u32::try_from(value).map_err(|_| RowDecodeError::Shape {
+        statement: READ_WORKER_FACTS.name(),
+        reason: format!("column {name} is {value}, below its CHECK of 0"),
+    })
+}
+
+fn decode_snapshot(
+    row: &Row,
+    worker_id: i32,
+    snapshot_at: DateTime<Utc>,
+) -> Result<SnapshotFacts, WorkerFactsError> {
+    let statement = &READ_WORKER_FACTS;
+    let telemetry_code: i16 =
+        column(row, statement, "telemetry_state").map_err(BrokerError::from)?;
+    let telemetry = TelemetryState::from_i16(telemetry_code)
+        .map_err(|cause| WorkerFactsError::StoredFact { worker_id, cause })?;
+    let child_processes = decode_children(row, worker_id)?;
+    Ok(SnapshotFacts {
+        snapshot_at,
+        hostname: column(row, statement, "hostname").map_err(BrokerError::from)?,
+        pid: column(row, statement, "pid").map_err(BrokerError::from)?,
+        profile: column(row, statement, "profile_name").map_err(BrokerError::from)?,
+        memory_bytes: column(row, statement, "memory_bytes").map_err(BrokerError::from)?,
+        children_memory_bytes: column(row, statement, "children_memory_bytes")
+            .map_err(BrokerError::from)?,
+        cpu_millicores: column(row, statement, "cpu_millicores").map_err(BrokerError::from)?,
+        attempts_running: count(row, "attempts_running").map_err(BrokerError::from)?,
+        attempts_claimed: count(row, "attempts_claimed").map_err(BrokerError::from)?,
+        wake_ups_running: count(row, "wake_ups_running").map_err(BrokerError::from)?,
+        seats: SeatFacts {
+            isolated: count(row, "seats_isolated").map_err(BrokerError::from)?,
+            shared_async: count(row, "seats_shared_async").map_err(BrokerError::from)?,
+            shared_thread: count(row, "seats_shared_thread").map_err(BrokerError::from)?,
+            down: count(row, "seats_down").map_err(BrokerError::from)?,
+        },
+        telemetry,
+        queues: column(row, statement, "queue_names").map_err(BrokerError::from)?,
+        tasks_without_body: column(row, statement, "task_names_without_body")
+            .map_err(BrokerError::from)?,
+        tasks_without_body_count: count(row, "tasks_without_body_count")
+            .map_err(BrokerError::from)?,
+        child_process_count: count(row, "child_process_count").map_err(BrokerError::from)?,
+        child_processes,
+    })
+}
+
+/// The child processes of the parallel arrays of a row.
+fn decode_children(row: &Row, worker_id: i32) -> Result<Vec<ChildProcessFacts>, WorkerFactsError> {
+    let statement = &READ_WORKER_FACTS;
+    let pids: Vec<i32> = column(row, statement, "child_pids").map_err(BrokerError::from)?;
+    let modes: Vec<i16> = column(row, statement, "child_modes").map_err(BrokerError::from)?;
+    let states: Vec<i16> = column(row, statement, "child_states").map_err(BrokerError::from)?;
+    let occupants: Vec<i16> =
+        column(row, statement, "child_occupants").map_err(BrokerError::from)?;
+    let stuck: Vec<i16> = column(row, statement, "child_stuck").map_err(BrokerError::from)?;
+    let same_length = [modes.len(), states.len(), occupants.len(), stuck.len()]
+        .iter()
+        .all(|length| *length == pids.len());
+    if !same_length {
+        return Err(WorkerFactsError::Broker(BrokerError::RowDecode(
+            RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("worker {worker_id}: the child arrays differ in length"),
+            },
+        )));
+    }
+    let stored = |cause| WorkerFactsError::StoredFact { worker_id, cause };
+    let mut children = Vec::with_capacity(pids.len());
+    for index in 0..pids.len() {
+        children.push(ChildProcessFacts {
+            pid: pids[index],
+            mode: ChildMode::from_i16(modes[index]).map_err(stored)?,
+            state: ChildState::from_i16(states[index]).map_err(stored)?,
+            occupants: occupants[index],
+            stuck_occupants: stuck[index],
+        });
+    }
+    Ok(children)
+}
