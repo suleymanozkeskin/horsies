@@ -18,6 +18,8 @@
 
 pub mod catalog;
 pub mod declared;
+#[cfg(test)]
+mod deploy_names_tests;
 #[cfg(feature = "metrics-endpoint")]
 pub mod endpoint;
 pub mod exposition;

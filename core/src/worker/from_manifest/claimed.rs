@@ -46,6 +46,13 @@ impl QueueNames {
         )
     }
 
+    /// The ids of the queues that the worker registered, in id order.
+    pub(crate) fn ids(&self) -> Vec<i16> {
+        let mut ids: Vec<i16> = self.0.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// The name of the queue `queue_id`, when the worker registered it.
     pub(crate) fn get(&self, queue_id: i16) -> Option<&str> {
         self.0.get(&queue_id).map(String::as_str)

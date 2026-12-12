@@ -1727,19 +1727,9 @@
           "legendFormat": "released {{reason}}",
           "refId": "A",
           "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (reason) (increase(horsies_task_starts_refused_total[$__rate_interval]))",
-          "legendFormat": "refused {{reason}}",
-          "refId": "B",
-          "range": true
         }
       ],
-      "title": "Claims released and starts refused",
+      "title": "Claims released",
       "type": "timeseries"
     },
     {
@@ -1849,8 +1839,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (action) (increase(horsies_recovery_tasks_total[$__rate_interval]))",
-          "legendFormat": "recovered {{action}}",
+          "expr": "sum by (action) (increase(horsies_recovery_rows_total[$__rate_interval]))",
+          "legendFormat": "changed {{action}}",
           "refId": "A",
           "range": true
         },
@@ -1869,13 +1859,23 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (stage) (increase(horsies_finalize_retries_total[$__rate_interval]))",
-          "legendFormat": "write retry {{stage}}",
+          "expr": "sum by (cause) (increase(horsies_finalize_retries_total[$__rate_interval]))",
+          "legendFormat": "write retry {{cause}}",
           "refId": "C",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (bound) (increase(horsies_finalize_held_ends_refused_total[$__rate_interval]))",
+          "legendFormat": "held end refused {{bound}}",
+          "refId": "D",
           "range": true
         }
       ],
-      "title": "Recovery and outcome write retries",
+      "title": "Recovery, outcome write retries and held ends",
       "type": "timeseries"
     },
     {
@@ -2122,6 +2122,268 @@
         }
       ],
       "title": "Event handler errors and drops",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Wake-ups whose end the workers saw, by seat end.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 110
+      },
+      "id": 38,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (seat_end) (increase(horsies_workflow_wake_ups_total[$__rate_interval]))",
+          "legendFormat": "{{seat_end}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (cause) (increase(horsies_workflow_wake_ups_unwritten_total[$__rate_interval]))",
+          "legendFormat": "unwritten {{cause}}",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "title": "Wake-ups by seat end",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Time from the placement of a wake-up on a child to its end.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 110
+      },
+      "id": 39,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(horsies_workflow_wake_up_duration_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "p95",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "title": "Wake-up time (p95)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Caller commands that the relays handled, and fire times that the schedulers refused.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 118
+      },
+      "id": 40,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, result) (increase(horsies_relay_commands_total[$__rate_interval]))",
+          "legendFormat": "relay {{source}} {{result}}",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (schedule, cause) (increase(horsies_schedule_fires_refused_total[$__rate_interval]))",
+          "legendFormat": "refused fire {{schedule}} {{cause}}",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "title": "Relay commands and refused schedule fires",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Attempt ends that the workers hold while their writes run.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 118
+      },
+      "id": 41,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(horsies_finalize_held_ends)",
+          "legendFormat": "held ends",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(horsies_finalize_held_bytes)",
+          "legendFormat": "held bytes",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "title": "Held attempt ends",
       "type": "timeseries"
     }
   ],

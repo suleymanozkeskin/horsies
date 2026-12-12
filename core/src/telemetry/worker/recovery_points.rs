@@ -1,85 +1,175 @@
-//! The recovery point of a worker: a reaper pass of the worker changed a
-//! task row.
+//! The recovery points of a worker: what a reaper pass of the worker
+//! changed, and the pass that failed.
 //!
-//! | Point | Event | Metrics |
-//! |---|---|---|
-//! | [`WorkerTelemetry::task_recovered`], [`WorkerTelemetry::tasks_recovered`] | `TaskRecovered` per row | `horsies.recovery.tasks{action}` |
-//! | [`WorkerTelemetry::gate_lost`] | none | `horsies.recovery.gate.lost` |
-//! | [`WorkerTelemetry::gate_busy_past_bound`] | none | `horsies.recovery.gate.busy_past_bound` |
+//! | Point | Metrics |
+//! |---|---|
+//! | [`WorkerTelemetry::reaper_pass`] | `horsies.recovery.rows{action}` |
+//! | [`WorkerTelemetry::reaper_pass_failed`] | `horsies.recovery.pass.failures{step}` |
 
-use chrono::Utc;
-use uuid::Uuid;
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::broker::stale_recovery::RecoveredTask;
-use crate::events::{self, TaskRecovered};
-use crate::telemetry::labels::RecoveryAction;
+use crate::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
+use crate::worker::recovery::{ReaperPassError, ReaperPassReport};
+
+/// The failed part of a reaper pass that ended with `error`. Pure.
+pub(crate) fn failed_step_of(error: &ReaperPassError) -> PassFailure {
+    match error {
+        ReaperPassError::Broker(_) => PassFailure::DatabaseSteps,
+        ReaperPassError::History(_) => PassFailure::PartitionMaintenance,
+        ReaperPassError::Relay(_) => PassFailure::Relay,
+    }
+}
+
+/// How many rows each action of a reaper pass changed, for the actions
+/// that changed one or more rows. Pure.
+pub(crate) fn recovery_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
+    let mut rows = vec![
+        (
+            ReaperAction::WorkerDeclaredDead,
+            count(report.declared_dead.len()),
+        ),
+        (
+            ReaperAction::WorkerReaped,
+            count(report.reaped.total_reaped_workers()),
+        ),
+        (
+            ReaperAction::DeadWorkerClaimReleased,
+            report.reaped.total_claimed_attempts_released(),
+        ),
+        (
+            ReaperAction::ClaimLeaseExpired,
+            count(report.lease_expired_returned),
+        ),
+    ];
+    rows.extend(expiry_rows_of(report));
+    rows.extend(arrival_rows_of(report));
+    if let Some(grow) = &report.grow_pass {
+        rows.push((
+            ReaperAction::LimitWaiterPromoted,
+            count(grow.waiters_promoted),
+        ));
+    }
+    if let Some(swept) = report.idle_keys_swept {
+        rows.push((ReaperAction::IdleLimitKeySwept, count(swept)));
+    }
+    if let Some(change) = &report.change_waiter_pass {
+        rows.push((ReaperAction::ChangeWaiterWoken, count(change.waiters_woken)));
+    }
+    rows.retain(|(_, changed)| *changed > 0);
+    rows
+}
+
+/// The rows of the deadline passes of `report`. Pure.
+fn expiry_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
+    let mut rows = Vec::new();
+    if let Some(deadline) = &report.deadline_pass {
+        rows.extend([
+            (
+                ReaperAction::TaskRunExpiredBeforeAttempt,
+                count(deadline.expired_before_attempt),
+            ),
+            (
+                ReaperAction::TaskRunExpiredWhileQueuePaused,
+                count(deadline.expired_while_queue_paused),
+            ),
+            (
+                ReaperAction::TaskRunExpiredWaitingForPlace,
+                count(deadline.expired_waiting_for_limit_place),
+            ),
+        ]);
+    }
+    if let Some(wake_up) = &report.wake_up_deadline_pass {
+        rows.extend([
+            (
+                ReaperAction::WorkflowRunExpiredWaitingForPlace,
+                count(wake_up.expired_waiting_for_limit_place),
+            ),
+            (
+                ReaperAction::WorkflowRunCancelledByEndWindowWaitingForPlace,
+                count(wake_up.cancelled_by_end_window_waiting_for_limit_place),
+            ),
+        ]);
+    }
+    rows
+}
+
+/// The rows of the arrival passes of `report`. Pure.
+fn arrival_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
+    let mut rows = Vec::new();
+    if let Some(arrival) = &report.arrival_pass {
+        rows.extend([
+            (
+                ReaperAction::ArrivalAdmitted,
+                count(arrival.admitted_waiting),
+            ),
+            (ReaperAction::ArrivalQueued, count(arrival.queued_waiter)),
+            (ReaperAction::ArrivalRefused, count(arrival.refused_ended)),
+        ]);
+    }
+    if let Some(arrival) = &report.workflow_arrival_pass {
+        rows.extend([
+            (
+                ReaperAction::WorkflowArrivalAdmitted,
+                count(arrival.admitted_waiting),
+            ),
+            (
+                ReaperAction::WorkflowArrivalQueued,
+                count(arrival.queued_waiter),
+            ),
+            (
+                ReaperAction::WorkflowArrivalRefused,
+                count(arrival.refused_ended),
+            ),
+        ]);
+    }
+    rows
+}
+
+/// A count of rows as a counter step; a count past `u64` cannot occur on
+/// any platform with 64-bit or smaller `usize`.
+fn count(rows: usize) -> u64 {
+    u64::try_from(rows).unwrap_or(u64::MAX)
+}
 
 impl WorkerTelemetry {
-    /// A reaper pass of this worker lost the cluster-wide reaper gate.
-    pub(crate) fn gate_lost(&self) {
+    /// A reaper pass of this worker ended with `report`: one count of each
+    /// action that changed a row.
+    pub(crate) fn reaper_pass(&self, report: &ReaperPassReport) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => on.reaper_pass(report),
+        }
+    }
+
+    /// A reaper pass of this worker stopped at a failure of `error`.
+    pub(crate) fn reaper_pass_failed(&self, error: &ReaperPassError) {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let _recorded = on.metrics.recovery_gate_lost.add((), 1);
+                let _recorded = on
+                    .metrics
+                    .recovery_failures
+                    .add((failed_step_of(error),), 1);
             }
-        }
-    }
-
-    /// A run of reaper intervals of this worker in which another session
-    /// held the cluster-wide reaper gate passed its report bound.
-    pub(crate) fn gate_busy_past_bound(&self) {
-        match self {
-            Self::Off => {}
-            Self::On(on) => {
-                let _recorded = on.metrics.recovery_gate_busy_past_bound.add((), 1);
-            }
-        }
-    }
-
-    /// A reaper pass changed task `task_id` (`task_name` on `queue_name`)
-    /// with `action`: one `TaskRecovered` and one count of `action`.
-    pub(crate) fn task_recovered(
-        &self,
-        task_id: Uuid,
-        task_name: &str,
-        queue_name: &str,
-        action: RecoveryAction,
-    ) {
-        match self {
-            Self::Off => {}
-            Self::On(on) => on.task_recovered(task_id, task_name, queue_name, action),
-        }
-    }
-
-    /// A reaper pass changed each row of `tasks` with `action`: one
-    /// `TaskRecovered` and one count of `action` per row, in the order of
-    /// `tasks`.
-    pub(crate) fn tasks_recovered(&self, tasks: &[RecoveredTask], action: RecoveryAction) {
-        match self {
-            Self::Off => {}
-            Self::On(on) => tasks.iter().for_each(|task| {
-                on.task_recovered(task.task_id, &task.task_name, &task.queue_name, action);
-            }),
         }
     }
 }
 
 impl TelemetryOn {
-    fn task_recovered(
-        &self,
-        task_id: Uuid,
-        task_name: &str,
-        queue_name: &str,
-        action: RecoveryAction,
-    ) {
-        let _counted = self.metrics.recovery_tasks.add((action,), 1);
-        let _emitted = self.emit(|| TaskRecovered {
-            at: Utc::now(),
-            task_id,
-            task_name: events::TaskName::cut(task_name),
-            queue: events::QueueName::cut(queue_name),
-            action,
-        });
+    fn reaper_pass(&self, report: &ReaperPassReport) {
+        for (action, changed) in recovery_rows_of(report) {
+            let _recorded = self.metrics.recovery_rows.add((action,), changed);
+        }
+        if let Some(relay) = &report.relay {
+            self.relay_pass(RelaySource::HorsiesDatabase, relay);
+        }
     }
 }

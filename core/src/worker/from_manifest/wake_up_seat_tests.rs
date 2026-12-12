@@ -181,7 +181,7 @@ pub(super) fn manifest_document_of(
     url: &str,
     command: &crate::worker::executor::supervisor::ChildCommand,
     children: &Children,
-    tasks: &[(&str, ExecutionMode)],
+    _definitions_give_the_tasks: &[(&str, ExecutionMode)],
 ) -> Value {
     let mut document = worker_document_on(url, command);
     let profile = &mut document["profiles"]["one_isolated"];
@@ -201,14 +201,6 @@ pub(super) fn manifest_document_of(
     }
     let seats = children.isolated + 2 * children.shared_async + 2 * children.shared_thread;
     profile["claim"]["per_queue_per_pass"] = json!({"kind": "TASKS", "tasks": seats});
-    let mut manifest_tasks = serde_json::Map::new();
-    for &(name, mode) in tasks {
-        let _absent = manifest_tasks.insert(
-            name.to_owned(),
-            json!({"execution": mode_text(mode), "error_codes": []}),
-        );
-    }
-    document["tasks"] = Value::Object(manifest_tasks);
     document
 }
 

@@ -51,6 +51,8 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::config::{ByteSize, WorkerProfile};
+use crate::telemetry::labels::HeldEndBound;
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{EndPathStop, EndPathStopRequest, LivenessGate};
 use crate::worker::reconnect_flush::LockRegains;
 
@@ -184,6 +186,14 @@ pub enum HeldEndsAtBound {
 }
 
 impl HeldEndsAtBound {
+    /// The bound that this refusal reached. Pure.
+    pub const fn bound(self) -> HeldEndBound {
+        match self {
+            Self::Count { .. } => HeldEndBound::Count,
+            Self::Bytes { .. } => HeldEndBound::Bytes,
+        }
+    }
+
     /// The liveness stop of this refusal for the end of `subject`. Pure.
     pub const fn stop_of(self, subject: EndSubject) -> EndPathStop {
         match self {
@@ -249,6 +259,8 @@ struct Shared {
     self_stop_after: Duration,
     liveness: LivenessGate,
     regains: LockRegains,
+    /// The points of the held end gauges, the refused ends and the resends.
+    telemetry: WorkerTelemetry,
     ledger: Mutex<Ledger>,
 }
 
@@ -345,8 +357,16 @@ impl HeldEnds {
         self_stop_after: Duration,
         liveness: LivenessGate,
         regains: LockRegains,
+        telemetry: WorkerTelemetry,
     ) -> Self {
-        Self::with_bounds(capacity, bounds, self_stop_after, liveness, regains)
+        Self::with_bounds(
+            capacity,
+            bounds,
+            self_stop_after,
+            liveness,
+            regains,
+            telemetry,
+        )
     }
 
     fn with_bounds(
@@ -355,6 +375,7 @@ impl HeldEnds {
         self_stop_after: Duration,
         liveness: LivenessGate,
         regains: LockRegains,
+        telemetry: WorkerTelemetry,
     ) -> Self {
         Self(Arc::new(Shared {
             capacity,
@@ -362,6 +383,7 @@ impl HeldEnds {
             self_stop_after,
             liveness,
             regains,
+            telemetry,
             ledger: Mutex::new(Ledger {
                 held_count: 0,
                 held_bytes: ByteSize::from_bytes(0),
@@ -393,6 +415,9 @@ impl HeldEnds {
                     ledger.held_count += 1;
                     ledger.held_bytes =
                         ByteSize::from_bytes(ledger.held_bytes.size_bytes() + needed.size_bytes());
+                    self.0
+                        .telemetry
+                        .held_ends_changed(ledger.held_count, ledger.held_bytes);
                     return Ok(HeldEnd {
                         ends: self.clone(),
                         subject,
@@ -402,6 +427,7 @@ impl HeldEnds {
                 }
             }
         };
+        self.0.telemetry.held_end_refused(refused.bound());
         self.request_stop(refused.stop_of(subject));
         Err(refused)
     }
@@ -447,6 +473,11 @@ impl HeldEnds {
     /// with its end batcher.
     pub fn regains(&self) -> &LockRegains {
         &self.0.regains
+    }
+
+    /// The telemetry of the worker, for the points of the end path.
+    pub fn telemetry(&self) -> &WorkerTelemetry {
+        &self.0.telemetry
     }
 
     /// `T_self`: how long an end may be held with no send applied.
@@ -497,6 +528,11 @@ impl HeldEnd {
     /// The bytes that the end charges.
     pub fn bytes(&self) -> ByteSize {
         self.bytes
+    }
+
+    /// The telemetry of the worker, for the points of the end path.
+    pub fn telemetry(&self) -> &WorkerTelemetry {
+        self.ends.telemetry()
     }
 
     /// The instant at which the end reaches its self-stop bound: `T_self`
@@ -554,6 +590,10 @@ impl Drop for HeldEnd {
         };
         ledger.held_count = held_count;
         ledger.held_bytes = ByteSize::from_bytes(held_bytes);
+        self.ends
+            .0
+            .telemetry
+            .held_ends_changed(ledger.held_count, ledger.held_bytes);
     }
 }
 
@@ -695,6 +735,25 @@ pub(crate) fn test_held_ends_on(
         self_stop_after,
         liveness,
         regains,
+        WorkerTelemetry::Off,
+    )
+}
+
+/// [`test_held_ends_bounded`] whose points record in `telemetry`.
+#[cfg(test)]
+pub(crate) fn test_held_ends_watched(
+    seats: NonZeroUsize,
+    bounds: HeldEndsBounds,
+    telemetry: WorkerTelemetry,
+) -> HeldEnds {
+    HeldEnds::with_bounds(
+        HeldEndsCapacity::of_count(seats),
+        bounds,
+        Duration::from_secs(120),
+        crate::worker::liveness::LivenessState::new(tokio_util::sync::CancellationToken::new())
+            .gate(),
+        LockRegains::new(),
+        telemetry,
     )
 }
 
@@ -712,5 +771,6 @@ pub(crate) fn test_held_ends_bounded(
         Duration::from_secs(120),
         liveness,
         LockRegains::new(),
+        WorkerTelemetry::Off,
     )
 }

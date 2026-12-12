@@ -22,6 +22,7 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use crate::worker::executor::handler_child::{handler_child_json, HandlerChildState};
+use crate::worker::worker_state::TelemetryState;
 
 #[cfg(feature = "metrics-endpoint")]
 mod serve;
@@ -70,6 +71,20 @@ impl WorkerEndpoint {
             Self::NoMetricsEndpoint => {}
             #[cfg(feature = "metrics-endpoint")]
             Self::Listen(endpoint) => endpoint.probes().stopping(),
+        }
+    }
+
+    /// The state of the endpoint, as the `telemetry_state` column of the
+    /// worker snapshot holds it.
+    pub(crate) fn telemetry_state(&self) -> TelemetryState {
+        match self {
+            Self::NoMetricsEndpoint => TelemetryState::Off,
+            #[cfg(feature = "metrics-endpoint")]
+            Self::Listen(endpoint) => match endpoint.state() {
+                serve::EndpointState::Binding => TelemetryState::Binding,
+                serve::EndpointState::Serving { .. } => TelemetryState::Serving,
+                serve::EndpointState::Down(_) => TelemetryState::Down,
+            },
         }
     }
 

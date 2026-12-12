@@ -57,7 +57,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
-use super::boot::{BootedWorker, ServingParts, SPAWNER_STOP_BOUND};
+use super::boot::{BootedWorker, ServingParts, StartedBeats, SPAWNER_STOP_BOUND};
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
@@ -65,6 +65,7 @@ use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
 use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
+use super::snapshots::SnapshotLoop;
 use super::supervision::{
     LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath, Supervision,
 };
@@ -72,6 +73,8 @@ use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpSer
 use super::workflows::modes_of_budget;
 use super::{WorkerRunEnd, WorkerStopped};
 use crate::db::WakeSubscription;
+use crate::telemetry::labels::ClaimPassResult;
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::BeginRoom;
@@ -79,12 +82,20 @@ use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
 use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungBudgets};
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
-    watched_placement, AttemptEnd, ChildOfRun, ClaimedTask, ExecutionClass, FreeCapacity,
-    OutcomeWriter, PlacementReceipt, Settlement, Submitted,
+    watched_placement, AttemptEnd, ChildOfRun, ClaimRead, ClaimedTask, ExecutionClass,
+    FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement, Submitted,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
+#[cfg(feature = "metrics-endpoint")]
+use crate::worker::probes::ServingFacts;
 use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};
+
+/// The time past the safety poll that one claim step may take before the
+/// liveness probe of the metrics endpoint answers that the claim loop is
+/// stuck. Provisional: the overhead measurement of the endpoint sets it.
+const CLAIM_STEP_ALLOWANCE: Duration = Duration::from_secs(60);
 
 /// What the serve loops share.
 struct Serving<'a> {
@@ -115,6 +126,11 @@ struct Serving<'a> {
     live_wake_ups: &'a LiveWakeUps,
     /// Where a loop that lost its listener reports its death.
     deaths: &'a ServiceDeaths,
+    /// The telemetry of the worker.
+    telemetry: &'a WorkerTelemetry,
+    /// The metrics endpoint of the worker, whose probes the claim loop
+    /// feeds.
+    endpoint: &'a WorkerEndpoint,
 }
 
 /// How the services beside the claim loop ended.
@@ -145,6 +161,7 @@ pub(super) async fn serve_until_stopped(
             dispatched: Arc::clone(&dispatched),
             freed: Arc::clone(&freed),
             tasks: attempts.clone(),
+            telemetry: booted.serving.telemetry.telemetry.clone(),
         },
     );
     let shared = ServeShared {
@@ -155,8 +172,13 @@ pub(super) async fn serve_until_stopped(
         ahead: &ahead,
         deaths: &deaths,
     };
-    let services = run_services(&mut booted, &shared, stop, fault).await;
+    let endpoint = booted.serving.telemetry.endpoint.clone();
+    let endpoint_thread = endpoint.start();
+    let snapshots = snapshot_loop_of(&booted.serving, &shared);
+    open_probes(&booted.serving, &booted.beats);
+    let services = run_services(&mut booted, &shared, snapshots, stop, fault).await;
     let stopped = stop_serving(booted, attempts, services, &wake_ups, &ahead).await;
+    endpoint_thread.stop().await;
     match deaths.first() {
         None => WorkerRunEnd::Stopped(stopped),
         Some(death) => WorkerRunEnd::ServiceLoopDied { death, stopped },
@@ -179,6 +201,7 @@ struct ServeShared<'a> {
 async fn run_services(
     booted: &mut BootedWorker,
     shared: &ServeShared<'_>,
+    snapshots: SnapshotLoop,
     stop: &CancellationToken,
     fault: LoopFault,
 ) -> ServicesEnd {
@@ -190,7 +213,6 @@ async fn run_services(
         serve_stop: &serve_stop,
         fault,
     };
-    let ended = raise_serve_stop(stop, &drain, shared.deaths, &serve_stop);
     let ServingNotices {
         claim_wakes,
         held_commands,
@@ -211,6 +233,8 @@ async fn run_services(
         freed: shared.freed,
         live_wake_ups: &booted.beats.wake_ups,
         deaths: shared.deaths,
+        telemetry: &parts.telemetry.telemetry,
+        endpoint: &parts.telemetry.endpoint,
     };
     let notices = NoticeServices {
         coordinator: &parts.coordinator,
@@ -220,7 +244,7 @@ async fn run_services(
         router: &mut parts.router,
     };
     let joined = tokio::join!(
-        ended,
+        raise_serve_stop(stop, &drain, shared.deaths, &serve_stop),
         supervision.run(
             ServiceLoop::ClaimLoop,
             claim_loop(&serving, claim_wakes, &serve_stop)
@@ -241,10 +265,42 @@ async fn run_services(
             ServiceLoop::Scheduler,
             parts.scheduler.run_until(&serve_stop)
         ),
+        supervision.run(
+            ServiceLoop::WorkerStateSnapshots,
+            snapshots.run(&serve_stop)
+        ),
         notices.run(&supervision),
     );
-    joined.6
+    parts.telemetry.endpoint.stopping();
+    joined.7
 }
+
+/// The snapshot loop of the worker of `parts`.
+fn snapshot_loop_of(parts: &ServingParts, shared: &ServeShared<'_>) -> SnapshotLoop {
+    SnapshotLoop {
+        coordinator: Arc::clone(&parts.coordinator),
+        children: parts.children.view(),
+        dispatched: Arc::clone(shared.dispatched),
+        telemetry: parts.telemetry.telemetry.clone(),
+        endpoint: parts.telemetry.endpoint.clone(),
+        facts: parts.snapshot_facts.clone(),
+        every: parts.snapshot_every,
+    }
+}
+
+/// Tells the probes of the metrics endpoint that the claim loop runs, on
+/// the board of the children and the claim gate of the worker. Nothing
+/// without the `metrics-endpoint` feature.
+#[cfg(feature = "metrics-endpoint")]
+fn open_probes(parts: &ServingParts, beats: &StartedBeats) {
+    parts.telemetry.endpoint.claiming(|| ServingFacts {
+        board: Arc::clone(parts.children.board()),
+        liveness: beats.liveness.gate(),
+    });
+}
+
+#[cfg(not(feature = "metrics-endpoint"))]
+fn open_probes(_parts: &ServingParts, _beats: &StartedBeats) {}
 
 /// Cancels `serve_stop` when `stop` is cancelled, the operator asks the
 /// `drain`, or a service loop of `deaths` died.
@@ -346,6 +402,9 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
+        serving
+            .endpoint
+            .claim_turn_within(CLAIM_POLL_INTERVAL.saturating_add(CLAIM_STEP_ALLOWANCE));
         match claim_once(serving, &std::mem::take(&mut rung), stop).await {
             ClaimStep::ClaimAgain => {}
             ClaimStep::WaitForWork => {
@@ -439,8 +498,16 @@ async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
         .run_claim_turn(stop, room, begin_room_of(free))
         .await
     {
-        Ok(turn) => dispatch_turn(serving, turn),
+        Ok(turn) => {
+            let dispatched = dispatch_turn(serving, turn);
+            serving.telemetry.claim_pass(match dispatched {
+                0 => ClaimPassResult::Empty,
+                _ => ClaimPassResult::Claimed,
+            });
+            dispatched
+        }
         Err(error) => {
+            serving.telemetry.claim_pass(ClaimPassResult::Failed);
             tracing::warn!(%error, "a claim turn of the worker failed ({error}); it claims again");
             0
         }
@@ -709,6 +776,7 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
                 attempt: dispatchable.attempt.clone(),
                 task: task.clone(),
             });
+            let claim_read = ClaimRead::now();
             let (watch, receipt) = watched_placement(serving.held_ends);
             let child = match dispatchable.requires_fresh_isolated_process {
                 true => ChildOfRun::FreshChild,
@@ -720,6 +788,8 @@ fn dispatch(serving: &Serving<'_>, dispatchable: DispatchableAttempt) {
                 coordinator: Arc::clone(serving.coordinator),
                 dispatched: Arc::clone(serving.dispatched),
                 freed: Arc::clone(serving.freed),
+                telemetry: serving.telemetry.clone(),
+                claim_read,
             };
             let _task = serving
                 .attempts
@@ -751,6 +821,10 @@ struct EndPaths {
     coordinator: Arc<WorkerCoordinator>,
     dispatched: Arc<Dispatched>,
     freed: Arc<Notify>,
+    /// The telemetry of the worker.
+    telemetry: WorkerTelemetry,
+    /// When the worker read the claim result of the attempt.
+    claim_read: ClaimRead,
 }
 
 /// Waits for the end of one submitted attempt and writes it: the exit of
@@ -779,7 +853,19 @@ async fn settle_attempt(
         | AttemptEnd::TimedOut { .. }
         | AttemptEnd::EndUnknown { .. }
         | AttemptEnd::Cancelled(_)
-        | AttemptEnd::ClaimLost(_)) => paths.writer.settle(&task, own).await,
+        | AttemptEnd::ClaimLost(_)) => {
+            let placed = placement.placement();
+            paths
+                .telemetry
+                .attempt_placed(&task, paths.claim_read, &placed);
+            let read = paths.writer.read_end(&task, own);
+            paths
+                .telemetry
+                .around_end_write(&task, &placed, read, |read| {
+                    paths.writer.write_end(&task, read)
+                })
+                .await
+        }
     };
     drop(placement);
     paths.dispatched.attempts.forget(task.task_id);

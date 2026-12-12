@@ -92,7 +92,7 @@ pub(super) fn manifest_with(
     url: &str,
     command: &ChildCommand,
     profile: &Value,
-    execution: &str,
+    _execution: &str,
     prefetch_buffer: u32,
 ) -> WorkerManifest {
     let mut document = worker_document_on(url, command);
@@ -102,7 +102,6 @@ pub(super) fn manifest_with(
     for named in profiles.values_mut() {
         *named = profile.clone();
     }
-    document["tasks"] = json!({TASK_NAME: {"execution": execution, "error_codes": []}});
     document["claim"]["prefetch_buffer"] = json!(prefetch_buffer);
     parsed(&document)
 }

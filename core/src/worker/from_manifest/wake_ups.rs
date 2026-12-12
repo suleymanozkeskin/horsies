@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::protocol::WakeUpEndNotWrittenFrame;
@@ -74,6 +75,8 @@ pub(super) struct WakeUpDispatch {
     pub(super) unhosted: Arc<Mutex<UnhostedWakeUps>>,
     /// The tasks that settle the ends, waited for at the stop.
     pub(super) tasks: TaskTracker,
+    /// The telemetry of the worker.
+    pub(super) telemetry: WorkerTelemetry,
 }
 
 /// How a worker serves wake-ups.
@@ -94,6 +97,7 @@ impl WakeUpService {
             freed: shared.freed,
             unhosted: Arc::new(Mutex::new(UnhostedWakeUps::default())),
             tasks: shared.tasks,
+            telemetry: shared.telemetry,
         })
     }
 
@@ -115,6 +119,7 @@ pub(super) struct WakeUpServiceParts {
     pub(super) dispatched: Arc<Dispatched>,
     pub(super) freed: Arc<Notify>,
     pub(super) tasks: TaskTracker,
+    pub(super) telemetry: WorkerTelemetry,
 }
 
 /// Dispatches the begun `wake_up` that the budget `budget` claimed to a
@@ -126,10 +131,14 @@ pub(super) fn dispatch_wake_up(
 ) {
     dispatch.dispatched.wake_ups.keep(wake_up.clone());
     let frame = dispatch.coordinator.wake_up_frame(&wake_up);
+    let dispatched_at = tokio::time::Instant::now();
     let submitted = dispatch.seats.submit(budget, frame, ChildOfRun::AnyChild);
-    let _task = dispatch
-        .tasks
-        .spawn(settle_wake_up(dispatch.clone(), wake_up, submitted));
+    let _task = dispatch.tasks.spawn(settle_wake_up(
+        dispatch.clone(),
+        wake_up,
+        submitted,
+        dispatched_at,
+    ));
 }
 
 /// What the worker does after the end of a wake-up was settled.
@@ -149,9 +158,11 @@ async fn settle_wake_up(
     dispatch: WakeUpDispatch,
     wake_up: PreparedBegunWakeUp,
     submitted: SubmittedWakeUp,
+    dispatched_at: tokio::time::Instant,
 ) {
     let end = wake_up_end(submitted).await;
     dispatch.freed.notify_one();
+    dispatch.telemetry.wake_up_ended(&end, dispatched_at);
     let after = settle_end(&dispatch, &wake_up, end).await;
     after_settled(&dispatch, wake_up, after);
 }

@@ -53,7 +53,7 @@ use crate::worker_manifest::{
     MetricsEndpoint, ParentPoolManifest, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
     PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, RetentionManifest,
     SchedulerChoice, SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread,
-    TaskLimit, TaskManifest, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest,
+    TaskLimit, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest,
     WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest,
     WORKER_MANIFEST_VERSION,
 };
@@ -427,8 +427,6 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <RetentionManifest as ManifestItem>::ITEM,
         <PayloadLimit as ManifestItem>::ITEM,
         <PayloadManifest as ManifestItem>::ITEM,
-        <Execution as ManifestItem>::ITEM,
-        <TaskManifest as ManifestItem>::ITEM,
         <EventTypeName as ManifestItem>::ITEM,
         <HandlerManifest as ManifestItem>::ITEM,
         <EventHandlers as ManifestItem>::ITEM,

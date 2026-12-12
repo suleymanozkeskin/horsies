@@ -51,9 +51,10 @@ use crate::worker::executor::placement::{
 use crate::worker::executor::protocol::{
     AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
     DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMs,
-    PoolMaxSize, PoolMinSize, SharedAsyncChild, SharedThreadChild, StartHookLimit,
+    PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild, StartHookLimit,
     StoredValueLimitBytes, TaskSendPool, ThreadSeats, WakeUpFrame,
 };
+use crate::worker::executor::slots::board::DrainingChild;
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 use crate::worker::executor::slots::SubmittedWakeUp;
@@ -69,6 +70,7 @@ use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::HeldEndsCapacity;
+use crate::worker::worker_state::{ChildMode, ChildProcessFact, ChildState, ClassCounts};
 
 #[cfg(test)]
 mod tests;
@@ -573,6 +575,78 @@ impl ChildrenView {
     /// of [`ChildrenView::down_slots`].
     pub fn kind_of(&self, slot: usize) -> ExecutionClass {
         self.board.class_of(slot)
+    }
+
+    /// What the worker snapshot reads from the slots: the seats in service
+    /// and the down slots of each kind, and the child processes. A slot
+    /// with no child (booting, retiring or down) has no child fact. An
+    /// isolated child reports no occupant count here; the snapshot counts
+    /// the held attempts apart.
+    pub fn board_facts(&self) -> BoardFacts {
+        let mut facts = BoardFacts::default();
+        for class in ExecutionClass::ALL {
+            let seats_per_child = match class {
+                ExecutionClass::Isolated => 1,
+                ExecutionClass::SharedAsync => self.seats.shared_async,
+                ExecutionClass::SharedThread => self.seats.shared_thread,
+            };
+            let mode = child_mode_of(class);
+            for slot in self.board.shared_slots_of(class) {
+                match slot.phase {
+                    SlotPhase::Down(_) => facts.seats_down = facts.seats_down.plus(mode, 1),
+                    SlotPhase::Booting | SlotPhase::Retiring => {
+                        facts.seats = facts.seats.plus(mode, seats_per_child);
+                    }
+                    SlotPhase::Serving { pid } => {
+                        facts.seats = facts.seats.plus(mode, seats_per_child);
+                        facts.push_child(pid, mode, ChildState::Serving, 0);
+                    }
+                    SlotPhase::Closing { pid, runs } => {
+                        facts.seats = facts.seats.plus(mode, seats_per_child);
+                        facts.push_child(pid, mode, ChildState::Draining, runs);
+                    }
+                }
+                match slot.draining {
+                    DrainingChild::NoDrainingChild => {}
+                    DrainingChild::Draining { pid, runs } => {
+                        facts.push_child(pid, mode, ChildState::Draining, runs);
+                    }
+                }
+            }
+        }
+        facts
+    }
+}
+
+/// The child mode of the execution class `class`. Pure.
+fn child_mode_of(class: ExecutionClass) -> ChildMode {
+    match class {
+        ExecutionClass::Isolated => ChildMode::Isolated,
+        ExecutionClass::SharedAsync => ChildMode::SharedAsync,
+        ExecutionClass::SharedThread => ChildMode::SharedThread,
+    }
+}
+
+/// What the worker snapshot reads from the slots ([`ChildrenView::board_facts`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardFacts {
+    /// The seats of the slots that are not down, by kind.
+    pub seats: ClassCounts,
+    /// The slots that are down, by kind.
+    pub seats_down: ClassCounts,
+    /// The child processes, in slot order.
+    pub children: Vec<ChildProcessFact>,
+}
+
+impl BoardFacts {
+    fn push_child(&mut self, pid: ProcessId, mode: ChildMode, state: ChildState, runs: u32) {
+        self.children.push(ChildProcessFact {
+            pid: i32::try_from(pid.get()).unwrap_or(i32::MAX),
+            mode,
+            state,
+            occupants: i16::try_from(runs).unwrap_or(i16::MAX),
+            stuck: 0,
+        });
     }
 }
 

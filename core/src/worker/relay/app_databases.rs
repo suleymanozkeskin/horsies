@@ -98,6 +98,8 @@ pub(crate) struct RelayLoopInputs {
     /// The wait of a listening relay with no notice
     /// ([`super::wake::RELAY_LISTEN_SAFETY_PASS_EVERY`] in a worker).
     pub(crate) safety_pass_every: Duration,
+    /// The telemetry of the worker: each pass counts its commands.
+    pub(crate) telemetry: crate::telemetry::worker::WorkerTelemetry,
 }
 
 impl AppOutboxRelays {
@@ -324,6 +326,11 @@ async fn relay_until_stopped(
             inputs.codec.as_deref(),
         )
         .await;
+        if let AppDatabaseRelayOutcome::Relayed(relayed) = &report.outcome {
+            inputs
+                .telemetry
+                .relay_pass(crate::telemetry::labels::RelaySource::AppDatabase, relayed);
+        }
         if more_rows_may_wait(&report.outcome) {
             continue;
         }

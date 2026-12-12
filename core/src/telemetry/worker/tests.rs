@@ -1,32 +1,20 @@
 //! The telemetry value of a worker: the drops of the event queue at its
-//! bound and at a gone reader, the order of the queue, and no event built
-//! without a handler child.
+//! bound and at a gone reader, the order of the queue, no event built
+//! without a handler child, and the metrics of each point.
 
 use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use chrono::Utc;
+use tokio::time::Instant;
 
+use super::end_points::EndNoted;
+use super::points::QueueWaitFacts;
 use super::*;
-use crate::broker::claims::ClaimRead;
-use crate::core::task::error::OperationalCode;
-use crate::core::task::{CustomCode, Execution, TaskErrorCode};
-use crate::core::{BuiltInTaskCode, OutcomeCode};
-use crate::events::{
-    self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, LostClaimEnd,
-    OperatorCancelEnd, RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText,
-    WorkerDecision, WorkerIdText, WorkflowPlace,
-};
-use crate::telemetry::labels::ReleaseReason;
+use crate::events::{AnyEvent, SlotIndex, SlotRecovered};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::{series_of, worker_registry, WatchedTelemetry};
-use crate::worker::executor::protocol::StopReason;
-use crate::worker::executor::slots::outcome::{EndView, ResultRead};
-use crate::worker::executor::slots::{
-    CancelledEnd, ChildPlacement, ClaimedTask, LoopKillCode, NotRunCause, Settlement,
-    TerminalState, TimeoutSeen, WrittenEnd,
-};
 
 /// An event of slot `slot`.
 fn slot_event(slot: u32) -> SlotRecovered {
@@ -44,13 +32,9 @@ fn capacity(events: usize) -> NonZeroUsize {
 #[tokio::test]
 async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
     let registry = worker_registry();
-    let (on, mut queue) = TelemetryOn::with_event_queue(
-        Arc::clone(&registry),
-        DeclaredCodesByTask::none(),
-        capacity(2),
-        SentEventTypes::all(),
-    )
-    .expect("the telemetry of a worker registry");
+    let (on, mut queue) =
+        TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(2), SentEventTypes::all())
+            .expect("the telemetry of a worker registry");
 
     let emitted: Vec<Emitted> = (0..3).map(|slot| on.emit(|| slot_event(slot))).collect();
 
@@ -86,13 +70,9 @@ fn slots_of(events: &[AnyEvent]) -> Vec<u32> {
 #[tokio::test]
 async fn an_offer_after_the_reader_is_gone_drops_the_event_and_counts_child_down() {
     let registry = worker_registry();
-    let (on, queue) = TelemetryOn::with_event_queue(
-        Arc::clone(&registry),
-        DeclaredCodesByTask::none(),
-        capacity(2),
-        SentEventTypes::all(),
-    )
-    .expect("the telemetry of a worker registry");
+    let (on, queue) =
+        TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(2), SentEventTypes::all())
+            .expect("the telemetry of a worker registry");
     drop(queue);
 
     let emitted = on.emit(|| slot_event(0));
@@ -109,13 +89,9 @@ async fn an_offer_after_the_reader_is_gone_drops_the_event_and_counts_child_down
 
 #[tokio::test]
 async fn the_queue_ends_after_the_link_is_gone_and_its_events_are_read() {
-    let (on, mut queue) = TelemetryOn::with_event_queue(
-        worker_registry(),
-        DeclaredCodesByTask::none(),
-        capacity(4),
-        SentEventTypes::all(),
-    )
-    .expect("the telemetry of a worker registry");
+    let (on, mut queue) =
+        TelemetryOn::with_event_queue(worker_registry(), capacity(4), SentEventTypes::all())
+            .expect("the telemetry of a worker registry");
     let _first = on.emit(|| slot_event(0));
     drop(on);
 
@@ -136,7 +112,6 @@ fn an_event_of_a_type_that_the_child_does_not_take_is_not_built() {
     let registry = worker_registry();
     let (on, mut queue) = TelemetryOn::with_event_queue(
         Arc::clone(&registry),
-        DeclaredCodesByTask::none(),
         capacity(4),
         SentEventTypes::of([EventTypeName::SlotRecovered]),
     )
@@ -145,7 +120,7 @@ fn an_event_of_a_type_that_the_child_does_not_take_is_not_built() {
 
     let not_sent = on.emit(|| {
         built.set(true);
-        events::ChildStarted {
+        crate::events::ChildStarted {
             at: Utc::now(),
             child_execution: Execution::Isolated,
             slot: SlotIndex::try_from(0).unwrap(),
@@ -189,7 +164,7 @@ fn a_set_of_sent_types_holds_exactly_its_types() {
 #[test]
 fn with_no_handler_child_a_point_builds_no_event() {
     let registry = worker_registry();
-    let on = TelemetryOn::metrics_only(Arc::clone(&registry), DeclaredCodesByTask::none())
+    let on = TelemetryOn::metrics_only(Arc::clone(&registry))
         .expect("the telemetry of a worker registry");
     let built = Cell::new(false);
 
@@ -203,27 +178,37 @@ fn with_no_handler_child_a_point_builds_no_event() {
     assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
-#[test]
-fn the_reaper_counts_its_failures_only_with_telemetry_on() {
-    let off = WorkerTelemetry::Off.recovery_failures();
-    let on = WorkerTelemetry::On(Arc::new(
-        TelemetryOn::metrics_only(worker_registry(), DeclaredCodesByTask::none())
-            .expect("the telemetry of a worker registry"),
-    ))
-    .recovery_failures();
+// ---------------------------------------------------------------------------
+// The points
+// ---------------------------------------------------------------------------
 
-    assert!(matches!(off, OptionalCounter::NotRecorded));
-    assert!(matches!(on, OptionalCounter::Recording(_)));
-}
+use std::time::Duration;
+
+use crate::broker::schedules::ScheduleRefusalCause;
+use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::config::ByteSize;
+use crate::telemetry::labels::{
+    ClaimPassResult, HeldEndBound, RelaySource, ReleaseReason, ResendCause,
+};
+use crate::worker::executor::protocol::ProcessId;
+use crate::worker::executor::slots::outcome::ReadEnd;
+use crate::worker::executor::slots::{
+    ChildPlacement, ClaimRead, ClaimedTask, NotRunCause, Placed, RetryFacts, RetryPlacement,
+    Settlement, TaskOrigin, TerminalState, WakeUpEnd, WrittenEnd,
+};
+use crate::worker::recovery::ReaperPassReport;
 
 /// A plain task of `execution` at attempt 3, on queue `default`.
-fn claimed_task(execution: Execution) -> crate::worker::executor::slots::ClaimedTask {
-    use crate::worker::executor::slots::{ClaimedTask, RetryFacts, TaskOrigin};
+fn claimed_task(execution: Execution) -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(7),
         task_name: "app.tasks.send_email".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
+        claim_generation: 1,
+        begun_at: Utc::now(),
+        retention_class_id: 1,
+        origin: 1,
         execution,
         task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
@@ -236,68 +221,18 @@ fn claimed_task(execution: Execution) -> crate::worker::executor::slots::Claimed
     }
 }
 
-/// A placement of a task on an isolated child, one second after `read`.
-fn placed_after(read: ClaimRead) -> crate::worker::executor::slots::Placed {
-    use crate::worker::executor::protocol::ProcessId;
-    crate::worker::executor::slots::Placed {
+/// A placement of a task on an isolated child, `after` after `read`.
+fn placed_after(read: ClaimRead, after: Duration) -> Placed {
+    Placed {
         child_pid: ProcessId::new(4242).unwrap(),
         child_execution: Execution::Isolated,
-        at: read.at + std::time::Duration::from_secs(1),
-        wall: read.wall + chrono::Duration::seconds(1),
+        at: read.at + after,
+        wall: read.wall + chrono::Duration::from_std(after).unwrap(),
     }
 }
 
-#[test]
-fn a_placed_task_gives_one_attempt_placed_with_its_child_and_one_slot_wait() {
-    let mut watched = WatchedTelemetry::new();
-    let task = claimed_task(Execution::SharedAsync);
-    let read = ClaimRead::now();
-    let placed = placed_after(read);
-
-    watched
-        .telemetry
-        .attempt_placed(&task, read, &ChildPlacement::Placed(placed));
-
-    let events = watched.events();
-    assert_eq!(events.len(), 1, "{events:?}");
-    match &events[0] {
-        AnyEvent::AttemptPlaced(event) => {
-            assert_eq!(event.task_id, task.task_id);
-            assert_eq!(event.execution, Execution::SharedAsync);
-            assert_eq!(event.child_execution, Execution::Isolated);
-            assert_eq!(event.child_pid, placed.child_pid);
-            assert_eq!(event.attempt.get(), 3);
-            assert_eq!(event.at, placed.wall);
-            assert_eq!(event.slot_wait, std::time::Duration::from_secs(1));
-        }
-        other => panic!("the placement emits AttemptPlaced, not {other:?}"),
-    }
-    match watched.series(MetricId::TaskSlotWaitDuration).as_slice() {
-        [(labels, SampleValue::Histogram { buckets, .. })] => {
-            assert_eq!(labels, &vec!["SHARED_ASYNC".to_owned()]);
-            assert_eq!(buckets.iter().sum::<u64>(), 1);
-        }
-        other => panic!("one slot wait series, not {other:?}"),
-    }
-}
-
-#[test]
-fn a_task_that_no_child_took_or_telemetry_off_gives_no_placement() {
-    let mut watched = WatchedTelemetry::new();
-    let task = claimed_task(Execution::Isolated);
-    let read = ClaimRead::now();
-
-    watched
-        .telemetry
-        .attempt_placed(&task, read, &ChildPlacement::NotPlaced);
-    WorkerTelemetry::Off.attempt_placed(&task, read, &ChildPlacement::Placed(placed_after(read)));
-
-    assert!(watched.events().is_empty());
-    assert!(watched.series(MetricId::TaskSlotWaitDuration).is_empty());
-}
-
-/// A watched telemetry value whose registry declares the queue `default`
-/// and the task `app.tasks.send_email`, which declares `RATE_LIMITED`.
+/// A watched telemetry value whose registry declares the queue `default`,
+/// the task `app.tasks.send_email` and the custom code `RATE_LIMITED`.
 fn declaring_telemetry() -> WatchedTelemetry {
     use crate::core::task::DeclaredErrorCodes;
     use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
@@ -307,801 +242,387 @@ fn declaring_telemetry() -> WatchedTelemetry {
         tasks: DeclaredNames::new(["app.tasks.send_email"]).declared,
         queues: DeclaredNames::new(["default"]).declared,
         handlers: DeclaredNames::none(),
-        schedules: DeclaredNames::none(),
+        schedules: DeclaredNames::new(["nightly"]).declared,
         error_codes: ErrorCodeValues::new([&declared]).declared,
         process: ProcessFacts::Worker(WorkerFacts {
-            version: "0.8.0".to_owned(),
+            version: "0.9.0".to_owned(),
             profile: "default".to_owned(),
             worker_id: "worker-1".to_owned(),
         }),
     })
     .unwrap();
-    let codes = DeclaredCodesByTask::new(
-        [("app.tasks.send_email".to_owned(), declared)]
-            .into_iter()
-            .collect(),
-    );
-    WatchedTelemetry::with(Arc::new(registry), codes)
+    WatchedTelemetry::with(Arc::new(registry))
 }
 
-fn custom_code(code: &str) -> TaskErrorCode {
-    TaskErrorCode::Custom(CustomCode::parse(code).unwrap())
+fn failed_end(seat_end: SeatEndCode, code: &str) -> ReadEnd {
+    ReadEnd::Failed {
+        seat_end,
+        exit_facts: None,
+        error_code: code.to_owned(),
+        error_message: "text".to_owned(),
+        error_data: None,
+        retry_delay: None,
+        retry_placement: RetryPlacement::SameClass,
+    }
 }
 
-/// How the event of a run end is expected to read.
-#[derive(Debug)]
-enum ExpectedEnd {
-    Reported(ChildResult),
-    Decided(WorkerDecision),
-}
-
-/// Each end of a run on a child gives one `AttemptEnded` with its end, and
-/// one count of `horsies.task.attempts` with its outcome and code label: a
-/// declared custom code is its own label, another custom code is `undeclared`.
-#[test]
-fn each_end_of_a_run_gives_one_attempt_ended_with_its_outcome_and_code() {
-    let value = ResultRead::Value;
-    let declared = ResultRead::TaskError(custom_code("RATE_LIMITED"));
-    let other = ResultRead::TaskError(custom_code("OTHER_CODE"));
-    let unreadable = ResultRead::Unreadable;
-    let failed_with = |code: &str| {
-        ExpectedEnd::Reported(ChildResult::Failed {
-            error_code: AttemptErrorCode::from(&custom_code(code)),
+fn counter_of(watched: &WatchedTelemetry, metric: MetricId) -> Vec<(Vec<String>, u64)> {
+    watched
+        .series(metric)
+        .into_iter()
+        .map(|(labels, value)| match value {
+            SampleValue::Counter(count) => (labels, count),
+            other => panic!("{metric:?} is a counter, got {other:?}"),
         })
-    };
-    let cases: Vec<(EndView<'_>, ExpectedEnd, &str, &str)> = vec![
-        (
-            EndView::Result {
-                read: &value,
-                start: AttemptStart::NotReported,
-            },
-            ExpectedEnd::Reported(ChildResult::Completed),
-            "COMPLETED",
-            "",
-        ),
-        (
-            EndView::Result {
-                read: &declared,
-                start: AttemptStart::NotReported,
-            },
-            failed_with("RATE_LIMITED"),
-            "FAILED",
-            "RATE_LIMITED",
-        ),
-        (
-            EndView::Result {
-                read: &other,
-                start: AttemptStart::NotReported,
-            },
-            failed_with("OTHER_CODE"),
-            "FAILED",
-            "undeclared",
-        ),
-        (
-            EndView::Result {
-                read: &unreadable,
-                start: AttemptStart::NotReported,
-            },
-            ExpectedEnd::Reported(ChildResult::Failed {
-                error_code: AttemptErrorCode::BuiltIn {
-                    code: OperationalCode::WorkerSerializationError.into(),
-                },
-            }),
-            "FAILED",
-            "WORKER_SERIALIZATION_ERROR",
-        ),
-        (
-            EndView::WorkerFailure {
-                start: AttemptStart::NotReported,
-            },
-            ExpectedEnd::Reported(ChildResult::WorkerFailure),
-            "WORKER_FAILURE",
-            "DATABASE_ERROR",
-        ),
-        (
-            EndView::TimedOut {
-                seen: TimeoutSeen::AtKill,
-            },
-            ExpectedEnd::Decided(WorkerDecision::TimedOut),
-            "FAILED",
-            "TASK_TIMEOUT",
-        ),
-        (
-            EndView::TimedOut {
-                seen: TimeoutSeen::ReportedByChild {
-                    start: AttemptStart::NotReported,
-                },
-            },
-            ExpectedEnd::Reported(ChildResult::TimedOut),
-            "FAILED",
-            "TASK_TIMEOUT",
-        ),
-        (
-            EndView::KilledForLoop(LoopKillCode::TaskBlockedLoop),
-            ExpectedEnd::Decided(WorkerDecision::TaskBlockedLoop),
-            "FAILED",
-            "TASK_BLOCKED_LOOP",
-        ),
-        (
-            EndView::KilledForLoop(LoopKillCode::NeighbourBlockedLoop),
-            ExpectedEnd::Decided(WorkerDecision::NeighbourBlockedLoop),
-            "FAILED",
-            "NEIGHBOUR_BLOCKED_LOOP",
-        ),
-        (
-            EndView::Crashed,
-            ExpectedEnd::Decided(WorkerDecision::ChildLost),
-            "FAILED",
-            "WORKER_CRASHED",
-        ),
-        (
-            EndView::Cancelled(CancelledEnd::ReportedByChild {
-                end: OperatorCancelEnd::ReturnedAfterSignal,
-                start: AttemptStart::NotReported,
-            }),
-            ExpectedEnd::Reported(ChildResult::Cancelled {
-                end: OperatorCancelEnd::ReturnedAfterSignal,
-            }),
-            "CANCELLED",
-            "TASK_CANCELLED",
-        ),
-        (
-            EndView::Cancelled(CancelledEnd::ReportedByChild {
-                end: OperatorCancelEnd::BeforeBody,
-                start: AttemptStart::NotReported,
-            }),
-            ExpectedEnd::Reported(ChildResult::Cancelled {
-                end: OperatorCancelEnd::BeforeBody,
-            }),
-            "CANCELLED",
-            "TASK_CANCELLED",
-        ),
-        (
-            EndView::Cancelled(CancelledEnd::ChildKilled),
-            ExpectedEnd::Decided(WorkerDecision::KilledAfterCancel),
-            "CANCELLED",
-            "TASK_CANCELLED",
-        ),
-        (
-            EndView::Cancelled(CancelledEnd::ChildLost),
-            ExpectedEnd::Decided(WorkerDecision::LostAfterCancel),
-            "CANCELLED",
-            "TASK_CANCELLED",
-        ),
-    ];
-    for (view, expected, outcome, code) in cases {
-        let mut watched = declaring_telemetry();
-        let task = claimed_task(Execution::Isolated);
-        let read = ClaimRead::now();
-        let placed = placed_after(read);
-
-        let noted = watched
-            .telemetry
-            .attempt_ended(&task, &ChildPlacement::Placed(placed), view);
-
-        let events = watched.events();
-        let expected_end = match expected {
-            ExpectedEnd::Reported(result) => events::AttemptEnd::ReportedByChild {
-                result,
-                start: AttemptStart::NotReported,
-            },
-            ExpectedEnd::Decided(reason) => events::AttemptEnd::DecidedByWorker {
-                reason,
-                error_code: BuiltInTaskCode::parse(code).expect("the code of a worker decision"),
-                trace: RunTrace::NoCarrier,
-                placed_at: placed.wall,
-                child_execution: Execution::Isolated,
-                worker_id: WorkerIdText::cut("worker-1"),
-                workflow: WorkflowPlace::NotInWorkflow,
-            },
-        };
-        match events.as_slice() {
-            [AnyEvent::AttemptEnded(ended)] => {
-                assert_eq!(ended.end, expected_end, "{view:?}");
-                assert_eq!(ended.execution, Execution::Isolated, "{view:?}");
-                assert_eq!(ended.attempt.get(), 3, "{view:?}");
-            }
-            other => panic!("{view:?} gives one AttemptEnded, not {other:?}"),
-        }
-        assert!(matches!(noted, EndNoted::Seen { .. }), "{view:?}");
-        assert_eq!(
-            watched.series(MetricId::TaskAttempts),
-            vec![(
-                vec![
-                    "app.tasks.send_email".to_owned(),
-                    "default".to_owned(),
-                    "ISOLATED".to_owned(),
-                    outcome.to_owned(),
-                    code.to_owned(),
-                ],
-                SampleValue::Counter(1)
-            )],
-            "{view:?}"
-        );
-    }
+        .collect()
 }
 
-/// The carrier that the send of the task of [`traced_task`] stored.
-const STORED_CARRIER: &str =
-    r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#;
-
-/// A task of the class `SHARED_THREAD` and the origin `task_origin`, whose send stored
-/// [`STORED_CARRIER`].
-fn traced_task(task_origin: crate::worker::executor::slots::TaskOrigin) -> ClaimedTask {
-    ClaimedTask {
-        task_origin,
-        trace: RunTrace::Carrier {
-            text: TraceCarrierText::new(STORED_CARRIER.to_owned()).unwrap(),
-        },
-        ..claimed_task(Execution::SharedThread)
-    }
+fn texts(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-/// An end that the worker decided carries the facts of the span that the
-/// handler child makes: the code of its reason, the stored carrier, the
-/// placement time, the execution class of the child that ran the attempt
-/// (an isolated child here, not the class of the task), the worker id of
-/// the registry, and what the claim read of the workflow node: a plain task
-/// is not in a workflow; the node of a workflow task is not known to the
-/// worker.
 #[test]
-fn an_end_that_the_worker_decided_carries_the_facts_of_its_span() {
-    use crate::worker::executor::slots::TaskOrigin;
-    let cases = [
-        (TaskOrigin::Plain, WorkflowPlace::NotInWorkflow),
-        (TaskOrigin::GraphNode, WorkflowPlace::WorkflowNotKnown),
-    ];
-    for (task_origin, workflow) in cases {
-        let mut watched = declaring_telemetry();
-        let task = traced_task(task_origin);
-        let placed = placed_after(ClaimRead::now());
+fn a_placed_task_gives_one_slot_wait_and_a_task_that_no_child_took_gives_none() {
+    let watched = WatchedTelemetry::new();
+    let task = claimed_task(Execution::SharedAsync);
+    let read = ClaimRead::now();
+    let placed = placed_after(read, Duration::from_secs(1));
 
+    watched
+        .telemetry
+        .attempt_placed(&task, read, &ChildPlacement::Placed(placed));
+    watched
+        .telemetry
+        .attempt_placed(&task, read, &ChildPlacement::NotPlaced);
+    WorkerTelemetry::Off.attempt_placed(&task, read, &ChildPlacement::Placed(placed));
+
+    match watched.series(MetricId::TaskSlotWaitDuration).as_slice() {
+        [(labels, SampleValue::Histogram { buckets, .. })] => {
+            assert_eq!(labels, &texts(&["SHARED_ASYNC"]));
+            assert_eq!(buckets.iter().sum::<u64>(), 1);
+        }
+        other => panic!("one slot wait series, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_claimed_row_gives_its_queue_wait_and_a_due_time_after_the_claim_gives_no_wait() {
+    let watched = WatchedTelemetry::new();
+    let now = Utc::now();
+    let facts = |due_at| QueueWaitFacts {
+        queue_name: "default",
+        execution: Execution::Isolated,
+        due_at,
+        claimed_at: now,
+    };
+
+    watched
+        .telemetry
+        .claimed(&facts(now - chrono::Duration::seconds(3)));
+    watched
+        .telemetry
+        .claimed(&facts(now + chrono::Duration::seconds(3)));
+    WorkerTelemetry::Off.claimed(&facts(now));
+
+    match watched.series(MetricId::TaskQueueDuration).as_slice() {
+        [(
+            labels,
+            SampleValue::Histogram {
+                buckets,
+                sum_micros,
+                ..
+            },
+        )] => {
+            assert_eq!(labels, &texts(&["(unknown)", "ISOLATED"]));
+            assert_eq!(buckets.iter().sum::<u64>(), 2);
+            assert_eq!(*sum_micros, 3_000_000);
+        }
+        other => panic!("one queue wait series, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
+    let watched = WatchedTelemetry::new();
+    watched.telemetry.released(ReleaseReason::QueueFull);
+    watched.telemetry.released(ReleaseReason::QueueFull);
+    watched.telemetry.released(ReleaseReason::PoolStopping);
+    watched.telemetry.claim_pass(ClaimPassResult::Empty);
+    WorkerTelemetry::Off.claim_pass(ClaimPassResult::Empty);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskClaimsReleased),
+        vec![(texts(&["pool_stopping"]), 1), (texts(&["queue_full"]), 2)]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::ClaimPasses),
+        vec![(texts(&["empty"]), 1)]
+    );
+}
+
+#[test]
+fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
+    let watched = declaring_telemetry();
+    let task = claimed_task(Execution::Isolated);
+    let read = ClaimRead::now();
+    let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
+    let ends = [
+        ReadEnd::Completed {
+            result_bytes: b"1".to_vec(),
+        },
+        failed_end(SeatEndCode::BodyEnded, "RATE_LIMITED"),
+        failed_end(SeatEndCode::BodyEnded, "NOT_DECLARED"),
+        failed_end(
+            SeatEndCode::TimeLimitAloneInOwnCode,
+            BuiltInCode::TaskTimeout.as_str(),
+        ),
+        failed_end(
+            SeatEndCode::WorkerLost,
+            BuiltInCode::AttemptLostWithWorker.as_str(),
+        ),
+        failed_end(SeatEndCode::StoppedAtStopRequest, "TASK_CANCELLED"),
+        ReadEnd::Cancelled,
+    ];
+
+    for end in &ends {
+        let noted = watched.telemetry.attempt_ended(&task, &placement, end);
+        assert!(matches!(noted, EndNoted::Seen { .. }), "{end:?}");
+    }
+
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskAttempts),
+        vec![
+            (
+                texts(&[
+                    "app.tasks.send_email",
+                    "default",
+                    "ISOLATED",
+                    "CANCELLED",
+                    ""
+                ]),
+                2
+            ),
+            (
+                texts(&[
+                    "app.tasks.send_email",
+                    "default",
+                    "ISOLATED",
+                    "COMPLETED",
+                    ""
+                ]),
+                1
+            ),
+            (
+                texts(&[
+                    "app.tasks.send_email",
+                    "default",
+                    "ISOLATED",
+                    "FAILED",
+                    "RATE_LIMITED"
+                ]),
+                1
+            ),
+            (
+                texts(&[
+                    "app.tasks.send_email",
+                    "default",
+                    "ISOLATED",
+                    "FAILED",
+                    "TASK_TIMEOUT"
+                ]),
+                1
+            ),
+            (
+                texts(&[
+                    "app.tasks.send_email",
+                    "default",
+                    "ISOLATED",
+                    "FAILED",
+                    "undeclared"
+                ]),
+                1
+            ),
+            (
+                texts(&[
+                    "app.tasks.send_email",
+                    "default",
+                    "ISOLATED",
+                    "WORKER_FAILURE",
+                    "ATTEMPT_LOST_WITH_WORKER"
+                ]),
+                1
+            ),
+        ]
+    );
+    assert_eq!(
+        watched
+            .series(MetricId::TaskRunDuration)
+            .iter()
+            .map(|(labels, _)| labels[3].clone())
+            .collect::<Vec<_>>(),
+        vec!["CANCELLED", "COMPLETED", "FAILED", "WORKER_FAILURE"]
+    );
+}
+
+/// The `error_code` label uses the closed catalog of built-in codes: each
+/// code of the catalog is its own value, and a text of the retired 0.8
+/// families is `undeclared`.
+#[test]
+fn the_error_code_label_holds_the_built_in_codes_of_the_closed_catalog() {
+    let watched = declaring_telemetry();
+    let task = claimed_task(Execution::Isolated);
+    let read = ClaimRead::now();
+    let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
+    for code in BuiltInCode::ALL {
         let _noted = watched.telemetry.attempt_ended(
             &task,
-            &ChildPlacement::Placed(placed),
-            EndView::TimedOut {
-                seen: TimeoutSeen::AtKill,
-            },
+            &placement,
+            &failed_end(SeatEndCode::BodyEnded, code.as_str()),
         );
-
-        match watched.events().as_slice() {
-            [AnyEvent::AttemptEnded(ended)] => {
-                assert_eq!(ended.execution, Execution::SharedThread, "{task_origin:?}");
-                assert_eq!(
-                    ended.end,
-                    events::AttemptEnd::DecidedByWorker {
-                        reason: WorkerDecision::TimedOut,
-                        error_code: OutcomeCode::TaskTimeout.into(),
-                        trace: task.trace.clone(),
-                        placed_at: placed.wall,
-                        child_execution: Execution::Isolated,
-                        worker_id: WorkerIdText::cut("worker-1"),
-                        workflow,
-                    },
-                    "{task_origin:?}"
-                );
-            }
-            other => panic!("{task_origin:?} gives one AttemptEnded, not {other:?}"),
-        }
     }
-}
-
-/// The start that the child reported reaches the `AttemptEnded` of a
-/// reported end with its time: a result and a worker failure that report a
-/// start carry it, and a worker failure that came before the start write
-/// returned carries `NotReported`.
-#[test]
-fn a_reported_end_carries_the_start_that_its_child_reported() {
-    let started_at =
-        chrono::DateTime::<Utc>::from_timestamp(1_767_225_600, 0).expect("a time in range");
-    let reported = AttemptStart::Reported { started_at };
-    let value = ResultRead::Value;
-    let cases = [
-        (
-            EndView::Result {
-                read: &value,
-                start: reported,
-            },
-            ChildResult::Completed,
-            reported,
-        ),
-        (
-            EndView::WorkerFailure { start: reported },
-            ChildResult::WorkerFailure,
-            reported,
-        ),
-        (
-            EndView::WorkerFailure {
-                start: AttemptStart::NotReported,
-            },
-            ChildResult::WorkerFailure,
-            AttemptStart::NotReported,
-        ),
-    ];
-    for (view, result, start) in cases {
-        let mut watched = declaring_telemetry();
-        let task = claimed_task(Execution::Isolated);
-        let placed = placed_after(ClaimRead::now());
-
-        let _noted = watched
-            .telemetry
-            .attempt_ended(&task, &ChildPlacement::Placed(placed), view);
-
-        match watched.events().as_slice() {
-            [AnyEvent::AttemptEnded(ended)] => assert_eq!(
-                ended.end,
-                events::AttemptEnd::ReportedByChild { result, start },
-                "{view:?}"
-            ),
-            other => panic!("{view:?} gives one AttemptEnded, not {other:?}"),
-        }
-    }
-}
-
-/// The telemetry of the points takes the worker id from the worker facts of
-/// its registry: a registry of the same metrics with no worker facts is
-/// refused by both builders.
-#[test]
-fn a_registry_with_no_worker_facts_gives_no_telemetry_of_the_points() {
-    use crate::telemetry::catalog::Recorder;
-    use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-    use crate::telemetry::registry::{HandleRefused, ProcessFacts, RegistryLabels};
-    let metrics: Vec<MetricId> = MetricId::ALL
-        .into_iter()
-        .filter(|metric| {
-            metric.spec().recorder == Recorder::Worker && *metric != MetricId::WorkerInfo
-        })
-        .collect();
-    let registry = Arc::new(
-        Registry::new(
-            &metrics,
-            RegistryLabels {
-                tasks: DeclaredNames::none(),
-                queues: DeclaredNames::none(),
-                handlers: DeclaredNames::none(),
-                schedules: DeclaredNames::none(),
-                error_codes: ErrorCodeValues::none(),
-                process: ProcessFacts::NotAWorker,
-            },
-        )
-        .expect("no metric of the points has a label of a worker fact"),
-    );
-
-    let metrics_only =
-        TelemetryOn::metrics_only(Arc::clone(&registry), DeclaredCodesByTask::none());
-    let with_queue = TelemetryOn::with_event_queue(
-        registry,
-        DeclaredCodesByTask::none(),
-        capacity(1),
-        SentEventTypes::all(),
-    );
-
-    assert!(matches!(metrics_only, Err(HandleRefused::NoWorkerFacts)));
-    assert!(matches!(with_queue, Err(HandleRefused::NoWorkerFacts)));
-}
-
-/// Which `AttemptEnded` asks the handler child for a worker-made span: a
-/// timeout that a shared child reported in its result frame is
-/// `ReportedByChild` with `ChildResult::TimedOut` and the start of its frame
-/// (the span of the child is the span of the attempt), also with no start;
-/// a timeout at a kill, a blocked loop and a lost child, with no result
-/// frame, are `DecidedByWorker`. The outcome and the code label of a
-/// timeout are the same either way.
-#[test]
-fn only_an_end_with_no_result_frame_asks_for_a_worker_made_span() {
-    let started_at =
-        chrono::DateTime::<Utc>::from_timestamp(1_767_225_600, 0).expect("a time in range");
-    let reported = AttemptStart::Reported { started_at };
-    let cases = [
-        (
-            EndView::TimedOut {
-                seen: TimeoutSeen::ReportedByChild { start: reported },
-            },
-            Ok((ChildResult::TimedOut, reported)),
-        ),
-        (
-            EndView::TimedOut {
-                seen: TimeoutSeen::ReportedByChild {
-                    start: AttemptStart::NotReported,
-                },
-            },
-            Ok((ChildResult::TimedOut, AttemptStart::NotReported)),
-        ),
-        (
-            EndView::TimedOut {
-                seen: TimeoutSeen::AtKill,
-            },
-            Err(WorkerDecision::TimedOut),
-        ),
-        (
-            EndView::KilledForLoop(LoopKillCode::TaskBlockedLoop),
-            Err(WorkerDecision::TaskBlockedLoop),
-        ),
-        (EndView::Crashed, Err(WorkerDecision::ChildLost)),
-        (
-            EndView::Cancelled(CancelledEnd::ReportedByChild {
-                end: OperatorCancelEnd::DroppedAfterGrace,
-                start: reported,
-            }),
-            Ok((
-                ChildResult::Cancelled {
-                    end: OperatorCancelEnd::DroppedAfterGrace,
-                },
-                reported,
-            )),
-        ),
-        (
-            EndView::Cancelled(CancelledEnd::ChildKilled),
-            Err(WorkerDecision::KilledAfterCancel),
-        ),
-    ];
-    for (view, expected) in cases {
-        let mut watched = declaring_telemetry();
-        let task = claimed_task(Execution::Isolated);
-        let placed = placed_after(ClaimRead::now());
-
-        let _noted = watched
-            .telemetry
-            .attempt_ended(&task, &ChildPlacement::Placed(placed), view);
-
-        match (watched.events().as_slice(), expected) {
-            ([AnyEvent::AttemptEnded(ended)], Ok((result, start))) => assert_eq!(
-                ended.end,
-                events::AttemptEnd::ReportedByChild { result, start },
-                "{view:?}"
-            ),
-            ([AnyEvent::AttemptEnded(ended)], Err(decision)) => match &ended.end {
-                events::AttemptEnd::DecidedByWorker { reason, .. } => {
-                    assert_eq!(*reason, decision, "{view:?}");
-                }
-                other => panic!("{view:?} is decided by the worker, not {other:?}"),
-            },
-            (other, _) => panic!("{view:?} gives one AttemptEnded, not {other:?}"),
-        }
-    }
-}
-
-/// A child killed with its exit not seen: `NotKnown`, counted in
-/// `end_not_known` and in no outcome.
-#[test]
-fn an_end_not_known_counts_apart_from_the_outcomes() {
-    let mut watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
-    let placed = placed_after(ClaimRead::now());
-
     let _noted = watched.telemetry.attempt_ended(
         &task,
-        &ChildPlacement::Placed(placed),
-        EndView::EndUnknown {
-            pid: placed.child_pid,
-        },
+        &placement,
+        &failed_end(SeatEndCode::BodyEnded, "RUN_OUTPUT_SKIPPED"),
     );
 
-    match watched.events().as_slice() {
-        [AnyEvent::AttemptEnded(ended)] => assert_eq!(
-            ended.end,
-            events::AttemptEnd::NotKnown {
-                child_pid: placed.child_pid
-            }
-        ),
-        other => panic!("one AttemptEnded, not {other:?}"),
+    let codes: Vec<String> = counter_of(&watched, MetricId::TaskAttempts)
+        .into_iter()
+        .map(|(labels, _)| labels[4].clone())
+        .collect();
+    for code in BuiltInCode::ALL {
+        assert!(codes.iter().any(|label| label == code.as_str()), "{code:?}");
     }
-    assert!(watched.series(MetricId::TaskAttempts).is_empty());
-    assert_eq!(
-        watched.series(MetricId::TaskAttemptsEndNotKnown),
-        vec![(
-            vec![
-                "app.tasks.send_email".to_owned(),
-                "default".to_owned(),
-                "ISOLATED".to_owned(),
-            ],
-            SampleValue::Counter(1)
-        )]
-    );
+    assert!(codes.iter().any(|label| label == "undeclared"));
+    assert!(!codes.iter().any(|label| label == "RUN_OUTPUT_SKIPPED"));
 }
 
-/// The end of a run whose claim is lost: one `AttemptEnded` with
-/// `ClaimLost`, counted in no attempt metric (no outcome, no end not
-/// known, no run duration): the worker records nothing for the attempt.
 #[test]
-fn a_claim_lost_end_is_sent_and_counted_in_no_attempt_metric() {
-    let ends = [
-        LostClaimEnd::ReportedByChild {
-            start: AttemptStart::NotReported,
-        },
-        LostClaimEnd::ChildKilled,
-        LostClaimEnd::ChildLost,
-    ];
-    for end in ends {
-        let mut watched = declaring_telemetry();
-        let task = claimed_task(Execution::Isolated);
-        let placed = placed_after(ClaimRead::now());
-
-        let noted = watched.telemetry.attempt_ended(
-            &task,
-            &ChildPlacement::Placed(placed),
-            EndView::ClaimLost(end),
-        );
-
-        match watched.events().as_slice() {
-            [AnyEvent::AttemptEnded(ended)] => {
-                assert_eq!(ended.end, events::AttemptEnd::ClaimLost { end }, "{end:?}");
-            }
-            other => panic!("{end:?} gives one AttemptEnded, not {other:?}"),
-        }
-        assert!(matches!(noted, EndNoted::Seen { .. }), "{end:?}");
-        for metric in [
-            MetricId::TaskAttempts,
-            MetricId::TaskAttemptsEndNotKnown,
-            MetricId::TaskRunDuration,
-        ] {
-            assert!(watched.series(metric).is_empty(), "{end:?} {metric:?}");
-        }
-    }
-}
-
-/// A stop before RUNNING gives `AttemptNotStarted` and no `AttemptEnded`; a
-/// task that reached no child gives `ClaimReleased` and nothing to record.
-#[test]
-fn a_stop_before_running_and_a_task_with_no_child_give_their_own_events() {
-    let mut watched = declaring_telemetry();
+fn an_end_with_no_child_an_unknown_end_and_a_lost_claim_count_apart_from_the_outcomes() {
+    let watched = declaring_telemetry();
     let task = claimed_task(Execution::Isolated);
+    let read = ClaimRead::now();
+    let placed = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
 
-    let stopped = watched.telemetry.attempt_ended(
-        &task,
-        &ChildPlacement::Placed(placed_after(ClaimRead::now())),
-        EndView::StoppedBeforeRunning(StopReason::WorkflowStopped),
-    );
-    let not_run = watched.telemetry.attempt_ended(
+    let not_dispatched = watched.telemetry.attempt_ended(
         &task,
         &ChildPlacement::NotPlaced,
-        EndView::NotDispatched(NotRunCause::QueueFull),
+        &ReadEnd::NotDispatched(NotRunCause::QueueFull),
     );
+    let unknown = watched
+        .telemetry
+        .attempt_ended(&task, &placed, &ReadEnd::EndUnknown);
+    let lost = watched
+        .telemetry
+        .attempt_ended(&task, &placed, &ReadEnd::ClaimLost);
 
-    match watched.events().as_slice() {
-        [AnyEvent::AttemptNotStarted(not_started), AnyEvent::ClaimReleased(released)] => {
-            assert_eq!(not_started.reason, StopReason::WorkflowStopped);
-            assert_eq!(released.reason, ReleaseReason::QueueFull);
-        }
-        other => panic!("AttemptNotStarted then ClaimReleased, not {other:?}"),
+    for noted in [not_dispatched, unknown, lost] {
+        assert_eq!(noted, EndNoted::NothingToRecord);
     }
-    assert!(matches!(stopped, EndNoted::Seen { .. }));
-    assert_eq!(not_run, EndNoted::NothingToRecord);
-    assert_eq!(
-        watched.series(MetricId::TaskStartsRefused),
-        vec![(vec!["workflow_stopped".to_owned()], SampleValue::Counter(1))]
-    );
-    assert_eq!(
-        watched.series(MetricId::TaskClaimsReleased),
-        vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
-    );
     assert!(watched.series(MetricId::TaskAttempts).is_empty());
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskClaimsReleased),
+        vec![(texts(&["queue_full"]), 1)]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::TaskAttemptsEndNotKnown),
+        vec![(texts(&["app.tasks.send_email", "default", "ISOLATED"]), 1)]
+    );
 }
 
-/// A start refused for good is a charged attempt: it gives
-/// `AttemptNotStarted` with `START_REFUSED`, one count of
-/// `horsies.task.starts.refused`, and one count of `horsies.task.attempts`
-/// with the outcome `FAILED` and the code `START_REFUSED`; no run duration,
-/// since no body ran.
 #[test]
-fn a_start_refused_for_good_counts_as_a_failed_attempt_with_no_run() {
-    let mut watched = declaring_telemetry();
+fn each_settlement_gives_a_record_time_and_only_a_scheduled_retry_counts_a_retry() {
+    let watched = declaring_telemetry();
     let task = claimed_task(Execution::Isolated);
+    let noted = EndNoted::Seen {
+        seen: Instant::now(),
+        error_code: watched
+            .registry
+            .labels()
+            .error_codes
+            .value_of_code("RATE_LIMITED"),
+    };
+    let retry = Settlement::Written(WrittenEnd::RetryScheduled {
+        retry_count: 3,
+        next_retry_at: Utc::now(),
+    });
+    let written = [
+        retry,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)),
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed)),
+        Settlement::Written(WrittenEnd::ClaimReleased),
+        Settlement::NotHeld,
+        Settlement::RecordedByCancel,
+    ];
+    let unwritten = [
+        Settlement::LeftToRecovery,
+        Settlement::HeldEndsAtBound,
+        Settlement::WriteFailed,
+    ];
 
-    let noted = watched.telemetry.attempt_ended(
-        &task,
-        &ChildPlacement::Placed(placed_after(ClaimRead::now())),
-        EndView::StoppedBeforeRunning(StopReason::StartRefused),
-    );
-
-    match watched.events().as_slice() {
-        [AnyEvent::AttemptNotStarted(not_started)] => {
-            assert_eq!(not_started.reason, StopReason::StartRefused);
-        }
-        other => panic!("one AttemptNotStarted, not {other:?}"),
+    for settled in written.into_iter().chain(unwritten) {
+        watched.telemetry.attempt_recorded(&task, noted, settled);
     }
-    assert!(matches!(noted, EndNoted::Seen { .. }));
+    watched
+        .telemetry
+        .attempt_recorded(&task, EndNoted::NothingToRecord, retry);
+    WorkerTelemetry::Off.attempt_recorded(&task, noted, retry);
+
     assert_eq!(
-        watched.series(MetricId::TaskStartsRefused),
-        vec![(vec!["start_refused".to_owned()], SampleValue::Counter(1))]
-    );
-    assert_eq!(
-        watched.series(MetricId::TaskAttempts),
+        counter_of(&watched, MetricId::TaskRetries),
         vec![(
-            vec![
-                "app.tasks.send_email".to_owned(),
-                "default".to_owned(),
-                "ISOLATED".to_owned(),
-                "FAILED".to_owned(),
-                "START_REFUSED".to_owned(),
-            ],
-            SampleValue::Counter(1)
+            texts(&["app.tasks.send_email", "default", "RATE_LIMITED"]),
+            1
         )]
     );
-    assert!(watched.series(MetricId::TaskRunDuration).is_empty());
-}
-
-/// Each settlement gives one `AttemptRecorded` with its record; a scheduled
-/// retry also counts in `horsies.task.retries` under the code of the end.
-#[test]
-fn each_settlement_gives_one_attempt_recorded_with_its_record() {
-    let next_retry_at = Utc::now();
-    let cases = [
-        (
-            Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)),
-            AttemptRecord::Completed,
-        ),
-        (
-            Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed)),
-            AttemptRecord::Failed,
-        ),
-        (
-            Settlement::Written(WrittenEnd::RetryScheduled {
-                retry_count: 4,
-                next_retry_at,
-            }),
-            AttemptRecord::RetryScheduled {
-                retry_count: RetryCount::try_from(4).unwrap(),
-                next_retry_at,
-            },
-        ),
-        (
-            Settlement::Written(WrittenEnd::ClaimReleased),
-            AttemptRecord::ClaimReleased,
-        ),
-        (Settlement::NotHeld, AttemptRecord::NotHeld),
-        (
-            Settlement::RecordedByCancel,
-            AttemptRecord::RecordedByCancel,
-        ),
-        (Settlement::LeftToRecovery, AttemptRecord::LeftToRecovery),
-        (
-            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged),
-            AttemptRecord::EndWriteSpanEnded {
-                last_send: crate::events::SpanEndState::RowUnchanged,
-            },
-        ),
-        (
-            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::CommitUnknown),
-            AttemptRecord::EndWriteSpanEnded {
-                last_send: crate::events::SpanEndState::CommitUnknown,
-            },
-        ),
-        (Settlement::WriteFailed, AttemptRecord::WriteFailed),
-    ];
-    for (settled, record) in cases {
-        let mut watched = declaring_telemetry();
-        let task = claimed_task(Execution::SharedAsync);
-        let declared = custom_code("RATE_LIMITED");
-        let noted = EndNoted::Seen {
-            seen: tokio::time::Instant::now(),
-            error_code: watched.registry.labels().error_codes.value_of(
-                crate::core::task::error_code_label(
-                    &crate::core::task::DeclaredErrorCodes::parse(["RATE_LIMITED"]).unwrap(),
-                    &declared,
-                ),
-            ),
-        };
-
-        watched.telemetry.attempt_recorded(&task, noted, settled);
-
-        match watched.events().as_slice() {
-            [AnyEvent::AttemptRecorded(recorded)] => {
-                assert_eq!(recorded.record, record, "{settled:?}");
-            }
-            other => panic!("{settled:?} gives one AttemptRecorded, not {other:?}"),
+    match watched.series(MetricId::TaskRecordDuration).as_slice() {
+        [(labels, SampleValue::Histogram { buckets, .. })] => {
+            assert_eq!(labels, &texts(&["ISOLATED"]));
+            assert_eq!(buckets.iter().sum::<u64>(), 6);
         }
-        let retries = match settled {
-            Settlement::Written(WrittenEnd::RetryScheduled { .. }) => vec![(
-                vec![
-                    "app.tasks.send_email".to_owned(),
-                    "default".to_owned(),
-                    "RATE_LIMITED".to_owned(),
-                ],
-                SampleValue::Counter(1),
-            )],
-            _ => Vec::new(),
-        };
-        assert_eq!(
-            watched.series(MetricId::TaskRetries),
-            retries,
-            "{settled:?}"
-        );
+        other => panic!("one record time series, not {other:?}"),
     }
 }
 
-/// Nothing to record, or telemetry off: no `AttemptRecorded`.
 #[test]
-fn nothing_to_record_gives_no_attempt_recorded() {
-    let mut watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
-    let settled = Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed));
+fn the_finalize_points_count_resends_refusals_and_span_ends_and_set_the_held_gauges() {
+    let watched = WatchedTelemetry::new();
 
+    watched.telemetry.finalize_retried(ResendCause::SendFailed);
+    watched.telemetry.finalize_retried(ResendCause::QueueFull);
+    watched.telemetry.finalize_retried(ResendCause::QueueFull);
+    watched.telemetry.held_end_refused(HeldEndBound::Bytes);
+    watched.telemetry.end_write_span_ended();
     watched
         .telemetry
-        .attempt_recorded(&task, EndNoted::NothingToRecord, settled);
-    WorkerTelemetry::Off.attempt_recorded(
-        &task,
-        EndNoted::Seen {
-            seen: tokio::time::Instant::now(),
-            error_code: crate::telemetry::declared::ErrorCodeValue::NO_ERROR_CODE,
-        },
-        settled,
-    );
-
-    assert!(watched.events().is_empty());
-    assert!(watched.series(MetricId::TaskRecordDuration).is_empty());
-}
-
-/// Each finalize write sent again counts once under its stage.
-#[test]
-fn each_finalize_retry_counts_under_its_stage() {
-    use crate::worker::executor::slots::outcome::WriteStage;
-    let watched = declaring_telemetry();
-
-    watched.telemetry.finalize_retried(WriteStage::PhaseOne);
-    watched.telemetry.finalize_retried(WriteStage::PhaseOne);
+        .held_ends_changed(3, ByteSize::from_bytes(4_096));
     watched
         .telemetry
-        .finalize_retried(WriteStage::CrashRecovery);
-    WorkerTelemetry::Off.finalize_retried(WriteStage::TimeoutWrite);
+        .held_ends_changed(2, ByteSize::from_bytes(1_024));
+    WorkerTelemetry::Off.held_end_refused(HeldEndBound::Count);
 
     assert_eq!(
-        watched.series(MetricId::FinalizeRetries),
-        vec![
-            (vec!["future".to_owned()], SampleValue::Counter(1)),
-            (vec!["phase1_persist".to_owned()], SampleValue::Counter(2)),
-        ]
+        counter_of(&watched, MetricId::FinalizeRetries),
+        vec![(texts(&["queue_full"]), 2), (texts(&["send_failed"]), 1)]
     );
-}
-
-/// Each release of an unstarted attempt counts once under the status it
-/// returned the row from.
-#[test]
-fn each_unstarted_release_counts_under_the_status_it_left() {
-    use crate::broker::claims::UnstartedReleased;
-    let watched = declaring_telemetry();
-
-    watched
-        .telemetry
-        .unstarted_released(UnstartedReleased::FromRunning);
-    watched
-        .telemetry
-        .unstarted_released(UnstartedReleased::FromRunning);
-    watched
-        .telemetry
-        .unstarted_released(UnstartedReleased::FromClaimed);
-    WorkerTelemetry::Off.unstarted_released(UnstartedReleased::FromClaimed);
-
     assert_eq!(
-        watched.series(MetricId::FinalizeUnstartedReleased),
-        vec![
-            (vec!["claimed".to_owned()], SampleValue::Counter(1)),
-            (vec!["running".to_owned()], SampleValue::Counter(2)),
-        ]
+        counter_of(&watched, MetricId::FinalizeHeldEndsRefused),
+        vec![(texts(&["bytes"]), 1)]
     );
-}
-
-/// Each plain-success row that the finalize batcher refused at its queue
-/// bound counts once in `horsies.finalize.queue_full`; telemetry off counts
-/// nothing.
-#[test]
-fn each_row_refused_at_the_finalize_queue_bound_counts_once() {
-    let watched = declaring_telemetry();
-
-    watched.telemetry.finalize_queue_full();
-    watched.telemetry.finalize_queue_full();
-    WorkerTelemetry::Off.finalize_queue_full();
-
     assert_eq!(
-        watched.series(MetricId::FinalizeQueueFull),
-        vec![(Vec::<String>::new(), SampleValue::Counter(2))]
+        counter_of(&watched, MetricId::FinalizeSpanEnded),
+        vec![(Vec::new(), 1)]
+    );
+    assert_eq!(
+        watched.series(MetricId::FinalizeHeldEnds),
+        vec![(Vec::new(), SampleValue::Gauge(2.0))]
+    );
+    assert_eq!(
+        watched.series(MetricId::FinalizeHeldBytes),
+        vec![(Vec::new(), SampleValue::Gauge(1_024.0))]
     );
 }
 
-/// The pool evictions that each snapshot reads add to
-/// `horsies.db.pool.oversized_evictions`; a snapshot with none keeps the
-/// count; telemetry off counts nothing.
 #[test]
 fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
     let watched = declaring_telemetry();
@@ -1118,92 +639,200 @@ fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
 }
 
 #[test]
-fn each_recovered_row_gives_one_task_recovered_with_its_action_and_one_count() {
-    use crate::broker::stale_recovery::RecoveredTask;
-    use crate::telemetry::labels::RecoveryAction;
-    let mut watched = WatchedTelemetry::new();
-    let requeued = [7_u128, 8].map(|id| RecoveredTask {
-        task_id: uuid::Uuid::from_u128(id),
-        task_name: "app.tasks.send_email".to_owned(),
-        queue_name: "default".to_owned(),
-    });
+fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_part() {
+    use crate::broker::error::BrokerError;
+    use crate::broker::expiry_and_orphans::DeadlinePassReport;
+    use crate::broker::run_limits::ArrivalPassReport;
+    use crate::worker::recovery::{OperationalSweepReport, ReaperPassError};
+    use crate::worker::relay::RelayError;
+    let watched = WatchedTelemetry::new();
+    let report = ReaperPassReport {
+        declared_dead: Vec::new(),
+        reaped: Default::default(),
+        lease_expired_returned: 4,
+        deadline_pass: Some(DeadlinePassReport {
+            expired_before_attempt: 2,
+            expired_while_queue_paused: 0,
+            expired_waiting_for_limit_place: 1,
+            skipped: 9,
+        }),
+        wake_up_deadline_pass: None,
+        arrival_pass: Some(ArrivalPassReport {
+            admitted_waiting: 5,
+            queued_waiter: 0,
+            refused_ended: 3,
+            skipped: 0,
+        }),
+        workflow_arrival_pass: None,
+        grow_pass: None,
+        idle_keys_swept: Some(6),
+        partition_maintenance: None,
+        operational_sweep: OperationalSweepReport::default(),
+        relay: None,
+        change_waiter_pass: None,
+    };
 
-    watched.telemetry.task_recovered(
-        uuid::Uuid::from_u128(6),
-        "app.tasks.report",
-        "slow",
-        RecoveryAction::RunningFailed,
-    );
+    watched.telemetry.reaper_pass(&report);
+    WorkerTelemetry::Off.reaper_pass(&report);
     watched
         .telemetry
-        .tasks_recovered(&requeued, RecoveryAction::ClaimRequeued);
+        .reaper_pass_failed(&ReaperPassError::Broker(BrokerError::InvalidStatus(
+            "x".to_owned(),
+        )));
+    watched
+        .telemetry
+        .reaper_pass_failed(&ReaperPassError::Relay(RelayError::Broker(
+            BrokerError::InvalidStatus("y".to_owned()),
+        )));
 
-    let told: Vec<(u128, RecoveryAction, String, String)> = watched
-        .events()
-        .into_iter()
-        .map(|event| match event {
-            AnyEvent::TaskRecovered(recovered) => (
-                recovered.task_id.as_u128(),
-                recovered.action,
-                recovered.task_name.as_str().to_owned(),
-                recovered.queue.as_str().to_owned(),
-            ),
-            other => panic!("only TaskRecovered, not {other:?}"),
-        })
-        .collect();
     assert_eq!(
-        told,
+        counter_of(&watched, MetricId::RecoveryRows),
         vec![
-            (
-                6,
-                RecoveryAction::RunningFailed,
-                "app.tasks.report".to_owned(),
-                "slow".to_owned()
-            ),
-            (
-                7,
-                RecoveryAction::ClaimRequeued,
-                "app.tasks.send_email".to_owned(),
-                "default".to_owned()
-            ),
-            (
-                8,
-                RecoveryAction::ClaimRequeued,
-                "app.tasks.send_email".to_owned(),
-                "default".to_owned()
-            ),
+            (texts(&["arrival_admitted"]), 5),
+            (texts(&["arrival_refused"]), 3),
+            (texts(&["claim_lease_expired"]), 4),
+            (texts(&["idle_limit_key_swept"]), 6),
+            (texts(&["task_run_expired_before_attempt"]), 2),
+            (texts(&["task_run_expired_waiting_for_place"]), 1),
         ]
     );
     assert_eq!(
-        watched.series(MetricId::RecoveryTasks),
+        counter_of(&watched, MetricId::RecoveryPassFailures),
+        vec![(texts(&["database_steps"]), 1), (texts(&["relay"]), 1)]
+    );
+}
+
+#[test]
+fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_a_lost_one_its_cause() {
+    use crate::worker::executor::protocol::{
+        ChildAfterFrame, RssReading, WakeUpEndedFrame, WakeUpPhase,
+    };
+    let watched = WatchedTelemetry::new();
+    let frame = |ended_how: SeatEndCode, steps: i32| WakeUpEndedFrame {
+        dispatch: None,
+        workflow_run_id: uuid::Uuid::from_u128(1),
+        claim_generation: 1,
+        ended_how: ended_how.to_db_code(),
+        steps_recorded: steps,
+        phase_at_end: WakeUpPhase::FinalCommit,
+        body_dropped_before_commit: true,
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    };
+    let dispatched_at = Instant::now();
+
+    for end in [
+        WakeUpEnd::Ended(frame(SeatEndCode::Suspended, 2)),
+        WakeUpEnd::Ended(frame(SeatEndCode::Suspended, 1)),
+        WakeUpEnd::Ended(frame(SeatEndCode::WorkflowRunEnded, 0)),
+        WakeUpEnd::EndUnknown {
+            pid: ProcessId::new(9).unwrap(),
+        },
+        WakeUpEnd::NotDispatched(NotRunCause::PoolStopping),
+        WakeUpEnd::NotBegun,
+    ] {
+        watched.telemetry.wake_up_ended(&end, dispatched_at);
+    }
+
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowWakeUps),
         vec![
-            (vec!["claim_requeued".to_owned()], SampleValue::Counter(2)),
-            (vec!["running_failed".to_owned()], SampleValue::Counter(1)),
+            (texts(&["SUSPENDED"]), 2),
+            (texts(&["WORKFLOW_RUN_ENDED"]), 1)
+        ]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowWakeUpsUnwritten),
+        vec![
+            (texts(&["end_unknown"]), 1),
+            (texts(&["not_begun"]), 1),
+            (texts(&["not_dispatched"]), 1)
+        ]
+    );
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowStepsRecorded),
+        vec![(Vec::new(), 3)]
+    );
+    match watched.series(MetricId::WorkflowWakeUpDuration).as_slice() {
+        [(_, SampleValue::Histogram { buckets, .. })] => {
+            assert_eq!(buckets.iter().sum::<u64>(), 3);
+        }
+        other => panic!("one wake-up duration series, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
+    use crate::worker::executor::protocol::{
+        ChildAfterFrame, RssReading, WakeUpEndedFrame, WakeUpPhase,
+    };
+    let watched = WatchedTelemetry::new();
+    let end = WakeUpEnd::Ended(WakeUpEndedFrame {
+        dispatch: None,
+        workflow_run_id: uuid::Uuid::from_u128(1),
+        claim_generation: 1,
+        ended_how: 9_999,
+        steps_recorded: 1,
+        phase_at_end: WakeUpPhase::FinalCommit,
+        body_dropped_before_commit: true,
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    });
+
+    watched.telemetry.wake_up_ended(&end, Instant::now());
+
+    assert!(watched.series(MetricId::WorkflowWakeUps).is_empty());
+    assert!(watched.series(MetricId::WorkflowStepsRecorded).is_empty());
+}
+
+#[test]
+fn a_refused_schedule_fire_counts_under_its_schedule_and_cause() {
+    let watched = declaring_telemetry();
+
+    watched
+        .telemetry
+        .schedule_fire_refused("nightly", ScheduleRefusalCause::RunLimitFull);
+    watched
+        .telemetry
+        .schedule_fire_refused("nightly", ScheduleRefusalCause::RunLimitFull);
+    watched
+        .telemetry
+        .schedule_fire_refused("ghost", ScheduleRefusalCause::IdRangeClosed);
+    WorkerTelemetry::Off.schedule_fire_refused("nightly", ScheduleRefusalCause::IdRangeClosed);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::ScheduleFiresRefused),
+        vec![
+            (texts(&["(unknown)", "ID_RANGE_CLOSED"]), 1),
+            (texts(&["nightly", "RUN_LIMIT_FULL"]), 2),
         ]
     );
 }
 
 #[test]
-fn with_telemetry_off_a_recovered_row_tells_nothing() {
-    use crate::broker::stale_recovery::RecoveredTask;
-    use crate::telemetry::labels::RecoveryAction;
+fn a_relay_pass_counts_each_result_that_handled_a_command() {
+    use crate::worker::relay::RelayPassReport;
     let watched = WatchedTelemetry::new();
-    let off = WorkerTelemetry::Off;
+    let report = RelayPassReport {
+        applied: 4,
+        replayed: 1,
+        refused: 2,
+        ..RelayPassReport::default()
+    };
 
-    off.task_recovered(
-        uuid::Uuid::from_u128(6),
-        "app.tasks.report",
-        "slow",
-        RecoveryAction::RunningRetried,
-    );
-    off.tasks_recovered(
-        &[RecoveredTask {
-            task_id: uuid::Uuid::from_u128(7),
-            task_name: "app.tasks.send_email".to_owned(),
-            queue_name: "default".to_owned(),
-        }],
-        RecoveryAction::ClaimRequeued,
-    );
+    watched
+        .telemetry
+        .relay_pass(RelaySource::HorsiesDatabase, &report);
+    watched
+        .telemetry
+        .relay_pass(RelaySource::AppDatabase, &RelayPassReport::default());
 
-    assert!(watched.series(MetricId::RecoveryTasks).is_empty());
+    assert_eq!(
+        counter_of(&watched, MetricId::RelayCommands),
+        vec![
+            (texts(&["horsies_database", "applied"]), 4),
+            (texts(&["horsies_database", "refused"]), 2),
+            (texts(&["horsies_database", "replayed"]), 1),
+        ]
+    );
 }

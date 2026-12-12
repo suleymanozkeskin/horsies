@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use crate::telemetry::labels::{
     group_texts, DeclaredSource, LabelValue, LabelValues, ERROR_CODE_FIXED, ERROR_CODE_VALUES,
 };
-use crate::{DeclaredErrorCodes, ErrorCodeLabel};
+use crate::DeclaredErrorCodes;
 
 /// The most names that one declared set holds.
 pub const MAX_DECLARED_NAMES: usize = 100_000;
@@ -428,14 +428,12 @@ impl ErrorCodeValues {
         }
     }
 
-    /// The value of the label of an error code. A built-in code is its own
-    /// value; a custom code that these values declare is its own value;
-    /// another custom code is `undeclared`. A task declares its codes in the
-    /// registry's set, so a code that a task declares and that these values
-    /// do not hold (a set that was not given to [`ErrorCodeValues::new`])
-    /// is `undeclared` too.
-    pub fn value_of(&self, label: ErrorCodeLabel<'_>) -> ErrorCodeValue {
-        match self.positions.get(label.value()) {
+    /// The value of the label of the error code `code_text`. A built-in
+    /// code of the closed catalog ([`BuiltInCode`]) is its own value; a
+    /// custom code that the app declares and that these values hold is its
+    /// own value; every other text is `undeclared`. Pure and total.
+    pub fn value_of_code(&self, code_text: &str) -> ErrorCodeValue {
+        match self.positions.get(code_text) {
             Some(position) => ErrorCodeValue(*position),
             None => ErrorCodeValue(self.fallback),
         }

@@ -61,6 +61,9 @@ use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
     RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
+use crate::worker::worker_state::{
+    write_worker_state_snapshot, WorkerStateError, WorkerStateSnapshot,
+};
 use crate::workflow_engine::wake_up::{
     reconcile_worker_claimed_wake_ups, release_wake_up_unhosted, ReconciledWorkerWakeUps,
     WakeUpPolicy, WakeUpReleaseOutcome,
@@ -869,6 +872,22 @@ impl WorkerCoordinator {
             .map_err(WorkerCoordinatorError::from)
     }
 
+    /// The id of this worker in `horsies_workers`.
+    pub fn worker_id(&self) -> i32 {
+        self.worker_id
+    }
+
+    /// Writes one snapshot of this worker to `horsies_worker_states`.
+    ///
+    /// Errors: [`WorkerStateError`] when the snapshot fails validation or
+    /// the statement fails. Nothing is written then.
+    pub async fn write_worker_state(
+        &self,
+        snapshot: &WorkerStateSnapshot,
+    ) -> Result<chrono::DateTime<chrono::Utc>, WorkerStateError> {
+        write_worker_state_snapshot(&self.main_pool, self.log, snapshot).await
+    }
+
     /// Executes one full recovery & maintenance turn using this worker's
     /// [`OwnerDeathTracker`] and [`TaskEndDeadWorkerReleaser`].
     pub async fn run_recovery_turn(
@@ -896,7 +915,15 @@ impl WorkerCoordinator {
                 codec: self.codec.as_deref(),
             },
         )
-        .await?;
+        .await;
+        let report = match report {
+            Ok(report) => report,
+            Err(error) => {
+                self.held_ends.telemetry().reaper_pass_failed(&error);
+                return Err(error.into());
+            }
+        };
+        self.held_ends.telemetry().reaper_pass(&report);
 
         {
             let mut guard = self
@@ -929,6 +956,10 @@ impl WorkerCoordinator {
         )
         .await?;
         log_relay_failures(RelaySource::HorsiesDatabase, &report);
+        self.held_ends.telemetry().relay_pass(
+            crate::telemetry::labels::RelaySource::HorsiesDatabase,
+            &report,
+        );
         Ok(report)
     }
 
@@ -950,6 +981,7 @@ impl WorkerCoordinator {
             log: self.log,
             codec: self.codec.clone(),
             safety_pass_every: RELAY_LISTEN_SAFETY_PASS_EVERY,
+            telemetry: self.held_ends.telemetry().clone(),
         };
         self.app_outboxes
             .run_until_stopped(inputs, stop.clone())

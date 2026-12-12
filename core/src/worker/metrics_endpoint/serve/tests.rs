@@ -14,9 +14,10 @@ use crate::test_support::telemetry::worker_registry;
 use crate::worker::executor::handler_child::HandlerChildState;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::{ChildLayout, PoolBoard, SlotPhase};
-use crate::worker::liveness::LockHoldView;
+use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::{telemetry_json, WorkerEndpoint};
 use crate::worker::probes::ServingFacts;
+use tokio_util::sync::CancellationToken;
 
 /// The longest a test waits for a state of the endpoint or for an answer.
 const TEST_WAIT_BOUND: Duration = Duration::from_secs(15);
@@ -139,10 +140,10 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
     assert!(head.starts_with("http/1.1 503 "), "{head}");
     assert_eq!(body, "not ready: the worker starts\n");
 
-    // The claim loop with a serving child and the lock held: live, ready.
+    // The claim loop with a serving child and the claim gate open: live, ready.
     endpoint.probes().claiming(ServingFacts {
         board: serving_board(),
-        lock: LockHoldView::held_for_test(),
+        liveness: LivenessState::new(CancellationToken::new()).gate(),
     });
     let (head, body) = answer(port, "GET", "/livez").await;
     assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
@@ -151,17 +152,16 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
     assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
     assert_eq!(body, "ready\n");
 
-    // The lock is lost: not ready.
+    // The claim gate is closed: not ready.
+    let closed = LivenessState::new(CancellationToken::new());
+    closed.close_claim_gate();
     endpoint.probes().claiming(ServingFacts {
         board: serving_board(),
-        lock: LockHoldView::lost_for_test("the session ended"),
+        liveness: closed.gate(),
     });
     let (head, body) = answer(port, "GET", "/readyz").await;
     assert!(head.starts_with("http/1.1 503 "), "{head}");
-    assert_eq!(
-        body,
-        "not ready: the worker liveness lock is not held: the session ended\n"
-    );
+    assert_eq!(body, "not ready: the claim gate of the worker is closed\n");
 
     // The stop: live, not ready.
     endpoint.probes().stopping();

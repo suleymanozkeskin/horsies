@@ -47,9 +47,8 @@ pub mod wake_up_end;
 #[cfg(test)]
 pub(crate) use isolated_wake_up::WAKE_UP_REPORT_MARGIN;
 
-// Deferred to unified end-batcher and finalize path:
-// #[cfg(test)]
-// mod attempt_points_tests;
+#[cfg(test)]
+mod attempt_points_tests;
 #[cfg(test)]
 mod boot_tests;
 #[cfg(test)]
@@ -110,9 +109,8 @@ mod shared_rules_tests;
 mod shared_thread_tests;
 #[cfg(test)]
 mod slot_defect_tests;
-// Deferred to observability phase (`WatchedTelemetry`):
-// #[cfg(test)]
-// mod slot_points_tests;
+#[cfg(test)]
+mod slot_points_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
@@ -149,9 +147,8 @@ pub use dispatch::{
 #[cfg(test)]
 pub use dispatch::{CancelEnd, TimeoutCancel};
 #[cfg(test)]
-pub use dispatch::{
-    CancelledEnd, ReportedEnd, RetryPlacement, TerminalState, TimeoutSeen, WrittenEnd,
-};
+pub use dispatch::{CancelledEnd, ReportedEnd, RetryPlacement, TimeoutSeen};
+pub use dispatch::{TerminalState, WrittenEnd};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
 pub(crate) use pool::watched_placement;
 pub use pool::{

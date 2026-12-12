@@ -88,9 +88,12 @@ mod serve;
 #[cfg(test)]
 mod serve_tests;
 mod services;
+mod snapshots;
 mod supervision;
 #[cfg(test)]
 mod supervision_tests;
+#[cfg(all(test, feature = "metrics-endpoint"))]
+mod telemetry_tests;
 #[cfg(test)]
 mod test_child;
 #[cfg(test)]
@@ -102,6 +105,7 @@ mod wake_up_seat_tests;
 #[cfg(test)]
 mod wake_up_tests;
 mod wake_ups;
+mod worker_telemetry;
 mod workflows;
 
 pub use notices::HeldCommandRelayEnd;

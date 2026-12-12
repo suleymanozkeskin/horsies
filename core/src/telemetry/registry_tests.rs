@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::catalog::BuiltInCode;
 use crate::telemetry::catalog::{MetricId, Recorder};
 use crate::telemetry::declared::{
     warn_folded_names, DeclaredLookup, DeclaredNames, DeclaredValue, ErrorCodeValue,
@@ -18,11 +19,7 @@ use crate::telemetry::registry::{
     MAX_SERIES_PER_METRIC,
 };
 use crate::test_support::LogCapture;
-use crate::{
-    error_code_label, BuiltInTaskCode, ContractCode, CustomCode, DeclaredErrorCodes,
-    ErrorCodeLabel, Execution, OperationalCode, OutcomeCode, RetrievalCode, TaskErrorCode,
-    UNDECLARED_LABEL,
-};
+use crate::{DeclaredErrorCodes, Execution, UNDECLARED_LABEL};
 
 /// The labels of `horsies.task.retries`.
 type RetryLabels = (
@@ -58,16 +55,6 @@ fn family(registry: &Registry, metric: MetricId) -> FamilySnapshot {
         .into_iter()
         .find(|family| family.metric == metric)
         .expect("the registry holds the metric")
-}
-
-fn every_built_in_code() -> Vec<BuiltInTaskCode> {
-    OperationalCode::ALL
-        .into_iter()
-        .map(BuiltInTaskCode::from)
-        .chain(ContractCode::ALL.into_iter().map(BuiltInTaskCode::from))
-        .chain(RetrievalCode::ALL.into_iter().map(BuiltInTaskCode::from))
-        .chain(OutcomeCode::ALL.into_iter().map(BuiltInTaskCode::from))
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -205,14 +192,9 @@ fn error_codes_past_the_bound_are_undeclared() {
             FoldReason::PastBound
         )]
     );
-    let undeclared = values.value_of(ErrorCodeLabel::Undeclared);
-    let past = TaskErrorCode::Custom(CustomCode::parse(last).expect("a custom code"));
-    assert_eq!(values.value_of(error_code_label(&codes, &past)), undeclared);
-    let first = TaskErrorCode::Custom(CustomCode::parse("CODE_000000").expect("a custom code"));
-    assert_ne!(
-        values.value_of(error_code_label(&codes, &first)),
-        undeclared
-    );
+    let undeclared = values.value_of_code("NOT_A_DECLARED_CODE");
+    assert_eq!(values.value_of_code(&last), undeclared);
+    assert_ne!(values.value_of_code("CODE_000000"), undeclared);
 }
 
 /// The start logs one WARNING line that names each folded name with its
@@ -282,32 +264,17 @@ fn error_code_values_hold_no_code_the_built_in_the_declared_and_undeclared() {
     let text_of = |value: ErrorCodeValue| texts[value.position() as usize].clone();
 
     assert_eq!(text_of(ErrorCodeValue::NO_ERROR_CODE), "");
-    for code in every_built_in_code() {
-        assert_eq!(
-            text_of(values.value_of(ErrorCodeLabel::BuiltIn(&code))),
-            code.as_str()
-        );
+    for code in BuiltInCode::ALL {
+        assert_eq!(text_of(values.value_of_code(code.as_str())), code.as_str());
     }
-    let declared = TaskErrorCode::Custom(CustomCode::parse("HTTP2_FAILED").expect("a custom code"));
     assert_eq!(
-        text_of(values.value_of(error_code_label(&second, &declared))),
+        text_of(values.value_of_code("HTTP2_FAILED")),
         "HTTP2_FAILED"
     );
+    // A code that no set given to these values declares.
+    assert_eq!(text_of(values.value_of_code("NOT_GIVEN")), UNDECLARED_LABEL);
     assert_eq!(
-        text_of(values.value_of(ErrorCodeLabel::Undeclared)),
-        UNDECLARED_LABEL
-    );
-    // A task set that these values were not given: its code is undeclared.
-    let not_given = DeclaredErrorCodes::parse(["NOT_GIVEN"]).expect("a valid set");
-    let code = TaskErrorCode::Custom(CustomCode::parse("NOT_GIVEN").expect("a custom code"));
-    assert_eq!(
-        text_of(values.value_of(error_code_label(&not_given, &code))),
-        UNDECLARED_LABEL
-    );
-    assert_eq!(
-        ErrorCodeValues::none()
-            .value_of(ErrorCodeLabel::Undeclared)
-            .position() as usize,
+        ErrorCodeValues::none().value_of_code("ANY_TEXT").position() as usize,
         group_texts(ERROR_CODE_FIXED).len()
     );
 }
@@ -720,16 +687,11 @@ fn golden_registry() -> Registry {
         .expect("the handle of the metric");
     let labels = registry.labels();
     let default = labels.queues.value_of("default");
-    let card_code =
-        TaskErrorCode::Custom(CustomCode::parse("CARD_DECLINED").expect("a custom code"));
-    let card = labels
-        .error_codes
-        .value_of(error_code_label(&declared, &card_code));
-    let timeout_code = BuiltInTaskCode::Outcome(OutcomeCode::TaskTimeout);
+    let card = labels.error_codes.value_of_code("CARD_DECLINED");
     let timeout = labels
         .error_codes
-        .value_of(ErrorCodeLabel::BuiltIn(&timeout_code));
-    let undeclared = labels.error_codes.value_of(ErrorCodeLabel::Undeclared);
+        .value_of_code(BuiltInCode::TaskTimeout.as_str());
+    let undeclared = labels.error_codes.value_of_code("NOT_DECLARED");
     let samples = [
         retries.add((labels.tasks.value_of("send_email"), default, card), 2),
         retries.add((labels.tasks.value_of("resize_image"), default, timeout), 1),
