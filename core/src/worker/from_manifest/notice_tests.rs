@@ -172,8 +172,6 @@ fn two_queue_document(url: &str, command: &ChildCommand) -> Value {
         "kind": "CUSTOM",
         "queues": [queue(PAUSED_QUEUE, 1), queue(OPEN_QUEUE, 2)],
     });
-    let task = json!({"execution": "ISOLATED", "error_codes": []});
-    document["tasks"] = json!({PAUSED_QUEUE_TASK: task.clone(), OPEN_QUEUE_TASK: task});
     document
 }
 

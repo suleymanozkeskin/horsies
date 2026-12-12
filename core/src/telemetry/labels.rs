@@ -16,13 +16,10 @@
 //! metric handle takes its label values as these types, so a value outside
 //! the set of its label does not type-check.
 
-use crate::catalog::{CodeCatalog, CodeEnum};
+use crate::broker::schedules::ScheduleRefusalCause;
+use crate::catalog::{BuiltInCode, CodeCatalog, CodeEnum, SeatEndCode};
 use crate::telemetry::catalog::MetricId;
-use crate::worker::executor::protocol::StopReason;
-use crate::{
-    ContractCode, Execution, OperationalCode, OutcomeCode, RetrievalCode, TaskAttemptOutcome,
-    TaskSendErrorCode, UNDECLARED_LABEL,
-};
+use crate::{Execution, TaskAttemptOutcome, TaskSendErrorCode, UNDECLARED_LABEL};
 
 /// The name of a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,8 +31,6 @@ pub enum LabelName {
     Outcome,
     ErrorCode,
     Reason,
-    Stage,
-    From,
     Action,
     Step,
     Result,
@@ -51,6 +46,12 @@ pub enum LabelName {
     Part,
     Schedule,
     Query,
+    SeatEnd,
+    WakeUpCause,
+    RefusalCause,
+    Source,
+    ResendCause,
+    Bound,
 }
 
 impl LabelName {
@@ -64,8 +65,6 @@ impl LabelName {
             Self::Outcome => "outcome",
             Self::ErrorCode => "error_code",
             Self::Reason => "reason",
-            Self::Stage => "stage",
-            Self::From => "from",
             Self::Action => "action",
             Self::Step => "step",
             Self::Result => "result",
@@ -81,6 +80,12 @@ impl LabelName {
             Self::Part => "part",
             Self::Schedule => "schedule",
             Self::Query => "query",
+            Self::SeatEnd => "seat_end",
+            Self::WakeUpCause => "cause",
+            Self::RefusalCause => "cause",
+            Self::Source => "source",
+            Self::ResendCause => "cause",
+            Self::Bound => "bound",
         }
     }
 
@@ -96,8 +101,6 @@ impl LabelName {
             Self::Outcome => "horsies.task.outcome",
             Self::ErrorCode => "error.type",
             Self::Reason => "horsies.reason",
-            Self::Stage => "horsies.finalize.stage",
-            Self::From => "horsies.finalize.from",
             Self::Action => "horsies.recovery.action",
             Self::Step => "horsies.recovery.step",
             Self::Result => "horsies.result",
@@ -113,6 +116,12 @@ impl LabelName {
             Self::Part => "horsies.telemetry.part",
             Self::Schedule => "horsies.schedule",
             Self::Query => "horsies.collector.query",
+            Self::SeatEnd => "horsies.workflow.seat_end",
+            Self::WakeUpCause => "horsies.workflow.wake_up.cause",
+            Self::RefusalCause => "horsies.schedule.refusal.cause",
+            Self::Source => "horsies.relay.source",
+            Self::ResendCause => "horsies.finalize.resend_cause",
+            Self::Bound => "horsies.finalize.bound",
         }
     }
 }
@@ -127,6 +136,15 @@ pub enum ValueGroup {
     /// The OpenTelemetry names of the metrics of the catalog, in the order
     /// of [`MetricId::ALL`].
     MetricNames,
+    /// The wire text of each built-in code of the closed catalog
+    /// ([`BuiltInCode`]), in catalog order.
+    BuiltInCodes,
+    /// The wire text of each seat end code ([`SeatEndCode`]), in catalog
+    /// order.
+    SeatEnds,
+    /// The wire text of each cause of a refused schedule fire
+    /// ([`ScheduleRefusalCause`]), in catalog order.
+    ScheduleRefusals,
 }
 
 impl ValueGroup {
@@ -136,6 +154,12 @@ impl ValueGroup {
             Self::Listed(values) => values.to_vec(),
             Self::Codes(catalog) => catalog.members.iter().map(|member| member.value).collect(),
             Self::MetricNames => MetricId::ALL.iter().map(|id| id.spec().name).collect(),
+            Self::BuiltInCodes => BuiltInCode::ALL.iter().map(|code| code.as_str()).collect(),
+            Self::SeatEnds => SeatEndCode::ALL.iter().map(|code| code.as_str()).collect(),
+            Self::ScheduleRefusals => ScheduleRefusalCause::ALL
+                .iter()
+                .map(|cause| cause.as_str())
+                .collect(),
         }
     }
 }
@@ -233,14 +257,11 @@ pub enum LabelValues {
 /// Prometheus.
 pub const NO_ERROR_CODE: &str = "";
 
-/// The fixed values of the `error_code` label: no code, then every built-in
-/// task code.
+/// The fixed values of the `error_code` label: no code, then every
+/// built-in code of the closed catalog ([`BuiltInCode`]).
 pub const ERROR_CODE_FIXED: &[ValueGroup] = &[
     ValueGroup::Listed(&[NO_ERROR_CODE]),
-    ValueGroup::Codes(<OperationalCode as CodeEnum>::CATALOG),
-    ValueGroup::Codes(<ContractCode as CodeEnum>::CATALOG),
-    ValueGroup::Codes(<RetrievalCode as CodeEnum>::CATALOG),
-    ValueGroup::Codes(<OutcomeCode as CodeEnum>::CATALOG),
+    ValueGroup::BuiltInCodes,
 ];
 
 /// The values of the `error_code` label: no code, every built-in task code,
@@ -265,6 +286,55 @@ pub trait LabelValue: Copy {
     /// The position of this value in the value list of its label (see
     /// [`LabelValues`]).
     fn position(self) -> u32;
+}
+
+/// The index of `value` in `all`, the list of every value of its type.
+///
+/// Panics when `all` does not hold `value`: the lists are the `ALL` arrays
+/// of closed enums, so a missing value is a defect of the list.
+fn index_in<T: PartialEq + Copy>(all: &[T], value: T) -> u32 {
+    match all.iter().position(|candidate| *candidate == value) {
+        Some(index) => u32::try_from(index).unwrap_or(u32::MAX),
+        None => panic!("a closed label enum lists every one of its values"),
+    }
+}
+
+/// A closed label enum: one variant per value, each with its text, in
+/// order. The position of a variant is its index.
+macro_rules! closed_label {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $count:literal {
+            $($variant:ident => $text:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            /// Every value, in order.
+            pub const ALL: [Self; $count] = [$(Self::$variant),+];
+
+            /// The label text.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+
+        impl LabelValue for $name {
+            const VALUES: LabelValues =
+                LabelValues::Fixed(&[ValueGroup::Listed(&[$($text),+])]);
+
+            fn position(self) -> u32 {
+                index_in(&Self::ALL, self)
+            }
+        }
+    };
 }
 
 /// The `execution` and the `kind` labels: the execution class of a task, and
@@ -300,88 +370,21 @@ impl LabelValue for TaskAttemptOutcome {
     }
 }
 
-/// The `reason` label of `horsies.task.starts.refused`.
-impl LabelValue for StopReason {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
-        "claim_lost",
-        "ownership_unconfirmed",
-        "workflow_stopped",
-        "task_expired",
-        "node_not_linked",
-        "orphan_cancelled",
-        "start_refused",
-    ])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::ClaimLost => 0,
-            Self::OwnershipUnconfirmed => 1,
-            Self::WorkflowStopped => 2,
-            Self::TaskExpired => 3,
-            Self::NodeNotLinked => 4,
-            Self::OrphanCancelled => 5,
-            Self::StartRefused => 6,
-        }
+closed_label! {
+    /// Why a held end was sent again (the `cause` label of
+    /// `horsies.finalize.retries`).
+    ResendCause, 2 {
+        SendFailed => "send_failed",
+        QueueFull => "queue_full",
     }
 }
 
-/// Stage of a finalize retry write (deferred to task-path phase).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum WriteStage {
-    PhaseOne,
-    TimeoutWrite,
-    CrashRecovery,
-    UnstartedRelease,
-}
-
-impl WriteStage {
-    pub(crate) fn log_name(self) -> &'static str {
-        match self {
-            Self::PhaseOne => "phase1_persist",
-            Self::TimeoutWrite => "timeout_write",
-            Self::CrashRecovery => "future",
-            Self::UnstartedRelease => "unstarted_release",
-        }
-    }
-}
-
-/// The `stage` label of `horsies.finalize.retries`: the stage names of the
-/// finalize log lines.
-impl LabelValue for WriteStage {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
-        "phase1_persist",
-        "timeout_write",
-        "future",
-        "unstarted_release",
-    ])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::PhaseOne => 0,
-            Self::TimeoutWrite => 1,
-            Self::CrashRecovery => 2,
-            Self::UnstartedRelease => 3,
-        }
-    }
-}
-
-/// Source state of a released unstarted attempt (deferred to task-path phase).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum UnstartedReleased {
-    FromClaimed,
-    FromRunning,
-}
-
-/// The `from` label of `horsies.finalize.unstarted_released`: the status
-/// that the release of the unstarted attempt returned the row from.
-impl LabelValue for UnstartedReleased {
-    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&["claimed", "running"])]);
-
-    fn position(self) -> u32 {
-        match self {
-            Self::FromClaimed => 0,
-            Self::FromRunning => 1,
-        }
+closed_label! {
+    /// The bound that the held end store refused an end at (the `bound`
+    /// label of `horsies.finalize.held_ends.refused`).
+    HeldEndBound, 2 {
+        Count => "count",
+        Bytes => "bytes",
     }
 }
 
@@ -588,8 +591,7 @@ impl LabelValue for ReplaceReason {
     }
 }
 
-/// What the reaper did to a task row (the `action` label of
-/// the recovered-tasks metric, and the `action` of a `TaskRecovered` event).
+/// What the reaper did to a task row (the `action` of a `TaskRecovered` event).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
 pub enum RecoveryAction {
     /// A stale RUNNING row failed.
@@ -634,8 +636,35 @@ impl LabelValue for RecoveryAction {
     }
 }
 
-/// One step of a reaper pass (the `step` label of
-/// `horsies.recovery.pass.failures`), in the order of the pass.
+closed_label! {
+    /// What a reaper pass changed (the `action` label of
+    /// `horsies.recovery.rows`): one value per kind of row that a pass
+    /// moves, so each count is exact.
+    ReaperAction, 18 {
+        WorkerDeclaredDead => "worker_declared_dead",
+        WorkerReaped => "worker_reaped",
+        DeadWorkerClaimReleased => "dead_worker_claim_released",
+        ClaimLeaseExpired => "claim_lease_expired",
+        TaskRunExpiredBeforeAttempt => "task_run_expired_before_attempt",
+        TaskRunExpiredWhileQueuePaused => "task_run_expired_while_queue_paused",
+        TaskRunExpiredWaitingForPlace => "task_run_expired_waiting_for_place",
+        WorkflowRunExpiredWaitingForPlace => "workflow_run_expired_waiting_for_place",
+        WorkflowRunCancelledByEndWindowWaitingForPlace =>
+            "workflow_run_cancelled_by_end_window_waiting_for_place",
+        ArrivalAdmitted => "arrival_admitted",
+        ArrivalQueued => "arrival_queued",
+        ArrivalRefused => "arrival_refused",
+        WorkflowArrivalAdmitted => "workflow_arrival_admitted",
+        WorkflowArrivalQueued => "workflow_arrival_queued",
+        WorkflowArrivalRefused => "workflow_arrival_refused",
+        LimitWaiterPromoted => "limit_waiter_promoted",
+        IdleLimitKeySwept => "idle_limit_key_swept",
+        ChangeWaiterWoken => "change_waiter_woken",
+    }
+}
+
+/// One step of a reaper pass of the 0.8 reaper gate machinery, in the order of the pass. No metric
+/// carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecoveryStep {
     /// The tasks of workers whose liveness lock stays free.
@@ -736,6 +765,69 @@ impl LabelValue for RecoveryStep {
             Self::KeyReservationCleanup => 11,
             Self::PartitionPruning => 12,
         }
+    }
+}
+
+closed_label! {
+    /// The part of a reaper pass that failed (the `step` label of
+    /// `horsies.recovery.pass.failures`). The pass stops at its first
+    /// failure, and its error names one of these parts.
+    PassFailure, 3 {
+        DatabaseSteps => "database_steps",
+        PartitionMaintenance => "partition_maintenance",
+        Relay => "relay",
+    }
+}
+
+closed_label! {
+    /// Why this worker did not write the end of a wake-up (the `cause` label
+    /// of `horsies.workflow.wake_ups.unwritten`). Recovery decides each run.
+    WakeUpUnwrittenCause, 4 {
+        LostWithChild => "lost_with_child",
+        EndUnknown => "end_unknown",
+        NotDispatched => "not_dispatched",
+        NotBegun => "not_begun",
+    }
+}
+
+closed_label! {
+    /// The database that a relay pass reads (the `source` label of
+    /// `horsies.relay.commands`).
+    RelaySource, 2 {
+        HorsiesDatabase => "horsies_database",
+        AppDatabase => "app_database",
+    }
+}
+
+closed_label! {
+    /// What a relay pass did with a command (the `result` label of
+    /// `horsies.relay.commands`).
+    RelayResult, 6 {
+        Applied => "applied",
+        Replayed => "replayed",
+        Refused => "refused",
+        AlreadyAppliedCleaned => "already_applied_cleaned",
+        Deferred => "deferred",
+        Failed => "failed",
+    }
+}
+
+/// The `seat_end` label of `horsies.workflow.wake_ups`: the seat end code
+/// that the end of the wake-up wrote.
+impl LabelValue for SeatEndCode {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::SeatEnds]);
+
+    fn position(self) -> u32 {
+        index_in(&SeatEndCode::ALL, self)
+    }
+}
+
+/// The `cause` label of `horsies.schedule.fires.refused`.
+impl LabelValue for ScheduleRefusalCause {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::ScheduleRefusals]);
+
+    fn position(self) -> u32 {
+        index_in(&ScheduleRefusalCause::ALL, self)
     }
 }
 
@@ -1033,30 +1125,20 @@ mod tests {
             TaskAttemptOutcome::WorkerFailure,
             TaskAttemptOutcome::Cancelled,
         ]);
-        assert_positions(&[
-            StopReason::ClaimLost,
-            StopReason::OwnershipUnconfirmed,
-            StopReason::WorkflowStopped,
-            StopReason::TaskExpired,
-            StopReason::NodeNotLinked,
-            StopReason::OrphanCancelled,
-            StopReason::StartRefused,
-        ]);
-        assert_positions(&[
-            WriteStage::PhaseOne,
-            WriteStage::TimeoutWrite,
-            WriteStage::CrashRecovery,
-            WriteStage::UnstartedRelease,
-        ]);
-        assert_positions(&[
-            UnstartedReleased::FromClaimed,
-            UnstartedReleased::FromRunning,
-        ]);
         assert_positions(&MetricId::ALL);
         assert_positions(&ReleaseReason::ALL);
         assert_positions(&ReplaceReason::ALL);
         assert_positions(&RecoveryAction::ALL);
         assert_positions(&RecoveryStep::ALL);
+        assert_positions(&PassFailure::ALL);
+        assert_positions(&ReaperAction::ALL);
+        assert_positions(&WakeUpUnwrittenCause::ALL);
+        assert_positions(&RelaySource::ALL);
+        assert_positions(&RelayResult::ALL);
+        assert_positions(&ResendCause::ALL);
+        assert_positions(&HeldEndBound::ALL);
+        assert_positions(&SeatEndCode::ALL);
+        assert_positions(&ScheduleRefusalCause::ALL);
         assert_positions(&ClaimPassResult::ALL);
         assert_positions(&MemoryProcess::ALL);
         assert_positions(&EventDropCause::ALL);
@@ -1089,16 +1171,6 @@ mod tests {
         ] {
             assert_eq!(text_of(outcome), outcome.to_string());
         }
-        for stage in [
-            WriteStage::PhaseOne,
-            WriteStage::TimeoutWrite,
-            WriteStage::CrashRecovery,
-            WriteStage::UnstartedRelease,
-        ] {
-            assert_eq!(text_of(stage), stage.log_name());
-        }
-        assert_eq!(text_of(UnstartedReleased::FromClaimed), "claimed");
-        assert_eq!(text_of(UnstartedReleased::FromRunning), "running");
         for step in RecoveryStep::ALL {
             assert_eq!(text_of(step), step.as_str());
         }
@@ -1111,11 +1183,10 @@ mod tests {
     fn error_code_values_hold_no_code_then_every_built_in_code_once() {
         let texts = group_texts(ERROR_CODE_FIXED);
         assert_eq!(texts.first(), Some(&NO_ERROR_CODE));
-        let built_in = OperationalCode::ALL.len()
-            + ContractCode::ALL.len()
-            + RetrievalCode::ALL.len()
-            + OutcomeCode::ALL.len();
-        assert_eq!(texts.len(), 1 + built_in);
+        assert_eq!(texts.len(), 1 + BuiltInCode::ALL.len());
+        for code in BuiltInCode::ALL {
+            assert!(texts.contains(&code.as_str()), "{code:?}");
+        }
         let unique: std::collections::HashSet<&str> = texts.iter().copied().collect();
         assert_eq!(unique.len(), texts.len());
         assert!(!texts.contains(&DeclaredSource::CustomErrorCodes.fallback()));

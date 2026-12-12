@@ -12,13 +12,15 @@
 
 use std::time::Duration;
 
+use crate::broker::schedules::ScheduleRefusalCause;
+use crate::catalog::SeatEndCode;
 use crate::telemetry::labels::{
-    ClaimPassResult, DeclaredSource, EventDropCause, FleetQuery, FleetWorkerState, LabelName,
-    LabelValue, LabelValues, LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, ProcessFact,
-    RecoveryAction, RecoveryStep, ReleaseReason, ReplaceReason, SpanReadFailure, TelemetryPart,
-    UnstartedReleased, WriteStage, ERROR_CODE_VALUES, SEND_RESULT_VALUES,
+    ClaimPassResult, DeclaredSource, EventDropCause, FleetQuery, FleetWorkerState, HeldEndBound,
+    LabelName, LabelValue, LabelValues, LiveTaskStatus, LiveWorkflowStatus, MemoryProcess,
+    PassFailure, ProcessFact, ReaperAction, RelayResult, RelaySource, ReleaseReason, ReplaceReason,
+    ResendCause, SpanReadFailure, TelemetryPart, WakeUpUnwrittenCause, ERROR_CODE_VALUES,
+    SEND_RESULT_VALUES,
 };
-use crate::worker::executor::protocol::StopReason;
 use crate::{Execution, TaskAttemptOutcome};
 
 /// The upper bounds of the buckets of every duration histogram. A duration
@@ -203,18 +205,19 @@ pub enum MetricId {
     TaskRecordDuration,
     TaskRetries,
     TaskClaimsReleased,
-    TaskStartsRefused,
     FinalizeRetries,
     FinalizeHeldBytes,
     FinalizeHeldEnds,
-    FinalizeUnheldEnds,
+    FinalizeHeldEndsRefused,
     FinalizeSpanEnded,
-    FinalizeQueueFull,
-    FinalizeUnstartedReleased,
-    RecoveryTasks,
+    RecoveryRows,
     RecoveryPassFailures,
-    RecoveryGateLost,
-    RecoveryGateBusyPastBound,
+    WorkflowWakeUps,
+    WorkflowWakeUpsUnwritten,
+    WorkflowWakeUpDuration,
+    WorkflowStepsRecorded,
+    ScheduleFiresRefused,
+    RelayCommands,
     ChildrenStarted,
     ChildrenReplaced,
     ChildBootDuration,
@@ -250,7 +253,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -259,18 +262,19 @@ impl MetricId {
         Self::TaskRecordDuration,
         Self::TaskRetries,
         Self::TaskClaimsReleased,
-        Self::TaskStartsRefused,
         Self::FinalizeRetries,
         Self::FinalizeHeldBytes,
         Self::FinalizeHeldEnds,
-        Self::FinalizeUnheldEnds,
+        Self::FinalizeHeldEndsRefused,
         Self::FinalizeSpanEnded,
-        Self::FinalizeQueueFull,
-        Self::FinalizeUnstartedReleased,
-        Self::RecoveryTasks,
+        Self::RecoveryRows,
         Self::RecoveryPassFailures,
-        Self::RecoveryGateLost,
-        Self::RecoveryGateBusyPastBound,
+        Self::WorkflowWakeUps,
+        Self::WorkflowWakeUpsUnwritten,
+        Self::WorkflowWakeUpDuration,
+        Self::WorkflowStepsRecorded,
+        Self::ScheduleFiresRefused,
+        Self::RelayCommands,
         Self::ChildrenStarted,
         Self::ChildrenReplaced,
         Self::ChildBootDuration,
@@ -315,18 +319,19 @@ impl MetricId {
             Self::TaskRecordDuration => &TASK_RECORD_DURATION,
             Self::TaskRetries => &TASK_RETRIES,
             Self::TaskClaimsReleased => &TASK_CLAIMS_RELEASED,
-            Self::TaskStartsRefused => &TASK_STARTS_REFUSED,
             Self::FinalizeRetries => &FINALIZE_RETRIES,
             Self::FinalizeHeldBytes => &FINALIZE_HELD_BYTES,
             Self::FinalizeHeldEnds => &FINALIZE_HELD_ENDS,
-            Self::FinalizeUnheldEnds => &FINALIZE_UNHELD_ENDS,
+            Self::FinalizeHeldEndsRefused => &FINALIZE_HELD_ENDS_REFUSED,
             Self::FinalizeSpanEnded => &FINALIZE_SPAN_ENDED,
-            Self::FinalizeQueueFull => &FINALIZE_QUEUE_FULL,
-            Self::FinalizeUnstartedReleased => &FINALIZE_UNSTARTED_RELEASED,
-            Self::RecoveryTasks => &RECOVERY_TASKS,
+            Self::RecoveryRows => &RECOVERY_ROWS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
-            Self::RecoveryGateLost => &RECOVERY_GATE_LOST,
-            Self::RecoveryGateBusyPastBound => &RECOVERY_GATE_BUSY_PAST_BOUND,
+            Self::WorkflowWakeUps => &WORKFLOW_WAKE_UPS,
+            Self::WorkflowWakeUpsUnwritten => &WORKFLOW_WAKE_UPS_UNWRITTEN,
+            Self::WorkflowWakeUpDuration => &WORKFLOW_WAKE_UP_DURATION,
+            Self::WorkflowStepsRecorded => &WORKFLOW_STEPS_RECORDED,
+            Self::ScheduleFiresRefused => &SCHEDULE_FIRES_REFUSED,
+            Self::RelayCommands => &RELAY_COMMANDS,
             Self::ChildrenStarted => &CHILDREN_STARTED,
             Self::ChildrenReplaced => &CHILDREN_REPLACED,
             Self::ChildBootDuration => &CHILD_BOOT_DURATION,
@@ -478,27 +483,15 @@ static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
     }],
 };
 
-static TASK_STARTS_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.task.starts.refused",
-    kind: MetricKind::Counter,
-    unit: MetricUnit::Count,
-    recorder: Recorder::Worker,
-    help: "Attempts that stopped before the child set the task RUNNING, by reason.",
-    labels: &[LabelSpec {
-        name: LabelName::Reason,
-        values: <StopReason as LabelValue>::VALUES,
-    }],
-};
-
 static FINALIZE_RETRIES: MetricSpec = MetricSpec {
     name: "horsies.finalize.retries",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Outcome writes that were sent again after a failure, by write stage.",
+    help: "Attempt end writes that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.",
     labels: &[LabelSpec {
-        name: LabelName::Stage,
-        values: <WriteStage as LabelValue>::VALUES,
+        name: LabelName::ResendCause,
+        values: <ResendCause as LabelValue>::VALUES,
     }],
 };
 
@@ -520,13 +513,16 @@ static FINALIZE_HELD_ENDS: MetricSpec = MetricSpec {
     labels: &[],
 };
 
-static FINALIZE_UNHELD_ENDS: MetricSpec = MetricSpec {
-    name: "horsies.finalize.unheld_ends",
+static FINALIZE_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.finalize.held_ends.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends that the worker did not hold and wrote with one send: no held results budget, the held ends at the seat count, or a result larger than the free budget.",
-    labels: &[],
+    help: "Attempt ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
+    labels: &[LabelSpec {
+        name: LabelName::Bound,
+        values: <HeldEndBound as LabelValue>::VALUES,
+    }],
 };
 
 static FINALIZE_SPAN_ENDED: MetricSpec = MetricSpec {
@@ -538,36 +534,15 @@ static FINALIZE_SPAN_ENDED: MetricSpec = MetricSpec {
     labels: &[],
 };
 
-static FINALIZE_QUEUE_FULL: MetricSpec = MetricSpec {
-    name: "horsies.finalize.queue_full",
+static RECOVERY_ROWS: MetricSpec = MetricSpec {
+    name: "horsies.recovery.rows",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Plain-success rows that the finalize batcher did not queue because its queue held its bound; each row was not sent and did not change.",
-    labels: &[],
-};
-
-static FINALIZE_UNSTARTED_RELEASED: MetricSpec = MetricSpec {
-    name: "horsies.finalize.unstarted_released",
-    kind: MetricKind::Counter,
-    unit: MetricUnit::Count,
-    recorder: Recorder::Worker,
-    help: "Attempts whose child ran no task code because its start was not confirmed, returned to the queue with no attempt charged, by the status they were released from.",
-    labels: &[LabelSpec {
-        name: LabelName::From,
-        values: <UnstartedReleased as LabelValue>::VALUES,
-    }],
-};
-
-static RECOVERY_TASKS: MetricSpec = MetricSpec {
-    name: "horsies.recovery.tasks",
-    kind: MetricKind::Counter,
-    unit: MetricUnit::Count,
-    recorder: Recorder::Worker,
-    help: "Task rows that the reaper recovered, by action.",
+    help: "Rows that a reaper pass of the worker changed, by action.",
     labels: &[LabelSpec {
         name: LabelName::Action,
-        values: <RecoveryAction as LabelValue>::VALUES,
+        values: <ReaperAction as LabelValue>::VALUES,
     }],
 };
 
@@ -576,29 +551,89 @@ static RECOVERY_PASS_FAILURES: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Reaper passes in which a recovery step failed, by step.",
+    help: "Reaper passes of the worker that stopped at a failure, by the part that failed.",
     labels: &[LabelSpec {
         name: LabelName::Step,
-        values: <RecoveryStep as LabelValue>::VALUES,
+        values: <PassFailure as LabelValue>::VALUES,
     }],
 };
 
-static RECOVERY_GATE_LOST: MetricSpec = MetricSpec {
-    name: "horsies.recovery.gate.lost",
+static WORKFLOW_WAKE_UPS: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_ups",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Reaper passes that lost the cluster-wide reaper gate and stopped or ended without it.",
+    help: "Wake-ups of workflow runs whose end this worker wrote, by seat end. The seat end tells if the run waits, ended, or was quarantined.",
+    labels: &[LabelSpec {
+        name: LabelName::SeatEnd,
+        values: <SeatEndCode as LabelValue>::VALUES,
+    }],
+};
+
+static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_ups.unwritten",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Wake-ups whose end this worker did not write; recovery decides each run. By cause.",
+    labels: &[LabelSpec {
+        name: LabelName::WakeUpCause,
+        values: <WakeUpUnwrittenCause as LabelValue>::VALUES,
+    }],
+};
+
+static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_up.duration",
+    kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
+    unit: MetricUnit::Seconds,
+    recorder: Recorder::Worker,
+    help: "Time from the placement of a wake-up on a child to its end that the worker saw.",
     labels: &[],
 };
 
-static RECOVERY_GATE_BUSY_PAST_BOUND: MetricSpec = MetricSpec {
-    name: "horsies.recovery.gate.busy_past_bound",
+static WORKFLOW_STEPS_RECORDED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.steps.recorded",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Runs of reaper intervals in which another session held the cluster-wide reaper gate past the idle bound of the gate plus one check interval; one per run.",
+    help: "Steps that the wake-ups of this worker recorded.",
     labels: &[],
+};
+
+static SCHEDULE_FIRES_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.schedule.fires.refused",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Fire times of schedules that the scheduler of this worker refused, by schedule and cause. The schedule moves on and never fires the slot again.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Schedule,
+            values: LabelValues::Declared(DeclaredSource::ScheduleNames),
+        },
+        LabelSpec {
+            name: LabelName::RefusalCause,
+            values: <ScheduleRefusalCause as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static RELAY_COMMANDS: MetricSpec = MetricSpec {
+    name: "horsies.relay.commands",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Caller commands that a relay pass of this worker handled, by source database and result. A refused command has its answer stored for the caller.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Source,
+            values: <RelaySource as LabelValue>::VALUES,
+        },
+        LabelSpec {
+            name: LabelName::Result,
+            values: <RelayResult as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static CHILDREN_STARTED: MetricSpec = MetricSpec {

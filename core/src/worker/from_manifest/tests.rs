@@ -104,7 +104,6 @@ pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["claim"]["cluster_wide_cap"] = json!({"kind": "NO_LIMIT"});
     document["retention"]["queue_retention"] = json!({});
-    document["tasks"] = json!({TASK_NAME: {"execution": "ISOLATED", "error_codes": []}});
     document["child_launch"] = json!({
         "command": {
             "program": command.program.to_string_lossy(),

@@ -1,0 +1,273 @@
+//! The worker state snapshots: a service loop that writes one row of
+//! `horsies_worker_states` at each snapshot interval, with the seats, the
+//! child processes, the held work and the state of the metrics endpoint, and
+//! gives the same values to the snapshot gauges of the worker.
+//!
+//! One snapshot reads the slot board once ([`ChildrenView::board_facts`]),
+//! the held work of the worker once, and the process table once; the row and
+//! the gauges hold the same values. A snapshot that cannot be written is
+//! logged with its cause, and the next interval writes again. The loop writes
+//! one snapshot at its start and one more after its stop request, so the
+//! last row shows the worker as it stopped.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sysinfo::{Pid, System};
+use tokio_util::sync::CancellationToken;
+
+use super::child_exits::Dispatched;
+use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::children::{BoardFacts, ChildrenView};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
+use crate::worker::worker::WorkerCoordinator;
+use crate::worker::worker_state::{
+    collect_resource_metrics, is_valid_profile_name, ClassCounts, ParentRss, ResourceMetrics,
+    TelemetryState, WorkerStateSnapshot,
+};
+
+/// What the snapshot loop of a worker holds.
+pub(super) struct SnapshotLoop {
+    pub(super) coordinator: Arc<WorkerCoordinator>,
+    pub(super) children: ChildrenView,
+    pub(super) dispatched: Arc<Dispatched>,
+    pub(super) telemetry: WorkerTelemetry,
+    pub(super) endpoint: WorkerEndpoint,
+    pub(super) facts: StaticFacts,
+    pub(super) every: Duration,
+}
+
+/// The facts of a worker that do not change while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StaticFacts {
+    pub(super) started_at: DateTime<Utc>,
+    pub(super) pid: i32,
+    pub(super) hostname: String,
+    /// The profile name when it fits the column, else none.
+    pub(super) profile_name: Option<String>,
+    pub(super) queue_ids: Vec<i16>,
+}
+
+impl StaticFacts {
+    /// The facts of the worker process of `profile` that serves
+    /// `queue_ids`, started at `started_at`.
+    pub(super) fn of_process(
+        profile: &str,
+        queue_ids: Vec<i16>,
+        started_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            started_at,
+            pid: i32::try_from(std::process::id()).unwrap_or(i32::MAX),
+            hostname: gethostname::gethostname().to_string_lossy().into_owned(),
+            profile_name: match is_valid_profile_name(profile) {
+                true => Some(profile.to_owned()),
+                false => None,
+            },
+            queue_ids,
+        }
+    }
+}
+
+/// What a snapshot reads of the held work of the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HeldWork {
+    /// The dispatched attempts, by the class of their row.
+    pub(super) attempts: ClassCounts,
+    pub(super) wake_ups: usize,
+}
+
+/// The snapshot of the worker `worker_id` from what one round read. Pure.
+pub(super) fn snapshot_of(
+    worker_id: i32,
+    facts: &StaticFacts,
+    board: &BoardFacts,
+    held: HeldWork,
+    resources: ResourceMetrics,
+    telemetry_state: TelemetryState,
+) -> WorkerStateSnapshot {
+    let to_i32 = |count: u32| i32::try_from(count).unwrap_or(i32::MAX);
+    WorkerStateSnapshot {
+        worker_id,
+        snapshot_at: None,
+        worker_started_at: facts.started_at,
+        memory_bytes: resources.memory_bytes,
+        children_memory_bytes: resources.children_memory_bytes,
+        pid: facts.pid,
+        cpu_millicores: resources.cpu_millicores,
+        attempts_running: to_i32(held.attempts.total()),
+        attempts_claimed: 0,
+        wake_ups_running: i32::try_from(held.wake_ups).unwrap_or(i32::MAX),
+        seats_isolated: to_i32(board.seats.isolated),
+        seats_shared_async: to_i32(board.seats.shared_async),
+        seats_shared_thread: to_i32(board.seats.shared_thread),
+        seats_down: to_i32(board.seats_down.total()),
+        child_process_count: i32::try_from(board.children.len()).unwrap_or(i32::MAX),
+        tasks_without_body_count: 0,
+        telemetry_state,
+        queue_ids: facts.queue_ids.clone(),
+        children: board.children.clone(),
+        tasks_without_body: Vec::new(),
+        hostname: facts.hostname.clone(),
+        profile_name: facts.profile_name.clone(),
+    }
+}
+
+impl SnapshotLoop {
+    /// Writes a snapshot at the start and at each interval until `stop`,
+    /// then one more. Returns at the stop.
+    pub(super) async fn run(&self, stop: &CancellationToken) {
+        let mut system = match System::new() {
+            Ok(system) => Some(system),
+            Err(cause) => {
+                tracing::warn!(
+                    %cause,
+                    "the process table is not readable ({cause}); the worker state snapshots hold \
+                     no memory or cpu reading"
+                );
+                None
+            }
+        };
+        loop {
+            self.snapshot_once(system.as_mut()).await;
+            tokio::select! {
+                () = stop.cancelled() => break,
+                () = tokio::time::sleep(self.every) => {}
+            }
+        }
+        self.snapshot_once(system.as_mut()).await;
+    }
+
+    /// One snapshot: the gauges, then the row.
+    async fn snapshot_once(&self, system: Option<&mut System>) {
+        let board = self.children.board_facts();
+        let held = HeldWork {
+            attempts: self.dispatched.attempts.counts_by_class(),
+            wake_ups: self.dispatched.wake_ups.held_count(),
+        };
+        let pid = Pid::from_u32(u32::try_from(self.facts.pid).unwrap_or(0));
+        let child_pids: Vec<Pid> = board
+            .children
+            .iter()
+            .filter_map(|child| u32::try_from(child.pid).ok().map(Pid::from_u32))
+            .collect();
+        let resources = match system {
+            Some(system) => collect_resource_metrics(system, pid, &child_pids),
+            None => ResourceMetrics::default(),
+        };
+        self.record_gauges(&board, held, resources);
+        let snapshot = snapshot_of(
+            self.coordinator.worker_id(),
+            &self.facts,
+            &board,
+            held,
+            resources,
+            self.endpoint.telemetry_state(),
+        );
+        if let Err(error) = self.coordinator.write_worker_state(&snapshot).await {
+            tracing::warn!(
+                worker_id = snapshot.worker_id,
+                %error,
+                "the worker state snapshot was not written ({error}); the next interval writes \
+                 again"
+            );
+        }
+    }
+
+    /// The snapshot gauges with the values of the row.
+    fn record_gauges(&self, board: &BoardFacts, held: HeldWork, resources: ResourceMetrics) {
+        self.telemetry.slots_read(board.seats, board.seats_down);
+        self.telemetry
+            .held_rows_read(crate::telemetry::worker::SeatsInUse::Counted(held.attempts));
+        self.telemetry
+            .parent_rss_read(match resources.memory_bytes {
+                Some(bytes) => ParentRss::Bytes(u64::try_from(bytes).unwrap_or(0)),
+                None => ParentRss::Unreadable,
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::worker_state::{ChildMode, ChildProcessFact, ChildState};
+
+    fn facts() -> StaticFacts {
+        StaticFacts::of_process("default", vec![1, 2], Utc::now())
+    }
+
+    #[test]
+    fn a_snapshot_holds_the_seats_the_children_the_held_work_and_the_endpoint_state() {
+        let board = BoardFacts {
+            seats: ClassCounts {
+                isolated: 2,
+                shared_async: 8,
+                shared_thread: 0,
+            },
+            seats_down: ClassCounts {
+                isolated: 1,
+                shared_async: 0,
+                shared_thread: 0,
+            },
+            children: vec![ChildProcessFact {
+                pid: 4242,
+                mode: ChildMode::SharedAsync,
+                state: ChildState::Draining,
+                occupants: 3,
+                stuck: 0,
+            }],
+        };
+        let held = HeldWork {
+            attempts: ClassCounts {
+                isolated: 1,
+                shared_async: 2,
+                shared_thread: 0,
+            },
+            wake_ups: 4,
+        };
+
+        let snapshot = snapshot_of(
+            9,
+            &facts(),
+            &board,
+            held,
+            ResourceMetrics {
+                memory_bytes: Some(1_000),
+                children_memory_bytes: None,
+                cpu_millicores: Some(250),
+            },
+            TelemetryState::Serving,
+        );
+
+        assert_eq!(snapshot.worker_id, 9);
+        assert_eq!(snapshot.attempts_running, 3);
+        assert_eq!(snapshot.wake_ups_running, 4);
+        assert_eq!(snapshot.seats_isolated, 2);
+        assert_eq!(snapshot.seats_shared_async, 8);
+        assert_eq!(snapshot.seats_down, 1);
+        assert_eq!(snapshot.child_process_count, 1);
+        assert_eq!(snapshot.children, board.children);
+        assert_eq!(snapshot.telemetry_state, TelemetryState::Serving);
+        assert_eq!(snapshot.queue_ids, vec![1, 2]);
+        assert_eq!(snapshot.memory_bytes, Some(1_000));
+        assert!(snapshot.validated_and_normalized().is_ok());
+    }
+
+    #[test]
+    fn a_profile_name_outside_the_column_rule_is_no_profile_name() {
+        let facts = StaticFacts::of_process("bad name!", Vec::new(), Utc::now());
+        assert_eq!(facts.profile_name, None);
+        let facts = StaticFacts::of_process("default", Vec::new(), Utc::now());
+        assert_eq!(facts.profile_name.as_deref(), Some("default"));
+    }
+}

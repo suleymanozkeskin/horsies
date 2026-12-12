@@ -18,35 +18,37 @@
 //! past the series bound of its metric is counted by the registry; an event
 //! that is not queued is counted here.
 
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
-use crate::core::task::{DeclaredErrorCodes, Execution};
+use crate::broker::schedules::ScheduleRefusalCause;
+use crate::catalog::SeatEndCode;
+use crate::core::task::Execution;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent, WorkerIdText};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
-    ClaimPassResult, EventDropCause, MemoryProcess, RecoveryAction, RecoveryStep, ReleaseReason,
-    ReplaceReason, UnstartedReleased, WriteStage,
+    ClaimPassResult, EventDropCause, HeldEndBound, MemoryProcess, PassFailure, ReaperAction,
+    RelayResult, RelaySource, ReleaseReason, ReplaceReason, ResendCause, WakeUpUnwrittenCause,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
 };
-use crate::worker::executor::protocol::StopReason;
 use crate::TaskAttemptOutcome;
 
-// Deferred to observability phase
-// mod end_points;
-// mod points;
-// mod recovery_points;
+mod end_points;
+mod points;
+mod recovery_points;
 mod slot_points;
-// mod snapshot_points;
-// #[cfg(test)]
-// mod tests;
+mod snapshot_points;
+#[cfg(test)]
+mod tests;
+mod workflow_points;
+
+pub(crate) use snapshot_points::SeatsInUse;
 
 /// The most events that wait in the event queue of a worker. An offer to a
 /// full queue drops its event.
@@ -118,41 +120,9 @@ pub enum EventRoute {
     HandlerChildLink(EventLink),
 }
 
-/// The custom error codes that each task of a worker declares: the
-/// `error_codes` of each task of the worker manifest. The `error_code` label
-/// of a custom code is the code when its task declares it, else `undeclared`.
-#[derive(Debug, Clone, Default)]
-pub struct DeclaredCodesByTask {
-    by_task: HashMap<String, DeclaredErrorCodes>,
-    /// The set of a task that the worker manifest does not name.
-    none: DeclaredErrorCodes,
-}
-
-impl DeclaredCodesByTask {
-    /// The declared codes of each task, by task name.
-    pub fn new(by_task: HashMap<String, DeclaredErrorCodes>) -> Self {
-        Self {
-            by_task,
-            none: DeclaredErrorCodes::NONE,
-        }
-    }
-
-    /// No task declares a code.
-    pub fn none() -> Self {
-        Self::new(HashMap::new())
-    }
-
-    /// The codes that task `task_name` declares; none for a task that the
-    /// worker manifest does not name.
-    pub fn of(&self, task_name: &str) -> &DeclaredErrorCodes {
-        self.by_task.get(task_name).unwrap_or(&self.none)
-    }
-}
-
 /// The telemetry of a worker that records metrics.
 pub struct TelemetryOn {
     registry: Arc<Registry>,
-    codes: DeclaredCodesByTask,
     metrics: PointMetrics,
     events: EventRoute,
     /// The id of the worker, from the worker facts of `registry`: the
@@ -177,6 +147,8 @@ fn worker_id_of(registry: &Registry) -> Result<WorkerIdText, HandleRefused> {
 type TaskLabel = DeclaredValue<declared::TaskName>;
 /// The value of the `queue` label.
 type QueueLabel = DeclaredValue<declared::QueueName>;
+/// The value of the `schedule` label.
+type ScheduleLabel = DeclaredValue<declared::ScheduleName>;
 
 /// The metric handles that the points of a worker record.
 struct PointMetrics {
@@ -194,19 +166,20 @@ struct PointMetrics {
     record_duration: Histogram<(Execution,)>,
     retries: Counter<(TaskLabel, QueueLabel, ErrorCodeValue)>,
     claims_released: Counter<(ReleaseReason,)>,
-    starts_refused: Counter<(StopReason,)>,
-    finalize_retries: Counter<(WriteStage,)>,
+    finalize_retries: Counter<(ResendCause,)>,
     finalize_held_bytes: Gauge<()>,
     finalize_held_ends: Gauge<()>,
-    finalize_unheld_ends: Counter<()>,
+    finalize_held_ends_refused: Counter<(HeldEndBound,)>,
     finalize_span_ended: Counter<()>,
-    finalize_queue_full: Counter<()>,
-    finalize_unstarted_released: Counter<(UnstartedReleased,)>,
     claim_passes: Counter<(ClaimPassResult,)>,
-    recovery_tasks: Counter<(RecoveryAction,)>,
-    recovery_failures: Counter<(RecoveryStep,)>,
-    recovery_gate_lost: Counter<()>,
-    recovery_gate_busy_past_bound: Counter<()>,
+    recovery_rows: Counter<(ReaperAction,)>,
+    recovery_failures: Counter<(PassFailure,)>,
+    wake_ups: Counter<(SeatEndCode,)>,
+    wake_ups_unwritten: Counter<(WakeUpUnwrittenCause,)>,
+    wake_up_duration: Histogram<()>,
+    steps_recorded: Counter<()>,
+    fires_refused: Counter<(ScheduleLabel, ScheduleRefusalCause)>,
+    relay_commands: Counter<(RelaySource, RelayResult)>,
     children_started: Counter<(Execution,)>,
     children_replaced: Counter<(Execution, ReplaceReason)>,
     child_boot: Histogram<(Execution,)>,
@@ -232,19 +205,20 @@ impl PointMetrics {
             record_duration: registry.histogram(MetricId::TaskRecordDuration)?,
             retries: registry.counter(MetricId::TaskRetries)?,
             claims_released: registry.counter(MetricId::TaskClaimsReleased)?,
-            starts_refused: registry.counter(MetricId::TaskStartsRefused)?,
             finalize_retries: registry.counter(MetricId::FinalizeRetries)?,
             finalize_held_bytes: registry.gauge(MetricId::FinalizeHeldBytes)?,
             finalize_held_ends: registry.gauge(MetricId::FinalizeHeldEnds)?,
-            finalize_unheld_ends: registry.counter(MetricId::FinalizeUnheldEnds)?,
+            finalize_held_ends_refused: registry.counter(MetricId::FinalizeHeldEndsRefused)?,
             finalize_span_ended: registry.counter(MetricId::FinalizeSpanEnded)?,
-            finalize_queue_full: registry.counter(MetricId::FinalizeQueueFull)?,
-            finalize_unstarted_released: registry.counter(MetricId::FinalizeUnstartedReleased)?,
             claim_passes: registry.counter(MetricId::ClaimPasses)?,
-            recovery_tasks: registry.counter(MetricId::RecoveryTasks)?,
+            recovery_rows: registry.counter(MetricId::RecoveryRows)?,
             recovery_failures: registry.counter(MetricId::RecoveryPassFailures)?,
-            recovery_gate_lost: registry.counter(MetricId::RecoveryGateLost)?,
-            recovery_gate_busy_past_bound: registry.counter(MetricId::RecoveryGateBusyPastBound)?,
+            wake_ups: registry.counter(MetricId::WorkflowWakeUps)?,
+            wake_ups_unwritten: registry.counter(MetricId::WorkflowWakeUpsUnwritten)?,
+            wake_up_duration: registry.histogram(MetricId::WorkflowWakeUpDuration)?,
+            steps_recorded: registry.counter(MetricId::WorkflowStepsRecorded)?,
+            fires_refused: registry.counter(MetricId::ScheduleFiresRefused)?,
+            relay_commands: registry.counter(MetricId::RelayCommands)?,
             children_started: registry.counter(MetricId::ChildrenStarted)?,
             children_replaced: registry.counter(MetricId::ChildrenReplaced)?,
             child_boot: registry.histogram(MetricId::ChildBootDuration)?,
@@ -271,22 +245,16 @@ pub enum Emitted {
 
 impl TelemetryOn {
     /// Telemetry that records the metrics of `registry` and builds no event.
-    /// `codes` are the declared codes of each task, for the `error_code`
-    /// label; give the registry the same sets (`ErrorCodeValues::new`).
     ///
     /// Errors: [`HandleRefused`] when `registry` does not hold a metric of
     /// the points with the labels of the catalog, or has no worker facts
     /// ([`HandleRefused::NoWorkerFacts`]): a registry that
     /// [`Registry::for_worker`] did not build. Nothing is changed.
-    pub fn metrics_only(
-        registry: Arc<Registry>,
-        codes: DeclaredCodesByTask,
-    ) -> Result<Self, HandleRefused> {
+    pub fn metrics_only(registry: Arc<Registry>) -> Result<Self, HandleRefused> {
         Ok(Self {
             metrics: PointMetrics::of(&registry)?,
             worker_id: worker_id_of(&registry)?,
             registry,
-            codes,
             events: EventRoute::NoHandlerChild,
         })
     }
@@ -299,7 +267,6 @@ impl TelemetryOn {
     /// not hold `horsies.telemetry.events.dropped`. Nothing is changed.
     pub fn with_event_queue(
         registry: Arc<Registry>,
-        codes: DeclaredCodesByTask,
         capacity: NonZeroUsize,
         sent: SentEventTypes,
     ) -> Result<(Self, EventQueue), HandleRefused> {
@@ -309,7 +276,6 @@ impl TelemetryOn {
         let (link, queue) = event_link(capacity, dropped, sent);
         let on = Self {
             registry,
-            codes,
             metrics,
             events: EventRoute::HandlerChildLink(link),
             worker_id,

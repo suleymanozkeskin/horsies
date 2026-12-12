@@ -107,14 +107,6 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "reject_bytes": {"kind": "NO_LIMIT"}
         },
         "idempotency_key_horizon": 86_400_000_000_u64,
-        "tasks": {
-            "app.tasks.add": {"execution": "ISOLATED", "error_codes": []},
-            "app.tasks.fetch": {
-                "execution": "SHARED_ASYNC",
-                "error_codes": ["RATE_LIMITED", "NOT_FOUND"]
-            },
-            "app.tasks.resize": {"execution": "SHARED_THREAD", "error_codes": []}
-        },
         "handlers": {"kind": "NO_HANDLERS"},
         "worker_ended_spans": "NO_SPANS",
         "child_launch": {
@@ -211,11 +203,6 @@ fn a_complete_manifest_parses() {
             name: "batch".to_owned()
         }
     );
-    let fetch = &manifest.tasks["app.tasks.fetch"];
-    assert_eq!(fetch.execution, Execution::SharedAsync);
-    let codes: Vec<&str> = fetch.error_codes.iter().map(|code| code.as_str()).collect();
-    assert_eq!(codes, ["NOT_FOUND", "RATE_LIMITED"]);
-    assert!(manifest.tasks["app.tasks.add"].error_codes.is_empty());
     assert_eq!(manifest.child_launch.log_level, WorkerLogLevel::Info);
     match &manifest.claim.queues {
         Queues::Custom { queues } => {
@@ -332,30 +319,6 @@ fn an_unknown_field_or_a_missing_one_is_refused_with_its_path() {
     );
 }
 
-/// The parser applies the rules of a declared set
-/// (`DeclaredErrorCodes::parse`) and names the field of the task.
-#[test]
-fn a_bad_set_of_declared_codes_is_refused_at_the_task_field() {
-    for codes in [
-        json!(["RATE_LIMITED", "RATE_LIMITED"]),
-        json!(["rate_limited"]),
-        json!(["TimeoutError"]),
-        json!([""]),
-        json!(["TASK_TIMEOUT"]),
-        json!(["WORKFLOW_STOPPED"]),
-        json!([7]),
-        json!("RATE_LIMITED"),
-    ] {
-        let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-        document["tasks"]["app.tasks.fetch"]["error_codes"] = codes.clone();
-        let path = refused_path(&document);
-        assert!(
-            path.starts_with("tasks.app.tasks.fetch.error_codes"),
-            "{codes}: {path}"
-        );
-    }
-}
-
 /// The metrics endpoint is an address with a host and a port in 1 to
 /// 65535, or no endpoint; the field has no default.
 #[test]
@@ -421,18 +384,13 @@ fn a_metrics_endpoint_is_an_address_in_bounds_or_none() {
     assert!(parse_worker_manifest(&document.to_string()).is_err());
 }
 
-/// A task record holds both facts and nothing else.
+/// The manifest has no `tasks` section: the definitions of the app give
+/// the tasks, so a manifest that carries one is refused.
 #[test]
-fn a_task_record_without_its_codes_or_with_another_field_is_refused() {
+fn a_manifest_with_a_tasks_section_is_refused() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["tasks"]["app.tasks.add"] = json!({"execution": "ISOLATED"});
-    assert!(refused_path(&document).starts_with("tasks."));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["tasks"]["app.tasks.add"] = json!("ISOLATED");
-    assert!(refused_path(&document).starts_with("tasks."));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["tasks"]["app.tasks.add"]["queue"] = json!("default");
-    assert!(refused_path(&document).starts_with("tasks."));
+    document["tasks"] = json!({"app.tasks.add": {"execution": "ISOLATED", "error_codes": []}});
+    assert!(refused_path(&document).starts_with("tasks"));
 }
 
 /// The handlers of the app parse with their names and types, in order;
@@ -536,25 +494,6 @@ fn the_handler_fields_are_required_and_closed() {
             "a manifest without {field} is refused"
         );
     }
-}
-
-/// The declared codes of a parsed task give the label of each error code.
-#[test]
-fn the_declared_codes_of_a_task_give_its_error_code_labels() {
-    use crate::core::task::{
-        error_code_label, CustomCode, ErrorCodeLabel, OperationalCode, TaskErrorCode,
-    };
-    let manifest = parsed(&manifest(
-        &json!({"batch": full_profile()}),
-        &named("batch"),
-    ));
-    let fetch = &manifest.tasks["app.tasks.fetch"].error_codes;
-    let declared = TaskErrorCode::Custom(CustomCode::parse("RATE_LIMITED").expect("a custom code"));
-    let other = TaskErrorCode::Custom(CustomCode::parse("GONE").expect("a custom code"));
-    let built_in = TaskErrorCode::from(OperationalCode::DatabaseError);
-    assert_eq!(error_code_label(fetch, &declared).value(), "RATE_LIMITED");
-    assert_eq!(error_code_label(fetch, &other), ErrorCodeLabel::Undeclared);
-    assert_eq!(error_code_label(fetch, &built_in).value(), "DATABASE_ERROR");
 }
 
 #[test]

@@ -85,3 +85,43 @@ groups:
         annotations:
           summary: "The fleet collector query {{ $labels.query }} failed or passed its time limit at its last run."
           description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of horsies metrics has the cause."
+
+      - alert: HorsiesWorkflowRunQuarantined
+        expr: sum by (seat_end) (increase(horsies_workflow_wake_ups_total{seat_end="QUARANTINED_WORKFLOW_RUN"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A worker quarantined a workflow run in the last 10 minutes."
+          description: "A quarantined run waits for an operator. The history of the run names the reason."
+
+      - alert: HorsiesScheduleFireRefused
+        expr: sum by (schedule, cause) (increase(horsies_schedule_fires_refused_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The scheduler refused a fire time of schedule {{ $labels.schedule }} (cause {{ $labels.cause }})."
+          description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
+
+      - alert: HorsiesHeldEndsRefused
+        expr: sum by (bound) (increase(horsies_finalize_held_ends_refused_total[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A worker refused to hold an attempt end at its {{ $labels.bound }} bound, and stops."
+          description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
+
+      - alert: HorsiesReaperPassFailing
+        expr: sum by (step) (increase(horsies_recovery_pass_failures_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A reaper pass stopped at a failure in {{ $labels.step }}."
+          description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
+
+      - alert: HorsiesSeriesDropped
+        expr: sum by (metric) (increase(horsies_telemetry_series_dropped_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The metric {{ $labels.metric }} holds its greatest number of series."
+          description: "A worker drops the samples of new series. Aggregate over the task label or declare fewer names."

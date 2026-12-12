@@ -4,6 +4,13 @@
 use super::*;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::{ChildLayout, PoolFailure, SlotPhase};
+use crate::worker::liveness::LivenessState;
+use tokio_util::sync::CancellationToken;
+
+/// The claim gate of a worker that lives.
+fn open_gate() -> LivenessGate {
+    LivenessState::new(CancellationToken::new()).gate()
+}
 
 /// A board of two isolated slots that both boot.
 fn booting_board() -> Arc<PoolBoard> {
@@ -79,7 +86,7 @@ fn a_claim_loop_that_just_turned_is_live() {
     let probes = WorkerProbes::starting();
     probes.claiming(ServingFacts {
         board: booting_board(),
-        lock: LockHoldView::held_for_test(),
+        liveness: open_gate(),
     });
     assert_eq!(probes.live(), LiveAnswer::ClaimLoopTurning);
     probes.claim_turn_within(Duration::from_secs(5));
@@ -87,71 +94,58 @@ fn a_claim_loop_that_just_turned_is_live() {
 }
 
 #[test]
-fn readiness_needs_serving_pools_a_serving_child_and_the_lock() {
-    let held = || LockHold::Held;
+fn readiness_needs_serving_pools_a_serving_child_and_an_open_claim_gate() {
+    let open = ClaimGateState::Open;
     assert_eq!(
-        ready_of(PoolHealth::Failed(PoolFailure::ChildHookFailed), 2, held()),
+        ready_of(PoolHealth::Failed(PoolFailure::ChildHookFailed), 2, open),
         ReadyAnswer::PoolsFailed
     );
     assert_eq!(
-        ready_of(PoolHealth::Stopping, 2, held()),
+        ready_of(PoolHealth::Stopping, 2, open),
         ReadyAnswer::Stopping
     );
     assert_eq!(
-        ready_of(PoolHealth::Serving, 0, held()),
+        ready_of(PoolHealth::Serving, 0, open),
         ReadyAnswer::NoChildServing
     );
     assert_eq!(
-        ready_of(
-            PoolHealth::Serving,
-            1,
-            LockHold::NotHeld {
-                cause: "connection lost".to_owned()
-            }
-        ),
-        ReadyAnswer::LockNotHeld {
-            cause: "connection lost".to_owned()
-        }
+        ready_of(PoolHealth::Serving, 1, ClaimGateState::Closed),
+        ReadyAnswer::ClaimGateClosed
     );
-    assert_eq!(ready_of(PoolHealth::Serving, 1, held()), ReadyAnswer::Ready);
+    assert_eq!(ready_of(PoolHealth::Serving, 1, open), ReadyAnswer::Ready);
     assert_eq!(ReadyAnswer::Ready.status(), ProbeStatus::Pass);
     for answer in [
         ReadyAnswer::Starting,
         ReadyAnswer::Stopping,
         ReadyAnswer::PoolsFailed,
         ReadyAnswer::NoChildServing,
-        ReadyAnswer::LockNotHeld {
-            cause: "lost".to_owned(),
-        },
+        ReadyAnswer::ClaimGateClosed,
     ] {
         assert_eq!(answer.status(), ProbeStatus::Fail, "{answer:?}");
     }
 }
 
 #[test]
-fn the_readiness_of_the_claim_loop_reads_the_board_and_the_lock() {
+fn the_readiness_of_the_claim_loop_reads_the_board_and_the_claim_gate() {
     let board = booting_board();
     let probes = WorkerProbes::starting();
     probes.claiming(ServingFacts {
         board: Arc::clone(&board),
-        lock: LockHoldView::held_for_test(),
+        liveness: open_gate(),
     });
     assert_eq!(probes.ready(), ReadyAnswer::NoChildServing);
 
     board.set(0, serving_phase());
     assert_eq!(probes.ready(), ReadyAnswer::Ready);
 
-    let lost = WorkerProbes::starting();
-    lost.claiming(ServingFacts {
+    let state = LivenessState::new(CancellationToken::new());
+    let closed = WorkerProbes::starting();
+    closed.claiming(ServingFacts {
         board: Arc::clone(&board),
-        lock: LockHoldView::lost_for_test("the session ended"),
+        liveness: state.gate(),
     });
-    assert_eq!(
-        lost.ready(),
-        ReadyAnswer::LockNotHeld {
-            cause: "the session ended".to_owned()
-        }
-    );
+    state.close_claim_gate();
+    assert_eq!(closed.ready(), ReadyAnswer::ClaimGateClosed);
 
     board.fail(PoolFailure::ChildHookFailed);
     assert_eq!(probes.ready(), ReadyAnswer::PoolsFailed);

@@ -83,7 +83,6 @@ fn manifest_of(url: &str, command: &ChildCommand, claim_lease: ClaimLease) -> Wo
     for named in profiles.values_mut() {
         *named = one_isolated_child_claiming_three();
     }
-    document["tasks"] = json!({TASK_NAME: {"execution": "ISOLATED", "error_codes": []}});
     document["claim"]["prefetch_buffer"] = json!(2);
     match claim_lease {
         ClaimLease::Default => {}

@@ -28,6 +28,7 @@ use super::registry_refresh::RegistryRefresh;
 use super::services::{
     start_app_outbox_relays, RelayStart, RouterStart, SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
+use super::worker_telemetry::{telemetry_parts_of, WorkerTelemetryParts};
 use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
 };
@@ -55,7 +56,6 @@ use crate::core::history::commands::CoverageOptions;
 use crate::core::PostgresConfig;
 use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
 use crate::process_exit::ProcessExit;
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
 use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
@@ -538,7 +538,11 @@ impl StartedBeats {
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
 /// at its seats; at most its seats plus its claim budget are held; each end
 /// is held at most `T_self`.
-fn held_ends_of(plan: &BootPlan, beats: &StartedBeats) -> HeldEnds {
+fn held_ends_of(
+    plan: &BootPlan,
+    beats: &StartedBeats,
+    telemetry: crate::telemetry::worker::WorkerTelemetry,
+) -> HeldEnds {
     let capacity = HeldEndsCapacity::of_profile(&plan.selected.profile);
     let budget = claim_budget(&plan.selected.profile, plan.prefetch_buffer);
     HeldEnds::new(
@@ -547,6 +551,7 @@ fn held_ends_of(plan: &BootPlan, beats: &StartedBeats) -> HeldEnds {
         plan.timing.self_stop_after,
         beats.liveness.gate(),
         beats.regains.clone(),
+        telemetry,
     )
 }
 
@@ -558,6 +563,8 @@ struct BootContext<'a> {
     /// The listener of the process, for the subscriptions of the worker.
     listener: &'a ProcessListener,
     log: StatementLog,
+    /// The telemetry of the worker.
+    telemetry: WorkerTelemetryParts,
 }
 
 /// The coordinator of a worker registered as `ids`, with the claim setup
@@ -616,6 +623,8 @@ pub(crate) struct ServingParts {
     pub(super) children: WorkerChildren,
     pub(super) spawner: Spawner,
     pub(super) held_ends: HeldEnds,
+    /// The telemetry of the worker: its points and its metrics endpoint.
+    pub(super) telemetry: WorkerTelemetryParts,
     pub(super) queue_names: QueueNames,
     pub(super) claim_plan: ClaimPlan,
     /// The attempts that the worker claims ahead of its free seats.
@@ -625,6 +634,10 @@ pub(crate) struct ServingParts {
     pub(super) notices: ServingNotices,
     pub(super) drain_timeout: Duration,
     pub(super) recovery_every: Duration,
+    /// The interval of the worker state snapshots.
+    pub(super) snapshot_every: Duration,
+    /// The facts of the worker that its snapshots repeat.
+    pub(super) snapshot_facts: super::snapshots::StaticFacts,
     /// The takeover of the registry rows of dead registrants, at each
     /// registry refresh.
     pub(super) registry_refresh: RegistryRefresh,
@@ -742,6 +755,7 @@ async fn boot_connected(
         pools: &pools,
         listener: connection.listener(),
         log,
+        telemetry: telemetry_parts_of(start, plan, ids.worker_id),
     };
     match boot_serving(&context, &ids, &beats, stop).await {
         Ok(serving) => Ok((beats, serving)),
@@ -783,7 +797,7 @@ async fn boot_serving(
     let (relays, notices) = start_relays_and_notices(context, &setup).await?;
     log_boot_step(BootStep::Children);
     let (children, spawner, started) =
-        match start_children(context.plan, ids.worker_id, beats, stop).await {
+        match start_children(context, ids.worker_id, beats, stop).await {
             Ok(started) => started,
             Err(refused) => {
                 relays.close();
@@ -876,7 +890,7 @@ fn serving_parts_of(
     setup: ClaimSetup,
 ) -> ServingParts {
     let profile = &context.plan.selected.profile;
-    let held_ends = held_ends_of(context.plan, beats);
+    let held_ends = held_ends_of(context.plan, beats, context.telemetry.telemetry.clone());
     let coordinator = Arc::new(coordinator_of(
         context,
         ids,
@@ -894,12 +908,14 @@ fn serving_parts_of(
         held_ends.clone(),
     )
     .with_batcher(coordinator.batcher().clone(), setup.isolated_routes_by_name);
+    let queue_ids = setup.queue_names.ids();
     ServingParts {
         coordinator,
         writer,
         children: running.children,
         spawner: running.spawner,
         held_ends,
+        telemetry: context.telemetry.clone(),
         queue_names: setup.queue_names,
         claim_plan: setup.plan,
         claim_ahead: context.plan.prefetch_buffer,
@@ -908,6 +924,14 @@ fn serving_parts_of(
         notices: running.notices,
         drain_timeout: profile.drain_timeout.get(),
         recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
+        snapshot_every: Duration::from_millis(
+            context.plan.recovery.worker_state_snapshot_interval_ms,
+        ),
+        snapshot_facts: super::snapshots::StaticFacts::of_process(
+            &context.plan.selected.name,
+            queue_ids,
+            chrono::Utc::now(),
+        ),
         registry_refresh: RegistryRefresh {
             main: context.pools.pools().main_shared(),
             worker_id: ids.worker_id,
@@ -931,11 +955,12 @@ enum FirstGeneration {
 /// [`WorkerStartRefused::ChildrenStart`]; started pools and the spawner
 /// are stopped.
 async fn start_children(
-    plan: &BootPlan,
+    context: &BootContext<'_>,
     worker_id: i32,
     beats: &StartedBeats,
     stop: &CancellationToken,
 ) -> Result<(WorkerChildren, Spawner, FirstGeneration), WorkerStartRefused> {
+    let plan = context.plan;
     let profile = &plan.selected.profile;
     let placement = plan_placement(profile.parent_cpu).map_err(WorkerStartRefused::Placement)?;
     let spawner = Spawner::start().map_err(WorkerStartRefused::Spawner)?;
@@ -944,7 +969,7 @@ async fn start_children(
         pending_limit: pending_task_limit(profile, plan.prefetch_buffer),
         placement,
         workload: plan.workload,
-        telemetry: WorkerTelemetry::Off,
+        telemetry: context.telemetry.telemetry.clone(),
         stored_value_limit: plan.stored_value_limit,
     };
     let children = WorkerChildren::start(

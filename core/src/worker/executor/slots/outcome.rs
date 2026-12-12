@@ -71,31 +71,6 @@ const DEFAULT_OUTCOME_QUEUE_CAP: usize = 1_024;
 /// worker sends is never stored for another stopper.
 pub const STOPPED_AT_STOP_REQUEST_CODE: &str = crate::catalog::TASK_CANCELLED_CODE;
 
-/// The stage of an outcome write, for log lines and retry metrics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteStage {
-    /// The write of an end reported by the child.
-    PhaseOne,
-    /// The `TASK_TIMEOUT` write of an attempt that reached its deadline.
-    TimeoutWrite,
-    /// The write of a child the worker killed or lost.
-    CrashRecovery,
-    /// The release of an unstarted attempt.
-    UnstartedRelease,
-}
-
-impl WriteStage {
-    /// Telemetry label for this write stage.
-    pub(crate) fn label(self) -> crate::telemetry::labels::WriteStage {
-        match self {
-            Self::PhaseOne => crate::telemetry::labels::WriteStage::PhaseOne,
-            Self::TimeoutWrite => crate::telemetry::labels::WriteStage::TimeoutWrite,
-            Self::CrashRecovery => crate::telemetry::labels::WriteStage::CrashRecovery,
-            Self::UnstartedRelease => crate::telemetry::labels::WriteStage::UnstartedRelease,
-        }
-    }
-}
-
 /// Decoded classification of an [`AttemptEnd`] prior to database settlement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadEnd {

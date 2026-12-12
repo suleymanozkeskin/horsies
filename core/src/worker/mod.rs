@@ -22,11 +22,10 @@ pub mod held_ends;
 pub mod linger_wakes;
 pub mod liveness;
 pub mod memory_fit;
-// Deferred to observability phase
-// pub(crate) mod metrics_endpoint;
-// #[cfg(feature = "metrics-endpoint")]
-// pub(crate) mod probes;
+pub(crate) mod metrics_endpoint;
 pub mod probation;
+#[cfg(feature = "metrics-endpoint")]
+pub(crate) mod probes;
 pub mod profile_fit;
 pub(crate) mod reconnect_flush;
 pub mod recovery;

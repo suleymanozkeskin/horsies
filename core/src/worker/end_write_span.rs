@@ -137,6 +137,14 @@ enum ResendCause {
 }
 
 impl ResendCause {
+    /// The label of this cause. Pure.
+    const fn label(&self) -> crate::telemetry::labels::ResendCause {
+        match self {
+            Self::Failed(_) => crate::telemetry::labels::ResendCause::SendFailed,
+            Self::QueueFull => crate::telemetry::labels::ResendCause::QueueFull,
+        }
+    }
+
     /// The sends that this cause took: a failed send is one, a full queue
     /// sent nothing. Pure.
     const fn sends_taken(&self) -> u32 {
@@ -245,6 +253,7 @@ async fn send_held<W: EndBatchWriter>(
 /// The end was held for `T_self`: ask the worker to stop by the liveness
 /// rule.
 fn reached_self_stop(held: &HeldEnd, so_far: SendsSoFar) -> HeldEndWrite {
+    held.telemetry().end_write_span_ended();
     HeldEndWrite::ReachedSelfStop {
         stop: held.stop_past_self_stop(),
         sends: so_far.sends,
@@ -256,6 +265,7 @@ fn reached_self_stop(held: &HeldEnd, so_far: SendsSoFar) -> HeldEndWrite {
 /// cause. Later ones are logged at debug: one held end makes one warning per
 /// outage.
 fn note_resend(held: &HeldEnd, so_far: SendsSoFar, cause: &ResendCause) {
+    held.telemetry().finalize_retried(cause.label());
     note_failed_send(held, so_far.may_clear, so_far.sends, cause);
 }
 

@@ -352,3 +352,53 @@ async fn a_held_end_reaches_its_self_stop_bound_after_t_self_and_asks_the_stop()
     assert_eq!(state.end_path_stop(), EndPathStopSeen::Requested(stop));
     assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
 }
+
+/// The gauges follow each hold and each release of an end, and a refusal at
+/// a bound counts under that bound (`horsies.finalize.held_ends`,
+/// `horsies.finalize.held_bytes`, `horsies.finalize.held_ends.refused`).
+#[test]
+fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts_its_bound() {
+    use crate::telemetry::catalog::MetricId;
+    use crate::telemetry::registry::SampleValue;
+    use crate::test_support::telemetry::WatchedTelemetry;
+    let watched = WatchedTelemetry::new();
+    let ends = test_held_ends_watched(
+        seats(2),
+        HeldEndsBounds::of(seats(2), bytes(1_000)),
+        watched.telemetry.clone(),
+    );
+    let gauges = || {
+        (
+            watched.series(MetricId::FinalizeHeldEnds),
+            watched.series(MetricId::FinalizeHeldBytes),
+        )
+    };
+
+    let first = held(&ends, 300);
+    let second = held(&ends, 200);
+    assert_eq!(
+        gauges(),
+        (
+            vec![(Vec::new(), SampleValue::Gauge(2.0))],
+            vec![(Vec::new(), SampleValue::Gauge(500.0))]
+        )
+    );
+
+    let refused = ends.hold(EndSubject::TaskRun(uuid::Uuid::from_u128(9)), bytes(1));
+    assert!(matches!(refused, Err(HeldEndsAtBound::Count { .. })));
+    assert_eq!(
+        watched.series(MetricId::FinalizeHeldEndsRefused),
+        vec![(vec!["count".to_owned()], SampleValue::Counter(1))]
+    );
+
+    drop(first);
+    assert_eq!(
+        gauges(),
+        (
+            vec![(Vec::new(), SampleValue::Gauge(1.0))],
+            vec![(Vec::new(), SampleValue::Gauge(200.0))]
+        )
+    );
+    drop(second);
+    assert_eq!(gauges().0, vec![(Vec::new(), SampleValue::Gauge(0.0))]);
+}

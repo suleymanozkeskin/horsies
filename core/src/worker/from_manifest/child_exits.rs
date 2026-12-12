@@ -32,6 +32,7 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::probation::{ChildOccupantFacts, WakeUpOccupantFacts};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, ExitedWakeUp, WorkerCoordinator};
+use crate::worker::worker_state::{ChildMode, ClassCounts};
 
 /// One dispatched attempt: its begun attempt and the task that its pool
 /// took.
@@ -70,6 +71,16 @@ impl DispatchedAttempts {
     /// Forgets the attempt of `task_run_id`: its end was written.
     pub(super) fn forget(&self, task_run_id: Uuid) {
         let _forgotten = self.lock().remove(&task_run_id);
+    }
+
+    /// The dispatched attempts by the class of their row. Reads under the
+    /// lock of the map.
+    pub(super) fn counts_by_class(&self) -> ClassCounts {
+        self.lock()
+            .values()
+            .fold(ClassCounts::default(), |counts, dispatched| {
+                counts.plus(child_mode_of_class(dispatched.task.execution), 1)
+            })
     }
 
     /// The occupants of `exit`, each with its dispatched attempt.
@@ -192,6 +203,13 @@ impl DispatchedWakeUps {
 
     /// Forgets the wake-up of `workflow_run_id`: its end was settled, or
     /// its claim was released.
+    /// The wake-ups that the worker holds: begun, or claimed and waiting
+    /// for their fresh child.
+    pub(super) fn held_count(&self) -> usize {
+        let held = self.lock();
+        held.begun.len().saturating_add(held.awaiting_begin.len())
+    }
+
     pub(super) fn forget(&self, workflow_run_id: Uuid) {
         let mut held = self.lock();
         let _forgotten = held.begun.remove(&workflow_run_id);
@@ -394,5 +412,15 @@ async fn settle_exit(
     SettledChildExit {
         ends,
         wake_up_ends: settlement.wake_up_outcomes.into_iter().collect(),
+    }
+}
+
+/// The child mode of the execution class `class`. Pure.
+fn child_mode_of_class(class: crate::worker::executor::slots::ExecutionClass) -> ChildMode {
+    use crate::worker::executor::slots::ExecutionClass;
+    match class {
+        ExecutionClass::Isolated => ChildMode::Isolated,
+        ExecutionClass::SharedAsync => ChildMode::SharedAsync,
+        ExecutionClass::SharedThread => ChildMode::SharedThread,
     }
 }

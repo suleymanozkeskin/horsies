@@ -33,11 +33,25 @@
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::core::task::Execution;
 use crate::telemetry::labels::MemoryProcess;
-use crate::worker::worker_state::{ChildrenRss, ClassCounts, ParentRss, SeatsInUse};
+use crate::worker::worker_state::{ChildMode, ChildrenRss, ClassCounts, ParentRss};
 
-/// The bytes of one MiB: the children report their RSS in MiB, the gauge
-/// holds bytes.
-const BYTES_PER_MIB: f64 = 1_048_576.0;
+/// The seats that the held rows of the worker occupy, by class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeatsInUse {
+    /// The count of the held rows succeeded.
+    Counted(ClassCounts),
+    /// The count failed; no value of an earlier snapshot stands for it.
+    NotCounted,
+}
+
+/// The child mode of the execution class `class`. Pure.
+fn child_mode_of(class: Execution) -> ChildMode {
+    match class {
+        Execution::Isolated => ChildMode::Isolated,
+        Execution::SharedAsync => ChildMode::SharedAsync,
+        Execution::SharedThread => ChildMode::SharedThread,
+    }
+}
 
 impl WorkerTelemetry {
     /// A snapshot read the slots: `seats` are the seats in service of each
@@ -90,7 +104,7 @@ impl WorkerTelemetry {
 fn class_series(counts: ClassCounts) -> impl Iterator<Item = ((Execution,), f64)> {
     Execution::ALL
         .into_iter()
-        .map(move |class| ((class,), f64::from(counts.of(class))))
+        .map(move |class| ((class,), f64::from(counts.of(child_mode_of(class)))))
 }
 
 impl TelemetryOn {
@@ -114,11 +128,12 @@ impl TelemetryOn {
 
     fn children_rss_read(&self, children: &ChildrenRss) {
         match children {
-            ChildrenRss::Summed { mib, .. } => {
+            ChildrenRss::Summed { bytes, .. } => {
+                // A gauge holds an `f64`: exact up to 2^53 bytes.
                 let _recorded = self
                     .metrics
                     .memory_rss
-                    .set((MemoryProcess::Children,), mib * BYTES_PER_MIB);
+                    .set((MemoryProcess::Children,), *bytes as f64);
             }
             ChildrenRss::NoReadableChild { .. } => {}
         }
@@ -253,8 +268,8 @@ mod tests {
         );
     }
 
-    /// The sum of the children's readings, in MiB, is the `children`
-    /// series in bytes; the parent's series stays. A snapshot in which no
+    /// The sum of the children's readings, in bytes, is the `children`
+    /// series; the parent's series stays. A snapshot in which no
     /// child read its size leaves the last value.
     #[test]
     fn a_children_sum_sets_the_children_series_and_no_readable_child_keeps_it() {
@@ -264,11 +279,11 @@ mod tests {
             .parent_rss_read(ParentRss::Bytes(2_097_152));
 
         watched.telemetry.children_rss_read(&ChildrenRss::Summed {
-            mib: 170.75,
+            bytes: 179_044_352,
             unreadable: Vec::new(),
         });
         let expected = vec![
-            (vec!["children".to_owned()], 170.75 * 1_048_576.0),
+            (vec!["children".to_owned()], 179_044_352.0),
             (vec!["parent".to_owned()], 2_097_152.0),
         ];
         assert_eq!(gauges(&watched, MetricId::MemoryRss), expected);

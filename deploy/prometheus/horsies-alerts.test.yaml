@@ -40,20 +40,20 @@ tests:
       # send_email: 5 completed and 5 failed attempts a minute.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", queue="default", execution="ISOLATED", outcome="COMPLETED"}'
         values: '0+5x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", queue="default", execution="ISOLATED", outcome="FAILED", error_code="TASK_EXCEPTION"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", queue="default", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
         values: '0+5x20'
       # resize: no failed attempt.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", queue="default", execution="ISOLATED", outcome="COMPLETED"}'
         values: '0+10x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", queue="default", execution="ISOLATED", outcome="FAILED", error_code="TASK_EXCEPTION"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", queue="default", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
         values: '0x20'
       # report: half of the attempts are cancelled; a cancel is not a failure.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", queue="default", execution="ISOLATED", outcome="COMPLETED"}'
         values: '0+5x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", queue="default", execution="ISOLATED", outcome="CANCELLED", error_code="TASK_CANCELLED"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", queue="default", execution="ISOLATED", outcome="CANCELLED"}'
         values: '0+5x20'
       # rare: every attempt fails, but fewer than 10 attempts in 10 minutes.
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="rare", queue="default", execution="ISOLATED", outcome="FAILED", error_code="TASK_EXCEPTION"}'
+      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="rare", queue="default", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
         values: '0+0.5x20'
     alert_rule_test:
       # send_email is pending from the second minute: not firing before 5 minutes.
@@ -195,3 +195,42 @@ tests:
             exp_annotations:
               summary: "The fleet collector query oldest_pending failed or passed its time limit at its last run."
               description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of horsies metrics has the cause."
+
+  - name: HorsiesHeldEndsRefused fires on a refused end and stays quiet with none
+    interval: 1m
+    input_series:
+      - series: 'horsies_finalize_held_ends_refused_total{job="horsies-worker", instance="worker-1:9464", bound="bytes"}'
+        values: '0 0 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'horsies_finalize_held_ends_refused_total{job="horsies-worker", instance="worker-2:9464", bound="count"}'
+        values: '0x13'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HorsiesHeldEndsRefused
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              bound: bytes
+            exp_annotations:
+              summary: "A worker refused to hold an attempt end at its bytes bound, and stops."
+              description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
+      - eval_time: 13m
+        alertname: HorsiesHeldEndsRefused
+        exp_alerts: []
+
+  - name: HorsiesWorkflowRunQuarantined fires for a quarantine and stays quiet for a suspend
+    interval: 1m
+    input_series:
+      - series: 'horsies_workflow_wake_ups_total{job="horsies-worker", instance="worker-1:9464", seat_end="QUARANTINED_WORKFLOW_RUN"}'
+        values: '0 0 1 1 1 1 1'
+      - series: 'horsies_workflow_wake_ups_total{job="horsies-worker", instance="worker-1:9464", seat_end="SUSPENDED"}'
+        values: '0+5x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HorsiesWorkflowRunQuarantined
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              seat_end: QUARANTINED_WORKFLOW_RUN
+            exp_annotations:
+              summary: "A worker quarantined a workflow run in the last 10 minutes."
+              description: "A quarantined run waits for an operator. The history of the run names the reason."

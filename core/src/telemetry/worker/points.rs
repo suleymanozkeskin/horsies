@@ -1,55 +1,67 @@
-//! The lifecycle points of a worker parent. Each point is one method of
+//! The claim points of a worker parent. Each point is one method of
 //! [`WorkerTelemetry`]: with [`WorkerTelemetry::Off`] it is one branch; with
-//! [`WorkerTelemetry::On`] it records the metrics of its step and emits the
-//! event of its step ([`TelemetryOn::emit`]).
+//! [`WorkerTelemetry::On`] it records the metrics of its step.
 //!
-//! | Point | Event | Metrics |
-//! |---|---|---|
-//! | [`WorkerTelemetry::claimed`] | `TaskClaimed` per row | `horsies.task.queue.duration` |
-//! | [`WorkerTelemetry::released`] | `ClaimReleased` | `horsies.task.claims.released` |
-//! | [`WorkerTelemetry::claim_pass`] | none | `horsies.worker.claim.passes` |
-//! | [`WorkerTelemetry::attempt_placed`] | `AttemptPlaced` | `horsies.task.slot_wait.duration` |
+//! | Point | Metrics |
+//! |---|---|
+//! | [`WorkerTelemetry::claimed`] | `horsies.task.queue.duration` |
+//! | [`WorkerTelemetry::released`] | `horsies.task.claims.released` |
+//! | [`WorkerTelemetry::claim_pass`] | `horsies.worker.claim.passes` |
+//! | [`WorkerTelemetry::attempt_placed`] | `horsies.task.slot_wait.duration` |
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 use std::time::Duration;
 
-use uuid::Uuid;
+use chrono::{DateTime, Utc};
 
 use super::{QueueLabel, TaskLabel, TelemetryOn, WorkerTelemetry};
-use crate::broker::claims::{ClaimRead, ClaimedRow};
 use crate::core::lifecycle::SlotWait;
-use crate::events::{self, AttemptPlaced, ClaimReleased, TaskClaimed};
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
-use crate::worker::executor::slots::dispatch::attempt_of;
-use crate::worker::executor::slots::{ChildPlacement, ClaimedTask, Placed};
+use crate::worker::executor::slots::{
+    ChildPlacement, ClaimRead, ClaimedTask, ExecutionClass, Placed,
+};
+
+/// The facts of one claimed row that give its queue wait: the time from the
+/// due time of the task to its claim, both from the database clock.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueueWaitFacts<'a> {
+    pub queue_name: &'a str,
+    pub execution: ExecutionClass,
+    pub due_at: DateTime<Utc>,
+    pub claimed_at: DateTime<Utc>,
+}
 
 impl WorkerTelemetry {
-    /// The claim statement returned `rows`, read at `rows[..].read`: one
-    /// `TaskClaimed` and one queue wait per row.
-    pub(crate) fn claimed(&self, rows: &[ClaimedRow]) {
+    /// The claim statement returned a row with the facts `facts`: one queue
+    /// wait.
+    pub(crate) fn claimed(&self, facts: &QueueWaitFacts<'_>) {
         match self {
             Self::Off => {}
-            Self::On(on) => rows.iter().for_each(|row| on.claimed(row)),
+            Self::On(on) => on.claimed(facts),
         }
     }
 
-    /// The worker released the claim of task `task_id` before the task
-    /// reached a child: one `ClaimReleased`.
-    pub(crate) fn released(
-        &self,
-        task_id: Uuid,
-        task_name: &str,
-        queue_name: &str,
-        reason: ReleaseReason,
-    ) {
+    /// The worker released a claimed task before it reached a child, for
+    /// `reason`.
+    pub(crate) fn released(&self, reason: ReleaseReason) {
         match self {
             Self::Off => {}
-            Self::On(on) => on.released(task_id, task_name, queue_name, reason),
+            Self::On(on) => {
+                let _recorded = on.metrics.claims_released.add((reason,), 1);
+            }
         }
     }
 
     /// A child took `task`, whose claim result the worker read at `read`:
-    /// one `AttemptPlaced` and one slot wait. A task that no child took
-    /// records nothing here.
+    /// one slot wait. A task that no child took records nothing here.
     pub(crate) fn attempt_placed(
         &self,
         task: &ClaimedTask,
@@ -84,59 +96,20 @@ impl TelemetryOn {
         self.registry.labels().tasks.value_of(task_name)
     }
 
-    fn claimed(&self, row: &ClaimedRow) {
-        // The claim takes due rows only, so `enqueued_at <= claimed_at` on
-        // the one database clock; a due time after the claim counts as no
-        // wait.
-        let queue_wait = (row.claimed_at - row.enqueued_at)
+    fn claimed(&self, facts: &QueueWaitFacts<'_>) {
+        // The claim takes due rows only, so `due_at <= claimed_at` on the
+        // one database clock; a due time after the claim counts as no wait.
+        let queue_wait = (facts.claimed_at - facts.due_at)
             .to_std()
             .unwrap_or(Duration::ZERO);
         let _recorded = self.metrics.queue_duration.observe(
-            (self.queue_label(&row.queue_name), row.execution),
+            (self.queue_label(facts.queue_name), facts.execution),
             queue_wait,
         );
-        let _emitted = self.emit(|| TaskClaimed {
-            at: row.read.wall,
-            task_id: row.id,
-            task_name: events::TaskName::cut(&row.task_name),
-            queue: events::QueueName::cut(&row.queue_name),
-            execution: row.execution,
-            attempt: attempt_of(row.retry_count),
-            priority: row.priority,
-            queue_wait,
-        });
     }
 
     fn placed(&self, task: &ClaimedTask, read: ClaimRead, placed: &Placed) {
         let slot_wait = SlotWait::between(read.at, placed.at).duration();
         let _recorded = self.metrics.slot_wait.observe((task.execution,), slot_wait);
-        let _emitted = self.emit(|| AttemptPlaced {
-            at: placed.wall,
-            task_id: task.task_id,
-            task_name: events::TaskName::cut(&task.task_name),
-            queue: events::QueueName::cut(&task.queue_name),
-            execution: task.execution,
-            attempt: task.retry.attempt(),
-            child_execution: placed.child_execution,
-            child_pid: placed.child_pid,
-            slot_wait,
-        });
-    }
-
-    pub(super) fn released(
-        &self,
-        task_id: Uuid,
-        task_name: &str,
-        queue_name: &str,
-        reason: ReleaseReason,
-    ) {
-        let _recorded = self.metrics.claims_released.add((reason,), 1);
-        let _emitted = self.emit(|| ClaimReleased {
-            at: chrono::Utc::now(),
-            task_id,
-            task_name: events::TaskName::cut(task_name),
-            queue: events::QueueName::cut(queue_name),
-            reason,
-        });
     }
 }

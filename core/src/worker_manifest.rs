@@ -46,7 +46,6 @@ use crate::core::config::worker_profile::{
     TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
 };
 use crate::core::history::identity::key_horizon::KeyHorizon;
-use crate::core::task::{DeclaredErrorCodes, Execution};
 use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
@@ -294,8 +293,6 @@ pub struct WorkerManifest {
     /// in microseconds. The worker sends no keyed task; the field keeps the
     /// worker's app config whole.
     pub idempotency_key_horizon: KeyHorizon,
-    /// The facts of each task that the worker registered, by task name.
-    pub tasks: BTreeMap<String, TaskManifest>,
     /// The event handlers of the app. The worker starts its handler child
     /// when the app has one, or when `worker_ended_spans` is `MAKE_SPANS`.
     pub handlers: EventHandlers,
@@ -516,27 +513,6 @@ impl MetricsEndpoint {
         let (host, port) = address.into_parts();
         Self::ListenAddress { host, port }
     }
-}
-
-/// The facts of one registered task.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct TaskManifest {
-    /// How a worker runs the task.
-    pub execution: Execution,
-    /// The custom error codes that the task declares, each once: the values
-    /// of its `error_code` metric label besides the built-in codes and
-    /// `undeclared` (`error_code_label`). Empty when it declares none. The
-    /// parser refuses a code that fails the code-text rule, the name of a
-    /// built-in code and a repeated code (`DeclaredErrorCodes::parse`).
-    pub error_codes: DeclaredErrorCodes,
-}
-
-/// The declared codes of a task are a tuple of code texts in Python.
-impl ManifestValue for DeclaredErrorCodes {
-    const VALUE_TYPE: ValueType = ValueType::List(ItemType::Str);
 }
 
 /// The connection settings of a worker. The pool of the worker process

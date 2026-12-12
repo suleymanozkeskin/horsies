@@ -16,15 +16,14 @@ use super::scripted::{
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::broker::run_claim_states::LostEvidence;
 use crate::core::boot_failure::ShortageErrno;
 use crate::events::{AnyEvent, LostClaimEnd, ReplaceReason, SlotDownCause};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
+use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{CancelledBody, LoopCulprit, CORE_STOPPED_EXIT_CODE};
 use crate::worker::executor::supervisor::Spawner;
-use crate::worker::runner_beats::{LiveDispatches, StopCause, StopRouting};
 
 /// An isolated pool of one slot on a board that tells `watched`.
 fn watched_pool(
@@ -317,10 +316,7 @@ async fn a_shared_child_killed_for_a_blocked_loop_is_replaced_once_as_loop_block
     let answer = answer_of(submit_shared(&pool, &culprit, async_work(60_000, 1_000))).await;
     let events = events_until(&mut watched, 3).await;
 
-    assert!(
-        matches!(answer, AttemptEnd::KilledForLoop { .. }),
-        "{answer:?}"
-    );
+    assert!(matches!(answer, AttemptEnd::LostWithChild(_)), "{answer:?}");
     assert_eq!(
         replaced_once(&events, ExecutionClass::SharedAsync),
         ReplaceReason::LoopBlocked
@@ -373,7 +369,7 @@ async fn with_telemetry_off_a_replacement_tells_nothing() {
 }
 
 /// The cause of the stops of the lost-claim tests below.
-const LOST: StopCause = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
+const LOST: StopCause = StopCause::ClaimLost;
 
 /// Wait until `live` holds a dispatch of `task`, then route the stop of
 /// its lost claim, as the cancel router does.
@@ -383,8 +379,11 @@ async fn route_lost_claim(live: &LiveDispatches, task: &ClaimedTask) {
     })
     .await;
     assert!(matches!(
-        live.request_stop(task.task_id, claimed_at(), LOST),
-        StopRouting::Routed { .. }
+        live.request_stop(
+            AttemptFenceKey::new(task.task_id, task.claim_generation),
+            LOST
+        ),
+        StopRouting::Routed
     ));
 }
 

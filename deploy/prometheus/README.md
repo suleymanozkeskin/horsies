@@ -30,6 +30,11 @@ scrape_configs:
 | `HorsiesEventsDropped` | a worker dropped lifecycle events in the last 10 minutes | none | warning |
 | `HorsiesTelemetryDown` | live workers have their metrics endpoint or their handler child down | 5m | warning |
 | `HorsiesFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |
+| `HorsiesWorkflowRunQuarantined` | a worker ended a wake-up with the seat end `QUARANTINED_WORKFLOW_RUN` in the last 10 minutes | none | warning |
+| `HorsiesScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
+| `HorsiesHeldEndsRefused` | the held end store of a worker refused an end at a bound; the worker stops | none | critical |
+| `HorsiesReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |
+| `HorsiesSeriesDropped` | a metric of a worker holds its greatest number of series | none | warning |
 
 - The backlog alert uses the age of the oldest pending task. The queue depth (`horsies_queue_tasks{status="PENDING"}`) is exact only up to 1,000 per queue and class. Past that, `horsies_queue_pending_more_than` holds the lower bound.
 - The fleet series are aggregated with `max`, so two fleet collectors give one alert.

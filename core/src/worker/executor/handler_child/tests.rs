@@ -19,7 +19,7 @@ use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
-use crate::telemetry::worker::{DeclaredCodesByTask, Emitted, Offer, SentEventTypes, TelemetryOn};
+use crate::telemetry::worker::{Emitted, Offer, SentEventTypes, TelemetryOn};
 use crate::test_support::telemetry::series_of;
 use crate::worker::executor::protocol::{
     encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerChild,
@@ -105,7 +105,6 @@ impl Harness {
         let registry = handler_registry();
         let (points, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
-            DeclaredCodesByTask::none(),
             NonZeroUsize::new(capacity).unwrap(),
             sent,
         )
