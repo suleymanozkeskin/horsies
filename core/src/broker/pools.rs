@@ -599,7 +599,7 @@ fn main_pool_shape(profile: PoolProfile) -> MainPoolShape {
 /// Errors: [`PoolSizingError`] as [`pool_plan`], and
 /// [`PoolSizingError::KeptOpenAboveSize`] for a child that keeps more
 /// connections open than its pool holds.
-fn main_pool_plan(
+pub(crate) fn main_pool_plan(
     config: &PostgresConfig,
     profile: PoolProfile,
 ) -> Result<PoolPlan, PoolSizingError> {
