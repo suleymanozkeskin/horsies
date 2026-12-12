@@ -310,6 +310,16 @@ impl TelemetryOn {
         &self.registry
     }
 
+    /// Count `events` notices that the notice forwarder dropped, under the
+    /// `cause` of its drop. Counts nothing when no handler child is linked:
+    /// no notice goes to a handler then. Never waits.
+    pub(crate) fn forwarder_dropped(&self, cause: ForwarderDrop, events: usize) {
+        match &self.events {
+            EventRoute::NoHandlerChild => {}
+            EventRoute::HandlerChildLink(link) => link.count_dropped(cause.label(), events),
+        }
+    }
+
     /// Build the event of a point with `build` and offer it to the event
     /// queue, when a handler child is linked and takes events of the type
     /// `E`. Otherwise `build` is not called. Never waits.
@@ -320,6 +330,28 @@ impl TelemetryOn {
                 true => Emitted::Offered(link.offer(build().into())),
                 false => Emitted::TypeNotSent,
             },
+        }
+    }
+}
+
+/// Why the notice forwarder dropped notices before they reached the event
+/// queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForwarderDrop {
+    /// Its batch queue was full.
+    BatchQueueFull,
+    /// The packed events of a feed group did not decode.
+    UndecodableGroup,
+    /// The read of the registry names that a feed group needs failed.
+    NameReadFailed,
+}
+
+impl ForwarderDrop {
+    const fn label(self) -> EventDropCause {
+        match self {
+            Self::BatchQueueFull => EventDropCause::ForwarderQueueFull,
+            Self::UndecodableGroup => EventDropCause::UndecodableGroup,
+            Self::NameReadFailed => EventDropCause::NameReadFailed,
         }
     }
 }
@@ -353,6 +385,20 @@ impl EventLink {
         };
         let _recorded = self.dropped.add((cause,), 1);
         Offer::Dropped(cause)
+    }
+}
+
+impl EventLink {
+    /// Count `events` dropped notices under `cause`. Zero events count
+    /// nothing.
+    fn count_dropped(&self, cause: EventDropCause, events: usize) {
+        let count = u64::try_from(events).unwrap_or(u64::MAX);
+        match count {
+            0 => {}
+            count => {
+                let _recorded = self.dropped.add((cause,), count);
+            }
+        }
     }
 }
 

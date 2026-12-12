@@ -921,20 +921,41 @@ pub enum EventDropCause {
     QueueFull,
     /// The handler child was down.
     ChildDown,
+    /// The batch queue of the notice forwarder was full.
+    ForwarderQueueFull,
+    /// The forwarder could not decode the packed events of a feed group.
+    UndecodableGroup,
+    /// The forwarder could not read the registry names that a feed group
+    /// needs.
+    NameReadFailed,
 }
 
 impl EventDropCause {
-    pub const ALL: [Self; 2] = [Self::QueueFull, Self::ChildDown];
+    pub const ALL: [Self; 5] = [
+        Self::QueueFull,
+        Self::ChildDown,
+        Self::ForwarderQueueFull,
+        Self::UndecodableGroup,
+        Self::NameReadFailed,
+    ];
 }
 
 impl LabelValue for EventDropCause {
-    const VALUES: LabelValues =
-        LabelValues::Fixed(&[ValueGroup::Listed(&["queue_full", "child_down"])]);
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
+        "queue_full",
+        "child_down",
+        "forwarder_queue_full",
+        "undecodable_group",
+        "name_read_failed",
+    ])]);
 
     fn position(self) -> u32 {
         match self {
             Self::QueueFull => 0,
             Self::ChildDown => 1,
+            Self::ForwarderQueueFull => 2,
+            Self::UndecodableGroup => 3,
+            Self::NameReadFailed => 4,
         }
     }
 }

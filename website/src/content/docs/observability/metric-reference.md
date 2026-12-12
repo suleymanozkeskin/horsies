@@ -524,11 +524,11 @@ Lifecycle events that did not reach the handler child, by cause.
 | Prometheus name | `horsies_telemetry_events_dropped_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 2 |
+| Series | At most 5 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `cause` / `horsies.drop.cause` | `queue_full`, `child_down` |
+| `cause` / `horsies.drop.cause` | `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group`, `name_read_failed` |
 
 ### horsies.telemetry.series.dropped
 

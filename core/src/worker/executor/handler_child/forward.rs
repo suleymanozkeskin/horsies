@@ -11,10 +11,13 @@
 //! event into the wire event ([`notice_of`]) and offers it to the event
 //! queue. Nothing waits on a handler:
 //!
-//! - A full batch queue drops the batch ([`NoticeStats::batches_dropped`]).
-//! - A group that does not decode, a read of names that fails, or an event
-//!   with no wire form drops what it covers and counts it. The feed holds
-//!   every such event.
+//! - A full batch queue drops the batch ([`NoticeStats::batches_dropped`]) and
+//!   counts its events as `forwarder_queue_full`.
+//! - A group that does not decode counts its events as `undecodable_group`,
+//!   and a read of names that fails counts them as `name_read_failed`
+//!   (`horsies.telemetry.events.dropped{cause}`). An event with no wire form
+//!   is dropped and counted in the forwarder's own counter only. The feed
+//!   holds every such event.
 //! - Events of external client processes are not here: they are on the feed
 //!   read only.
 
@@ -42,7 +45,7 @@ use crate::db::{CorePool, FeedTap, TapFeedOutcome};
 use crate::events::{notice_of, FeedNotice};
 use crate::feed::decode::{decode_event, needs_of, read_facts, DecodeFacts, NameCache};
 use crate::feed::packed::{decode_group, PackedEvent};
-use crate::telemetry::worker::{Emitted, WorkerTelemetry};
+use crate::telemetry::worker::{Emitted, ForwarderDrop, WorkerTelemetry};
 use crate::worker::executor::protocol::NoticeBatch;
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
 
@@ -90,16 +93,36 @@ impl Counts {
 pub struct NoticeForwarder {
     batches: mpsc::Sender<NoticeBatch>,
     counts: Arc<Counts>,
+    telemetry: WorkerTelemetry,
 }
 
 impl NoticeSink for NoticeForwarder {
+    /// A batch that finds the batch queue full is dropped and counted. A
+    /// batch that finds the decoder gone (the worker stops) is dropped and
+    /// counted in the forwarder's own counter only: it is no queue-full drop.
     fn offer(&self, batch: NoticeBatch) {
         match self.batches.try_send(batch) {
             Ok(()) => {}
-            Err(TrySendError::Full(_dropped) | TrySendError::Closed(_dropped)) => {
+            Err(TrySendError::Full(dropped)) => {
+                Counts::add(&self.counts.batches_dropped, 1);
+                count_forwarder_drop(
+                    &self.telemetry,
+                    ForwarderDrop::BatchQueueFull,
+                    dropped.event_count(),
+                );
+            }
+            Err(TrySendError::Closed(_dropped)) => {
                 Counts::add(&self.counts.batches_dropped, 1);
             }
         }
+    }
+}
+
+/// Count `events` dropped notices of the forwarder under `cause`.
+fn count_forwarder_drop(telemetry: &WorkerTelemetry, cause: ForwarderDrop, events: usize) {
+    match telemetry {
+        WorkerTelemetry::Off => {}
+        WorkerTelemetry::On(on) => on.forwarder_dropped(cause, events),
     }
 }
 
@@ -115,6 +138,24 @@ impl NoticeForwarder {
             events_refused: counts.events_refused.load(Ordering::Relaxed),
             events_offered: counts.events_offered.load(Ordering::Relaxed),
         }
+    }
+}
+
+#[cfg(test)]
+impl NoticeForwarder {
+    /// A forwarder whose batch queue holds `capacity` batches and has no
+    /// decoder: the queued batches wait in the returned receiver.
+    pub fn without_decoder(
+        capacity: usize,
+        telemetry: WorkerTelemetry,
+    ) -> (Self, mpsc::Receiver<NoticeBatch>) {
+        let (batches, waiting) = mpsc::channel(capacity);
+        let forwarder = Self {
+            batches,
+            counts: Arc::new(Counts::default()),
+            telemetry,
+        };
+        (forwarder, waiting)
     }
 }
 
@@ -142,6 +183,7 @@ pub fn start_notice_forwarder(
     let forwarder = Arc::new(NoticeForwarder {
         batches,
         counts: Arc::clone(&counts),
+        telemetry: telemetry.clone(),
     });
     let task = tokio::spawn(decode_batches(Decoding {
         waiting,
@@ -178,6 +220,11 @@ async fn forward_batch(decoding: &Decoding, cache: &NameCache, batch: &NoticeBat
                 "a notice batch does not decode, so its events are not forwarded: {failure}"
             );
             Counts::add(&counts.groups_undecodable, 1);
+            count_forwarder_drop(
+                &decoding.telemetry,
+                ForwarderDrop::UndecodableGroup,
+                batch.event_count(),
+            );
             return;
         }
     };
@@ -187,6 +234,11 @@ async fn forward_batch(decoding: &Decoding, cache: &NameCache, batch: &NoticeBat
         Err(failure) => {
             tracing::warn!("the names of a notice batch were not read, so its events are not forwarded: {failure}");
             Counts::add(&counts.groups_facts_unread, 1);
+            count_forwarder_drop(
+                &decoding.telemetry,
+                ForwarderDrop::NameReadFailed,
+                events.len(),
+            );
             return;
         }
     };
@@ -338,6 +390,7 @@ fn give_groups(tap: &FeedTap, forwarder: &NoticeForwarder) {
             Err(refused) => {
                 tracing::error!("a group of the parent feed tap is not forwarded: {refused}");
                 Counts::add(&forwarder.counts.groups_undecodable, 1);
+                count_forwarder_drop(&forwarder.telemetry, ForwarderDrop::UndecodableGroup, count);
             }
         }
     }

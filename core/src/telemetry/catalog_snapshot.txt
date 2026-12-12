@@ -302,7 +302,7 @@ horsies.telemetry.events.dropped
   unit: 1
   recorder: worker
   help: Notices (on_notice) that did not reach the handler child, by cause.
-  label cause (horsies.drop.cause): "queue_full" "child_down"
+  label cause (horsies.drop.cause): "queue_full" "child_down" "forwarder_queue_full" "undecodable_group" "name_read_failed"
 horsies.telemetry.series.dropped
   prometheus: horsies_telemetry_series_dropped_total
   kind: counter
