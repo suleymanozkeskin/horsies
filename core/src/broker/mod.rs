@@ -16,12 +16,11 @@ pub mod error;
 pub mod expiry_and_orphans;
 #[cfg(test)]
 mod first_send_race_tests;
-// Deferred to observability phase
-// pub mod health;
 pub mod history_reads;
 pub mod installation;
 pub mod lifecycle_operations;
 pub mod migrations;
+pub mod ops;
 pub mod outbox;
 pub mod output_chunks;
 pub(crate) mod owed_notices;
@@ -48,9 +47,8 @@ pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;
 pub mod wait_limit;
-// Deferred to observability phase
-// #[cfg(test)]
-// mod worker_state_read_tests;
+#[cfg(test)]
+mod worker_state_read_tests;
 pub mod workflow_operations;
 pub mod workflow_reads;
 pub mod workflow_start;

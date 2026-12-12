@@ -77,6 +77,8 @@ mod loss_tests;
 #[cfg(test)]
 mod notice_tests;
 mod notices;
+#[cfg(test)]
+mod ops_drain_tests;
 mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;

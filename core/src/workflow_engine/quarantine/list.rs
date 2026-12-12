@@ -48,9 +48,30 @@ macro_rules! page_columns {
     };
 }
 
+/// The head of a statement that reads its page beside the feed position of
+/// the same snapshot: the page is the CTE `page`.
+macro_rules! positioned_head {
+    () => {
+        "WITH pos AS (SELECT next_position - 1 AS feed_position \
+                      FROM horsies.horsies_feed_counter), \
+              page AS ( "
+    };
+}
+
+/// The tail of such a statement: one row for every row of the page, or one
+/// row of NULLs beside the feed position for an empty page.
+macro_rules! positioned_tail {
+    () => {
+        " ) SELECT pos.feed_position, page.* FROM pos LEFT JOIN page ON true \
+          ORDER BY page.quarantine_reason, page.workflow_version_id, page.quarantined_at, \
+                   page.workflow_run_id"
+    };
+}
+
 static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
     "quarantined_runs_of_versions",
     concat!(
+        positioned_head!(),
         "SELECT ",
         page_columns!(),
         " FROM ( \
@@ -67,7 +88,8 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
            ON w.id = q.workflow_run_id AND w.retention_class_id = q.retention_class_id \
          JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = q.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
-         ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id"
+         ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id",
+        positioned_tail!()
     ),
     &[
         ParameterType::Int2Array,
@@ -84,6 +106,7 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
 static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
     "quarantined_runs_of_every_version",
     concat!(
+        positioned_head!(),
         "SELECT ",
         page_columns!(),
         " FROM ( \
@@ -99,7 +122,8 @@ static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
            ON w.id = q.workflow_run_id AND w.retention_class_id = q.retention_class_id \
          JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = q.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
-         ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id"
+         ORDER BY q.quarantine_reason, q.workflow_version_id, q.quarantined_at, q.workflow_run_id",
+        positioned_tail!()
     ),
     &[
         ParameterType::Int2Array,
@@ -237,6 +261,8 @@ pub struct QuarantinedRun {
 /// One page of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarantinedRunPage {
+    /// The feed position of the snapshot that read the page.
+    pub position: i64,
     pub runs: Vec<QuarantinedRun>,
     /// The cursor of the next page; `None` after the last page.
     pub next: Option<QuarantinedRunCursor>,
@@ -376,18 +402,30 @@ impl PageStart {
 }
 
 /// The page of up to `size` rows, with the cursor of the next page when the
-/// statement returned one more row. Pure.
+/// statement returned one more row, and the feed position of its snapshot.
+/// An empty page is one row of NULLs beside the position. Pure.
 fn page_of(
     statement: &TypedStatement,
     rows: &[Row],
     size: usize,
 ) -> Result<QuarantinedRunPage, BrokerError> {
-    let runs = rows
+    let first = rows.first().ok_or(RowDecodeError::NoRow {
+        statement: statement.name(),
+    })?;
+    let position: i64 = column(first, statement, "feed_position")?;
+    let mut listed: Vec<&Row> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let run: Option<Uuid> = column(row, statement, "workflow_run_id")?;
+        if run.is_some() {
+            listed.push(row);
+        }
+    }
+    let runs = listed
         .iter()
         .take(size)
         .map(|row| listed_run(statement, row))
         .collect::<Result<Vec<_>, BrokerError>>()?;
-    let next = match (rows.len() > size, runs.last()) {
+    let next = match (listed.len() > size, runs.last()) {
         (true, Some(last)) => Some(QuarantinedRunCursor {
             reason: last.quarantine.detail.reason(),
             workflow_version_id: last.workflow_version_id,
@@ -396,7 +434,11 @@ fn page_of(
         }),
         (true, None) | (false, _) => None,
     };
-    Ok(QuarantinedRunPage { runs, next })
+    Ok(QuarantinedRunPage {
+        position,
+        runs,
+        next,
+    })
 }
 
 /// One row of a page.
