@@ -27,6 +27,7 @@ use crate::broker::pools::CoreHandle;
 use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
 use super::common::{ApiCode, ApiError};
+use super::feed_stream::StreamLimits;
 use super::schema::SchemaProbe;
 use super::spa::{EmbeddedAssets, WebUiConfig};
 
@@ -188,6 +189,15 @@ pub struct WebHandler {
 impl WebHandler {
     /// The handler of `handle`. Opens no connection: the first request does.
     pub(crate) fn new(handle: Arc<CoreHandle>, config: WebHandlerConfig) -> Self {
+        Self::with_stream_limits(handle, config, StreamLimits::DESIGN)
+    }
+
+    /// The handler of `handle` with the bounds of its event windows.
+    pub(crate) fn with_stream_limits(
+        handle: Arc<CoreHandle>,
+        config: WebHandlerConfig,
+        stream_limits: StreamLimits,
+    ) -> Self {
         let state = WebState {
             schema_probe: Arc::new(SchemaProbe::new(Arc::clone(&handle))),
             handle,
@@ -196,6 +206,9 @@ impl WebHandler {
             ui_config: config.ui,
             assets: Arc::new(EmbeddedAssets),
             client_version: config.client_version,
+            stream_windows: Arc::new(tokio::sync::Semaphore::new(stream_limits.windows_maximum)),
+            stream_limits,
+            pending_watch: Arc::default(),
         };
         Self::from_state(state)
     }
@@ -319,12 +332,14 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
         (
             "GET",
             ["api", "tasks" | "workflows" | "quarantines" | "run-limits" | "schedules" | "queues"
-            | "workers"],
+            | "workers" | "health" | "runs" | "events"],
         ) => AccessNeed::View,
+        ("GET", ["api", "run-limits", name, "runs"]) if named(name) => AccessNeed::View,
         ("GET", ["api", "tasks" | "workflows", id]) if named(id) => AccessNeed::View,
         ("POST", ["api", "tasks", id, "cancel"]) if named(id) => action,
         ("POST", ["api", "workflows", id, "commands", name]) if named(id) && named(name) => action,
         ("POST", ["api", "queues" | "schedules", id, name]) if named(id) && named(name) => action,
+        ("POST", ["api", "workers", id, "drain"]) if named(id) => action,
         _ => AccessNeed::Public,
     };
     RouteAccess { need }

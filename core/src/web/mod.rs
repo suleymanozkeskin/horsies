@@ -8,8 +8,12 @@ mod auth;
 mod codec;
 mod commands;
 mod common;
+mod feed_stream;
 mod handler;
+mod health_inputs;
+mod ops_routes;
 mod routes;
+mod run_filters;
 mod schema;
 mod spa;
 mod time_text;
@@ -39,3 +43,6 @@ mod tests;
 
 #[cfg(test)]
 mod db_tests;
+
+#[cfg(test)]
+mod read_suite_tests;

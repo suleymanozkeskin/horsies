@@ -318,8 +318,7 @@ export interface PausedQueue {
 export type WorkerLiveness =
   | { kind: 'live' }
   | { kind: 'draining'; requested_at: Instant }
-  | { kind: 'dead'; dead_at: Instant }
-  | { kind: 'reaped'; reaped_at: Instant };
+  | { kind: 'dead'; dead_at: Instant };
 
 export type ChildState = 'SERVING' | 'DRAINING' | 'KILLED';
 export type ChildMode = 'ISOLATED' | 'SHARED_ASYNC' | 'SHARED_THREAD';
@@ -335,6 +334,8 @@ export interface ChildFacts {
 
 export interface WorkerSnapshot {
   snapshot_at: Instant;
+  hostname: string;
+  pid: number;
   memory_bytes: number | null;
   children_memory_bytes: number | null;
   cpu_millicores: number | null;
@@ -352,16 +353,14 @@ export interface WorkerSnapshot {
   queues: string[];
   child_process_count: number;
   children: ChildFacts[];
+  tasks_without_body: string[];
   tasks_without_body_count: number;
 }
 
 export interface Worker {
   worker_id: number;
-  pid: number;
-  hostname: string;
-  process_name: string;
-  booted_at: Instant;
-  alive_at: Instant;
+  started_at: Instant;
+  last_beat_at: Instant;
   liveness: WorkerLiveness;
   snapshot: WorkerSnapshot | null;
 }
@@ -383,4 +382,83 @@ export interface CommandAnswer {
   outcome: string;
   at: Instant | null;
   state: WorkflowRunState | null;
+}
+
+export type HealthCheckName =
+  | 'SCHEMA'
+  | 'FUTURE_ID_RANGES'
+  | 'FEED_READER_LAG'
+  | 'TASK_BODY_MISSING'
+  | 'FEED_SEQUENCER_LAG'
+  | 'PINNED_RANGES'
+  | 'ENDING_RUNS';
+
+export interface HealthCheck {
+  name: HealthCheckName;
+  status: 'PASSING' | 'FAILING';
+  /** What the check saw, in words: the numbers and the names it decided on. */
+  detail: string;
+}
+
+export interface Health {
+  checks: HealthCheck[];
+}
+
+export type RunList =
+  | 'TASK_RUNS'
+  | 'WORKFLOW_RUNS'
+  | 'QUARANTINED'
+  | 'NOT_COMPLETED_WORKFLOW_RUNS'
+  | 'LIVE_TASK_RUNS';
+
+/** One run of a `list_runs` page. */
+export interface RunSummary {
+  kind: 'TASK_RUN' | 'WORKFLOW_RUN';
+  run_id: string;
+  retention_class_id: number;
+  name: string;
+  workflow_version: number | null;
+  /** The public state code of a task run or of a workflow run. */
+  state: string;
+  sent_at: Instant;
+  end: RunEndKind | null;
+  quarantine: { quarantine_id: number; reason: string; since: Instant } | null;
+}
+
+export interface RunPage extends Page<RunSummary> {
+  /** The feed position of the snapshot that read the page. */
+  position: string;
+  /** The bounded scan of a live list stopped before it found a full page. */
+  scan_limit_reached: boolean;
+}
+
+export type LimitStanding =
+  | { kind: 'holds_place'; place: number }
+  | { kind: 'waits_for_place'; arrival_seq: number };
+
+export interface LimitedRun {
+  run: RunSummary;
+  key_digest: string;
+  standing: LimitStanding;
+}
+
+export interface LimitRunsPage extends Page<LimitedRun> {
+  position: string;
+}
+
+/** One event of a feed group: ids and codes only. */
+export interface FeedEvent {
+  kind: string;
+  subject: string | null;
+  other: string | null;
+  code: number;
+  detail: number;
+  number: number;
+  at: Instant;
+}
+
+export interface FeedGroup {
+  position: string;
+  sequenced_at: Instant;
+  events: FeedEvent[];
 }

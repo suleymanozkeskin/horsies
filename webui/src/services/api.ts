@@ -3,6 +3,9 @@
 import { apiGet, type QueryParams } from '@/lib/http';
 import type {
   DataSchedule,
+  Health,
+  LimitRunsPage,
+  RunPage,
   Meta,
   Page,
   PausedQueue,
@@ -44,6 +47,14 @@ export const listPausedQueues = (): Promise<PausedQueue[]> =>
 export const listWorkers = (params: QueryParams): Promise<WorkerFactsRead> =>
   apiGet<WorkerFactsRead>('/workers', params);
 
+export const getHealth = (): Promise<Health> => apiGet<Health>('/health');
+
+export const listRuns = (params: QueryParams): Promise<RunPage> =>
+  apiGet<RunPage>('/runs', params);
+
+export const listLimitRuns = (name: string, params: QueryParams): Promise<LimitRunsPage> =>
+  apiGet<LimitRunsPage>(`/run-limits/${encodeURIComponent(name)}/runs`, params);
+
 // ---- operator commands ----
 
 import { apiPost } from '@/lib/http';
@@ -76,3 +87,6 @@ export const commandSchedule = (
   reason: string
 ): Promise<CommandAnswer> =>
   apiPost<CommandAnswer>(`/schedules/${encodeURIComponent(name)}/${command}`, { reason });
+
+export const drainWorker = (workerId: number, reason: string): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/workers/${workerId}/drain`, { reason });

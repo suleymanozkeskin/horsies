@@ -1,8 +1,8 @@
-//! The typed facts of the workers, and the names of the run limits, for the
-//! worker and run limit views. Each read is one statement on one snapshot.
-//! The worker facts are the seam of the operations read: a worker's
-//! liveness, drain request, seats and child processes as closed types, so a
-//! view never decodes a smallint code.
+//! The worker facts and the run limit names of the worker and run limit
+//! views. The worker facts come from the operations read
+//! (`broker::ops::worker_facts`); this module gives them their JSON form: a
+//! worker's liveness, drain request, seats and child processes as closed
+//! types, so a view never decodes a smallint code.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,37 +16,13 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::ops::worker_facts as ops;
 use crate::broker::BrokerError;
-use crate::core::defaults::PAGE_MAXIMUM;
-use crate::db::{CorePool, ParameterType, Row, TypedStatement};
+use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::worker::worker_state as stored;
 
-use super::time_text::{optional_utc, utc};
-
-/// The most workers one read returns.
-pub(crate) const WORKER_LIST_MAXIMUM: usize = PAGE_MAXIMUM;
-
-static LIST_WORKERS: TypedStatement = TypedStatement::new(
-    "web_list_workers",
-    "SELECT w.worker_id, w.booted_at, w.alive_at, w.dead_at, w.reaped_at, \
-            w.drain_requested_at, w.pid, w.hostname, w.process_name, \
-            s.snapshot_at, s.memory_bytes, s.children_memory_bytes, s.cpu_millicores, \
-            s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
-            s.seats_isolated, s.seats_shared_async, s.seats_shared_thread, s.seats_down, \
-            s.child_process_count, s.tasks_without_body_count, s.telemetry_state, \
-            s.profile_name, s.child_pids, s.child_modes, s.child_states, \
-            s.child_occupants, s.child_stuck, \
-            COALESCE((SELECT array_agg(q.name ORDER BY q.name) \
-                        FROM horsies.horsies_queues q \
-                       WHERE q.queue_id = ANY (s.queue_ids)), '{}'::text[]) AS queue_names, \
-            horsies.horsies_now() AS database_time \
-       FROM horsies.horsies_workers w \
-       LEFT JOIN horsies.horsies_worker_states s ON s.worker_id = w.worker_id \
-      WHERE $1::boolean OR w.dead_at IS NULL \
-      ORDER BY w.worker_id DESC \
-      LIMIT $2",
-    &[ParameterType::Bool, ParameterType::Int8],
-);
+use super::time_text::utc;
 
 static LIST_RUN_LIMIT_NAMES: TypedStatement = TypedStatement::new(
     "web_list_run_limit_names",
@@ -72,11 +48,18 @@ pub(crate) enum WorkerLiveness {
         #[serde(serialize_with = "utc")]
         dead_at: DateTime<Utc>,
     },
-    /// Dead, and the reaper found nothing left of it.
-    Reaped {
-        #[serde(serialize_with = "utc")]
-        reaped_at: DateTime<Utc>,
-    },
+}
+
+impl From<ops::WorkerStateOfRow> for WorkerLiveness {
+    fn from(state: ops::WorkerStateOfRow) -> Self {
+        match state {
+            ops::WorkerStateOfRow::Live => Self::Live,
+            ops::WorkerStateOfRow::DrainRequested { requested_at } => {
+                Self::Draining { requested_at }
+            }
+            ops::WorkerStateOfRow::DeclaredDead { dead_at } => Self::Dead { dead_at },
+        }
+    }
 }
 
 /// What one child process of a worker is doing.
@@ -89,6 +72,16 @@ pub(crate) enum ChildState {
     Killed,
 }
 
+impl From<stored::ChildState> for ChildState {
+    fn from(state: stored::ChildState) -> Self {
+        match state {
+            stored::ChildState::Serving => Self::Serving,
+            stored::ChildState::Draining => Self::Draining,
+            stored::ChildState::Killed => Self::Killed,
+        }
+    }
+}
+
 /// How the seats of a child process run attempts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -96,6 +89,16 @@ pub(crate) enum ChildMode {
     Isolated,
     SharedAsync,
     SharedThread,
+}
+
+impl From<stored::ChildMode> for ChildMode {
+    fn from(mode: stored::ChildMode) -> Self {
+        match mode {
+            stored::ChildMode::Isolated => Self::Isolated,
+            stored::ChildMode::SharedAsync => Self::SharedAsync,
+            stored::ChildMode::SharedThread => Self::SharedThread,
+        }
+    }
 }
 
 /// The state of the worker's metrics endpoint.
@@ -106,6 +109,17 @@ pub(crate) enum TelemetryState {
     Binding,
     Serving,
     Down,
+}
+
+impl From<stored::TelemetryState> for TelemetryState {
+    fn from(state: stored::TelemetryState) -> Self {
+        match state {
+            stored::TelemetryState::Off => Self::Off,
+            stored::TelemetryState::Binding => Self::Binding,
+            stored::TelemetryState::Serving => Self::Serving,
+            stored::TelemetryState::Down => Self::Down,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,10 +134,10 @@ pub(crate) struct ChildFacts {
 /// The seats of a worker by mode, and the seats out of service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct SeatFacts {
-    pub isolated: i32,
-    pub shared_async: i32,
-    pub shared_thread: i32,
-    pub down: i32,
+    pub isolated: u32,
+    pub shared_async: u32,
+    pub shared_thread: u32,
+    pub down: u32,
 }
 
 /// What the worker's last snapshot says.
@@ -131,37 +145,37 @@ pub(crate) struct SeatFacts {
 pub(crate) struct SnapshotFacts {
     #[serde(serialize_with = "utc")]
     pub snapshot_at: DateTime<Utc>,
+    pub hostname: String,
+    pub pid: i32,
     pub memory_bytes: Option<i64>,
     pub children_memory_bytes: Option<i64>,
     pub cpu_millicores: Option<i32>,
-    pub attempts_running: i32,
-    pub attempts_claimed: i32,
-    pub wake_ups_running: i32,
+    pub attempts_running: u32,
+    pub attempts_claimed: u32,
+    pub wake_ups_running: u32,
     pub seats: SeatFacts,
     pub telemetry: TelemetryState,
     pub profile_name: Option<String>,
     pub queues: Vec<String>,
-    pub child_process_count: i32,
+    pub child_process_count: u32,
     pub children: Vec<ChildFacts>,
-    pub tasks_without_body_count: i32,
+    pub tasks_without_body: Vec<String>,
+    pub tasks_without_body_count: u32,
 }
 
 /// One worker: its row, and its last snapshot when it wrote one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WorkerFacts {
     pub worker_id: i32,
-    pub pid: i32,
-    pub hostname: String,
-    pub process_name: String,
     #[serde(serialize_with = "utc")]
-    pub booted_at: DateTime<Utc>,
+    pub started_at: DateTime<Utc>,
     #[serde(serialize_with = "utc")]
-    pub alive_at: DateTime<Utc>,
+    pub last_beat_at: DateTime<Utc>,
     pub liveness: WorkerLiveness,
     pub snapshot: Option<SnapshotFacts>,
 }
 
-/// The workers, newest first, with the database time of the read.
+/// The workers, by worker id, with the database time of the read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WorkerFactsRead {
     pub workers: Vec<WorkerFacts>,
@@ -169,167 +183,88 @@ pub(crate) struct WorkerFactsRead {
     pub database_time: DateTime<Utc>,
 }
 
-/// Whether the read lists the workers that the reaper declared dead.
+/// Whether the list holds the workers that the reaper declared dead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeadWorkers {
     Included,
     Left,
 }
 
-/// Reads up to [`WORKER_LIST_MAXIMUM`] workers.
-///
-/// Errors: a failed statement, or a row that does not decode (a smallint
-/// code outside its closed set is a row that does not decode).
-pub(crate) async fn read_worker_facts(
-    pool: &CorePool,
-    log: StatementLog,
-    dead: DeadWorkers,
-) -> Result<WorkerFactsRead, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LIST_WORKERS, deadline).await?;
-    let include_dead = matches!(dead, DeadWorkers::Included);
-    let limit = i64::try_from(WORKER_LIST_MAXIMUM).unwrap_or(i64::MAX);
-    let rows = query_on(
-        &mut conn,
-        log,
-        &LIST_WORKERS
-            .bind()
-            .value(&include_dead)
-            .value(&limit)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let mut database_time = None;
-    let mut workers = Vec::with_capacity(rows.len());
-    for row in &rows {
-        database_time = Some(column(row, &LIST_WORKERS, "database_time")?);
-        workers.push(worker_of(row)?);
-    }
-    match database_time {
-        Some(database_time) => Ok(WorkerFactsRead {
-            workers,
-            database_time,
-        }),
-        None => Ok(WorkerFactsRead {
-            workers,
-            database_time: read_time(pool, log).await?,
-        }),
-    }
-}
-
-static DATABASE_TIME: TypedStatement = TypedStatement::new(
-    "web_database_time",
-    "SELECT horsies.horsies_now() AS database_time",
-    &[],
-);
-
-async fn read_time(pool: &CorePool, log: StatementLog) -> Result<DateTime<Utc>, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &DATABASE_TIME, deadline).await?;
-    let rows = query_on(&mut conn, log, &DATABASE_TIME.bind().finish(), deadline).await?;
-    let row = crate::broker::core_rows::one_row(rows, &DATABASE_TIME)?;
-    Ok(column(&row, &DATABASE_TIME, "database_time")?)
-}
-
-fn worker_of(row: &Row) -> Result<WorkerFacts, RowDecodeError> {
-    let statement = &LIST_WORKERS;
-    let drain: Option<DateTime<Utc>> = column(row, statement, "drain_requested_at")?;
-    let dead: Option<DateTime<Utc>> = column(row, statement, "dead_at")?;
-    let reaped: Option<DateTime<Utc>> = column(row, statement, "reaped_at")?;
-    let liveness = match (reaped, dead, drain) {
-        (Some(reaped_at), _, _) => WorkerLiveness::Reaped { reaped_at },
-        (None, Some(dead_at), _) => WorkerLiveness::Dead { dead_at },
-        (None, None, Some(requested_at)) => WorkerLiveness::Draining { requested_at },
-        (None, None, None) => WorkerLiveness::Live,
-    };
-    let snapshot_at: Option<DateTime<Utc>> = column(row, statement, "snapshot_at")?;
-    let snapshot = match snapshot_at {
-        Some(snapshot_at) => Some(snapshot_of(row, snapshot_at)?),
-        None => None,
-    };
-    Ok(WorkerFacts {
-        worker_id: column(row, statement, "worker_id")?,
-        pid: column(row, statement, "pid")?,
-        hostname: column(row, statement, "hostname")?,
-        process_name: column(row, statement, "process_name")?,
-        booted_at: column(row, statement, "booted_at")?,
-        alive_at: column(row, statement, "alive_at")?,
-        liveness,
-        snapshot,
-    })
-}
-
-fn shape(column_name: &'static str, reason: &str) -> RowDecodeError {
-    RowDecodeError::Shape {
-        statement: LIST_WORKERS.name(),
-        reason: format!("{column_name}: {reason}"),
-    }
-}
-
-fn snapshot_of(row: &Row, snapshot_at: DateTime<Utc>) -> Result<SnapshotFacts, RowDecodeError> {
-    let statement = &LIST_WORKERS;
-    let telemetry_code: i16 = column(row, statement, "telemetry_state")?;
-    let telemetry = match telemetry_code {
-        1 => TelemetryState::Off,
-        2 => TelemetryState::Binding,
-        3 => TelemetryState::Serving,
-        4 => TelemetryState::Down,
-        other => return Err(shape("telemetry_state", &format!("unknown code {other}"))),
-    };
-    Ok(SnapshotFacts {
-        snapshot_at,
-        memory_bytes: column(row, statement, "memory_bytes")?,
-        children_memory_bytes: column(row, statement, "children_memory_bytes")?,
-        cpu_millicores: column(row, statement, "cpu_millicores")?,
-        attempts_running: column(row, statement, "attempts_running")?,
-        attempts_claimed: column(row, statement, "attempts_claimed")?,
-        wake_ups_running: column(row, statement, "wake_ups_running")?,
+fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
+    SnapshotFacts {
+        snapshot_at: snapshot.snapshot_at,
+        hostname: snapshot.hostname.clone(),
+        pid: snapshot.pid,
+        memory_bytes: snapshot.memory_bytes,
+        children_memory_bytes: snapshot.children_memory_bytes,
+        cpu_millicores: snapshot.cpu_millicores,
+        attempts_running: snapshot.attempts_running,
+        attempts_claimed: snapshot.attempts_claimed,
+        wake_ups_running: snapshot.wake_ups_running,
         seats: SeatFacts {
-            isolated: column(row, statement, "seats_isolated")?,
-            shared_async: column(row, statement, "seats_shared_async")?,
-            shared_thread: column(row, statement, "seats_shared_thread")?,
-            down: column(row, statement, "seats_down")?,
+            isolated: snapshot.seats.isolated,
+            shared_async: snapshot.seats.shared_async,
+            shared_thread: snapshot.seats.shared_thread,
+            down: snapshot.seats.down,
         },
-        telemetry,
-        profile_name: column(row, statement, "profile_name")?,
-        queues: column(row, statement, "queue_names")?,
-        child_process_count: column(row, statement, "child_process_count")?,
-        children: children_of(row)?,
-        tasks_without_body_count: column(row, statement, "tasks_without_body_count")?,
-    })
+        telemetry: snapshot.telemetry.into(),
+        profile_name: snapshot.profile.clone(),
+        queues: snapshot.queues.clone(),
+        child_process_count: snapshot.child_process_count,
+        children: snapshot
+            .child_processes
+            .iter()
+            .map(|child| ChildFacts {
+                pid: child.pid,
+                mode: child.mode.into(),
+                state: child.state.into(),
+                occupants: child.occupants,
+                stuck: child.stuck_occupants,
+            })
+            .collect(),
+        tasks_without_body: snapshot.tasks_without_body.clone(),
+        tasks_without_body_count: snapshot.tasks_without_body_count,
+    }
 }
 
-fn children_of(row: &Row) -> Result<Vec<ChildFacts>, RowDecodeError> {
-    let statement = &LIST_WORKERS;
-    let pids: Vec<i32> = column(row, statement, "child_pids")?;
-    let modes: Vec<i16> = column(row, statement, "child_modes")?;
-    let states: Vec<i16> = column(row, statement, "child_states")?;
-    let occupants: Vec<i16> = column(row, statement, "child_occupants")?;
-    let stuck: Vec<i16> = column(row, statement, "child_stuck")?;
-    let mut children = Vec::with_capacity(pids.len());
-    for (index, pid) in pids.iter().enumerate() {
-        let mode = match modes.get(index) {
-            Some(1) => ChildMode::Isolated,
-            Some(2) => ChildMode::SharedAsync,
-            Some(3) => ChildMode::SharedThread,
-            other => return Err(shape("child_modes", &format!("unknown code {other:?}"))),
-        };
-        let state = match states.get(index) {
-            Some(1) => ChildState::Serving,
-            Some(2) => ChildState::Draining,
-            Some(3) => ChildState::Killed,
-            other => return Err(shape("child_states", &format!("unknown code {other:?}"))),
-        };
-        children.push(ChildFacts {
-            pid: *pid,
-            mode,
-            state,
-            occupants: occupants.get(index).copied().unwrap_or_default(),
-            stuck: stuck.get(index).copied().unwrap_or_default(),
-        });
+fn is_listed(liveness: WorkerLiveness, dead: DeadWorkers) -> bool {
+    match (liveness, dead) {
+        (WorkerLiveness::Dead { .. }, DeadWorkers::Left) => false,
+        (WorkerLiveness::Dead { .. }, DeadWorkers::Included)
+        | (WorkerLiveness::Live | WorkerLiveness::Draining { .. }, _) => true,
     }
-    Ok(children)
+}
+
+/// The JSON form of the operations read, by worker id. Pure.
+pub(crate) fn worker_facts_view(
+    read: &ops::WorkerFactsRead,
+    dead: DeadWorkers,
+    database_time: DateTime<Utc>,
+) -> WorkerFactsRead {
+    let mut workers: Vec<WorkerFacts> = read
+        .reported
+        .iter()
+        .map(|worker| WorkerFacts {
+            worker_id: worker.worker_id,
+            started_at: worker.started_at,
+            last_beat_at: worker.last_beat_at,
+            liveness: worker.state.into(),
+            snapshot: Some(snapshot_view(&worker.snapshot)),
+        })
+        .chain(read.not_yet_reported.iter().map(|worker| WorkerFacts {
+            worker_id: worker.worker_id,
+            started_at: worker.started_at,
+            last_beat_at: worker.last_beat_at,
+            liveness: worker.state.into(),
+            snapshot: None,
+        }))
+        .filter(|worker| is_listed(worker.liveness, dead))
+        .collect();
+    workers.sort_by_key(|worker| worker.worker_id);
+    WorkerFactsRead {
+        workers,
+        database_time,
+    }
 }
 
 /// The names of up to `size` run limits after `after`, in name order.
@@ -377,5 +312,34 @@ mod tests {
             draining.starts_with(r#"{"kind":"draining","requested_at":"#),
             "{draining}"
         );
+    }
+
+    fn unreported(worker_id: i32, state: ops::WorkerStateOfRow) -> ops::UnreportedWorker {
+        let at = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
+        ops::UnreportedWorker {
+            worker_id,
+            state,
+            started_at: at,
+            last_beat_at: at,
+        }
+    }
+
+    #[test]
+    fn a_worker_with_no_snapshot_lists_without_one_and_the_dead_follow_the_flag() {
+        let at = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
+        let read = ops::WorkerFactsRead {
+            reported: Vec::new(),
+            not_yet_reported: vec![
+                unreported(2, ops::WorkerStateOfRow::DeclaredDead { dead_at: at }),
+                unreported(1, ops::WorkerStateOfRow::Live),
+            ],
+        };
+        let left = worker_facts_view(&read, DeadWorkers::Left, at);
+        assert_eq!(left.workers.len(), 1);
+        assert_eq!(left.workers[0].worker_id, 1);
+        assert!(left.workers[0].snapshot.is_none());
+        let included = worker_facts_view(&read, DeadWorkers::Included, at);
+        let ids: Vec<i32> = included.workers.iter().map(|w| w.worker_id).collect();
+        assert_eq!(ids, vec![1, 2]);
     }
 }

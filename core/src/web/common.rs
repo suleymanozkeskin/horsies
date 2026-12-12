@@ -87,6 +87,14 @@ pub(crate) enum ApiCode {
     AssetsMissing,
     /// The request body is over the bound of the handler.
     RequestBodyTooLarge,
+    /// The worker was declared dead: it drains no more.
+    WorkerDeclaredDead,
+    /// The event stream was asked from a position above the feed.
+    FeedPositionAhead,
+    /// The groups after the asked position were dropped.
+    FeedGap,
+    /// Too many event windows wait at the same time.
+    StreamLimitReached,
     /// A refusal that the route's call cannot produce.
     UnexpectedRefusal,
 }
@@ -166,6 +174,10 @@ impl ApiError {
             ApiCode::OutcomeUnknown,
             format!("{what}: the commit reply was lost; repeat with the same command_id"),
         )
+    }
+
+    pub(crate) fn detail(&self) -> &str {
+        &self.detail
     }
 
     pub(crate) const fn status(&self) -> StatusCode {

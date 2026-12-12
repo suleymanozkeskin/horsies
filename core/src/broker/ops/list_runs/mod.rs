@@ -29,7 +29,7 @@ pub use filter::{
     RunListRequestError, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope,
     WorkflowTarget,
 };
-pub use read::{list_runs, RunPage, RunPageScan};
+pub use read::{list_runs, ListRunsError, RunPage, RunPageScan};
 pub use summary::{RunState, RunSummary};
 
 #[cfg(test)]

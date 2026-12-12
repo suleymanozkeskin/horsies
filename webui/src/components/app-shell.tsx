@@ -19,6 +19,8 @@ import logoUrl from '@/assets/horsies-logo.svg';
 import { ErrorState } from '@/components/views/error-state';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
+import { Hint } from '@/components/ui/hint';
+import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
 import { useMeta } from '@/hooks/use-meta';
 import { ApiError } from '@/lib/http';
 import {
@@ -35,8 +37,44 @@ const NAV = [
   { to: '/quarantines', label: 'Quarantines' },
   { to: '/run-limits', label: 'Run limits' },
   { to: '/schedules', label: 'Schedules' },
+  { to: '/runs', label: 'Runs' },
   { to: '/workers', label: 'Workers' },
+  { to: '/health', label: 'Health' },
 ] as const;
+
+/** How the page follows the feed: the dot, its color and its words. */
+export const STREAM_MARKS: Record<StreamState, { color: string; label: string; hint: string }> = {
+  starting: {
+    color: 'var(--muted-foreground)',
+    label: 'starting',
+    hint: 'The page is asking the feed for its first position.',
+  },
+  following: {
+    color: 'var(--success)',
+    label: 'live',
+    hint: 'The page follows the feed: a new event refreshes the lists at once.',
+  },
+  retrying: {
+    color: 'var(--warning)',
+    label: 'retrying',
+    hint: 'The feed did not answer. The lists still refresh every ten seconds.',
+  },
+};
+
+function LiveMark(): ReactNode {
+  const mark = STREAM_MARKS[useFeedStream(true)];
+  return (
+    <Hint text={mark.hint} className="inline-flex items-center gap-1.5 px-1 text-xs font-medium">
+      <span
+        role="img"
+        aria-label={`feed ${mark.label}`}
+        className="inline-block size-2.5 rounded-full"
+        style={{ background: mark.color }}
+      />
+      <span className="max-sm:sr-only">{mark.label}</span>
+    </Hint>
+  );
+}
 
 /** The static backdrop behind every screen: mesh, grid floor and grain. */
 function Backdrop(): ReactNode {
@@ -102,6 +140,7 @@ function TopBar({ version }: { version: string }): ReactNode {
         </Capsule>
       </nav>
       <Capsule className="ml-auto pl-2">
+        <LiveMark />
         <CapsuleSeparator className="max-sm:hidden" />
         <span className="px-1 font-mono text-xs font-medium max-sm:hidden">
           v{version}

@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
+use crate::broker::ops::drain::{drain_worker, DrainError, DrainOutcome, DrainWorkerRequest};
 use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
     QueueResumeRequest,
@@ -64,6 +65,7 @@ pub(crate) const SERVED_COMMANDS: &[&str] = &[
     "queue_resume",
     "schedule_pause",
     "schedule_resume",
+    "worker_drain",
 ];
 
 pub(crate) fn action_router() -> Router<WebState> {
@@ -78,6 +80,7 @@ pub(crate) fn action_router() -> Router<WebState> {
             "/schedules/{schedule_name}/{command}",
             post(schedule_command),
         )
+        .route("/workers/{worker_id}/drain", post(worker_drain))
 }
 
 /// What a command answered, in one record.
@@ -570,4 +573,63 @@ async fn schedule_command(
         }
     };
     Ok(Json(view))
+}
+
+// ---- worker drain ----
+
+fn drain_error(error: &DrainError) -> ApiError {
+    let detail = error.to_string();
+    match error {
+        DrainError::InvalidOperatorReason { .. } | DrainError::InvalidCommandId { .. } => {
+            ApiError::invalid(detail)
+        }
+        DrainError::WorkerNotFound { .. } => ApiError::not_found(ApiCode::ObjectNotFound, detail),
+        DrainError::WorkerAlreadyDeclaredDead { .. } => {
+            ApiError::conflict(ApiCode::WorkerDeclaredDead, detail)
+        }
+        DrainError::CommandIdReused { .. } => ApiError::conflict(ApiCode::CommandIdReused, detail),
+        DrainError::RequestRecordLostToRetention { .. } => {
+            ApiError::conflict(ApiCode::RequestRecordLostToRetention, detail)
+        }
+        DrainError::OutcomeUnknown { .. } => ApiError::outcome_unknown("worker drain"),
+        DrainError::Broker(broker) => ApiError::from_broker("worker drain", broker),
+    }
+}
+
+fn drain_answer(command_id: Uuid, outcome: DrainOutcome) -> CommandView {
+    match outcome {
+        DrainOutcome::Applied { requested_at } => {
+            CommandView::at(command_id, "APPLIED", requested_at)
+        }
+        DrainOutcome::AlreadyApplied { applied_at } => {
+            CommandView::at(command_id, "ALREADY_APPLIED", applied_at)
+        }
+        DrainOutcome::AlreadyDraining { requested_at } => {
+            CommandView::at(command_id, "ALREADY_IN_TARGET_STATE", requested_at)
+        }
+    }
+}
+
+async fn worker_drain(
+    State(state): State<WebState>,
+    Path(raw_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<CommandView>, ApiError> {
+    let worker_id = raw_id
+        .parse::<i32>()
+        .ok()
+        .filter(|id| *id >= 1)
+        .ok_or_else(|| ApiError::invalid(format!("{raw_id:?} is not a worker id")))?;
+    let body: CommandBody = parse_body(&body)?;
+    let command_id = command_id_of(body.command_id)?;
+    let request = DrainWorkerRequest {
+        worker_id,
+        command_id,
+        operator_reason: body.reason,
+    };
+    let pools = state.open().await?;
+    let outcome = drain_worker(pools.main(), LOG, &request)
+        .await
+        .map_err(|error| drain_error(&error))?;
+    Ok(Json(drain_answer(command_id, outcome)))
 }

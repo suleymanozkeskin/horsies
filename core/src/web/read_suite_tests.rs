@@ -1,0 +1,560 @@
+//! The live suite of the v9 reads that the web UI shows: one test per read,
+//! each through the handler on a migrated database. The routes
+//! (the event stream, health, the run lists, the holders of a run limit and
+//! the worker drain) are tested with their refusals.
+
+use std::time::Duration;
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::db_tests::{get, handler_on, send_plain_task, BOTH};
+use super::feed_stream::StreamLimits;
+use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
+use super::{Actions, WebHandlerConfig, WebUiConfig};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::handle_for_test_url;
+use crate::feed::packed::FeedEventKind;
+use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
+use crate::feed::support::{event_of, write_group};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// A window that gives up quickly, so a test of an idle feed waits for
+/// seconds, not for the design's 20.
+const SHORT_LIMITS: StreamLimits = StreamLimits {
+    window_wait: Duration::from_millis(400),
+    poll_interval: Duration::from_millis(100),
+    windows_maximum: 1,
+};
+
+fn handler_with_limits(url: &str, limits: StreamLimits) -> WebHandler {
+    WebHandler::with_stream_limits(
+        std::sync::Arc::new(handle_for_test_url(url)),
+        WebHandlerConfig {
+            actions: Actions::Enabled,
+            ui: WebUiConfig::default(),
+            client_version: "test".to_owned(),
+        },
+        limits,
+    )
+}
+
+/// A GET whose answer is text, not JSON: its status, its content type and
+/// its body.
+async fn get_text(handler: &WebHandler, path: &str) -> (StatusCode, String, String) {
+    let (path, query) = match path.split_once('?') {
+        Some((path, query)) => (path, Some(query.to_owned())),
+        None => (path, None),
+    };
+    let request = RequestParts {
+        method: Method::GET,
+        path: path.to_owned(),
+        raw_query: query,
+        intent_header: None,
+        content_type: None,
+        body: Bytes::new(),
+        base_path: String::new(),
+    };
+    let grant = AccessGrant {
+        view: Verdict::Allowed,
+        act: Verdict::NotAsked,
+    };
+    let parts = handler.handle(request, grant).await;
+    let content_type = parts
+        .headers
+        .iter()
+        .find(|(name, _)| name == http::header::CONTENT_TYPE)
+        .and_then(|(_, value)| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = String::from_utf8(parts.body.to_vec()).expect("a text body");
+    (parts.status, content_type, body)
+}
+
+async fn post_drain(
+    handler: &WebHandler,
+    worker_id: i32,
+    body: &str,
+    intent: bool,
+) -> (StatusCode, serde_json::Value) {
+    let request = RequestParts {
+        method: Method::POST,
+        path: format!("/api/workers/{worker_id}/drain"),
+        raw_query: None,
+        intent_header: intent.then(|| super::INTENT_VALUE.to_owned()),
+        content_type: Some("application/json".to_owned()),
+        body: Bytes::from(body.to_owned()),
+        base_path: String::new(),
+    };
+    let parts = handler.handle(request, BOTH).await;
+    let json = serde_json::from_slice(&parts.body).unwrap_or(serde_json::Value::Null);
+    (parts.status, json)
+}
+
+async fn only_worker_id(fx: &TaskSendFixture) -> i32 {
+    sql::query_scalar("SELECT worker_id FROM horsies.horsies_workers ORDER BY worker_id LIMIT 1")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("the fixture's worker")
+}
+
+// ---- the reads of phase 1, served on a live database ----
+
+#[tokio::test]
+async fn the_task_list_read_lists_a_sent_run_with_its_state() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let id = send_plain_task(&fx).await;
+
+    let (status, body) = get(&handler, "/api/tasks?size=10").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entries"][0]["task_run_id"], id.to_string());
+}
+
+#[tokio::test]
+async fn the_task_detail_read_answers_a_sent_run_and_404_for_an_unknown_id() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let id = send_plain_task(&fx).await;
+
+    let (status, detail) = get(&handler, &format!("/api/tasks/{id}")).await;
+    let (missing, _) = get(
+        &handler,
+        &format!("/api/tasks/{}", fx.mint_id_at_db_now().await),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["run"]["task_run_id"], id.to_string());
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_workflow_list_read_answers_an_empty_page_with_its_filters() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/workflows?open_only=true&size=5").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entries"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn the_workflow_detail_read_answers_404_for_an_unknown_run() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(
+        &handler,
+        &format!("/api/workflows/{}", fx.mint_id_at_db_now().await),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn the_quarantine_read_answers_an_empty_page_for_a_reason() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/quarantines?reason=SEGMENT_FULL").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entries"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn the_schedule_read_answers_an_empty_page_for_an_owner() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/schedules?owner=DATA").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["entries"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn the_paused_queue_read_answers_no_queue_on_a_fresh_database() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/queues").await;
+
+    assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
+}
+
+// ---- the worker facts and the drain ----
+
+#[tokio::test]
+async fn the_worker_read_lists_the_worker_with_its_beat_and_no_snapshot() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/workers").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let worker = &body["workers"][0];
+    assert_eq!(worker["liveness"]["kind"], "live");
+    assert!(worker["last_beat_at"].is_string(), "{body}");
+    assert_eq!(worker["snapshot"], serde_json::Value::Null);
+    assert!(body["database_time"].is_string());
+}
+
+#[tokio::test]
+async fn a_drain_marks_the_worker_draining_and_a_repeat_changes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let worker_id = only_worker_id(&fx).await;
+    let command_id = fx.mint_id_at_db_now().await;
+    let body = format!(r#"{{"reason":"rolling restart","command_id":"{command_id}"}}"#);
+
+    let (first, first_body) = post_drain(&handler, worker_id, &body, true).await;
+    let (repeat, repeat_body) = post_drain(&handler, worker_id, &body, true).await;
+    let (listed, workers) = get(&handler, "/api/workers").await;
+
+    assert_eq!(first, StatusCode::OK, "{first_body}");
+    assert_eq!(first_body["outcome"], "APPLIED");
+    assert_eq!(repeat, StatusCode::OK, "{repeat_body}");
+    assert_eq!(repeat_body["outcome"], "ALREADY_APPLIED");
+    assert_eq!(listed, StatusCode::OK);
+    assert_eq!(workers["workers"][0]["liveness"]["kind"], "draining");
+}
+
+#[tokio::test]
+async fn a_second_command_on_a_draining_worker_answers_already_in_target_state() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let worker_id = only_worker_id(&fx).await;
+    let _first = post_drain(&handler, worker_id, r#"{"reason":"first"}"#, true).await;
+
+    let (status, body) = post_drain(&handler, worker_id, r#"{"reason":"second"}"#, true).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "ALREADY_IN_TARGET_STATE");
+}
+
+#[tokio::test]
+async fn a_drain_of_an_unknown_worker_answers_404_and_without_the_intent_header_403() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let worker_id = only_worker_id(&fx).await;
+
+    let (unknown, unknown_body) =
+        post_drain(&handler, worker_id + 1000, r#"{"reason":"gone"}"#, true).await;
+    let (no_intent, no_intent_body) =
+        post_drain(&handler, worker_id, r#"{"reason":"gone"}"#, false).await;
+
+    assert_eq!(unknown, StatusCode::NOT_FOUND, "{unknown_body}");
+    assert_eq!(unknown_body["code"], "OBJECT_NOT_FOUND");
+    assert_eq!(no_intent, StatusCode::FORBIDDEN, "{no_intent_body}");
+    assert_eq!(no_intent_body["code"], "INTENT_HEADER_MISSING");
+}
+
+// ---- health ----
+
+#[tokio::test]
+async fn the_health_read_answers_the_seven_checks_in_order_and_the_schema_passes() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/health").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<&str> = body["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .map(|check| check["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "SCHEMA",
+            "FUTURE_ID_RANGES",
+            "FEED_READER_LAG",
+            "TASK_BODY_MISSING",
+            "FEED_SEQUENCER_LAG",
+            "PINNED_RANGES",
+            "ENDING_RUNS"
+        ]
+    );
+    assert_eq!(body["checks"][0]["status"], "PASSING", "{body}");
+    assert!(body["checks"][0]["detail"].is_string());
+}
+
+#[tokio::test]
+async fn a_pending_group_is_counted_by_the_sequencer_check_and_its_first_sight_is_a_wait_of_zero() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    write_group(
+        &client,
+        &[event_of(
+            FeedEventKind::TaskRunSent,
+            Uuid::nil(),
+            Utc::now(),
+        )],
+    )
+    .await;
+
+    let (_, first) = get(&handler, "/api/health").await;
+
+    let sequencer = &first["checks"][4];
+    assert_eq!(sequencer["name"], "FEED_SEQUENCER_LAG");
+    assert_eq!(
+        sequencer["status"], "PASSING",
+        "a first sight waits 0: {first}"
+    );
+    assert!(
+        sequencer["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("1 groups are pending"),
+        "{first}"
+    );
+}
+
+// ---- the run lists ----
+
+#[tokio::test]
+async fn every_run_list_answers_a_page_with_the_feed_position() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let id = fx.mint_id_at_db_now().await;
+    let lists = [
+        "list=TASK_RUNS".to_owned(),
+        "list=TASK_RUNS&scope=NOT_COMPLETED&end=FAILED".to_owned(),
+        "list=WORKFLOW_RUNS&state=ACTIVE".to_owned(),
+        "list=QUARANTINED".to_owned(),
+        "list=NOT_COMPLETED_WORKFLOW_RUNS".to_owned(),
+        "list=LIVE_TASK_RUNS".to_owned(),
+        format!("list=CHILDREN_OF&of={id}"),
+        format!("list=STEPS_OF&of={id}"),
+        format!("list=RERUNS_OF&of={id}&of_kind=TASK_RUN"),
+    ];
+
+    for list in lists {
+        let (status, body) = get(&handler, &format!("/api/runs?{list}")).await;
+        assert_eq!(status, StatusCode::OK, "{list}: {body}");
+        assert!(body["position"].is_string(), "{list}: {body}");
+        assert_eq!(body["scan_limit_reached"], false, "{list}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_task_run_list_shows_a_sent_run_by_its_name_and_state() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let id = send_plain_task(&fx).await;
+
+    let (status, body) = get(&handler, "/api/runs?list=TASK_RUNS&task_name=plain_task").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = &body["entries"][0];
+    assert_eq!(run["run_id"], id.to_string());
+    assert_eq!(run["kind"], "TASK_RUN");
+    assert_eq!(run["name"], "plain_task");
+    assert_eq!(run["state"], "WAITING");
+}
+
+#[tokio::test]
+async fn a_run_list_refuses_a_parameter_of_another_list_and_a_cursor_of_another_list() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let _id = send_plain_task(&fx).await;
+
+    let (foreign, foreign_body) = get(&handler, "/api/runs?list=LIVE_TASK_RUNS&state=ACTIVE").await;
+    let (no_list, _) = get(&handler, "/api/runs").await;
+    let (bad_cursor, _) = get(&handler, "/api/runs?list=TASK_RUNS&after=nonsense").await;
+
+    assert_eq!(foreign, StatusCode::BAD_REQUEST, "{foreign_body}");
+    assert_eq!(foreign_body["code"], "INVALID_INPUT");
+    assert_eq!(no_list, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_cursor, StatusCode::BAD_REQUEST);
+}
+
+// ---- run limits ----
+
+#[tokio::test]
+async fn the_run_limit_read_lists_the_limits_and_their_holders_page_is_empty() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let (_, limits) = get(&handler, "/api/run-limits?size=1").await;
+    let name = limits["entries"][0]["name"]
+        .as_str()
+        .expect("a limit")
+        .to_owned();
+
+    let (status, holders) = get(
+        &handler,
+        &format!("/api/run-limits/{name}/runs?role=HOLDS_PLACE&key=EVERY_KEY"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{holders}");
+    assert_eq!(holders["entries"], serde_json::json!([]));
+    assert!(holders["position"].is_string());
+}
+
+#[tokio::test]
+async fn the_holders_of_an_unknown_limit_answer_404_and_a_bad_key_400() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (unknown, unknown_body) = get(&handler, "/api/run-limits/no_such_limit/runs").await;
+    let (bad_key, _) = get(&handler, "/api/run-limits/no_such_limit/runs?key=SOME").await;
+
+    assert_eq!(unknown, StatusCode::NOT_FOUND, "{unknown_body}");
+    assert_eq!(unknown_body["code"], "OBJECT_NOT_FOUND");
+    assert_eq!(bad_key, StatusCode::BAD_REQUEST);
+}
+
+// ---- the event stream ----
+
+fn text_event_names(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("event: "))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_stream_with_no_position_answers_the_current_position_at_once() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, content_type, body) = get_text(&handler, "/api/events").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    assert_eq!(text_event_names(&body), ["position"], "{body}");
+    assert!(body.starts_with("retry: 100\n"), "{body}");
+}
+
+#[tokio::test]
+async fn a_stream_window_carries_the_group_that_the_sequencer_moved_after_its_position() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let (_, _, start) = get_text(&handler, "/api/events").await;
+    let position = start
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("an id")
+        .to_owned();
+    let subject = Uuid::new_v4();
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    write_group(
+        &client,
+        &[event_of(FeedEventKind::TaskRunSent, subject, Utc::now())],
+    )
+    .await;
+    let moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+        .await
+        .expect("sequence");
+    assert_eq!(moved.groups_moved, 1);
+
+    let (status, _, body) = get_text(&handler, &format!("/api/events?after={position}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(text_event_names(&body), ["group"], "{body}");
+    let data = body
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .expect("data");
+    let group: serde_json::Value = serde_json::from_str(data).expect("json");
+    assert_eq!(group["events"][0]["kind"], "TASK_RUN_SENT");
+    assert_eq!(group["events"][0]["subject"], subject.to_string());
+    assert!(
+        !data.contains("reason"),
+        "a stream carries no reason text: {data}"
+    );
+}
+
+#[tokio::test]
+async fn an_idle_stream_window_ends_with_its_retry_and_no_group() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_with_limits(fx.pool.url(), SHORT_LIMITS);
+    let (_, _, start) = get_text(&handler, "/api/events").await;
+    let position = start
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("an id")
+        .to_owned();
+
+    let (status, _, body) = get_text(&handler, &format!("/api/events?after={position}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.starts_with("retry: 1000\n"), "{body}");
+    assert!(text_event_names(&body).is_empty(), "{body}");
+}
+
+#[tokio::test]
+async fn a_stream_asked_above_the_feed_answers_409_and_a_bad_position_400() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let ahead = crate::broker::repeat::FeedPositionText(1_000_000)
+        .to_text()
+        .expect("a position text");
+
+    let (status, body) = get(&handler, &format!("/api/events?after={ahead}")).await;
+    let (bad, _) = get(&handler, "/api/events?after=nonsense").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "FEED_POSITION_AHEAD");
+    assert_eq!(bad, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_second_waiting_window_past_the_maximum_answers_503_stream_limit_reached() {
+    let fx = TaskSendFixture::new().await;
+    let limits = StreamLimits {
+        window_wait: Duration::from_secs(3),
+        ..SHORT_LIMITS
+    };
+    let handler = handler_with_limits(fx.pool.url(), limits);
+    let (_, _, start) = get_text(&handler, "/api/events").await;
+    let position = start
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("an id")
+        .to_owned();
+    let path = format!("/api/events?after={position}");
+
+    let (first, second) = tokio::join!(get_text(&handler, &path), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        get(&handler, &path).await
+    });
+
+    assert_eq!(first.0, StatusCode::OK, "{}", first.2);
+    assert_eq!(second.0, StatusCode::SERVICE_UNAVAILABLE, "{}", second.1);
+    assert_eq!(second.1["code"], "STREAM_LIMIT_REACHED");
+}
+
+#[test]
+fn the_routes_of_phase_two_need_the_verdicts_that_the_guards_read() {
+    use super::{route_access, AccessNeed};
+    let read = |path: &str| route_access(Actions::Enabled, &Method::GET, path).need;
+    for path in [
+        "/api/health",
+        "/api/runs",
+        "/api/events",
+        "/api/run-limits/per_customer/runs",
+    ] {
+        assert_eq!(read(path), AccessNeed::View, "{path}");
+    }
+    assert_eq!(
+        route_access(Actions::Enabled, &Method::POST, "/api/workers/3/drain").need,
+        AccessNeed::ViewAndAct
+    );
+    assert_eq!(
+        route_access(Actions::Disabled, &Method::POST, "/api/workers/3/drain").need,
+        AccessNeed::View
+    );
+}

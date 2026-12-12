@@ -170,6 +170,5 @@ describe('the workers view', () => {
     expect(livenessChip({ kind: 'live' }).state).toBe('ACTIVE');
     expect(livenessChip({ kind: 'draining', requested_at: '2026-12-12T10:00:00Z' }).hint).toContain('drain');
     expect(livenessChip({ kind: 'dead', dead_at: '2026-12-12T10:00:00Z' }).state).toBe('FAILED');
-    expect(livenessChip({ kind: 'reaped', reaped_at: '2026-12-12T10:00:00Z' }).state).toBe('ENDED');
   });
 });
