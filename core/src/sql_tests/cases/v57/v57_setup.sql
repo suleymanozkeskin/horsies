@@ -139,7 +139,7 @@ INSERT INTO horsies_cluster_settings (registered_at, stored_value_limit, registe
 VALUES (now(), 268435456, 1, NULL, 30, 30, 30, 0);
 INSERT INTO horsies_sweep_marks (deleted_below, record_kind) VALUES ('-infinity', 1), ('-infinity', 2);
 -- the feed counter and two leaves ahead of it (one leaf per call, as the partition manager makes them)
-INSERT INTO horsies_feed_counter (next_position, dropped_below) VALUES (1, 1);
+INSERT INTO horsies_feed_counter (next_position, dropped_below) VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING;
 SELECT horsies_feed_make_leaf(67108864, 2);
 SELECT horsies_feed_make_leaf(67108864, 2);
 SELECT horsies_feed_make_leaf(67108864, 2);

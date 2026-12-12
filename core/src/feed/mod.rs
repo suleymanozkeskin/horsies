@@ -39,13 +39,3 @@ mod reader_tests;
 mod sequencer_tests;
 #[cfg(test)]
 pub(crate) mod support;
-
-/// The channel on which the sequencer rings the doorbell: one notice per
-/// sequencer transaction that moved groups. The payload is the last position
-/// of the transaction. A read that waits wakes at it.
-pub(crate) const FEED_DOORBELL_CHANNEL: &str = "horsies_feed_sequenced";
-
-/// The most events that one window of a read holds (the API bound). A window
-/// holds whole groups; a group holds at most this many events, so the first
-/// group of a window always fits.
-pub(crate) const FEED_PAGE_EVENTS_MAXIMUM: usize = 1_000;

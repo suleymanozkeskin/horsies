@@ -31,7 +31,7 @@ use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
-    WorkflowStateChangeCause,
+    WorkflowStateChangeCause, TASK_CANCELLED_CODE,
 };
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
@@ -147,11 +147,12 @@ pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEv
             FeedEventKind::ChildProcessIncident => {
                 needs.incidents.insert(event.number);
             }
-            FeedEventKind::SignalReceived | FeedEventKind::SignalConsumed => {
+            FeedEventKind::SignalReceived => {
                 needs.signal_names.extend(i32_at(&event.data, 0));
             }
             FeedEventKind::WorkflowRunEvent => {
                 needs.signal_names.extend(consumed_signal_name_id(event));
+                needs.workflow_versions.extend(moved_to_version_id(event));
             }
             FeedEventKind::WakeUpEnded => {}
         }
@@ -163,9 +164,19 @@ pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEv
 /// data starts with it). Pure.
 fn consumed_signal_name_id(event: &PackedEvent) -> Option<i32> {
     let is_consumed = event.code == WorkflowEventKind::SignalConsumed.to_db_code();
-    let (body, _) = split_workflow_event_data(&event.data);
+    let (body, _) = split_workflow_event_data(&event.data)?;
     let name_id = i32_at(body, 0)?;
     is_consumed.then_some(name_id)
+}
+
+/// The version id that a version move event moved to (or was refused to): the
+/// second id of its body. Pure.
+fn moved_to_version_id(event: &PackedEvent) -> Option<i32> {
+    let is_move = event.code == WorkflowEventKind::VersionMoved.to_db_code()
+        || event.code == WorkflowEventKind::VersionMoveRefused.to_db_code();
+    let (body, _) = split_workflow_event_data(&event.data)?;
+    let version_id = i32_at(body, 4)?;
+    is_move.then_some(version_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -444,7 +455,6 @@ pub(crate) fn decode_event(
         FeedEventKind::AttemptSuperseded => decode_attempt_superseded(event, facts),
         FeedEventKind::WorkflowRunStarted => decode_workflow_started(event, facts),
         FeedEventKind::SignalReceived => decode_signal_received(event, facts),
-        FeedEventKind::SignalConsumed => decode_signal_consumed_kind_6(event, facts),
         FeedEventKind::WakeUpEnded => decode_wake_up_ended(event),
         FeedEventKind::WorkflowRunEvent => decode_workflow_event(event, facts),
         FeedEventKind::ChildProcessIncident => decode_incident(event, facts),
@@ -577,9 +587,12 @@ fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventD
             TaskRunEndCause::DeclaredError { code: text },
             TaskRunEndCause::BuiltIn,
         )),
-        RunEndKind::Cancelled => CancelCause::from_str_code(&text)
-            .map(TaskRunEndCause::Cancel)
-            .ok_or_else(|| refused(text)),
+        RunEndKind::Cancelled => match text.as_str() {
+            TASK_CANCELLED_CODE => Ok(TaskRunEndCause::StoppedAtStopRequest),
+            _ => CancelCause::from_str_code(&text)
+                .map(TaskRunEndCause::Cancel)
+                .ok_or_else(|| refused(text)),
+        },
         RunEndKind::DeadlinePassed => DeadlineCause::from_str_code(&text)
             .map(TaskRunEndCause::Deadline)
             .ok_or_else(|| refused(text)),
@@ -638,9 +651,13 @@ fn workflow_origin(
             step: step_of(&event.data),
         },
         WorkflowOrigin::Rerun => RunOrigin::RerunOf { source: other },
+        // A hook of a run (not of a step) packs no step: no data is `Known(None)`.
         WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
             run: other,
-            step: step_of(&event.data),
+            step: match event.data.is_empty() {
+                true => FeedField::Known(None),
+                false => step_of(&event.data),
+            },
         },
     })
 }
@@ -711,25 +728,6 @@ fn decode_signal_received(
         run,
         signal,
         delivery,
-    }))
-}
-
-/// A kind 6 event: `number` is the signal seq; the data is the signal name id
-/// and the step (legacy form: the step alone, 4 bytes).
-fn decode_signal_consumed_kind_6(
-    event: &PackedEvent,
-    facts: &DecodeFacts,
-) -> Result<FeedEvent, EventDecodeError> {
-    let (signal, step_at) = match event.data.len() {
-        8 => (signal_name_of(&event.data, facts)?, 4),
-        _ => (FeedField::NotPacked, 0),
-    };
-    let step = i32_at(&event.data, step_at).and_then(|step| u32::try_from(step).ok());
-    Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::SignalConsumed {
-        run: subject(event)?,
-        signal,
-        signal_seq: FeedField::Known(event.number),
-        step: known_or_not_packed(step),
     }))
 }
 
@@ -962,14 +960,17 @@ fn decode_workflow_event(
             code: i64::from(event.code),
         })?;
     let run = subject(event)?;
-    let (body, trailer) = split_workflow_event_data(&event.data);
+    let (body, trailer) =
+        split_workflow_event_data(&event.data).ok_or(EventDecodeError::DataShape {
+            kind: event.kind,
+            expected: "a body and a trailer of 6 bytes",
+            bytes: event.data.len(),
+        })?;
     let body_event = PackedEvent {
         data: body.to_vec(),
         ..event.clone()
     };
-    let step = trailer
-        .and_then(|trailer| trailer.step)
-        .and_then(|step| u32::try_from(step).ok());
+    let step = trailer.step.and_then(|step| u32::try_from(step).ok());
     let known_step = || known_or_not_packed(step);
     let event = &body_event;
     let seq = event.number;
@@ -1005,13 +1006,13 @@ fn decode_workflow_event(
         WorkflowEventKind::VersionMoveRefused => WorkflowRunEvent::VersionMoveRefused {
             run,
             event_seq: seq,
-            version: known_or_not_packed(version_of(&event.data)),
+            version: version_of(event, facts),
             detail: FeedField::NotPacked,
         },
         WorkflowEventKind::VersionMoved => WorkflowRunEvent::VersionMoved {
             run,
             event_seq: seq,
-            version: known_or_not_packed(version_of(&event.data)),
+            version: version_of(event, facts),
         },
         WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, run, trailer)?,
         WorkflowEventKind::SignalConsumed => signal_consumed(event, run, facts, step)?,
@@ -1019,16 +1020,27 @@ fn decode_workflow_event(
     Ok(FeedEvent::WorkflowRun(decoded))
 }
 
-/// The version of a version move event: the first two bytes of its body.
-fn version_of(body: &[u8]) -> Option<u16> {
-    i16_at(body, 0).and_then(|version| u16::try_from(version).ok())
+/// The version number that a version move event moved to (or was refused to):
+/// the registry row of the second version id of its body. A version id with no
+/// registry row in the facts is `FactRowGone`: registry rows are never deleted,
+/// so this does not happen for a window that was read with its needs.
+fn version_of(event: &PackedEvent, facts: &DecodeFacts) -> FeedField<u16> {
+    match i32_at(&event.data, 4) {
+        None => FeedField::NotPacked,
+        Some(id) => facts
+            .workflow_versions
+            .get(&id)
+            .map_or(FeedField::FactRowGone, |(_, version)| {
+                FeedField::Known(*version)
+            }),
+    }
 }
 
 /// The workflow run state after an event, from the stored state code of the
 /// trailer. `None`: not stated, or not a stored state.
-fn state_after_of(trailer: Option<WorkflowEventTrailer>) -> FeedField<WorkflowRunStateCode> {
+fn state_after_of(trailer: WorkflowEventTrailer) -> FeedField<WorkflowRunStateCode> {
     let stored = trailer
-        .and_then(|trailer| trailer.state_after)
+        .state_after
         .and_then(|code| WorkflowRunState::from_db_code(i16::from(code)));
     match stored {
         None => FeedField::NotPacked,
@@ -1054,7 +1066,7 @@ fn state_after_of(trailer: Option<WorkflowEventTrailer>) -> FeedField<WorkflowRu
 fn state_changed(
     event: &PackedEvent,
     run: Uuid,
-    trailer: Option<WorkflowEventTrailer>,
+    trailer: WorkflowEventTrailer,
 ) -> Result<WorkflowRunEvent, EventDecodeError> {
     let cause = WorkflowStateChangeCause::from_db_code(event.detail).ok_or(
         EventDecodeError::CodeNotInCatalog {
@@ -1092,7 +1104,7 @@ fn quarantined(event: &PackedEvent, run: Uuid) -> Result<WorkflowRunEvent, Event
 fn end_hook_not_started(
     event: &PackedEvent,
     run: Uuid,
-    trailer: Option<WorkflowEventTrailer>,
+    trailer: WorkflowEventTrailer,
 ) -> Result<WorkflowRunEvent, EventDecodeError> {
     let cause = HookNotStartedCause::from_db_code(event.detail).ok_or(
         EventDecodeError::CodeNotInCatalog {
@@ -1106,9 +1118,7 @@ fn end_hook_not_started(
         .and_then(|bytes| u16::try_from(i16::from_be_bytes(bytes)).ok());
     Ok(WorkflowRunEvent::EndHookNotStarted {
         run,
-        step: trailer.map_or(FeedField::NotPacked, |trailer| {
-            FeedField::Known(trailer.step.and_then(|step| u32::try_from(step).ok()))
-        }),
+        step: FeedField::Known(trailer.step.and_then(|step| u32::try_from(step).ok())),
         hook: known_or_not_packed(hook),
         cause,
     })

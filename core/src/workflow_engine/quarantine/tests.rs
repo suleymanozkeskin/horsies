@@ -210,6 +210,7 @@ async fn every_reason_quarantines_an_active_run_with_its_row_facts_typed_event_a
             .expect("quarantined event");
         assert_eq!(event.code, Some(reason.to_db_code()));
     }
+    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }
 
@@ -479,5 +480,6 @@ async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and
         render_quarantine_detail(&expected),
         "the wake-up crash count reached 1; the crash limit is 1"
     );
+    let _events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     h.teardown().await;
 }

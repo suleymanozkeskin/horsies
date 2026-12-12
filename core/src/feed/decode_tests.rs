@@ -57,6 +57,24 @@ fn event(kind: FeedEventKind, code: i16, detail: i16, number: i64) -> PackedEven
     }
 }
 
+/// The trailer that every writer adds to the data of a kind 8 event.
+fn trailer(step: Option<i32>, state_after: u8) -> Vec<u8> {
+    let (present, step) = step.map_or((0, 0), |step| (1, step));
+    [
+        vec![present],
+        step.to_be_bytes().to_vec(),
+        vec![state_after],
+    ]
+    .concat()
+}
+
+/// A kind 8 event whose data is `body` and the trailer.
+fn stored_event(code: i16, detail: i16, number: i64, body: Vec<u8>) -> PackedEvent {
+    let mut stored = event(FeedEventKind::WorkflowRunEvent, code, detail, number);
+    stored.data = [body, trailer(None, 0)].concat();
+    stored
+}
+
 fn facts() -> DecodeFacts {
     DecodeFacts {
         task_names: HashMap::from([(11, "jobs.send_mail".to_owned())]),
@@ -68,6 +86,7 @@ fn facts() -> DecodeFacts {
             (43, "CANCELLED_BY_RUN".to_owned()),
             (44, "DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned()),
             (45, "NOT_A_CANCEL_CAUSE".to_owned()),
+            (46, "TASK_CANCELLED".to_owned()),
         ]),
         signal_names: HashMap::from([(51, "approval".to_owned())]),
         incidents: HashMap::from([(
@@ -267,7 +286,7 @@ fn a_signal_without_a_reason_is_accepted_and_one_with_a_reason_is_an_end_request
 fn the_stored_workflow_run_events_decode_by_their_event_kind() {
     let mut state = event(FeedEventKind::WorkflowRunEvent, 1, 1, 100);
     let command_id = run(7);
-    state.data = command_id.as_bytes().to_vec();
+    state.data = [command_id.as_bytes().to_vec(), trailer(None, 2)].concat();
     state.reason = Some("operator pause".to_owned());
     assert_eq!(
         decoded(&state),
@@ -275,7 +294,7 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
             run: run(1),
             event_seq: 100,
             cause: WorkflowStateChangeCause::PausedByOperator,
-            state: FeedField::NotPacked,
+            state: FeedField::Known(crate::catalog::WorkflowRunStateCode::Paused),
             command: Some(CommandFacts {
                 command_id,
                 issued_by: CommandIssuerFacts::Operator
@@ -283,7 +302,7 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
             reason: Some("operator pause".to_owned()),
         })
     );
-    let quarantined = decoded(&event(FeedEventKind::WorkflowRunEvent, 2, 2, 101));
+    let quarantined = decoded(&stored_event(2, 2, 101, Vec::new()));
     assert!(matches!(
         quarantined,
         FeedEvent::WorkflowRun(WorkflowRunEvent::Quarantined {
@@ -292,7 +311,7 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
             ..
         })
     ));
-    let duplicate = decoded(&event(FeedEventKind::WorkflowRunEvent, 5, 3, 102));
+    let duplicate = decoded(&stored_event(5, 3, 102, Vec::new()));
     assert!(matches!(
         duplicate,
         FeedEvent::WorkflowRun(WorkflowRunEvent::DuplicateInboxItemDropped {
@@ -300,8 +319,7 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
             ..
         })
     ));
-    let mut hook = event(FeedEventKind::WorkflowRunEvent, 10, 2, 103);
-    hook.data = 2_i16.to_be_bytes().to_vec();
+    let hook = stored_event(10, 2, 103, 2_i16.to_be_bytes().to_vec());
     assert!(matches!(
         decoded(&hook),
         FeedEvent::WorkflowRun(WorkflowRunEvent::EndHookNotStarted {
@@ -310,13 +328,17 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
             ..
         })
     ));
-    let mut consumed = event(FeedEventKind::WorkflowRunEvent, 11, 0, 104);
-    consumed.data = [
-        51_i32.to_be_bytes().to_vec(),
-        vec![0; 16],
-        9_i64.to_be_bytes().to_vec(),
-    ]
-    .concat();
+    let consumed = stored_event(
+        11,
+        0,
+        104,
+        [
+            51_i32.to_be_bytes().to_vec(),
+            vec![0; 16],
+            9_i64.to_be_bytes().to_vec(),
+        ]
+        .concat(),
+    );
     assert!(matches!(
         decoded(&consumed),
         FeedEvent::WorkflowRun(WorkflowRunEvent::SignalConsumed {
@@ -519,11 +541,11 @@ async fn a_writer_that_rolls_back_emits_no_event() {
 }
 
 #[tokio::test]
-async fn the_ten_kinds_round_trip_through_pending_sequenced_read_and_typed_decode() {
+async fn the_nine_kinds_round_trip_through_pending_sequenced_read_and_typed_decode() {
     let fx = feed_fixture().await;
     let observer = crate::test_support::connect(fx.pool.url()).await;
     seed_registries(&observer, &fx).await;
-    let events = ten_kinds(&fx).await;
+    let events = nine_kinds(&fx).await;
     let mut writer = crate::test_support::connect(fx.pool.url()).await;
     let tx = writer.transaction().await.expect("begin");
     for event in &events {
@@ -532,11 +554,11 @@ async fn the_ten_kinds_round_trip_through_pending_sequenced_read_and_typed_decod
     tx.commit().await.expect("commit");
     sequence_all(&fx).await;
     let read = read_all(&fx, "ten-kinds").await;
-    assert_eq!(read.len(), 10);
+    assert_eq!(read.len(), 9);
     let positions: Vec<i64> = read.iter().map(|(position, _)| position.get()).collect();
     assert_eq!(
         positions,
-        (1..=10).collect::<Vec<i64>>(),
+        (1..=9).collect::<Vec<i64>>(),
         "one group each, dense, contiguous"
     );
     let packed: Vec<PackedEvent> = read.into_iter().map(|(_, event)| event).collect();
@@ -561,7 +583,6 @@ async fn the_ten_kinds_round_trip_through_pending_sequenced_read_and_typed_decod
             ) | (
                 FeedEventKind::WorkflowRunStarted
                     | FeedEventKind::SignalReceived
-                    | FeedEventKind::SignalConsumed
                     | FeedEventKind::WakeUpEnded
                     | FeedEventKind::WorkflowRunEvent,
                 FeedEvent::WorkflowRun(_),
@@ -639,7 +660,7 @@ async fn seed_registries(
         .expect("seed the registries");
 }
 
-async fn ten_kinds(
+async fn nine_kinds(
     fx: &crate::test_support::task_send_fixture::TaskSendFixture,
 ) -> Vec<PackedEvent> {
     let task_name_id = i64::from(fx.ids.task_names[PLAIN_TASK]);
@@ -649,8 +670,6 @@ async fn ten_kinds(
     let superseded = event(FeedEventKind::AttemptSuperseded, 8, 1, 2);
     let started = event(FeedEventKind::WorkflowRunStarted, 1, 1, 9021);
     let received = event(FeedEventKind::SignalReceived, 1, 0, 3);
-    let mut consumed = event(FeedEventKind::SignalConsumed, 0, 0, 3);
-    consumed.data = 4_i32.to_be_bytes().to_vec();
     let mut wake = event(FeedEventKind::WakeUpEnded, 1, 0, 1);
     wake.data = [
         0_i64.to_be_bytes().to_vec(),
@@ -659,7 +678,7 @@ async fn ten_kinds(
         0_i32.to_be_bytes().to_vec(),
     ]
     .concat();
-    let mut stored = event(FeedEventKind::WorkflowRunEvent, 1, 1, 7);
+    let mut stored = stored_event(1, 1, 7, Vec::new());
     stored.reason = Some("operator pause".to_owned());
     let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 9061);
     incident.subject = None;
@@ -667,7 +686,7 @@ async fn ten_kinds(
     refused.subject = None;
     refused.data = [0_i64.to_be_bytes().to_vec(), 1_i32.to_be_bytes().to_vec()].concat();
     vec![
-        sent, ended, superseded, started, received, consumed, wake, stored, incident, refused,
+        sent, ended, superseded, started, received, wake, stored, incident, refused,
     ]
 }
 
@@ -782,16 +801,6 @@ fn a_signal_names_itself_in_its_data_and_the_end_request_is_the_reserved_name() 
             ..
         }))
     ));
-    let mut consumed = event(FeedEventKind::SignalConsumed, 0, 0, 5);
-    consumed.data = [51_i32.to_be_bytes().to_vec(), 4_i32.to_be_bytes().to_vec()].concat();
-    assert!(matches!(
-        decoded(&consumed),
-        FeedEvent::WorkflowRun(WorkflowRunEvent::SignalConsumed {
-            signal: FeedField::Known(_),
-            step: FeedField::Known(4),
-            ..
-        })
-    ));
 }
 
 #[test]
@@ -821,7 +830,8 @@ fn an_incident_reads_its_worker_exit_value_and_suspect_count_from_its_data_and_n
 }
 
 #[test]
-fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_a_legacy_body_gives_none() {
+fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_data_shorter_than_it_is_refused(
+) {
     let mut state = event(FeedEventKind::WorkflowRunEvent, 1, 1, 100);
     state.data = vec![1, 0, 0, 0, 7, 2];
     assert!(matches!(
@@ -852,14 +862,91 @@ fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_a_legacy_
             ..
         })
     ));
-    let mut legacy = event(FeedEventKind::WorkflowRunEvent, 1, 1, 103);
-    legacy.data = run(7).as_bytes().to_vec();
+    let mut short = event(FeedEventKind::WorkflowRunEvent, 1, 1, 103);
+    short.data = vec![1, 2, 3];
     assert!(matches!(
-        decoded(&legacy),
-        FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged {
-            state: FeedField::NotPacked,
-            command: Some(_),
+        decode_event(&short, &facts()),
+        Err(EventDecodeError::DataShape { bytes: 3, .. })
+    ));
+}
+
+#[test]
+fn a_version_move_names_the_version_of_the_registry_row_of_its_second_id() {
+    let ids = [21_i32.to_be_bytes(), 21_i32.to_be_bytes()].concat();
+    let moved = stored_event(9, 0, 105, ids.clone());
+    assert!(matches!(
+        decoded(&moved),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved {
+            version: FeedField::Known(3),
             ..
         })
     ));
+    let refused = stored_event(8, 3, 106, ids);
+    assert!(matches!(
+        decoded(&refused),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused {
+            version: FeedField::Known(3),
+            ..
+        })
+    ));
+    let unregistered = stored_event(
+        9,
+        0,
+        107,
+        [21_i32.to_be_bytes(), 77_i32.to_be_bytes()].concat(),
+    );
+    assert!(matches!(
+        decoded(&unregistered),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved {
+            version: FeedField::FactRowGone,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_hook_run_of_a_run_packs_no_step_and_a_hook_run_of_a_step_packs_its_step() {
+    let mut of_run = event(FeedEventKind::WorkflowRunStarted, 6, 1, 21);
+    of_run.other = Some(run(2));
+    assert!(matches!(
+        decoded(&of_run),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Started {
+            origin: RunOrigin::EndHookOf {
+                step: FeedField::Known(None),
+                ..
+            },
+            ..
+        })
+    ));
+    let mut of_step = of_run.clone();
+    of_step.data = 3_i32.to_be_bytes().to_vec();
+    assert!(matches!(
+        decoded(&of_step),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Started {
+            origin: RunOrigin::EndHookOf {
+                step: FeedField::Known(Some(3)),
+                ..
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_retired_kind_6_is_no_kind_of_the_feed() {
+    assert_eq!(FeedEventKind::from_db_code(6), None);
+    assert_eq!(FeedEventKind::ALL.len(), 9);
+}
+
+#[test]
+fn a_task_run_that_a_stop_request_ended_names_its_own_cause_and_no_cancel_cause_of_a_run() {
+    let stopped = event(FeedEventKind::TaskRunEnded, 3, 3, 46);
+    assert_eq!(
+        decoded(&stopped),
+        FeedEvent::TaskRun(TaskRunEvent::Ended {
+            run: run(1),
+            end: RunEndKind::Cancelled,
+            cause: TaskRunEndCause::StoppedAtStopRequest,
+        })
+    );
 }

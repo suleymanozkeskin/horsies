@@ -472,6 +472,40 @@ async fn step_of_subject(observer: &Client, run: Uuid) -> BTreeMap<Uuid, i32> {
         .collect()
 }
 
+/// The step task runs and the child runs of a graph start pack the step
+/// that started them.
+async fn assert_the_starts_pack_their_steps(h: &GraphTestHarness) {
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
+                origin: crate::feed::event::RunOrigin::SentByRun {
+                    step: crate::feed::event::FeedField::Known(Some(_)),
+                    ..
+                },
+                ..
+            })
+        )),
+        "a graph step task run packs its step: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::Started {
+                    origin: crate::feed::event::RunOrigin::SentByRun {
+                        step: crate::feed::event::FeedField::Known(Some(_)),
+                        ..
+                    },
+                    ..
+                }
+            )
+        )),
+        "a child run packs the step that started it: {events:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_start_of_many_roots_at_once_writes_the_rows_of_the_start_of_one_root_per_slice() {
     let mut h = harness().await;
@@ -515,6 +549,7 @@ async fn a_start_of_many_roots_at_once_writes_the_rows_of_the_start_of_one_root_
         ],
         "a group per kind, at once"
     );
+    assert_the_starts_pack_their_steps(&h).await;
     h.teardown().await;
 }
 

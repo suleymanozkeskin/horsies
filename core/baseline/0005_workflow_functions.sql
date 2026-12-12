@@ -257,7 +257,7 @@ BEGIN
             )
             VALUES ($1, nextval(''horsies_workflow_run_event_seq''), $2, NULL, 8::smallint, 3::smallint,
                     $3, int4send($4) || int4send($5), NULL)
-            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+            RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
         SELECT
@@ -272,7 +272,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                ev.data,
+                horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -621,7 +621,7 @@ BEGIN
                         retention_class_id, data, operator_reason
                     )
                     VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, NULL, NULL)
-                    RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+                    RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
                 )
                 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
                 SELECT
@@ -636,7 +636,7 @@ BEGIN
                         ev.code,
                         ev.seq,
                         ev.at,
-                        ev.data,
+                        horsies_feed_workflow_event_data(ev.data, ev.step_seq, 4::smallint),
                         ev.operator_reason
                     )
                 FROM ev',
@@ -783,7 +783,7 @@ BEGIN
                     retention_class_id, data, operator_reason
                 )
                 VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, $6, NULL)
-                RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+                RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
             )
             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
             SELECT
@@ -798,7 +798,7 @@ BEGIN
                     ev.code,
                     ev.seq,
                     ev.at,
-                    ev.data,
+                    horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                     ev.operator_reason
                 )
             FROM ev',
@@ -1172,7 +1172,7 @@ BEGIN
                         retention_class_id, data, operator_reason
                     )
                     VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, $6, NULL)
-                    RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+                    RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
                 )
                 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
                 SELECT
@@ -1187,7 +1187,7 @@ BEGIN
                         ev.code,
                         ev.seq,
                         ev.at,
-                        ev.data,
+                        horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                         ev.operator_reason
                     )
                 FROM ev',
@@ -2021,7 +2021,7 @@ BEGIN
                 retention_class_id, data, operator_reason
             )
             VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, $6, $7)
-            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+            RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
         SELECT
@@ -2036,7 +2036,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                ev.data,
+                horsies_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -2050,7 +2050,8 @@ BEGIN
         p_retention_class_id,
         p_event_data,
         p_operator_reason,
-        v_xact_id;
+        v_xact_id,
+        p_end_state;
 
     -- Each signal that no wait consumed gets one event "signal not consumed" (kind 4) with its feed event:
     -- data holds the signal name id, the signal_seq and the dedup digest. The buffer limits bound the rows.
@@ -2072,7 +2073,7 @@ BEGIN
                 WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2
                   AND s.consumed_by_step_seq IS NULL
                 ORDER BY s.signal_seq
-                RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+                RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
             )
             INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
             SELECT
@@ -2087,7 +2088,7 @@ BEGIN
                     ev.code,
                     ev.seq,
                     ev.at,
-                    ev.data,
+                    horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                     ev.operator_reason
                 )
             FROM ev',
@@ -2374,7 +2375,7 @@ BEGIN
                 retention_class_id, data, operator_reason
             )
             VALUES ($1, $2, $3, NULL, 2::smallint, $4, $5, $6, NULL)
-            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+            RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
         SELECT
@@ -2389,7 +2390,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                ev.data,
+                horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -2642,7 +2643,7 @@ BEGIN
                 retention_class_id, data, operator_reason
             )
             VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, $6, $7)
-            RETURNING workflow_run_id, seq, at, kind, code, data, operator_reason
+            RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
         SELECT
@@ -2657,7 +2658,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                ev.data,
+                horsies_feed_workflow_event_data(ev.data, ev.step_seq, 4::smallint),
                 ev.operator_reason
             )
         FROM ev',

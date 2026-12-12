@@ -122,7 +122,7 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
                  i.invocation, \
                  i.task_name_id::bigint, \
                  i.sent_at, \
-                 NULL::bytea, \
+                 int4send(i.step_seq), \
                  NULL::text \
              ), \
              ''::bytea ORDER BY i.step_seq \
@@ -253,7 +253,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
                  i.form, \
                  i.workflow_version_id::bigint, \
                  i.started_at, \
-                 NULL::bytea, \
+                 int4send(i.parent_step_seq), \
                  NULL::text \
              ), \
              ''::bytea ORDER BY i.parent_step_seq \

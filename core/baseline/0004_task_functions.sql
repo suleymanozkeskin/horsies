@@ -1253,7 +1253,7 @@ BEGIN
         FROM classified c
         WHERE c.will_retry
         ORDER BY c.task_run_id
-        RETURNING task_run_id, attempt, ended_how, ended_by, ended_at
+        RETURNING task_run_id, attempt, ended_how, ended_by, ended_at, error_code_id
     ),
     sup_feed AS (
         INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
@@ -1270,7 +1270,7 @@ BEGIN
                     s.ended_by,
                     s.attempt::bigint,
                     s.ended_at,
-                    NULL::bytea,
+                    int4send(s.error_code_id),
                     NULL::text
                 ),
                 ''::bytea ORDER BY s.task_run_id

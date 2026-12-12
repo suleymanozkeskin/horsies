@@ -116,6 +116,28 @@ async fn fired_task_run(fx: &TaskSendFixture, codec: &RecordingCodec) -> Uuid {
     }
 }
 
+/// The rerun packs the task run that it reruns.
+async fn assert_the_rerun_packs_its_source(
+    fx: &TaskSendFixture,
+    new_task_run_id: Uuid,
+    source: Uuid,
+) {
+    let events = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
+                run,
+                origin: crate::feed::event::RunOrigin::RerunOf {
+                    source: crate::feed::event::FeedField::Known(packed_source),
+                },
+                ..
+            }) if *run == new_task_run_id && *packed_source == source
+        )),
+        "a rerun packs its source: {events:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_rerun_of_a_scheduled_task_run_decodes_its_source_input_under_the_schedules_synthetic_root(
 ) {
@@ -186,4 +208,5 @@ async fn the_rerun_of_a_scheduled_task_run_decodes_its_source_input_under_the_sc
         Some(&CodecContext::new(CodecRole::Input, new_task_run_id)),
         "the rerun stores the input under its own root"
     );
+    assert_the_rerun_packs_its_source(&fx, new_task_run_id, source).await;
 }

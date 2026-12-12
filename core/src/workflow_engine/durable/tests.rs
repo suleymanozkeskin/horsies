@@ -892,6 +892,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
     let (state, q_reason) = fx.read_run_state_and_quarantine(run_id).await;
     assert_eq!(state, 7);
     assert_eq!(q_reason, None);
+    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 #[tokio::test]
@@ -1377,6 +1378,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
         code22_row.get::<_, String>("code"),
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()
     );
+    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 #[tokio::test]
@@ -1744,6 +1746,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         end_cnt, 0,
         "database step stopped by wake-up limit must never emit code 22"
     );
+    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 /// The longest time a wake-up with no time left may take: far below the
@@ -3043,6 +3046,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
     .await
     .unwrap();
     assert!(matches!(rl2.outcome, DurableTurnOutcome::Completed { .. }));
+    let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 }
 
 #[tokio::test]
@@ -3107,6 +3111,19 @@ async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an
             3,
             Some(QuarantineReason::NewSegmentVersionNotRegistered.to_db_code())
         )
+    );
+    let events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::VersionMoved {
+                    version: crate::feed::event::FeedField::Known(_),
+                    ..
+                }
+            )
+        )),
+        "a segment version move names the version it moved to: {events:?}"
     );
 }
 

@@ -28,12 +28,12 @@ use std::sync::Arc;
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
+use crate::core::defaults::FEED_DOORBELL_CHANNEL;
 use crate::core::defaults::FEED_SEQUENCE_BATCH;
 use crate::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType,
     StatementFailure, TypedStatement,
 };
-use crate::feed::FEED_DOORBELL_CHANNEL;
 
 /// The most pending transactions that one sequencer call takes.
 ///

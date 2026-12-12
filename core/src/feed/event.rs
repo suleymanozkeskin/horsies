@@ -87,6 +87,9 @@ pub(crate) enum TaskRunEndCause {
     NoCause,
     BuiltIn(BuiltInCode),
     Cancel(CancelCause),
+    /// An attempt that a stop request reached ended at it: the engine wrote
+    /// the code `TASK_CANCELLED`, which is no cancel cause of a run.
+    StoppedAtStopRequest,
     Deadline(DeadlineCause),
     DeclaredError {
         code: String,

@@ -296,6 +296,23 @@ async fn a_pause_writes_its_typed_event_and_command_row_and_a_repeat_or_a_second
         }
     );
     assert_eq!(count(&h, COMMAND_ROWS, run).await, 1);
+
+    let packed = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        packed.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::StateChanged {
+                    state: crate::feed::event::FeedField::Known(
+                        crate::catalog::WorkflowRunStateCode::Paused
+                    ),
+                    command: Some(_),
+                    ..
+                }
+            )
+        )),
+        "the pause event names the state after it: {packed:?}"
+    );
     h.teardown().await;
 }
 
@@ -499,6 +516,25 @@ async fn resume_of_a_run_quarantined_while_paused_keeps_its_quarantine_and_row_u
     h.teardown().await;
 }
 
+/// An end event of a run names the state after it.
+async fn assert_an_end_event_names_its_state(h: &GraphTestHarness) {
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::StateChanged {
+                    state: crate::feed::event::FeedField::Known(
+                        crate::catalog::WorkflowRunStateCode::Ended
+                    ),
+                    ..
+                }
+            )
+        )),
+        "an ending event names the state after it: {events:?}"
+    );
+}
+
 #[tokio::test]
 async fn fail_and_cancel_end_each_open_state_and_a_cancel_of_an_ending_keeps_its_intended_end() {
     let h = harness().await;
@@ -572,6 +608,7 @@ async fn fail_and_cancel_end_each_open_state_and_a_cancel_of_an_ending_keeps_its
         );
         assert_eq!(count(&h, QUARANTINE_ROWS, run).await, 0);
     }
+    assert_an_end_event_names_its_state(&h).await;
     h.teardown().await;
 }
 

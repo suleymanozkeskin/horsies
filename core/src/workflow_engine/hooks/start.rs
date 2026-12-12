@@ -89,14 +89,15 @@ static INSERT_HOOK_TASK_RUN: TypedStatement = TypedStatement::new(
              1::smallint, $18 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
+         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ), feed AS ( \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                 1::smallint, \
                 horsies.horsies_feed_event(1::smallint, ins.id, ins.workflow_run_id, ins.origin, \
                                    ins.invocation, ins.task_name_id::bigint, ins.sent_at, \
-                                   NULL::bytea, NULL::text) \
+                                   CASE ins.origin WHEN 5 THEN int4send(ins.step_seq) END, \
+                                   NULL::text) \
          FROM ins \
      ) \
      SELECT id FROM ins",
@@ -167,14 +168,15 @@ static INSERT_HOOK_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
              $19, 1 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at \
+         RETURNING id, hook_of_workflow_run_id, origin, form, workflow_version_id, started_at, \
+                   hook_of_step_seq \
      ), feed AS ( \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
                 1::smallint, \
                 horsies.horsies_feed_event(4::smallint, ins.id, ins.hook_of_workflow_run_id, ins.origin, \
                                    ins.form, ins.workflow_version_id::bigint, ins.started_at, \
-                                   NULL::bytea, NULL::text) \
+                                   int4send(ins.hook_of_step_seq), NULL::text) \
          FROM ins \
      ) \
      SELECT id FROM ins",

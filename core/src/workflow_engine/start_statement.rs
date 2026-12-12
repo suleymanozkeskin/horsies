@@ -295,7 +295,8 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              schedule_name_id, fired_by, fire_command_id, skipped_before \
          ) \
          ORDER BY u.id \
-         RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id \
+         RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id, \
+                   started_by_workflow_run_id, started_by_step_seq, schedule_name_id \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -306,12 +307,15 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              horsies.horsies_feed_event( \
                  4::smallint, \
                  i.id, \
-                 i.rerun_of_workflow_run_id, \
+                 coalesce(i.rerun_of_workflow_run_id, i.started_by_workflow_run_id), \
                  i.origin, \
                  i.form, \
                  i.workflow_version_id::bigint, \
                  i.started_at, \
-                 NULL::bytea, \
+                 CASE i.origin \
+                     WHEN 2 THEN int4send(i.schedule_name_id) || timestamptz_send($25::timestamptz) \
+                     WHEN 5 THEN int4send(i.started_by_step_seq) \
+                 END, \
                  NULL::text \
              ), \
              ''::bytea ORDER BY i.id \
@@ -343,6 +347,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::UuidArray,
         ParameterType::Int4Array,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -475,6 +480,14 @@ impl StartLineage {
             Self::Caller | Self::StartedByDurableRun { .. } | Self::RerunOf { .. } => {
                 (None, None, None, None)
             }
+        }
+    }
+
+    /// The slot time of a schedule fire; none for every other start.
+    const fn fire_time(self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::ScheduleFire(fire) => Some(fire.fire_time),
+            Self::Caller | Self::StartedByDurableRun { .. } | Self::RerunOf { .. } => None,
         }
     }
 }
@@ -1914,6 +1927,7 @@ async fn apply_start_items_under_policy(
             .value(&wr_fired_bys)
             .value(&wr_fire_command_ids)
             .value(&wr_skipped_befores)
+            .value(&lineage.fire_time())
             .finish(),
         deadline,
     )

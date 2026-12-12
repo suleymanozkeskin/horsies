@@ -49,7 +49,8 @@ const LENGTH_BYTES: usize = 2;
 /// Microseconds from 1970-01-01 to 2000-01-01 (the PostgreSQL epoch).
 const POSTGRES_EPOCH_OFFSET_MICROS: i64 = 946_684_800_000_000;
 
-/// The kind of a packed event: the closed list of the feed (design 6.6).
+/// The kind of a packed event: the closed list of the feed (design 6.6). The
+/// code 6 is retired: a consumed signal is a kind 8 event of the event kind 11.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FeedEventKind {
     TaskRunSent,
@@ -57,7 +58,6 @@ pub(crate) enum FeedEventKind {
     AttemptSuperseded,
     WorkflowRunStarted,
     SignalReceived,
-    SignalConsumed,
     WakeUpEnded,
     WorkflowRunEvent,
     ChildProcessIncident,
@@ -66,13 +66,12 @@ pub(crate) enum FeedEventKind {
 
 impl FeedEventKind {
     /// Every kind, in code order.
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::TaskRunSent,
         Self::TaskRunEnded,
         Self::AttemptSuperseded,
         Self::WorkflowRunStarted,
         Self::SignalReceived,
-        Self::SignalConsumed,
         Self::WakeUpEnded,
         Self::WorkflowRunEvent,
         Self::ChildProcessIncident,
@@ -87,7 +86,6 @@ impl FeedEventKind {
             Self::AttemptSuperseded => 3,
             Self::WorkflowRunStarted => 4,
             Self::SignalReceived => 5,
-            Self::SignalConsumed => 6,
             Self::WakeUpEnded => 7,
             Self::WorkflowRunEvent => 8,
             Self::ChildProcessIncident => 9,
@@ -103,7 +101,6 @@ impl FeedEventKind {
             3 => Some(Self::AttemptSuperseded),
             4 => Some(Self::WorkflowRunStarted),
             5 => Some(Self::SignalReceived),
-            6 => Some(Self::SignalConsumed),
             7 => Some(Self::WakeUpEnded),
             8 => Some(Self::WorkflowRunEvent),
             9 => Some(Self::ChildProcessIncident),

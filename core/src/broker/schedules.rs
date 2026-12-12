@@ -4143,6 +4143,7 @@ pub(crate) async fn fire_schedule_slot_in_tx(
                 fired_by: SCHEDULE_FIRED_BY_SCHEDULER,
                 fire_command_id: None,
                 skipped_before: pending_skipped,
+                fire_time,
             },
         };
         let fired =
@@ -4412,6 +4413,7 @@ async fn fire_schedule_now_in_tx(
             fired_by: SCHEDULE_FIRED_BY_COMMAND,
             fire_command_id: Some(request.command_id),
             skipped_before: 0,
+            fire_time: request.fire_time,
         },
     };
     let (run, route_id, should_poke_notice) =

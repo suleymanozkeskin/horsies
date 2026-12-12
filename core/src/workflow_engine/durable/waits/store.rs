@@ -27,12 +27,12 @@ use crate::workflow_engine::change_waiters::{
     SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::LeafNames;
-use crate::workflow_engine::durable::insert_durable_workflow_event_in;
 use crate::workflow_engine::durable::waits::answers::delete_member_answers_in_tx;
 use crate::workflow_engine::durable::waits::{
     ArrivalKind, ChangeAnswer, ChangeOfMember, SignalArrival, StoredMember, StoredMembers,
     StoredWaitKind, WaitAnswerDraft, WaitMember, WaitPlan,
 };
+use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::signals::matching::{OpenSignalWait, OpenWaitKind, SignalMember};
 use crate::workflow_engine::signals::{
     prepare_match_key, read_reply_fact_in_tx, ReplyFact, SentSignalRef, SignalMatchKey,
@@ -488,13 +488,15 @@ async fn consume_signal(
         tx,
         log,
         &leaves.events_leaf,
-        write.run.workflow_run_id,
-        write.run.retention_class_id,
-        write.ended_at,
-        WorkflowEventKind::SignalConsumed.to_db_code(),
-        None,
-        Some(write.step_seq),
-        Some(&data),
+        (write.run.workflow_run_id, write.run.retention_class_id),
+        &DurableWorkflowEvent {
+            at: write.ended_at,
+            kind: WorkflowEventKind::SignalConsumed,
+            code: None,
+            step_seq: Some(write.step_seq),
+            data: Some(&data),
+            state_after: None,
+        },
         deadline,
     )
     .await?;

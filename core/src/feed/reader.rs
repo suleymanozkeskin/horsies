@@ -31,6 +31,7 @@ use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, StatementLog,
 };
 use crate::catalog::InvalidCallCode;
+use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
     FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS, FEED_READER_MIN_LAG_SECS,
     FEED_SEQUENCE_INTERVAL_MS, LOCK_NS_FEED_REGISTRY,
@@ -41,7 +42,6 @@ use crate::db::{
 };
 use crate::feed::packed::{decode_group, PackedDecodeError, PackedEvent};
 use crate::feed::position::{FeedPosition, NegativePosition};
-use crate::feed::FEED_PAGE_EVENTS_MAXIMUM;
 
 /// The most bytes of a reader name (the table CHECK).
 pub(crate) const READER_NAME_MAX_BYTES: usize = 255;
@@ -769,8 +769,20 @@ pub(crate) async fn read_feed(
     context: &FeedReadContext<'_>,
     request: &FeedReadRequest<'_>,
 ) -> Result<FeedRead, FeedReadError> {
-    let wait_until = Instant::now().checked_add(request.max_wait);
     let interval = Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS);
+    read_feed_polling(context, request, interval).await
+}
+
+/// [`read_feed`] with its own poll interval: a waiting read polls every
+/// `interval` and wakes at the doorbell notice before that.
+///
+/// Errors: [`FeedReadError`].
+pub(crate) async fn read_feed_polling(
+    context: &FeedReadContext<'_>,
+    request: &FeedReadRequest<'_>,
+    interval: Duration,
+) -> Result<FeedRead, FeedReadError> {
+    let wait_until = Instant::now().checked_add(request.max_wait);
     let mut doorbell_alive = matches!(context.doorbell, Doorbell::Subscribed(_));
     loop {
         match poll_once(context, request).await? {

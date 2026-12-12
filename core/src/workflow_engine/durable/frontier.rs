@@ -106,8 +106,9 @@ use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
-    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+    DurableWorkflowEvent, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
@@ -366,7 +367,7 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              NULL, NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at \
+         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -381,7 +382,7 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              ins.invocation, \
              ins.task_name_id::bigint, \
              ins.sent_at, \
-             NULL::bytea, \
+             int4send(ins.step_seq), \
              NULL::text \
          ) \
      FROM ins",
@@ -474,7 +475,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              $16, $17, NULL, NULL, NULL, NULL, 1 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at \
+         RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -489,7 +490,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              ins.form, \
              ins.workflow_version_id::bigint, \
              ins.started_at, \
-             NULL::bytea, \
+             int4send(ins.parent_step_seq), \
              NULL::text \
          ) \
      FROM ins",
@@ -5491,13 +5492,15 @@ async fn drive_ending_drain(
                                         &mut tx,
                                         log,
                                         &leaves.events_leaf,
-                                        begun.workflow_run_id,
-                                        begun.retention_class_id,
-                                        db_now,
-                                        WorkflowEventKind::ReleasedChildStep.to_db_code(),
-                                        None,
-                                        Some(step.step_seq),
-                                        None,
+                                        (begun.workflow_run_id, begun.retention_class_id),
+                                        &DurableWorkflowEvent {
+                                            at: db_now,
+                                            kind: WorkflowEventKind::ReleasedChildStep,
+                                            code: None,
+                                            step_seq: Some(step.step_seq),
+                                            data: Some(cid.as_bytes()),
+                                            state_after: None,
+                                        },
                                         deadline,
                                     )
                                     .await?;

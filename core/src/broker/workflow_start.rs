@@ -376,6 +376,7 @@ mod tests {
         let event_kind = i16::from_be_bytes([events_bytes[0], events_bytes[1]]);
         assert_eq!(event_kind, 4);
         assert_eq!(&events_bytes[2..18], graph_id.as_bytes());
+        let _typed = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 
         // Verify owed wake-up route notice in horsies_notice_outbox.
         let expected_channel = format!("horsies_route_{graph_route_id}");

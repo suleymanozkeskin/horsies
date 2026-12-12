@@ -9,11 +9,15 @@
 //! | 3 attempt superseded | failure error code id i32 |
 //! | 4 workflow run started | origin 2: schedule name id i32, fire time i64; origins 3, 5, 6: step i32; origins 1, 4: empty |
 //! | 5 signal received | signal name id i32; an end request adds the end of its window i64 |
-//! | 6 signal consumed | signal name id i32, step i32 |
+//! | 6 | retired: a consumed signal is a kind 8 event of the event kind 11 |
 //! | 7 wake-up ended | began_at i64, worker i32, steps recorded i32, exit value i32 |
-//! | 8 workflow run event | the body of its event kind, then a trailer of 6 bytes: step present u8, step i32, state after u8 (the stored workflow state, 0: none) |
+//! | 8 workflow run event | the body of its event kind (the stored event data), then the trailer of 6 bytes that every writer adds: step present u8, step i32, state after u8 (the stored workflow state of a state change event, 0: none) |
 //! | 9 child process incident | worker i32, exit value i32, suspect count i16 |
 //! | 10 schedule fire refused | refused_at i64, skipped_before i32 |
+//!
+//! The body of a kind 8 event of the event kinds 8 and 9 (version move refused,
+//! moved): the run's version id i32, the moved-to or refused version id i32,
+//! then for a refusal at a step or for a buffered signal one more i32.
 //!
 //! Times are stored microseconds from 2000-01-01 UTC.
 
@@ -32,10 +36,6 @@ use uuid::Uuid;
 /// The bytes of the trailer of a kind 8 event.
 pub(crate) const WORKFLOW_EVENT_TRAILER_BYTES: usize = 6;
 
-/// The lengths of the body of a kind 8 event that a writer wrote before the
-/// trailer existed: none, a hook index or a version (2), a signal name id (4), a child run or a command (16), a signal consumed (28), a command of a task run (32) or of a durable function run (36).
-const LEGACY_BODY_LENGTHS: [usize; 7] = [0, 2, 4, 16, 28, 32, 36];
-
 /// The facts of the trailer of a kind 8 event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkflowEventTrailer {
@@ -44,28 +44,22 @@ pub(crate) struct WorkflowEventTrailer {
     pub state_after: Option<u8>,
 }
 
-/// The body and the trailer of the data of a kind 8 event. `None` trailer: the
-/// data is a body written before the trailer existed. A body is never longer
-/// than the legacy lengths plus the trailer, so the two forms cannot be
-/// mistaken for each other. Pure.
-pub(crate) fn split_workflow_event_data(data: &[u8]) -> (&[u8], Option<WorkflowEventTrailer>) {
-    let Some(body_length) = data.len().checked_sub(WORKFLOW_EVENT_TRAILER_BYTES) else {
-        return (data, None);
-    };
-    if LEGACY_BODY_LENGTHS.contains(&data.len()) || !LEGACY_BODY_LENGTHS.contains(&body_length) {
-        return (data, None);
-    }
+/// The body and the trailer of the data of a kind 8 event: the last
+/// [`WORKFLOW_EVENT_TRAILER_BYTES`] bytes are the trailer, every byte before
+/// them is the body. `None`: the data is shorter than the trailer. Pure.
+pub(crate) fn split_workflow_event_data(data: &[u8]) -> Option<(&[u8], WorkflowEventTrailer)> {
+    let body_length = data.len().checked_sub(WORKFLOW_EVENT_TRAILER_BYTES)?;
     let (body, trailer) = data.split_at(body_length);
     let step_present = trailer[0] != 0;
     let step = i32::from_be_bytes([trailer[1], trailer[2], trailer[3], trailer[4]]);
     let state = trailer[5];
-    (
+    Some((
         body,
-        Some(WorkflowEventTrailer {
+        WorkflowEventTrailer {
             step: step_present.then_some(step),
             state_after: (state != 0).then_some(state),
-        }),
-    )
+        },
+    ))
 }
 
 pub(crate) fn i32_at(data: &[u8], from: usize) -> Option<i32> {
