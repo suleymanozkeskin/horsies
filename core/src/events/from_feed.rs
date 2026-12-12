@@ -27,11 +27,11 @@ use uuid::Uuid;
 use super::feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    IncidentSuspectsNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
-    NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
-    OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField, SignalDeliveryNotice,
-    SmallNumber, SmallNumberField, StateField, StepField, StepNumber, TaskEndCauseNotice,
-    TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
+    IncidentSuspectsNotice, NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
+    OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
+    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
+    SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice,
+    TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use super::records::FeedNotice;
 use super::schema::ListRefusal;
@@ -40,9 +40,9 @@ use crate::core::config::bounded::BoundedU32;
 use crate::core::task::error::ErrorCodeText;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
-    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, RunOrigin,
-    IncidentSuspects, ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
-    WorkflowRunEndCause, WorkflowRunEvent,
+    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
+    WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::worker::executor::protocol::BoundedText;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
@@ -62,7 +62,7 @@ pub(crate) enum NoticeRefusal {
     NumberOutOfBound { field: &'static str, value: i64 },
     /// A list is over the count or the wire bytes of its field.
     #[error("the list {field} is refused: {refusal}")]
-    ListOverBound {
+    ListRefused {
         field: &'static str,
         refusal: ListRefusal,
     },
@@ -597,12 +597,11 @@ fn suspects_notice(source: &IncidentSuspects) -> Result<IncidentSuspectsNotice, 
                 .iter()
                 .map(suspect_group_notice)
                 .collect::<Result<Vec<SuspectGroupNotice>, NoticeRefusal>>()?;
-            let groups = SuspectGroupList::new(notices).map_err(|refusal| {
-                NoticeRefusal::ListOverBound {
+            let groups =
+                SuspectGroupList::new(notices).map_err(|refusal| NoticeRefusal::ListRefused {
                     field: "suspects",
                     refusal,
-                }
-            })?;
+                })?;
             Ok(IncidentSuspectsNotice::Groups { groups })
         }
     }
@@ -638,7 +637,7 @@ fn suspect_group_notice(source: &SuspectGroup) -> Result<SuspectGroupNotice, Not
 }
 
 fn suspect_runs(runs: &[Uuid]) -> Result<SuspectRunIds, NoticeRefusal> {
-    SuspectRunIds::new(runs.to_vec()).map_err(|refusal| NoticeRefusal::ListOverBound {
+    SuspectRunIds::new(runs.to_vec()).map_err(|refusal| NoticeRefusal::ListRefused {
         field: "suspects.runs",
         refusal,
     })

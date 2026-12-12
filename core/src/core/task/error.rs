@@ -1161,7 +1161,10 @@ mod tests {
                 "{code:?}"
             );
             let stored = format!(r#"{{"error_code":"{code}","message":"m"}}"#);
-            assert!(serde_json::from_str::<TaskError>(&stored).is_err(), "{code:?}");
+            assert!(
+                serde_json::from_str::<TaskError>(&stored).is_err(),
+                "{code:?}"
+            );
         }
         assert!(TaskError::custom("C".repeat(64), "m").is_ok());
     }

@@ -34,8 +34,7 @@ use crate::broker::workflow_start::{
 };
 use crate::catalog::{
     BuiltInCode, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowFailureCause,
-    WorkflowRunState,
-    WorkflowStateChangeCause,
+    WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::db::{CheckoutClass, IsolationLevel};
 use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
@@ -770,7 +769,10 @@ async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, Workfl
         .query_one(
             "SELECT count(*) FROM horsies.horsies_error_codes \
              WHERE code = ANY($1::text[])",
-            &[&vec!["L".repeat(OVER_BOUND_DECLARED_CODE_BYTES), "user_err".to_owned()]],
+            &[&vec![
+                "L".repeat(OVER_BOUND_DECLARED_CODE_BYTES),
+                "user_err".to_owned(),
+            ]],
         )
         .await
         .expect("the count reads")
@@ -781,7 +783,8 @@ async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, Workfl
 }
 
 #[tokio::test]
-async fn a_durable_body_that_fails_with_a_code_over_the_bound_is_quarantined_and_registers_no_code() {
+async fn a_durable_body_that_fails_with_a_code_over_the_bound_is_quarantined_and_registers_no_code()
+{
     let (outcome, state, registered) =
         turn_that_ends_with(BodyEnd::ReturnsDeclaredErrorOverTheBound).await;
     assert!(

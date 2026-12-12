@@ -2815,7 +2815,13 @@ fn a_registration_that_declares_an_error_code_outside_the_error_code_text_is_ref
     assert!(validate_registration_request(&accepted).is_ok());
 
     let over_bound = "C".repeat(65);
-    for refused_code in [over_bound.as_str(), "", "rate_limited", "RATE-LIMITED", "RATE LIMITED"] {
+    for refused_code in [
+        over_bound.as_str(),
+        "",
+        "rate_limited",
+        "RATE-LIMITED",
+        "RATE LIMITED",
+    ] {
         let mut request = empty_request("code-shape-refused");
         request.error_codes = vec!["FINE".to_owned(), refused_code.to_owned()];
         match validate_registration_request(&request) {
@@ -2852,5 +2858,8 @@ async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writ
     let constraint = refused
         .as_db_error()
         .and_then(|database_error| database_error.constraint().map(str::to_owned));
-    assert_eq!(constraint.as_deref(), Some("horsies_error_codes_code_shape"));
+    assert_eq!(
+        constraint.as_deref(),
+        Some("horsies_error_codes_code_shape")
+    );
 }

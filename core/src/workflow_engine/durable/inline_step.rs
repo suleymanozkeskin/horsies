@@ -58,8 +58,7 @@ use crate::workflow_engine::durable::step_hooks::read_step_hook_plan_in;
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
-    DurableBodyError, DurableStepKind, DurableStepMetadata,
-    DurableStepState,
+    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -605,7 +604,9 @@ where
                     attempt,
                     began_at,
                     SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
-                    &ErrorCodeText::engine_written(BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str()),
+                    &ErrorCodeText::engine_written(
+                        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
+                    ),
                     Some(msg),
                     None,
                     req.config.retry.after_stop(attempt),

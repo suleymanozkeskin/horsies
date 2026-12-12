@@ -15,8 +15,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::schema::{
-    wire_text, wire_whole_number, BoundedList, CodeUnion, DecodeCause, DecodeRefusal, EncodeRefusal, EventValue,
-    ValueForm, WireValue,
+    wire_text, wire_whole_number, BoundedList, CodeUnion, DecodeCause, DecodeRefusal,
+    EncodeRefusal, EventValue, ValueForm, WireValue,
 };
 use crate::catalog::{
     BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
@@ -25,9 +25,9 @@ use crate::catalog::{
 };
 use crate::core::config::bounded::BoundedU32;
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
-use crate::worker::probation::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
 use crate::core::task::error::ERROR_CODE_TEXT_MAX_BYTES;
 use crate::worker::executor::protocol::BoundedText;
+use crate::worker::probation::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
 
 /// The most characters of a task, workflow, schedule or signal name: the
 /// bound of the registered name columns.
@@ -84,11 +84,8 @@ pub type SuspectRunIds =
     BoundedList<Uuid, MAX_EVENT_SUSPECT_RUNS, MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES>;
 
 /// The suspect groups of one incident.
-pub type SuspectGroupList = BoundedList<
-    SuspectGroupNotice,
-    MAX_EVENT_SUSPECT_GROUPS,
-    MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES,
->;
+pub type SuspectGroupList =
+    BoundedList<SuspectGroupNotice, MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES>;
 
 /// The code of a declared error. The data of the error is never in an event.
 pub type DeclaredCodeText = BoundedText<MAX_EVENT_DECLARED_CODE_CHARS>;

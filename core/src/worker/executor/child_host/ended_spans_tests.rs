@@ -374,7 +374,9 @@ async fn a_feed_event_reaches_its_handler_and_makes_no_span() {
 /// its version, and a group with the largest name.
 fn incident_suspects() -> Vec<SuspectGroup> {
     let runs = |first: u128, count: usize| -> Vec<Uuid> {
-        (0..count).map(|at| Uuid::from_u128(first + at as u128)).collect()
+        (0..count)
+            .map(|at| Uuid::from_u128(first + at as u128))
+            .collect()
     };
     vec![
         SuspectGroup::TaskRuns {

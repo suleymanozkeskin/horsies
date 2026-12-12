@@ -2186,7 +2186,10 @@ mod pure_tests {
     fn a_declared_code_that_is_no_error_code_text_ends_the_attempt_with_its_refusal() {
         for (code, refusal) in [
             ("", ErrorCodeTextRefusal::Empty),
-            ("flaky", ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 }),
+            (
+                "flaky",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
+            ),
         ] {
             let declared = Err(DatabaseStepBodyError::Declared {
                 error_code: code.to_owned(),

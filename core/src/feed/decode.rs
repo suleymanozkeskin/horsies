@@ -27,12 +27,12 @@ use std::sync::{Mutex, PoisonError};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
-use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
     WorkflowRunStateCode, WorkflowStateChangeCause, TASK_CANCELLED_CODE,
 };
+use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -1222,18 +1222,20 @@ fn ended(
 /// that horsies wrote for a task or a run, a cause that the engine gives a
 /// failed run, or else a code that the run's own code declared. Pure.
 fn failed_end_cause_of_code(text: &str) -> Result<WorkflowRunEndCause, EventDecodeError> {
-    Ok(match (
-        BuiltInCode::from_str_code(text),
-        WorkflowFailureCause::from_str_code(text),
-    ) {
-        (Some(code), None) => WorkflowRunEndCause::BuiltIn(code),
-        (None, Some(cause)) => WorkflowRunEndCause::WorkflowFailure(cause),
-        (None, None) => WorkflowRunEndCause::DeclaredError(declared_error_of(text)?),
-        (Some(code), Some(cause)) => panic!(
+    Ok(
+        match (
+            BuiltInCode::from_str_code(text),
+            WorkflowFailureCause::from_str_code(text),
+        ) {
+            (Some(code), None) => WorkflowRunEndCause::BuiltIn(code),
+            (None, Some(cause)) => WorkflowRunEndCause::WorkflowFailure(cause),
+            (None, None) => WorkflowRunEndCause::DeclaredError(declared_error_of(text)?),
+            (Some(code), Some(cause)) => panic!(
             "the code {text:?} is both the built-in code {code:?} and the workflow failure cause \
              {cause:?}: the catalog keeps each code once"
         ),
-    })
+        },
+    )
 }
 
 /// The declared error of a registered code text that is no code of the

@@ -102,8 +102,8 @@ use crate::workflow_engine::durable::waits::{
     Phase1Counters, Phase1Wait, WaitInboxItem,
 };
 use crate::workflow_engine::durable::{
-    insert_durable_workflow_event_in, lookup_engine_error_code_id_in, persist_durable_publish_in_tx,
-    lookup_error_code_id_in, refuse_undeclarable_end_code, stored_error_code_of,
+    insert_durable_workflow_event_in, lookup_engine_error_code_id_in, lookup_error_code_id_in,
+    persist_durable_publish_in_tx, refuse_undeclarable_end_code, stored_error_code_of,
     DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
@@ -1356,7 +1356,8 @@ impl DurableContext {
                         // Record failed step with RUN_LIMIT_FULL!
                         let code = BuiltInCode::RunLimitFull.as_str();
                         let err_id =
-                            lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                            lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline)
+                                .await?;
                         let msg = format!(
                             "task step {:?} refused because run limit {:?} is full",
                             req.task_name, lim_name
@@ -1781,7 +1782,8 @@ impl DurableContext {
             // Enforce max child depth <= WORKFLOW_TREE_DEPTH_MAXIMUM (32).
             if child_depth > WORKFLOW_TREE_DEPTH_MAXIMUM as i16 {
                 let code = BuiltInCode::ChildDepthLimitReached.as_str();
-                let err_id = lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                let err_id =
+                    lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
                 let msg = format!(
                     "child workflow {:?} depth {} exceeds maximum {}",
                     req.workflow_name, child_depth, WORKFLOW_TREE_DEPTH_MAXIMUM
@@ -1969,7 +1971,8 @@ impl DurableContext {
                     "REFUSED" => {
                         let code = BuiltInCode::RunLimitFull.as_str();
                         let err_id =
-                            lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                            lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline)
+                                .await?;
                         let msg = format!(
                             "child workflow {:?} refused because run limit {:?} is full",
                             req.workflow_name, lim_name
@@ -4352,7 +4355,8 @@ impl DurableContext {
                     },
                 ) => {
                     let code = ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD;
-                    let err_id = lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                    let err_id =
+                        lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
                     let msg = format!(
                         "recorded value {:?} size {} exceeds limit {}",
                         meta.target_name, stored_bytes, limit_bytes

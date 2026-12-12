@@ -122,9 +122,9 @@ impl CodeTextRefusal {
             Self::NotUpperSnakeCase => format!(
                 "{field_name} '{code}' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED)"
             ),
-            Self::OverBound => format!(
-                "{field_name} '{code}' is longer than {ERROR_CODE_TEXT_MAX_BYTES} bytes"
-            ),
+            Self::OverBound => {
+                format!("{field_name} '{code}' is longer than {ERROR_CODE_TEXT_MAX_BYTES} bytes")
+            }
             Self::ReservedName => format!(
                 "{field_name} '{code}' is a reserved error code name and is not a task code; use \
                  another UPPER_SNAKE_CASE code"
@@ -347,7 +347,10 @@ mod tests {
     #[test]
     fn a_retry_code_over_sixty_four_bytes_is_refused_by_the_text_rule() {
         let over = "A".repeat(ERROR_CODE_TEXT_MAX_BYTES + 1);
-        assert_eq!(check_error_code_text(&over), Err(CodeTextRefusal::OverBound));
+        assert_eq!(
+            check_error_code_text(&over),
+            Err(CodeTextRefusal::OverBound)
+        );
         assert_eq!(
             check_error_code_text(&"A".repeat(ERROR_CODE_TEXT_MAX_BYTES)),
             Ok(())

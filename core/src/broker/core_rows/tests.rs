@@ -82,11 +82,8 @@ fn echo_off_logs_no_statement() {
 // The rollback of a transaction that a failed statement left behind
 // ---------------------------------------------------------------------------
 
-static ROLLBACK_PROBE: TypedStatement = TypedStatement::new(
-    "rollback_probe",
-    "SELECT 1::int4 AS one",
-    &[],
-);
+static ROLLBACK_PROBE: TypedStatement =
+    TypedStatement::new("rollback_probe", "SELECT 1::int4 AS one", &[]);
 
 static REFUSED_STATEMENT: TypedStatement = TypedStatement::new(
     "rollback_refused_statement",
@@ -110,7 +107,13 @@ async fn a_rollback_after_a_statement_that_was_not_sent_answers_ok_and_commits_n
         .await
         .expect("begin");
     let passed = WorkDeadline::caller_work(std::time::Duration::ZERO);
-    let failed = query_in(&mut tx, StatementLog::Off, &ROLLBACK_PROBE.bind().finish(), passed).await;
+    let failed = query_in(
+        &mut tx,
+        StatementLog::Off,
+        &ROLLBACK_PROBE.bind().finish(),
+        passed,
+    )
+    .await;
     assert!(
         matches!(failed, Err(StatementFailure::NotSent { .. })),
         "{failed:?}"
@@ -145,14 +148,21 @@ async fn a_rollback_after_a_statement_that_the_server_refused_keeps_the_connecti
         matches!(failed, Err(StatementFailure::StatementRefused { .. })),
         "{failed:?}"
     );
-    roll_back(tx, deadline).await.expect("the rollback ends the aborted transaction");
+    roll_back(tx, deadline)
+        .await
+        .expect("the rollback ends the aborted transaction");
     let mut next = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("the connection runs the next transaction");
-    let rows = query_in(&mut next, StatementLog::Off, &ROLLBACK_PROBE.bind().finish(), deadline)
-        .await
-        .expect("the probe runs");
+    let rows = query_in(
+        &mut next,
+        StatementLog::Off,
+        &ROLLBACK_PROBE.bind().finish(),
+        deadline,
+    )
+    .await
+    .expect("the probe runs");
     assert_eq!(rows.len(), 1);
     roll_back(next, deadline).await.expect("rollback");
 }

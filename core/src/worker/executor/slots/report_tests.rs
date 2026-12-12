@@ -245,7 +245,12 @@ fn an_error_code_outside_the_error_code_text_reads_as_return_not_a_task_result()
             r#"{{"__h_task_result__":true,"ok":null,"err":{{"exception":null,"error_code":"{code}","data":null,"message":"m"}}}}"#
         )
     };
-    for code in ["".to_owned(), "C".repeat(65), "rate_limited".to_owned(), "RATE-LIMITED".to_owned()] {
+    for code in [
+        "".to_owned(),
+        "C".repeat(65),
+        "rate_limited".to_owned(),
+        "RATE-LIMITED".to_owned(),
+    ] {
         let end = reported_envelope(&claimed, &envelope_of(&code));
         let failure = failure_of(&claimed, end, &PayloadPolicy::default());
         assert_eq!(failure.code, "RETURN_NOT_A_TASK_RESULT", "{code:?}");

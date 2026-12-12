@@ -1000,7 +1000,9 @@ fn task_ended(cause: TaskRunEndCause) -> FeedEvent {
 
 #[test]
 fn a_declared_error_is_its_code_and_nothing_else_on_the_wire() {
-    let event = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode::of("QUOTA_EXHAUSTED")));
+    let event = task_ended(TaskRunEndCause::DeclaredError(DeclaredErrorCode::of(
+        "QUOTA_EXHAUSTED",
+    )));
     let wire = encode_event(&AnyEvent::from(notice_of(&event).unwrap())).unwrap();
     let text = wire.to_string();
     assert!(text.contains("QUOTA_EXHAUSTED"));
@@ -1304,7 +1306,9 @@ fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound()
         WakeUpIncidentSuspectGroup,
     };
     let ids = |first: u128, count: usize| -> Vec<Uuid> {
-        (0..count).map(|at| Uuid::from_u128(first + at as u128)).collect()
+        (0..count)
+            .map(|at| Uuid::from_u128(first + at as u128))
+            .collect()
     };
     let mut payload = IncidentSuspectsPayload {
         groups: Vec::new(),
@@ -1312,7 +1316,7 @@ fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound()
     };
     let stored = loop {
         let at = payload.groups.len() + payload.workflow_groups.len();
-        let adds_task_group = at % 2 == 0;
+        let adds_task_group = at.is_multiple_of(2);
         match adds_task_group {
             true => payload.groups.push(IncidentSuspectGroup {
                 task_name_id: 1,

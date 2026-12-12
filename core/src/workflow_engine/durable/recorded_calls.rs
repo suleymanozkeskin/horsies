@@ -258,7 +258,8 @@ impl DurableContext {
                 (DurableStepState::Succeeded, 1_i16, None, bytes.clone())
             }
             RecordedOutcome::Refused { code, detail } => {
-                let id = lookup_engine_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
+                let id =
+                    lookup_engine_error_code_id_in(tx, self.log, code.as_str(), deadline).await?;
                 let envelope = encode_step_error_envelope(code.as_str(), None, Some(detail));
                 (DurableStepState::Failed, 2_i16, Some(id), envelope)
             }

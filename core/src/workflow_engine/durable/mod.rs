@@ -734,10 +734,14 @@ pub(crate) fn declared_error_code_of(code: &str) -> Result<ErrorCodeText, Durabl
 pub(crate) fn refuse_undeclarable_end_code(
     end: Result<DurableBodyResult, DurableBodyError>,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    let code = match &end {
-        Ok(DurableBodyResult::Failed { error_code, .. })
-        | Err(DurableBodyError::WorkflowFailed { error_code, .. }) => error_code,
-        Ok(_) | Err(_) => return end,
+    let (Ok(DurableBodyResult::Failed {
+        error_code: code, ..
+    })
+    | Err(DurableBodyError::WorkflowFailed {
+        error_code: code, ..
+    })) = &end
+    else {
+        return end;
     };
     declared_error_code_of(code)?;
     end

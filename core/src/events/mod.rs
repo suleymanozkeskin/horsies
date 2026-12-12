@@ -43,25 +43,24 @@ mod tests;
 pub use feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    IncidentSuspectsNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
-    MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS,
-    MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
-    MoveDetailText, NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
-    OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
-    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
-    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
+    IncidentSuspectsNotice, MoveDetailText, NameField, NoticeName, OptionalCount, OptionalExitKind,
+    OptionalReason, OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField,
+    SequenceField, SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField,
+    StepNumber, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
+    TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
     MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS,
-    MAX_EVENT_REASON_CHARS,
+    MAX_EVENT_REASON_CHARS, MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES,
+    MAX_EVENT_SUSPECT_RUNS, MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
 };
 pub(crate) use from_feed::notice_of;
 #[cfg(test)]
 pub(crate) use from_feed::NoticeRefusal;
 pub use records::FeedNotice;
 pub use schema::{
-    wire_text, wire_variant, BoundedList, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal, EncodeCause,
-    EncodeRefusal, EventField, EventNamedValue, EventRecord, EventType, EventValue, FieldAccess,
-    JsonKind, ListRefusal, NamedShape, NamedType, RefusedName, ValueForm, VariantType, WirePath, WireValue,
-    MAX_REFUSED_NAME_CHARS,
+    wire_text, wire_variant, BoundedList, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal,
+    EncodeCause, EncodeRefusal, EventField, EventNamedValue, EventRecord, EventType, EventValue,
+    FieldAccess, JsonKind, ListRefusal, NamedShape, NamedType, RefusedName, ValueForm, VariantType,
+    WirePath, WireValue, MAX_REFUSED_NAME_CHARS,
 };
 pub use values::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName,
