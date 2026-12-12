@@ -208,7 +208,7 @@ impl WebHandler {
             client_version: config.client_version,
             stream_windows: Arc::new(tokio::sync::Semaphore::new(stream_limits.windows_maximum)),
             stream_limits,
-            pending_watch: Arc::default(),
+            sequencer_watch: Arc::default(),
         };
         Self::from_state(state)
     }

@@ -73,6 +73,7 @@ fn request(h: &GraphTestHarness, source: Uuid, key: RerunKey) -> WorkflowRerunRe
         },
         operator_reason: "rerun in the caller's transaction".to_owned(),
         key,
+        trace: None,
     }
 }
 

@@ -46,7 +46,7 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
     let moved = sequence_once(&core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 10 });
+    assert!(matches!(moved, SequencerOutcome::Moved { groups: 10, .. }));
     let slow = FeedReaderName::parse("slow").expect("a name");
     let fast = FeedReaderName::parse("fast").expect("a name");
     let minute = FeedMaxLag::new(Duration::from_secs(60)).expect("a lag");

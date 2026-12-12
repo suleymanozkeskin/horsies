@@ -78,6 +78,8 @@ mod host_tests;
 #[cfg(test)]
 mod loss_tests;
 #[cfg(test)]
+mod metrics_scrape;
+#[cfg(test)]
 mod notice_tests;
 mod notices;
 #[cfg(test)]

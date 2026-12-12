@@ -17,5 +17,6 @@ mod pause_resume_cancel;
 mod run_end_rules;
 pub(crate) mod run_end_support;
 mod run_state_notices;
+mod step_events;
 mod subworkflow_lifecycle;
 mod subworkflow_matrix;

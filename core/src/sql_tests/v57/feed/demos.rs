@@ -154,17 +154,17 @@ async fn demo_d2_commits_out_of_order_get_positions_in_commit_order_and_no_event
         &[event_of(FeedEventKind::TaskRunSent, w2, Utc::now())],
     )
     .await;
-    assert_eq!(
+    assert!(matches!(
         sequence(&fx.core).await,
-        SequencerOutcome::Moved { groups: 1 }
-    );
+        SequencerOutcome::Moved { groups: 1, .. }
+    ));
     let seen = read_after(&fx.core, &reader, 0).await;
     assert_eq!(seen, vec![1], "the reader reads W2, which committed first");
     tx.commit().await.expect("W1 commits last");
-    assert_eq!(
+    assert!(matches!(
         sequence(&fx.core).await,
-        SequencerOutcome::Moved { groups: 1 }
-    );
+        SequencerOutcome::Moved { groups: 1, .. }
+    ));
     let later = read_after(&fx.core, &reader, 1).await;
     assert_eq!(
         later,
@@ -221,10 +221,10 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     assert_eq!(pending_groups(&observer).await, 3);
     assert_eq!(counter_next_position(&observer).await, Some(1));
     assert!(sequenced_groups(&observer).await.is_empty());
-    assert_eq!(
+    assert!(matches!(
         sequence(&fx.core).await,
-        SequencerOutcome::Moved { groups: 3 }
-    );
+        SequencerOutcome::Moved { groups: 3, .. }
+    ));
 
     // The fixture database holds a leaf of the design width; the missing leaf needs its own database.
     let own = TestDatabase::create().await;
@@ -246,10 +246,10 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     assert!(refused.is_err(), "no leaf holds position 16");
     assert_eq!(pending_groups(&writer).await, 16);
     let _third = covered_feed_leaf(&core, 16, 5).await;
-    assert_eq!(
+    assert!(matches!(
         sequence(&core).await,
-        SequencerOutcome::Moved { groups: 16 }
-    );
+        SequencerOutcome::Moved { groups: 16, .. }
+    ));
     core.close();
 }
 
@@ -314,10 +314,10 @@ async fn demo_d4_a_second_sequencer_finds_the_lock_held_and_no_writer_waits_for_
     held.await
         .expect("the task ends")
         .expect("the first sequencer commits");
-    assert_eq!(
+    assert!(matches!(
         sequence(&fx.core).await,
-        SequencerOutcome::Moved { groups: 2 }
-    );
+        SequencerOutcome::Moved { groups: 2, .. }
+    ));
     assert_dense_from_one(&observer, 5).await;
 }
 

@@ -325,6 +325,7 @@ async fn a_workflow_rerun_leaves_its_source_run_unchanged() {
         },
         operator_reason: "rerun after the fix".to_owned(),
         key: RerunKey::Unkeyed,
+        trace: None,
     };
     rerun_workflow_run(
         &h.pool,
@@ -1181,6 +1182,7 @@ async fn rerun_inline(h: &GraphTestHarness, source: Uuid) -> (Uuid, StartLimitDi
         },
         operator_reason: "rerun in the caller's transaction".to_owned(),
         key: RerunKey::Unkeyed,
+        trace: None,
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, &CALLER_CHECKOUT, deadline)

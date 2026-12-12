@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::packed::FeedEventKind;
 use super::sequencer::{
-    sequence_once, sequence_until_idle, IdleStop, SequenceBatch, SequencerAnswerOutsideCatalog,
-    SequencerError, SequencerOutcome,
+    sequence_once, sequence_until_idle, IdleStop, SequenceBatch, SequencerAnswer,
+    SequencerAnswerOutsideCatalog, SequencerError, SequencerOutcome,
 };
 use super::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, sequenced_groups, write_group,
@@ -42,23 +42,23 @@ fn a_sequencer_batch_is_one_to_the_design_maximum() {
 #[test]
 fn every_answer_of_the_sequence_function_is_one_closed_outcome() {
     assert_eq!(
-        SequencerOutcome::from_answer(-2),
-        Ok(SequencerOutcome::CounterRowMissing)
+        SequencerAnswer::from_stored(-2),
+        Ok(SequencerAnswer::CounterRowMissing)
     );
     assert_eq!(
-        SequencerOutcome::from_answer(-1),
-        Ok(SequencerOutcome::AnotherSequencerRuns)
+        SequencerAnswer::from_stored(-1),
+        Ok(SequencerAnswer::AnotherSequencerRuns)
     );
     assert_eq!(
-        SequencerOutcome::from_answer(0),
-        Ok(SequencerOutcome::NothingPending)
+        SequencerAnswer::from_stored(0),
+        Ok(SequencerAnswer::NothingPending)
     );
     assert_eq!(
-        SequencerOutcome::from_answer(7),
-        Ok(SequencerOutcome::Moved { groups: 7 })
+        SequencerAnswer::from_stored(7),
+        Ok(SequencerAnswer::Moved { groups: 7 })
     );
     assert_eq!(
-        SequencerOutcome::from_answer(-3),
+        SequencerAnswer::from_stored(-3),
         Err(SequencerAnswerOutsideCatalog { answer: -3 })
     );
 }
@@ -72,7 +72,14 @@ async fn a_sequencer_moves_every_pending_group_with_dense_positions_and_the_next
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 5 });
+    assert_eq!(
+        moved,
+        SequencerOutcome::Moved {
+            groups: 5,
+            last_position: 5
+        },
+        "the last position is the position of the fifth group"
+    );
     let positions: Vec<i64> = sequenced_groups(&observer)
         .await
         .iter()
@@ -107,7 +114,7 @@ async fn a_sequencer_that_finds_the_lock_held_writes_nothing_and_the_next_one_mo
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 3 });
+    assert!(matches!(moved, SequencerOutcome::Moved { groups: 3, .. }));
 }
 
 #[tokio::test]
@@ -134,7 +141,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 4 });
+    assert!(matches!(moved, SequencerOutcome::Moved { groups: 4, .. }));
     assert_eq!(sequenced_groups(&observer).await.len(), 4);
 }
 
@@ -171,7 +178,7 @@ async fn a_failed_sequencer_transaction_leaves_every_group_pending_and_the_count
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 3 });
+    assert!(matches!(moved, SequencerOutcome::Moved { groups: 3, .. }));
 }
 
 #[tokio::test]
@@ -191,7 +198,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 6 });
+    assert!(matches!(moved, SequencerOutcome::Moved { groups: 6, .. }));
     let payloads: Vec<String> = observer
         .query(
             "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = $1",
@@ -257,7 +264,10 @@ async fn a_batch_takes_whole_writing_transactions_oldest_first_and_their_groups_
         .expect("the sequencer");
     assert_eq!(
         first,
-        SequencerOutcome::Moved { groups: 4 },
+        SequencerOutcome::Moved {
+            groups: 4,
+            last_position: 4
+        },
         "2 transactions, 2 groups each"
     );
     let groups = sequenced_groups(&observer).await;

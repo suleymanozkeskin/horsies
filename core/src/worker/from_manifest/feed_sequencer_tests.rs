@@ -9,16 +9,14 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::feed_sequencer::{
-    count_kinds, sequence_with_last_position, FeedSequencerLoop, PassStop, SequencedPass,
-    StallClock,
-};
+use super::feed_sequencer::{count_kinds, FeedSequencerLoop, StallClock};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
 };
 use crate::feed::health::{PendingGroups, PendingSnapshot};
 use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, write_group,
 };
@@ -82,19 +80,16 @@ fn event_with(kind: FeedEventKind, data: Vec<u8>, reason: Option<&str>) -> Packe
     }
 }
 
-#[tokio::test]
-async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_exactly() {
-    let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
-    let pump = open_pools_with_held_pump_for_test_url(fx.pool.url());
-    // Groups of different widths, with data and reasons of different lengths.
+/// Writes three groups of different widths, with data and reasons of
+/// different lengths: 1, 3 and 1 events.
+async fn write_groups_of_different_widths(observer: &tokio_postgres::Client) {
     write_group(
-        &observer,
+        observer,
         &[event_with(FeedEventKind::TaskRunSent, Vec::new(), None)],
     )
     .await;
     write_group(
-        &observer,
+        observer,
         &[
             event_with(
                 FeedEventKind::WorkflowRunEvent,
@@ -111,7 +106,7 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
     )
     .await;
     write_group(
-        &observer,
+        observer,
         &[event_with(
             FeedEventKind::ScheduleFireRefused,
             vec![9; 1_024],
@@ -119,14 +114,27 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         )],
     )
     .await;
+}
 
-    let pass = sequence_with_last_position(&fx.core, StatementLog::Off, &pump)
-        .await
-        .expect("the sequencer");
+#[tokio::test]
+async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_exactly() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let pump = open_pools_with_held_pump_for_test_url(fx.pool.url());
+    write_groups_of_different_widths(&observer).await;
+
+    let pass = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        Some(&pump),
+    )
+    .await
+    .expect("the sequencer");
 
     assert_eq!(
         pass,
-        SequencedPass::Moved {
+        SequencerOutcome::Moved {
             groups: 3,
             last_position: 3
         }
@@ -149,13 +157,15 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
         .await
         .expect("the kinds");
     assert_eq!(last.entries(), &[(FeedEventKind::ScheduleFireRefused, 1)]);
-    let second_pass = sequence_with_last_position(&fx.core, StatementLog::Off, &pump)
-        .await
-        .expect("the sequencer");
-    assert_eq!(
-        second_pass,
-        SequencedPass::Stopped(PassStop::NothingPending)
-    );
+    let second_pass = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        Some(&pump),
+    )
+    .await
+    .expect("the sequencer");
+    assert_eq!(second_pass, SequencerOutcome::NothingPending);
 }
 
 #[tokio::test]
@@ -178,11 +188,16 @@ async fn a_pass_that_finds_the_sequencer_lock_held_moves_nothing_and_says_so() {
         .await
         .expect("the holder takes the sequencer lock");
 
-    let pass = sequence_with_last_position(&fx.core, StatementLog::Off, &pump)
-        .await
-        .expect("the sequencer");
+    let pass = sequence_once(
+        &fx.core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        Some(&pump),
+    )
+    .await
+    .expect("the sequencer");
 
-    assert_eq!(pass, SequencedPass::Stopped(PassStop::AnotherSequencerRuns));
+    assert_eq!(pass, SequencerOutcome::AnotherSequencerRuns);
     assert_eq!(pending_groups(&observer).await, 1);
     holder.batch_execute("ROLLBACK").await.expect("release");
 }

@@ -645,8 +645,9 @@ async fn seed_registries(
         .batch_execute(&format!(
             "INSERT INTO horsies.horsies_workflows (workflow_id, form, name) VALUES (9001, 1, 'billing'); \
              INSERT INTO horsies.horsies_workflow_versions (workflow_version_id, workflow_id, \
-                 wake_up_queue_id, wake_up_priority, version, execution_mode, run_deadline_kind) \
-                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2); \
+                 wake_up_queue_id, wake_up_priority, version, execution_mode, run_deadline_kind, \
+                 registered_at) \
+                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2, horsies.horsies_now()); \
              INSERT INTO horsies.horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
                  VALUES (9051, 9001, 8, 'approval'); \
              INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES (9031, 'nightly'); \

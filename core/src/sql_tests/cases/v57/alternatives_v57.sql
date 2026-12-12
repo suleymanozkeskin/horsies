@@ -490,7 +490,7 @@ ROLLBACK;
 -- ---- every statement reads time through horsies_now and horsies_clock_timestamp; the alternative is a test
 -- runtime with no clock control (the functions go; statements read now and clock_timestamp) ----
 BEGIN;
-DROP FUNCTION horsies_now() CASCADE;
+DROP FUNCTION horsies_now();
 DROP FUNCTION horsies_clock_timestamp();
 SELECT alt_case('no clock function', 'ACCEPT',
     $q$DO $d$ BEGIN IF to_regprocedure('horsies_now()') IS NOT NULL OR to_regprocedure('horsies_clock_timestamp()') IS NOT NULL

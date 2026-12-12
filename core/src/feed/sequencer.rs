@@ -32,7 +32,7 @@ use crate::core::defaults::FEED_DOORBELL_CHANNEL;
 use crate::core::defaults::FEED_SEQUENCE_BATCH;
 use crate::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType,
-    StatementFailure, TypedStatement,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 /// The most pending transactions that one sequencer call takes.
@@ -71,8 +71,9 @@ impl SequenceBatch {
 /// What one sequencer transaction did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SequencerOutcome {
-    /// `groups` group rows moved, with the next dense positions.
-    Moved { groups: u32 },
+    /// `groups` group rows moved, with the next dense positions. The last of
+    /// them has position `last_position`, read in the same transaction.
+    Moved { groups: u32, last_position: i64 },
     /// No group was pending. Nothing was written.
     NothingPending,
     /// Another sequencer holds the lock. Nothing was written.
@@ -89,17 +90,27 @@ pub(crate) struct SequencerAnswerOutsideCatalog {
     pub answer: i32,
 }
 
-impl SequencerOutcome {
-    /// The outcome of a stored answer. Pure.
-    pub(crate) fn from_answer(
+/// The answer of `horsies_feed_sequence`, before the transaction reads the
+/// last position of a pass that moved groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SequencerAnswer {
+    Moved { groups: u32 },
+    NothingPending,
+    AnotherSequencerRuns,
+    CounterRowMissing,
+}
+
+impl SequencerAnswer {
+    /// The answer of a stored value. Pure.
+    pub(crate) fn from_stored(
         answer: i32,
-    ) -> Result<SequencerOutcome, SequencerAnswerOutsideCatalog> {
+    ) -> Result<SequencerAnswer, SequencerAnswerOutsideCatalog> {
         match answer {
-            -2 => Ok(SequencerOutcome::CounterRowMissing),
-            -1 => Ok(SequencerOutcome::AnotherSequencerRuns),
-            0 => Ok(SequencerOutcome::NothingPending),
+            -2 => Ok(SequencerAnswer::CounterRowMissing),
+            -1 => Ok(SequencerAnswer::AnotherSequencerRuns),
+            0 => Ok(SequencerAnswer::NothingPending),
             groups => u32::try_from(groups)
-                .map(|groups| SequencerOutcome::Moved { groups })
+                .map(|groups| SequencerAnswer::Moved { groups })
                 .map_err(|_| SequencerAnswerOutsideCatalog { answer }),
         }
     }
@@ -148,11 +159,50 @@ static RING_DOORBELL: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
+static READ_LAST_POSITION: TypedStatement = TypedStatement::new(
+    "feed_sequencer_read_last_position",
+    "SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS last",
+    &[],
+);
+
+/// Owes the doorbell notice of a pass that moved groups, and reads the last
+/// position of the feed, in the transaction of the pass.
+///
+/// Errors: [`SequencerError`]; the transaction stays open for its caller to
+/// roll back.
+async fn ring_and_read_last(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<i64, SequencerError> {
+    let _owed = query_in(
+        transaction,
+        log,
+        &RING_DOORBELL.bind().value(&FEED_DOORBELL_CHANNEL).finish(),
+        deadline,
+    )
+    .await
+    .map_err(SequencerError::NotCommitted)?;
+    let rows = query_in(
+        transaction,
+        log,
+        &READ_LAST_POSITION.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(SequencerError::NotCommitted)?;
+    Ok(column(
+        &one_row(rows, &READ_LAST_POSITION)?,
+        &READ_LAST_POSITION,
+        "last",
+    )?)
+}
+
 /// Runs one sequencer transaction and commits it synchronously.
 ///
 /// Effects: moves at most `batch` writing transactions of pending groups;
-/// when groups moved, owes one notice on [`FEED_DOORBELL_CHANNEL`] in the
-/// same transaction and pokes the notice pump of `notice_pump` after the
+/// when groups moved, owes one notice on [`FEED_DOORBELL_CHANNEL`] and reads
+/// the last position of the feed in the same transaction, and pokes the notice pump of `notice_pump` after the
 /// commit. It does not loop, never retries and takes no lock that a writer
 /// takes.
 ///
@@ -195,17 +245,15 @@ pub(crate) async fn sequence_once(
     .await
     .map_err(SequencerError::NotCommitted)?;
     let answer: i32 = column(&one_row(rows, &SEQUENCE)?, &SEQUENCE, "moved")?;
-    let outcome = SequencerOutcome::from_answer(answer)?;
-    if let SequencerOutcome::Moved { .. } = outcome {
-        let _owed = query_in(
-            &mut transaction,
-            log,
-            &RING_DOORBELL.bind().value(&FEED_DOORBELL_CHANNEL).finish(),
-            deadline,
-        )
-        .await
-        .map_err(SequencerError::NotCommitted)?;
-    }
+    let outcome = match SequencerAnswer::from_stored(answer)? {
+        SequencerAnswer::Moved { groups } => SequencerOutcome::Moved {
+            groups,
+            last_position: ring_and_read_last(&mut transaction, log, deadline).await?,
+        },
+        SequencerAnswer::NothingPending => SequencerOutcome::NothingPending,
+        SequencerAnswer::AnotherSequencerRuns => SequencerOutcome::AnotherSequencerRuns,
+        SequencerAnswer::CounterRowMissing => SequencerOutcome::CounterRowMissing,
+    };
     transaction.commit(deadline).await.map_err(|failure| {
         match FailedTransactionOutcome::of(&failure) {
             FailedTransactionOutcome::Unknown => SequencerError::OutcomeUnknown(failure),
@@ -255,7 +303,7 @@ pub(crate) async fn sequence_until_idle(
     while passes < SEQUENCE_PASS_LIMIT {
         passes += 1;
         let stopped_by = match sequence_once(pool, log, batch, notice_pump).await? {
-            SequencerOutcome::Moved { groups } => {
+            SequencerOutcome::Moved { groups, .. } => {
                 groups_moved += u64::from(groups);
                 continue;
             }

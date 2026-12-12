@@ -106,6 +106,7 @@ fn a_rerun_or_end_request_reason_outside_one_to_1024_bytes_is_refused() {
             source: target,
             operator_reason: "r".repeat(bytes),
             key: RerunKey::Unkeyed,
+            trace: None,
         };
         assert!(
             matches!(
@@ -133,6 +134,7 @@ fn a_rerun_or_end_request_reason_outside_one_to_1024_bytes_is_refused() {
             source: target,
             operator_reason: "r".repeat(bytes),
             key: RerunKey::Unkeyed,
+            trace: None,
         };
         assert!(
             validate_rerun(&rerun).is_ok(),

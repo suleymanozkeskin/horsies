@@ -32,6 +32,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::FEED_PAGE_ROWS;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
@@ -39,7 +40,6 @@ use crate::db::{
 use crate::feed::packed::{decode_group, FeedEventKind, PackedDecodeError, PackedEvent};
 use crate::feed::position::{FeedPosition, FeedPositionTextError, NegativePosition};
 use crate::feed::reader::{current_position, FeedFactsError};
-use crate::feed::FEED_PAGE_EVENTS_MAXIMUM;
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -131,7 +131,6 @@ pub(crate) const fn kind_text(kind: FeedEventKind) -> &'static str {
         FeedEventKind::AttemptSuperseded => "ATTEMPT_SUPERSEDED",
         FeedEventKind::WorkflowRunStarted => "WORKFLOW_RUN_STARTED",
         FeedEventKind::SignalReceived => "SIGNAL_RECEIVED",
-        FeedEventKind::SignalConsumed => "SIGNAL_CONSUMED",
         FeedEventKind::WakeUpEnded => "WAKE_UP_ENDED",
         FeedEventKind::WorkflowRunEvent => "WORKFLOW_RUN_EVENT",
         FeedEventKind::ChildProcessIncident => "CHILD_PROCESS_INCIDENT",

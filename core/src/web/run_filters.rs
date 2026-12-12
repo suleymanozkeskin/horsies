@@ -14,7 +14,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::ops::limits::{LimitKeyFilter, LimitRole};
+use crate::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRole};
 use crate::broker::ops::list_runs::{
     NotCompletedEnd, OpenTaskState, RunFilter, RunSubject, RunsBefore, TaskRunScope, TaskTarget,
     WorkflowRunScope, WorkflowTarget,
@@ -275,11 +275,67 @@ pub(crate) fn run_filter(query: &QueryValues) -> Result<RunFilter, ApiError> {
     }
 }
 
+/// The key filter of the query: the key name and the parameter that the key
+/// needs (`creating_run` for `CREATING_RUN`, `value_text` or `value_int` for
+/// `INPUT_VALUE`). A parameter that the key does not use is refused.
+fn limit_key_filter(query: &QueryValues) -> Result<LimitKeyFilter, ApiError> {
+    let creating_run = query.last("creating_run");
+    let value_text = query.last("value_text");
+    let value_int = query.last("value_int");
+    let key_name = query.last("key").unwrap_or("EVERY_KEY");
+    let unused = |name: &str, used: bool, present: bool| match (used, present) {
+        (false, true) => Err(ApiError::invalid(format!(
+            "{name} does not go with key {key_name}"
+        ))),
+        (true, _) | (false, false) => Ok(()),
+    };
+    let uses_value = key_name == "INPUT_VALUE";
+    unused(
+        "creating_run",
+        key_name == "CREATING_RUN",
+        creating_run.is_some(),
+    )?;
+    unused("value_text", uses_value, value_text.is_some())?;
+    unused("value_int", uses_value, value_int.is_some())?;
+    match (key_name, creating_run, value_text, value_int) {
+        ("EVERY_KEY", ..) => Ok(LimitKeyFilter::EveryKey),
+        ("WHOLE_LIMIT", ..) => Ok(LimitKeyFilter::WholeLimit),
+        ("CREATED_BY_NO_RUN", ..) => Ok(LimitKeyFilter::CreatedByNoRun),
+        ("CREATING_RUN", Some(run), ..) => Ok(LimitKeyFilter::CreatingRun(
+            super::common::parse_run_id(run)?,
+        )),
+        ("CREATING_RUN", None, ..) => Err(ApiError::invalid("key CREATING_RUN needs creating_run")),
+        ("INPUT_VALUE", _, Some(text), None) => Ok(LimitKeyFilter::InputValue(
+            LimitKeyValue::Text(text.to_owned()),
+        )),
+        ("INPUT_VALUE", _, None, Some(number)) => {
+            let number = number.parse::<i64>().map_err(|error| {
+                ApiError::invalid(format!("value_int {number:?} is not an integer: {error}"))
+            })?;
+            Ok(LimitKeyFilter::InputValue(LimitKeyValue::Int(number)))
+        }
+        ("INPUT_VALUE", ..) => Err(ApiError::invalid(
+            "key INPUT_VALUE needs exactly one of value_text and value_int",
+        )),
+        (other, ..) => Err(ApiError::invalid(format!(
+            "key {other:?} is not EVERY_KEY, WHOLE_LIMIT, INPUT_VALUE, CREATED_BY_NO_RUN or CREATING_RUN"
+        ))),
+    }
+}
+
 /// The role and the key of the query of `GET /api/run-limits/{name}/runs`.
 ///
 /// Errors: 400 for an unknown parameter or a value outside its closed set.
 pub(crate) fn limit_runs_parameters(query: &QueryValues) -> Result<LimitRunsQuery, ApiError> {
-    query.refuse_unknown(&["size", "after", "role", "key", "creating_run"])?;
+    query.refuse_unknown(&[
+        "size",
+        "after",
+        "role",
+        "key",
+        "creating_run",
+        "value_text",
+        "value_int",
+    ])?;
     let role = match query.last("role") {
         None => None,
         Some("HOLDS_PLACE") => Some(LimitRole::HoldsPlace),
@@ -290,26 +346,7 @@ pub(crate) fn limit_runs_parameters(query: &QueryValues) -> Result<LimitRunsQuer
             )))
         }
     };
-    let creating_run = query.last("creating_run");
-    let key = match (query.last("key").unwrap_or("EVERY_KEY"), creating_run) {
-        ("EVERY_KEY", None) => LimitKeyFilter::EveryKey,
-        ("WHOLE_LIMIT", None) => LimitKeyFilter::WholeLimit,
-        ("CREATED_BY_NO_RUN", None) => LimitKeyFilter::CreatedByNoRun,
-        ("CREATING_RUN", Some(run)) => {
-            LimitKeyFilter::CreatingRun(super::common::parse_run_id(run)?)
-        }
-        ("CREATING_RUN", None) => {
-            return Err(ApiError::invalid("key CREATING_RUN needs creating_run"))
-        }
-        ("EVERY_KEY" | "WHOLE_LIMIT" | "CREATED_BY_NO_RUN", Some(_)) => {
-            return Err(ApiError::invalid("creating_run needs key CREATING_RUN"))
-        }
-        (other, _) => {
-            return Err(ApiError::invalid(format!(
-                "key {other:?} is not EVERY_KEY, WHOLE_LIMIT, CREATED_BY_NO_RUN or CREATING_RUN"
-            )))
-        }
-    };
+    let key = limit_key_filter(query)?;
     Ok(LimitRunsQuery { role, key })
 }
 

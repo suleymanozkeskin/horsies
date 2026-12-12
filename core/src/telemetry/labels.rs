@@ -675,10 +675,11 @@ closed_label! {
     /// The part of a reaper pass that failed (the `step` label of
     /// `horsies.recovery.pass.failures`). The pass stops at its first
     /// failure, and its error names one of these parts.
-    PassFailure, 3 {
+    PassFailure, 4 {
         DatabaseSteps => "database_steps",
         PartitionMaintenance => "partition_maintenance",
         Relay => "relay",
+        Purge => "purge",
     }
 }
 
@@ -735,7 +736,6 @@ impl LabelValue for FeedEventKind {
         "ATTEMPT_SUPERSEDED",
         "WORKFLOW_RUN_STARTED",
         "SIGNAL_RECEIVED",
-        "SIGNAL_CONSUMED",
         "WAKE_UP_ENDED",
         "WORKFLOW_RUN_EVENT",
         "CHILD_PROCESS_INCIDENT",

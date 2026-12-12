@@ -18,6 +18,7 @@ pub mod spec_data;
 pub mod start;
 pub(crate) mod start_fingerprint;
 pub(crate) mod start_statement;
+pub(crate) mod step_events;
 pub mod steps;
 pub(crate) mod stored_input;
 pub mod wake_up;

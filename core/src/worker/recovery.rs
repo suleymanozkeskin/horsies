@@ -677,8 +677,10 @@ pub struct ReaperPassReport {
 pub enum ReaperPassError {
     #[error("reaper database step failed: {0}")]
     Broker(#[from] BrokerError),
-    #[error("reaper partition maintenance or purge failed: {0}")]
-    History(#[from] HistoryError),
+    #[error("reaper partition maintenance failed: {0}")]
+    PartitionMaintenance(#[source] HistoryError),
+    #[error("reaper purge failed: {0}")]
+    Purge(#[source] HistoryError),
     #[error("reaper relay pass failed: {0}")]
     Relay(#[from] RelayError),
 }
@@ -781,7 +783,9 @@ async fn run_purge_step(
     if !options.run_purge || !memory.purge_cadence.is_due(now, options.purge_every) {
         return Ok(None);
     }
-    let report = run_purge_pass(session_pool, log, &options.purge).await?;
+    let report = run_purge_pass(session_pool, log, &options.purge)
+        .await
+        .map_err(ReaperPassError::Purge)?;
     memory.record_purge_pass(now);
     Ok(Some(report))
 }
@@ -840,7 +844,8 @@ pub async fn run_reaper_pass(
                 &options.drop,
                 &options.analyze,
             )
-            .await?,
+            .await
+            .map_err(ReaperPassError::PartitionMaintenance)?,
         )
     } else {
         None

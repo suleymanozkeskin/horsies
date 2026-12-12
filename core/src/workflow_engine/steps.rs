@@ -84,6 +84,9 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
     QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::step_events::{
+    events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
+};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, RearmWakeUpRequest,
@@ -620,6 +623,10 @@ struct StepRow {
     step_seq: i32,
     kind: i16,
     state: i16,
+    /// The state that the step row has in the leaf; the flush writes the event
+    /// of a step change when `state` differs from it, and then sets it to
+    /// `state`.
+    state_in_leaf: i16,
     task_run_id: Option<Uuid>,
     child_workflow_run_id: Option<Uuid>,
     due_at: Option<DateTime<Utc>>,
@@ -1714,6 +1721,13 @@ async fn execute_stage1_slice_in(
     let mut published_value_ids: Vec<i32> = Vec::new();
 
     // 4. Phase 1a: Consume inbox items in strict `seq` order!
+    let events_leaf = events_leaf_of(run_leaf);
+    let inbox_events = StepEventScope {
+        events_leaf: &events_leaf,
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        wake_up_generation: begun.claim_generation,
+    };
     for item in &inbox {
         consumed_inbox_seqs.push(item.seq);
         match item.kind {
@@ -1726,6 +1740,16 @@ async fn execute_stage1_slice_in(
                     continue;
                 };
                 if step.state >= 4 {
+                    record_duplicate_inbox_item_in(
+                        tx,
+                        log,
+                        inbox_events,
+                        seq,
+                        DroppedInboxKind::StepEnded,
+                        db_now,
+                        deadline,
+                    )
+                    .await?;
                     continue;
                 }
                 let new_state = match item.outcome_kind {
@@ -1777,6 +1801,16 @@ async fn execute_stage1_slice_in(
                     continue;
                 };
                 if step.state >= 4 {
+                    record_duplicate_inbox_item_in(
+                        tx,
+                        log,
+                        inbox_events,
+                        seq,
+                        DroppedInboxKind::ChildEnded,
+                        db_now,
+                        deadline,
+                    )
+                    .await?;
                     continue;
                 }
                 let child_id = step.child_workflow_run_id;
@@ -4259,6 +4293,7 @@ async fn load_all_steps_in(
             }
         };
         let step_seq: i32 = row.try_get("step_seq").map_err(col("step_seq"))?;
+        let state_in_leaf: i16 = row.try_get("state").map_err(col("state"))?;
         let rem: Option<i16> = row
             .try_get("remaining_dependencies")
             .map_err(col("remaining_dependencies"))?;
@@ -4279,7 +4314,8 @@ async fn load_all_steps_in(
             StepRow {
                 step_seq,
                 kind: row.try_get("kind").map_err(col("kind"))?,
-                state: row.try_get("state").map_err(col("state"))?,
+                state: state_in_leaf,
+                state_in_leaf,
                 task_run_id: row.try_get("task_run_id").map_err(col("task_run_id"))?,
                 child_workflow_run_id: row
                     .try_get("child_workflow_run_id")
@@ -4430,6 +4466,7 @@ fn initial_steps(
                 step_seq: node.step_seq,
                 kind: node.kind.step_kind_code(),
                 state: WorkflowStepState::Pending as i16,
+                state_in_leaf: WorkflowStepState::Pending as i16,
                 task_run_id: None,
                 child_workflow_run_id: None,
                 due_at: None,

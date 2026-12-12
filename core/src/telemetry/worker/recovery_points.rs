@@ -24,7 +24,8 @@ use crate::worker::recovery::{ReaperPassError, ReaperPassReport};
 pub(crate) fn failed_step_of(error: &ReaperPassError) -> PassFailure {
     match error {
         ReaperPassError::Broker(_) => PassFailure::DatabaseSteps,
-        ReaperPassError::History(_) => PassFailure::PartitionMaintenance,
+        ReaperPassError::PartitionMaintenance(_) => PassFailure::PartitionMaintenance,
+        ReaperPassError::Purge(_) => PassFailure::Purge,
         ReaperPassError::Relay(_) => PassFailure::Relay,
     }
 }

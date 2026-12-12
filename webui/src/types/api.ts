@@ -404,12 +404,16 @@ export interface Health {
   checks: HealthCheck[];
 }
 
+/** The lists that need no run: the run list page chooses among them. */
 export type RunList =
   | 'TASK_RUNS'
   | 'WORKFLOW_RUNS'
   | 'QUARANTINED'
   | 'NOT_COMPLETED_WORKFLOW_RUNS'
   | 'LIVE_TASK_RUNS';
+
+/** The lists of the runs that one run is related to: they take that run as `of`. */
+export type RelatedRunList = 'CHILDREN_OF' | 'STEPS_OF' | 'RERUNS_OF';
 
 /** One run of a `list_runs` page. */
 export interface RunSummary {

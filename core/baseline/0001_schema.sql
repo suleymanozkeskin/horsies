@@ -221,7 +221,7 @@ CREATE TABLE horsies_workflow_versions (
                                           -- other signals for it is refused. A version move of a run that buffers
                                           -- a signal that the new version does not accept is refused
     registered_at timestamptz NOT NULL,   -- horsies_now() of the registration that wrote the version; never changed
-                                          -- (the column default below is horsies_now() for a row inserted by hand)
+                                          -- (no default: every insert names the value)
     CONSTRAINT horsies_workflow_versions_pkey PRIMARY KEY (workflow_version_id),
     CONSTRAINT horsies_workflow_versions_identity UNIQUE (workflow_id, version),
     CONSTRAINT horsies_workflow_versions_version_positive CHECK (version >= 1),
@@ -2727,7 +2727,6 @@ ALTER TABLE horsies_partition_ranges
 -- refuses a database whose schema horsies has relations and no horsies_test_clock table (a production schema), and
 -- drops a schema that has the table when no runtime holds the database.
 CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT now()';
-ALTER TABLE horsies_workflow_versions ALTER COLUMN registered_at SET DEFAULT horsies_now();
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';
 

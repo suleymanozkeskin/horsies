@@ -13,6 +13,9 @@
 )]
 
 use super::*;
+use crate::workflow_engine::step_events::{
+    record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
+};
 use crate::workflow_engine::steps::owe_start_notices_on_routes_in;
 
 /// What phase 1 found.
@@ -434,7 +437,8 @@ async fn apply_inbox_item(
     item: &InboxItemRow,
 ) -> Result<(), BrokerError> {
     match item.kind {
-        1 | 3 => apply_step_or_child_end(tx, cx, state, item).await,
+        1 => apply_step_or_child_end(tx, cx, state, item, DroppedInboxKind::StepEnded).await,
+        3 => apply_step_or_child_end(tx, cx, state, item, DroppedInboxKind::ChildEnded).await,
         4 => apply_command(tx, cx, state, item).await,
         _ => Ok(()),
     }
@@ -446,6 +450,7 @@ async fn apply_step_or_child_end(
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
     item: &InboxItemRow,
+    dropped: DroppedInboxKind,
 ) -> Result<(), BrokerError> {
     let (Some(sseq), Some(okind)) = (item.step_seq, item.outcome_kind) else {
         return Ok(());
@@ -454,7 +459,21 @@ async fn apply_step_or_child_end(
         return Ok(());
     };
     if state.steps[idx].state.is_ended() {
-        return Ok(());
+        return record_duplicate_inbox_item_in(
+            tx,
+            cx.log,
+            StepEventScope {
+                events_leaf: &cx.leaves.events_leaf,
+                workflow_run_id: cx.begun.workflow_run_id,
+                retention_class_id: cx.begun.retention_class_id,
+                wake_up_generation: cx.begun.claim_generation,
+            },
+            sseq,
+            dropped,
+            cx.db_now,
+            cx.deadline,
+        )
+        .await;
     }
     let new_state = match okind {
         1 => DurableStepState::Succeeded,

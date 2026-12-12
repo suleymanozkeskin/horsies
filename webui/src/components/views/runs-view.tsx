@@ -5,7 +5,9 @@ import { useState, type ReactNode } from 'react';
 
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
+import { RunDetailView } from '@/components/views/run-detail-view';
 import { ListStates, ShortId, StateChip } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatRelative } from '@/lib/format-duration';
@@ -70,7 +72,7 @@ export function runFilters(
   };
 }
 
-function RunRow({ run }: { run: RunSummary }): ReactNode {
+function RunRow({ run, onOpen }: { run: RunSummary; onOpen: (run: RunSummary) => void }): ReactNode {
   return (
     <TableRow>
       <TableCell>
@@ -92,17 +94,28 @@ function RunRow({ run }: { run: RunSummary }): ReactNode {
         {run.quarantine === null ? '' : run.quarantine.reason.toLowerCase().replaceAll('_', ' ')}
       </TableCell>
       <TableCell>{formatRelative(run.sent_at)}</TableCell>
+      <TableCell>
+        <Hint text="Its steps, child runs and reruns.">
+          <Button variant="ghost" size="sm" onClick={() => onOpen(run)}>
+            Open {run.name}
+          </Button>
+        </Hint>
+      </TableCell>
     </TableRow>
   );
 }
 
 export function RunsView(): ReactNode {
+  const [opened, setOpened] = useState<RunSummary | null>(null);
   const [list, setList] = useState<RunList>('TASK_RUNS');
   const [name, setName] = useState('');
   const [end, setEnd] = useState('');
   const entry = RUN_LISTS.find(candidate => candidate.list === list);
   const takes = entry?.takes ?? [];
   const pages = usePages<RunSummary>('runs', runFilters(list, name, end), listRuns);
+  if (opened !== null) {
+    return <RunDetailView run={opened} onOpen={setOpened} onBack={() => setOpened(null)} />;
+  }
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Runs">{pages.entries.length} loaded</PageHeader>
@@ -170,11 +183,12 @@ export function RunsView(): ReactNode {
               <TableHead>end</TableHead>
               <TableHead>quarantine</TableHead>
               <TableHead>sent</TableHead>
+              <TableHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {pages.entries.map(run => (
-              <RunRow key={run.run_id} run={run} />
+              <RunRow key={run.run_id} run={run} onOpen={setOpened} />
             ))}
           </TableBody>
         </Table>

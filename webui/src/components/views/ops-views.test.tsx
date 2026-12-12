@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HealthView } from '@/components/views/health-view';
 import { LimitRunsPanel, RunLimitsView } from '@/components/views/run-limits-view';
+import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
 import { runFilters, RunsView } from '@/components/views/runs-view';
 import { WorkersView } from '@/components/views/workers-view';
 import { healthChecks, limitedRuns, meta, runLimits, runSummary, workers } from '@/test/fixtures';
@@ -72,6 +73,53 @@ describe('the runs view', () => {
       expect(calledUrls(server).some(url => url.includes('list=QUARANTINED'))).toBe(true)
     );
     expect(calledUrls(server)[0]).toContain('list=TASK_RUNS');
+  });
+});
+
+describe('the run detail', () => {
+  const workflowRun = { ...runSummary, kind: 'WORKFLOW_RUN' as const, name: 'invoice_flow' };
+  const noop = () => undefined;
+
+  it('names the run as `of` and a rerun list also names its kind', () => {
+    const relations = {
+      list: 'RERUNS_OF' as const,
+      label: 'Reruns',
+      emptyText: '',
+    };
+    expect(relationFilters(relations, workflowRun)).toEqual({
+      list: 'RERUNS_OF',
+      of: workflowRun.run_id,
+      of_kind: 'WORKFLOW_RUN',
+      size: 100,
+    });
+    expect(relationFilters({ ...relations, list: 'STEPS_OF' }, workflowRun).of_kind).toBeNull();
+  });
+
+  it('asks the steps, the child runs and the reruns of a workflow run', async () => {
+    const server = stubServer({ '/runs': page([]) });
+    renderWithQueries(<RunDetailView run={workflowRun} onOpen={noop} onBack={noop} />);
+
+    expect(await screen.findByText('This run has no task or child run step.')).toBeTruthy();
+    const urls = calledUrls(server);
+    for (const list of ['STEPS_OF', 'CHILDREN_OF', 'RERUNS_OF']) {
+      expect(urls.some(url => url.includes(`list=${list}`) && url.includes(`of=${workflowRun.run_id}`))).toBe(true);
+    }
+    expect(urls.some(url => url.includes('list=RERUNS_OF') && url.includes('of_kind=WORKFLOW_RUN'))).toBe(true);
+  });
+
+  it('asks only the reruns of a task run, and opens a related run', async () => {
+    const child = { ...runSummary, run_id: '0190a3c0-0000-7000-8000-0000000000aa', name: 'rerun_job' };
+    const server = stubServer({ '/runs': page([child]) });
+    const opened: string[] = [];
+    renderWithQueries(
+      <RunDetailView run={runSummary} onOpen={run => opened.push(run.run_id)} onBack={noop} />
+    );
+
+    fireEvent.click(await screen.findByText('Open rerun_job'));
+
+    expect(opened).toEqual([child.run_id]);
+    expect(calledUrls(server).every(url => url.includes('list=RERUNS_OF'))).toBe(true);
+    expect(calledUrls(server).some(url => url.includes('of_kind=TASK_RUN'))).toBe(true);
   });
 });
 

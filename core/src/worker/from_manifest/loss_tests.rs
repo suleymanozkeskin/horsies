@@ -19,6 +19,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
+#[cfg(feature = "metrics-endpoint")]
+use super::metrics_scrape::free_port;
+use super::metrics_scrape::get;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::loss_bodies::{
     ABORT_ONCE_STEP_FLOW, BLOCKING_STEP_FLOW, BLOCKING_TASK, INLINE_ABORT_ONCE_FLOW, INLINE_TASK,
@@ -541,6 +544,42 @@ fn confirmation_worker(
     RunningWorker::start(manifest, app_definitions(&[], confirmation_workflows()))
 }
 
+/// [`confirmation_worker`] with a metrics endpoint on `port`.
+fn confirmation_worker_with_metrics(
+    database: &TestDatabase,
+    pid_directory: &TestDir,
+    children: &Children,
+    port: u16,
+) -> RunningWorker {
+    let command = core_test_child_command(pid_directory.path());
+    let mut document = manifest_document_of(database.url(), &command, children, &[]);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    RunningWorker::start(
+        parsed(&document),
+        app_definitions(&[], confirmation_workflows()),
+    )
+}
+
+/// The count of wake-ups that ended their run, as the worker on `port`
+/// serves it.
+async fn ended_run_wake_ups(port: u16) -> u64 {
+    let (_head, text) = get(port, "/metrics").await;
+    let prefix = "horsies_workflow_wake_ups_total{seat_end=\"WORKFLOW_RUN_ENDED\"} ";
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .map_or(0, |count| count.trim().parse().expect("a counter value"))
+}
+
+/// Waits until the worker on `port` counts `expected` wake-ups that ended
+/// their run.
+async fn until_ended_run_wake_ups(port: u16, expected: u64) {
+    until("the wake-up ends in the metrics", END_WAIT, || async {
+        ended_run_wake_ups(port).await == expected
+    })
+    .await;
+}
+
 /// Runs one leaf run to its end: the child that runs it is used once.
 async fn use_a_child_once(pool: &CorePool, class: i16) {
     let run = start_when_open(pool, LEAF_FLOW, class, b"{}").await;
@@ -640,6 +679,21 @@ async fn run_the_confirmation_on_a_later_worker(
     run: Uuid,
     records_before: &[SeatEndCode],
 ) {
+    run_the_confirmation_counted(database, pool, class, run, records_before, None).await;
+}
+
+/// [`run_the_confirmation_on_a_later_worker`] on a worker that serves its
+/// metrics at `metrics_port` when it is given: the leaf run that uses the
+/// child counts one wake-up that ended its run, and the confirmation counts
+/// one more.
+async fn run_the_confirmation_counted(
+    database: &TestDatabase,
+    pool: &CorePool,
+    class: i16,
+    run: Uuid,
+    records_before: &[SeatEndCode],
+    metrics_port: Option<u16>,
+) {
     let client = database.client();
     let held = client
         .execute(
@@ -656,9 +710,15 @@ async fn run_the_confirmation_on_a_later_worker(
         shared_async: 0,
         shared_thread: 0,
     };
-    let later = confirmation_worker(database, &later_pids, &isolated_only);
+    let later = match metrics_port {
+        None => confirmation_worker(database, &later_pids, &isolated_only),
+        Some(port) => confirmation_worker_with_metrics(database, &later_pids, &isolated_only, port),
+    };
     use_a_child_once(pool, class).await;
     assert_eq!(recorded_child_pids(later_pids.path()).len(), 1);
+    if let Some(port) = metrics_port {
+        until_ended_run_wake_ups(port, 1).await;
+    }
     let due = client
         .execute(
             "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
@@ -670,6 +730,9 @@ async fn run_the_confirmation_on_a_later_worker(
     assert_eq!(due, 1);
     let detail = ended_workflow_run(pool, run).await;
     assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    if let Some(port) = metrics_port {
+        until_ended_run_wake_ups(port, 2).await;
+    }
     let (_entry, records) = entry_and_records(database, run).await;
     let mut expected = records_before.to_vec();
     expected.push(SeatEndCode::WorkflowRunEnded);
@@ -2182,6 +2245,25 @@ async fn a_wake_up_confirmation_begun_by_a_lost_worker_runs_later_on_a_fresh_chi
         "the run waits on its ISOLATED route after the worker loss"
     );
     run_the_confirmation_on_a_later_worker(&database, &pool, class, run, &lost_twice).await;
+    database.drop().await;
+}
+
+/// The wake-up of a confirmation that a worker ran on its fresh child is
+/// counted as every wake-up that ended its run: `settle_confirmation` counts
+/// the end of a begun confirmation.
+#[cfg(feature = "metrics-endpoint")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_up_confirmation_that_ran_on_a_fresh_child_counts_its_end() {
+    let database = TestDatabase::create_empty().await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let (run, class) = lose_a_wake_up_in_a_reused_child(&database, &pool).await;
+    begin_the_wake_up_on_a_worker_that_is_lost(&database, &pool, run).await;
+    let lost_twice = [
+        SeatEndCode::LostInReusedChildProcess,
+        SeatEndCode::WorkerLost,
+    ];
+    run_the_confirmation_counted(&database, &pool, class, run, &lost_twice, Some(free_port()))
+        .await;
     database.drop().await;
 }
 

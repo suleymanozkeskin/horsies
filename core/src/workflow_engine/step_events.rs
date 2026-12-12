@@ -1,0 +1,185 @@
+//! The workflow run events of two facts of the step engine: a step with no
+//! task run that changed its state, and an inbox item that the wake-up
+//! dropped as a duplicate. Each event row is written with its feed event in
+//! the same statement.
+//!
+//! - A step change event (`NonTaskStepChange`) has the step, the state that
+//!   the step has after the change as its code, and the generation of the
+//!   wake-up that wrote it as its data (8 bytes, big-endian).
+//! - A dropped duplicate event (`DuplicateInboxDropped`) has the step and the
+//!   inbox kind as its code.
+//!
+//! Neither writer commits. A failed statement aborts the transaction.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::core_rows::{execute_unnamed_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::catalog::WorkflowEventKind;
+use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
+use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+
+/// The events leaf of the run leaf `run_leaf`.
+pub(crate) fn events_leaf_of(run_leaf: &str) -> String {
+    run_leaf.replacen("horsies_workflow_runs", "horsies_workflow_run_events", 1)
+}
+
+/// One step with no task run that changed its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepStateChange {
+    pub step_seq: i32,
+    /// The stored step state after the change.
+    pub state_after: i16,
+}
+
+/// The run that the events belong to and the wake-up that writes them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StepEventScope<'leaf> {
+    pub events_leaf: &'leaf str,
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    /// The generation of the wake-up that writes the events.
+    pub wake_up_generation: i64,
+}
+
+fn step_change_events_sql(events_leaf: &str) -> String {
+    format!(
+        "WITH ins AS ( \
+             INSERT INTO horsies.{events_leaf} ( \
+                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
+             ) \
+             SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), horsies.horsies_now(), \
+                    u.step_seq, $4::smallint, u.state_after, $2, $3::bytea \
+             FROM unnest($5::int4[], $6::int2[]) WITH ORDINALITY AS u(step_seq, state_after, ord) \
+             ORDER BY u.ord \
+             RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
+         ) \
+         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, \
+                nextval('horsies.horsies_feed_pending_seq'), \
+                count(*)::smallint, \
+                string_agg( \
+                    horsies.horsies_feed_event( \
+                        8::smallint, ins.workflow_run_id, NULL::uuid, ins.kind, ins.code, \
+                        ins.seq, ins.at, \
+                        horsies.horsies_feed_workflow_event_data(ins.data, ins.step_seq, 0::smallint), \
+                        NULL::text \
+                    ), \
+                    ''::bytea ORDER BY ins.seq \
+                ) \
+         FROM ins \
+         HAVING count(*) > 0"
+    )
+}
+
+/// Writes one event "step change" for each of `changes`, in their order, with
+/// one feed group for each [`FEED_GROUP_EVENTS_MAXIMUM`] events.
+///
+/// Effects: inserts event rows and feed group rows. Writes nothing when
+/// `changes` is empty. Does not commit.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+pub(crate) async fn record_step_changes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    scope: StepEventScope<'_>,
+    changes: &[StepStateChange],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = step_change_events_sql(scope.events_leaf);
+    let kind = WorkflowEventKind::NonTaskStepChange.to_db_code();
+    let data = scope.wake_up_generation.to_be_bytes().to_vec();
+    for chunk in changes.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        let steps: Vec<i32> = chunk.iter().map(|change| change.step_seq).collect();
+        let states: Vec<i16> = chunk.iter().map(|change| change.state_after).collect();
+        execute_unnamed_in(
+            tx,
+            log,
+            "step_events_record_step_changes",
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Bytea,
+                ParameterType::Int2,
+                ParameterType::Int4Array,
+                ParameterType::Int2Array,
+            ],
+            &[
+                &scope.workflow_run_id,
+                &scope.retention_class_id,
+                &data,
+                &kind,
+                &steps,
+                &states,
+            ],
+            deadline,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The kind of an inbox item that the step engine drops as a duplicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DroppedInboxKind {
+    /// A step task ended (inbox kind 1) for a step that already ended.
+    StepEnded,
+    /// A child workflow ended (inbox kind 3) for a step that already ended.
+    ChildEnded,
+}
+
+impl DroppedInboxKind {
+    /// The inbox kind code that the event stores.
+    pub(crate) const fn code(self) -> i16 {
+        match self {
+            Self::StepEnded => 1,
+            Self::ChildEnded => 3,
+        }
+    }
+}
+
+/// Writes the event "inbox item dropped as a duplicate" for the item of
+/// `kind` that met the already ended step `step_seq`, at `at`.
+///
+/// Effects: inserts one event row and its feed group. Does not commit.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+pub(crate) async fn record_duplicate_inbox_item_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    scope: StepEventScope<'_>,
+    step_seq: i32,
+    kind: DroppedInboxKind,
+    at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let _event_seq = insert_durable_workflow_event_in(
+        tx,
+        log,
+        scope.events_leaf,
+        (scope.workflow_run_id, scope.retention_class_id),
+        &DurableWorkflowEvent {
+            at,
+            kind: WorkflowEventKind::DuplicateInboxDropped,
+            code: Some(kind.code()),
+            step_seq: Some(step_seq),
+            data: None,
+            state_after: None,
+        },
+        deadline,
+    )
+    .await?;
+    Ok(())
+}

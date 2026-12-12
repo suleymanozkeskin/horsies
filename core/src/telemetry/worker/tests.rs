@@ -643,6 +643,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
     use crate::broker::error::BrokerError;
     use crate::broker::expiry_and_orphans::DeadlinePassReport;
     use crate::broker::run_limits::ArrivalPassReport;
+    use crate::core::history::errors::HistoryError;
     use crate::worker::recovery::{OperationalSweepReport, ReaperPassError};
     use crate::worker::relay::RelayError;
     let watched = WatchedTelemetry::new();
@@ -685,6 +686,16 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
         .reaper_pass_failed(&ReaperPassError::Relay(RelayError::Broker(
             BrokerError::InvalidStatus("y".to_owned()),
         )));
+    watched
+        .telemetry
+        .reaper_pass_failed(&ReaperPassError::PartitionMaintenance(
+            HistoryError::Contract("maintenance".to_owned()),
+        ));
+    watched
+        .telemetry
+        .reaper_pass_failed(&ReaperPassError::Purge(HistoryError::Contract(
+            "purge".to_owned(),
+        )));
 
     assert_eq!(
         counter_of(&watched, MetricId::RecoveryRows),
@@ -699,7 +710,12 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
     );
     assert_eq!(
         counter_of(&watched, MetricId::RecoveryPassFailures),
-        vec![(texts(&["database_steps"]), 1), (texts(&["relay"]), 1)]
+        vec![
+            (texts(&["database_steps"]), 1),
+            (texts(&["partition_maintenance"]), 1),
+            (texts(&["purge"]), 1),
+            (texts(&["relay"]), 1),
+        ]
     );
 }
 

@@ -22,11 +22,12 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::health::{
-    read_health, HealthCheck, HealthCheckName, HealthReadError, HealthStatus,
+    read_health, HealthCheck, HealthCheckName, HealthReadError, HealthReadSettings, HealthStatus,
 };
+use crate::broker::ops::health_facts::HealthInputsError;
 use crate::broker::ops::limits::{
-    list_limit_runs, LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRead, LimitRunsRequest,
-    LimitStanding, LimitedRun,
+    list_limit_runs, LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsError, LimitRunsRead,
+    LimitRunsRequest, LimitStanding, LimitedRun,
 };
 use crate::broker::ops::list_runs::{
     list_runs, ListRunsError, RunFilter, RunListCursor, RunListRequest, RunPage, RunPageScan,
@@ -35,10 +36,10 @@ use crate::broker::ops::list_runs::{
 use crate::broker::ops::worker_facts::read_worker_facts;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
+use crate::core::defaults::LEAF_LEAD_TIME_LEAVES;
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
-use super::health_inputs::{read_health_inputs, HealthInputsError};
 use super::routes::page_error;
 use super::run_filters::{limit_runs_parameters, run_filter, RUN_LIST_PARAMETERS};
 use super::time_text::utc;
@@ -106,18 +107,22 @@ pub(crate) struct HealthView {
 fn health_error(error: &HealthReadError) -> ApiError {
     match error {
         HealthReadError::Workers(workers) => worker_facts_error(workers),
+        HealthReadError::ChildExits(child_exits) => {
+            ApiError::stored_row("child process exits", child_exits)
+        }
+        HealthReadError::Inputs(inputs) => inputs_error(inputs),
         HealthReadError::Broker(broker) => ApiError::from_broker("health read", broker),
     }
 }
 
 fn inputs_error(error: &HealthInputsError) -> ApiError {
     match error {
-        HealthInputsError::Broker(broker) => ApiError::from_broker("health inputs", broker),
+        HealthInputsError::DatabaseTime(broker) => ApiError::from_broker("health inputs", broker),
         HealthInputsError::Retention(history) => match history.is_retryable() {
             true => ApiError::unavailable(format!("health inputs: {history}")),
             false => ApiError::stored_row("health inputs", history),
         },
-        HealthInputsError::Feed(feed) => ApiError::stored_row("health inputs", feed),
+        HealthInputsError::Feed { .. } => ApiError::stored_row("health inputs", error),
     }
 }
 
@@ -140,10 +145,11 @@ async fn health(
     QueryValues::parse(raw.as_deref()).refuse_unknown(HEALTH_PARAMETERS)?;
     let pools = state.open().await?;
     let pool = pools.main();
-    let inputs = read_health_inputs(pool, LOG, &state.pending_watch)
-        .await
-        .map_err(|error| inputs_error(&error))?;
-    let report = read_health(pool, LOG, inputs)
+    let settings = HealthReadSettings {
+        sequencer_watch: &state.sequencer_watch,
+        ranges_required: u32::from(LEAF_LEAD_TIME_LEAVES),
+    };
+    let report = read_health(pool, LOG, settings)
         .await
         .map_err(|error| health_error(&error))?;
     Ok(Json(HealthView {
@@ -354,6 +360,13 @@ pub(crate) struct LimitRunsQuery {
     pub key: LimitKeyFilter,
 }
 
+fn limit_runs_error(error: &LimitRunsError) -> ApiError {
+    match error {
+        LimitRunsError::Broker(broker) => ApiError::from_broker("run limit holders", broker),
+        LimitRunsError::KeyValue(key) => ApiError::invalid(key.to_string()),
+    }
+}
+
 async fn limit_runs(
     State(state): State<WebState>,
     Path(limit_name): Path<String>,
@@ -372,12 +385,15 @@ async fn limit_runs(
     let pools = state.open().await?;
     let read = list_limit_runs(pools.main(), LOG, &request)
         .await
-        .map_err(|error| ApiError::from_broker("run limit holders", &error))?;
+        .map_err(|error| limit_runs_error(&error))?;
     match read {
         LimitRunsRead::NoSuchLimit { name } => Err(ApiError::not_found(
             ApiCode::ObjectNotFound,
             format!("no run limit is named {name:?}"),
         )),
+        LimitRunsRead::LimitHasNoKeyField { name } => Err(ApiError::invalid(format!(
+            "the run limit {name:?} declared no key field, so a key value names no key of it"
+        ))),
         LimitRunsRead::Page(page) => {
             let next_cursor = page
                 .next

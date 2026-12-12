@@ -21,6 +21,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
+use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::{CoreHandle, OpenPools};
 
 use super::auth::{
@@ -82,8 +83,8 @@ pub(crate) struct WebState {
     /// The seats of the event windows that wait (one seat per request).
     pub stream_windows: Arc<tokio::sync::Semaphore>,
     pub stream_limits: feed_stream::StreamLimits,
-    /// What the health read saw of the oldest pending feed group.
-    pub pending_watch: Arc<super::health_inputs::PendingWatch>,
+    /// The first-seen times of the pending feed groups, kept across health reads.
+    pub sequencer_watch: Arc<FeedSequencerWatch>,
 }
 
 impl WebState {

@@ -12,6 +12,7 @@
 | Tasks | the worker endpoints | attempts by outcome; failed ratio; error codes of failed attempts; retries; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
 | Workers | the worker endpoints | seats; child slots down; children replaced; child boot time; claim passes; released claims and refused starts; memory; recovery; a table of the workers |
 | Telemetry | the worker endpoints | events dropped; samples dropped at the series bound; event handler errors and drops |
+| Event feed | the worker endpoints | feed events moved by kind; groups moved; pending groups and the sequencer stall |
 
 - The fleet panels take `max` over the fleet collectors, so a second fleet collector does not double a value. The worker panels add the workers up.
 - The queue depth is exact up to 1,000 per queue and class. Past that, "Live tasks by status" shows "PENDING more than" with the lower bound. The backlog is the age of the oldest pending task.

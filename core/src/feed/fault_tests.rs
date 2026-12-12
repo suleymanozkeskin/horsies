@@ -126,7 +126,7 @@ async fn sequencer_fault_a_sequencer_backend_terminated_in_mid_transaction_leave
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the next sequencer");
-    assert_eq!(moved, SequencerOutcome::Moved { groups: 5 });
+    assert!(matches!(moved, SequencerOutcome::Moved { groups: 5, .. }));
     let positions: Vec<i64> = sequenced_groups(&observer)
         .await
         .iter()

@@ -161,7 +161,7 @@ pub(crate) async fn sequencer_loop(core: &CorePool, done: &AtomicBool, pause: Du
     let mut moved = 0_u64;
     while !done.load(Ordering::Acquire) {
         match sequence_once(core, StatementLog::Off, SequenceBatch::DESIGN, None).await {
-            Ok(SequencerOutcome::Moved { groups }) => moved += u64::from(groups),
+            Ok(SequencerOutcome::Moved { groups, .. }) => moved += u64::from(groups),
             Ok(
                 SequencerOutcome::NothingPending
                 | SequencerOutcome::AnotherSequencerRuns

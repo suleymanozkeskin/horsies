@@ -64,6 +64,7 @@ fn request(h: &GraphTestHarness, source: Uuid, key: RerunKey) -> WorkflowRerunRe
         source: at(h, source),
         operator_reason: "rerun after the fix".to_owned(),
         key,
+        trace: None,
     }
 }
 
@@ -169,6 +170,65 @@ async fn a_rerun_of_a_failed_root_starts_a_root_run_of_its_version_and_input_on_
         lineage_of(&h, started_run(&second)).await,
         (4, Some(first_run), Some(source), version),
         "the chain root stays the first run"
+    );
+    h.teardown().await;
+}
+
+/// The trace id and the carrier that a run stores.
+async fn trace_of(h: &GraphTestHarness, run: Uuid) -> (Option<Uuid>, Option<String>) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT trace_id, trace_carrier FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("trace");
+    (row.get(0), row.get(1))
+}
+
+#[tokio::test]
+async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source() {
+    let h = fixture().await;
+    let source = failed_run(&h, b"{}").await;
+    let source_trace = Uuid::new_v4();
+    let client = crate::test_support::connect(h.db.url()).await;
+    let marked = client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs \
+             SET trace_id = $2, trace_carrier = '{\"traceparent\":\"source-span\"}' WHERE id = $1",
+            &[&source, &source_trace],
+        )
+        .await
+        .expect("mark the source run with a trace");
+    assert_eq!(marked, 1);
+
+    let caller_trace = Uuid::new_v4();
+    let mut with_caller = request(&h, source, RerunKey::Unkeyed);
+    with_caller.trace = Some(WorkflowStartTrace {
+        trace_id: caller_trace,
+        trace_carrier: "{\"traceparent\":\"caller-span\"}".to_owned(),
+    });
+    let answer = rerun(&h, &with_caller, StartMode::Fresh)
+        .await
+        .expect("rerun with the span of the caller");
+    assert_eq!(
+        trace_of(&h, started_run(&answer)).await,
+        (
+            Some(caller_trace),
+            Some("{\"traceparent\":\"caller-span\"}".to_owned())
+        ),
+        "the new run starts under the span of the caller"
+    );
+
+    let without_caller = request(&h, source, RerunKey::Unkeyed);
+    let answer = rerun(&h, &without_caller, StartMode::Fresh)
+        .await
+        .expect("rerun with no caller span");
+    assert_eq!(
+        trace_of(&h, started_run(&answer)).await,
+        (None, None),
+        "the trace of the source is not copied"
     );
     h.teardown().await;
 }

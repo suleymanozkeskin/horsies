@@ -414,6 +414,112 @@ async fn the_holders_of_an_unknown_limit_answer_404_and_a_bad_key_400() {
     assert_eq!(bad_key, StatusCode::BAD_REQUEST);
 }
 
+/// Sends one task of the limit `wait_per_field`, keyed by the canonical
+/// bytes `field_bytes` of its `tenant` field.
+async fn send_keyed_task(fx: &TaskSendFixture, field_bytes: &[u8], tag: &str) -> Uuid {
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+    use crate::core::history::enqueue::{
+        prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
+    };
+    let mut item = TaskSendItem::new(
+        "wait_per_field_task",
+        fx.period_14d_class,
+        format!(r#"{{"tag":"{tag}"}}"#).into_bytes(),
+    );
+    item.declared_run_limit = Some(DeclaredRunLimit::input_field(
+        "wait_per_field",
+        "tenant",
+        field_bytes,
+    ));
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let answer = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    match answer.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_holders_of_a_keyed_limit_are_read_by_the_value_of_its_input_field() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let acme = send_keyed_task(&fx, br#""acme""#, "a1").await;
+    send_keyed_task(&fx, br#""globex""#, "g1").await;
+    let number = send_keyed_task(&fx, b"42", "n1").await;
+
+    let (text_status, text) = get(
+        &handler,
+        "/api/run-limits/wait_per_field/runs?key=INPUT_VALUE&value_text=acme",
+    )
+    .await;
+    let (int_status, int) = get(
+        &handler,
+        "/api/run-limits/wait_per_field/runs?key=INPUT_VALUE&value_int=42",
+    )
+    .await;
+    let (absent_status, absent) = get(
+        &handler,
+        "/api/run-limits/wait_per_field/runs?key=INPUT_VALUE&value_text=initech",
+    )
+    .await;
+
+    assert_eq!(text_status, StatusCode::OK, "{text}");
+    assert_eq!(text["entries"].as_array().map(Vec::len), Some(1), "{text}");
+    assert_eq!(
+        text["entries"][0]["run"]["run_id"],
+        acme.to_string(),
+        "{text}"
+    );
+    assert_eq!(int_status, StatusCode::OK, "{int}");
+    assert_eq!(
+        int["entries"][0]["run"]["run_id"],
+        number.to_string(),
+        "{int}"
+    );
+    assert_eq!(absent_status, StatusCode::OK, "{absent}");
+    assert_eq!(absent["entries"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn an_input_value_key_that_names_no_key_is_refused() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let base = "/api/run-limits/wait_per_field/runs?key=INPUT_VALUE";
+
+    let (no_value, _) = get(&handler, base).await;
+    let (both, _) = get(&handler, &format!("{base}&value_text=acme&value_int=1")).await;
+    let (not_a_number, _) = get(&handler, &format!("{base}&value_int=forty")).await;
+    let (stray, _) = get(
+        &handler,
+        "/api/run-limits/wait_per_field/runs?key=WHOLE_LIMIT&value_text=acme",
+    )
+    .await;
+    let (no_field, no_field_body) = get(
+        &handler,
+        "/api/run-limits/wait_whole/runs?key=INPUT_VALUE&value_text=acme",
+    )
+    .await;
+    let (unknown, _) = get(
+        &handler,
+        "/api/run-limits/no_such_limit/runs?key=INPUT_VALUE&value_int=1",
+    )
+    .await;
+
+    for refused in [no_value, both, not_a_number, stray, no_field] {
+        assert_eq!(refused, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(no_field_body["code"], "INVALID_INPUT");
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
 // ---- the event stream ----
 
 fn text_event_names(body: &str) -> Vec<&str> {

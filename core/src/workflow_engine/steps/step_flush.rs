@@ -44,6 +44,9 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::workflow_engine::step_events::{
+    events_leaf_of, record_step_changes_in, StepEventScope, StepStateChange,
+};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The statement name of the update of the changed step rows.
@@ -116,6 +119,9 @@ pub(super) struct FlushedRun<'a> {
     pub(super) workflow_run_id: Uuid,
     pub(super) retention_class_id: i16,
     pub(super) step_rows: StepRowsInLeaf,
+    /// The generation of the wake-up that flushes: the data of the events of
+    /// the step changes.
+    pub(super) wake_up_generation: i64,
 }
 
 impl<'a> FlushedRun<'a> {
@@ -133,6 +139,7 @@ impl<'a> FlushedRun<'a> {
             workflow_run_id: begun.workflow_run_id,
             retention_class_id: begun.retention_class_id,
             step_rows,
+            wake_up_generation: begun.claim_generation,
         }
     }
 }
@@ -523,11 +530,57 @@ pub(super) async fn flush_dirty_steps_and_run_in(
             .await?;
         }
     }
+    record_step_changes(tx, log, run, steps, deadline).await?;
     update_run_counters_in(tx, log, run, counters, deadline).await?;
     for step in steps.values_mut() {
         step.dirty = false;
     }
     Ok(())
+}
+
+/// The kind of the step rows that a task run carries.
+const TASK_STEP_KIND: i16 = 1;
+
+/// Writes the event of each step with no task run whose state differs from
+/// its state in the leaf, and sets that state to the new one. A step that a
+/// task run carries is not a step with no task run: its task run has its own
+/// events.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+async fn record_step_changes(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: FlushedRun<'_>,
+    steps: &mut BTreeMap<i32, StepRow>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut changes = Vec::new();
+    for step in steps.values_mut() {
+        if step.state == step.state_in_leaf {
+            continue;
+        }
+        step.state_in_leaf = step.state;
+        if step.kind != TASK_STEP_KIND {
+            changes.push(StepStateChange {
+                step_seq: step.step_seq,
+                state_after: step.state,
+            });
+        }
+    }
+    let events_leaf = events_leaf_of(run.run_leaf);
+    record_step_changes_in(
+        tx,
+        log,
+        StepEventScope {
+            events_leaf: &events_leaf,
+            workflow_run_id: run.workflow_run_id,
+            retention_class_id: run.retention_class_id,
+            wake_up_generation: run.wake_up_generation,
+        },
+        &changes,
+        deadline,
+    )
+    .await
 }
 
 /// Writes the step counters of `counters` to `run`'s row; the build's

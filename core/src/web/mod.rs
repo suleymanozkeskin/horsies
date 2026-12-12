@@ -10,7 +10,6 @@ mod commands;
 mod common;
 mod feed_stream;
 mod handler;
-mod health_inputs;
 mod ops_routes;
 mod routes;
 mod run_filters;

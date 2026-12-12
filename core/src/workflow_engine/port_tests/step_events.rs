@@ -1,0 +1,136 @@
+//! Live PostgreSQL tests of the two workflow run events of the step engine:
+//! the change of a step with no task run, and an inbox item dropped as a
+//! duplicate.
+
+use chrono::{TimeDelta, Utc};
+use serde_json::json;
+
+use crate::broker::workflow_reads::WorkflowRunEventRecord;
+use crate::catalog::{WorkflowEventKind, WorkflowRunState};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+};
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+
+/// The events of `kind` among `events`.
+fn events_of(
+    events: &[WorkflowRunEventRecord],
+    kind: WorkflowEventKind,
+) -> Vec<&WorkflowRunEventRecord> {
+    events.iter().filter(|event| event.kind == kind).collect()
+}
+
+/// The stored step state of a step that succeeded.
+const STEP_SUCCEEDED: i16 = 4;
+
+#[tokio::test]
+async fn a_sleep_step_that_ends_writes_its_change_and_a_task_step_writes_none() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("done")));
+    let past_instant = Utc::now() - TimeDelta::minutes(5);
+    h.register_builder("wf.main", 1, move |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(
+                    0,
+                    "past_sleep",
+                    GraphTimerTarget::until(past_instant),
+                    vec![],
+                ),
+                GraphNodeSpec::task(
+                    1,
+                    "after_sleep",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    let events = h.read_events(run_id).await;
+    let changes = events_of(&events, WorkflowEventKind::NonTaskStepChange);
+    assert!(!changes.is_empty(), "the sleep step changed its state");
+    assert!(
+        changes.iter().all(|event| event.step_seq == Some(0)),
+        "only the sleep step is a step with no task run: {changes:?}"
+    );
+    assert_eq!(
+        changes.last().and_then(|event| event.code),
+        Some(STEP_SUCCEEDED),
+        "the last change is the end of the sleep"
+    );
+    let generation = changes
+        .iter()
+        .map(|event| event.data.as_deref().map(<[u8]>::len))
+        .collect::<Vec<_>>();
+    assert!(
+        generation.iter().all(|length| *length == Some(8)),
+        "the data of each change is the 8 bytes of the wake-up generation"
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!({"v": 1})));
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only_step",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let running = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("claimed step task");
+    h.finish_running_attempt(
+        &running,
+        TaskHandlerOutcome::ok_json(&json!({"v": 1})),
+        None,
+    )
+    .await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let written = client
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+                 workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+                 kind, outcome_kind, command, fact_kind, ending_task_policy \
+             ) VALUES ( \
+                 $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, 0, \
+                 1::smallint, 1::smallint, NULL, NULL, NULL \
+             )",
+            &[&run_id],
+        )
+        .await
+        .expect("write the second copy of the step end");
+    assert_eq!(written, 1);
+
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    let events = h.read_events(run_id).await;
+    let dropped = events_of(&events, WorkflowEventKind::DuplicateInboxDropped);
+    assert_eq!(dropped.len(), 1, "one copy is dropped: {events:?}");
+    assert_eq!(dropped[0].step_seq, Some(0));
+    assert_eq!(dropped[0].code, Some(1), "the inbox kind 'step ended'");
+    h.teardown().await;
+}

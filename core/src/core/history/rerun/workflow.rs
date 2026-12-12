@@ -58,7 +58,8 @@ use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
-    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem, WorkflowStartValidationError,
+    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem, WorkflowStartTrace,
+    WorkflowStartValidationError,
 };
 use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartLimitDisposition, StartLineage, StartMode,
@@ -102,6 +103,10 @@ pub struct WorkflowRerunRequest {
     /// 1 to `OPERATOR_REASON_MAXIMUM` bytes.
     pub operator_reason: String,
     pub key: RerunKey,
+    /// The span of the caller of the rerun: the new run starts under it. The
+    /// source run's trace is never copied, so a rerun with `None` starts no
+    /// trace.
+    pub trace: Option<WorkflowStartTrace>,
 }
 
 /// The idempotency key of a rerun.
@@ -541,6 +546,7 @@ fn prepare_rerun_start(
         workflow_run_id: Some(request.command_id),
         due: WorkflowStartDue::Immediate,
         deadline: WorkflowStartDeadline::OfVersion,
+        trace: request.trace.clone(),
         once: match &request.key {
             RerunKey::Unkeyed => None,
             RerunKey::Keyed(once) => Some(once.clone()),
