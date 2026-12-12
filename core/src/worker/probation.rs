@@ -1418,11 +1418,36 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [crate::feed::event::FeedEvent::ChildProcessIncident(incident)]
-                    if incident.worker_id == crate::feed::event::FeedField::Known(fx.ids.worker_id)
-                        && incident.exit_value == crate::feed::event::FeedField::Known(Some(11))
-                        && incident.suspect_count == crate::feed::event::FeedField::Known(2)
+                    if incident.worker_id == fx.ids.worker_id
+                        && incident.exit_value == Some(11)
+                        && incident.suspect_count == 2
+                        && matches!(
+                            &incident.suspects,
+                            crate::feed::event::IncidentSuspects::Groups(groups)
+                                if groups.iter().map(|group| group.count).sum::<u32>() == 2
+                        )
             ),
-            "the incident packs its worker, its exit value and its suspect count: {events:?}"
+            "the incident packs its worker, its exit value and its suspect count, and its row gives its suspects: {events:?}"
+        );
+
+        // The retention sweep removes the incident row: the suspects are the
+        // only field that goes; every scalar fact stays packed.
+        let _swept = sql::query("DELETE FROM horsies.horsies_child_process_incidents")
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let after_sweep = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
+        assert!(
+            matches!(
+                after_sweep.as_slice(),
+                [crate::feed::event::FeedEvent::ChildProcessIncident(incident)]
+                    if incident.worker_id == fx.ids.worker_id
+                        && incident.exit_value == Some(11)
+                        && incident.suspect_count == 2
+                        && incident.suspects
+                            == crate::feed::event::IncidentSuspects::DroppedByRetention
+            ),
+            "a swept row answers DroppedByRetention for its suspects only: {after_sweep:?}"
         );
     }
 

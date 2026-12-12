@@ -13,10 +13,12 @@ use super::reader::{
     current_position, read_feed, read_feed_polling, register_reader, unregister_reader, Doorbell,
     FeedMaxLag, FeedMaxLagError, FeedPositionSaves, FeedRead, FeedReadContext, FeedReadError,
     FeedReadRequest, FeedReaderName, FeedReaderNameError, FeedRegisterError, FeedStart,
+    PositionedEvent,
 };
 use super::sequencer::{sequence_once, SequenceBatch};
 use super::support::{doorbell_subscription, event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::LOCK_NS_FEED_REGISTRY;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -45,10 +47,26 @@ async fn write_groups(fx: &TaskSendFixture, groups: &[usize]) {
     }
 }
 
+fn end_of(group: i64) -> FeedPosition {
+    FeedPosition::end_of_group(group).expect("a position")
+}
+
+fn event_at(group: i64, index: u16) -> FeedPosition {
+    FeedPosition::of_event(group, index).expect("a position")
+}
+
 async fn read_now(
     fx: &TaskSendFixture,
     reader: &FeedReaderName,
     after: i64,
+) -> Result<FeedRead, FeedReadError> {
+    read_after(fx, reader, end_of(after)).await
+}
+
+async fn read_after(
+    fx: &TaskSendFixture,
+    reader: &FeedReaderName,
+    after: FeedPosition,
 ) -> Result<FeedRead, FeedReadError> {
     let saves = FeedPositionSaves::of_design();
     let context = FeedReadContext {
@@ -59,7 +77,7 @@ async fn read_now(
     };
     let request = FeedReadRequest {
         name: reader,
-        after: FeedPosition::from_stored(after).expect("a position"),
+        after,
         max_wait: Duration::ZERO,
     };
     read_feed(&context, &request).await
@@ -92,7 +110,7 @@ fn a_reader_name_is_one_to_255_bytes_and_a_maximum_lag_is_at_least_one_minute() 
 
 #[test]
 fn a_feed_position_has_a_text_form_that_parses_back_and_refuses_other_text() {
-    let position = FeedPosition::from_stored(123_456).expect("a position");
+    let position = FeedPosition::end_of_group(123_456).expect("a position");
     let text = position.to_text().expect("the text form");
     assert!(text.starts_with("fp_"));
     assert_eq!(FeedPosition::parse(&text), Ok(position));
@@ -108,7 +126,7 @@ fn a_feed_position_has_a_text_form_that_parses_back_and_refuses_other_text() {
         FeedPosition::parse("not a position"),
         Err(FeedPositionTextError::Form(_))
     ));
-    assert!(FeedPosition::from_stored(-1).is_err());
+    assert!(FeedPosition::end_of_group(-1).is_err());
 }
 
 #[tokio::test]
@@ -126,7 +144,7 @@ async fn a_reader_registers_at_now_oldest_or_after_a_position_and_a_repeat_gives
     )
     .await
     .expect("register at now");
-    assert_eq!(now.position.get(), 3);
+    assert_eq!(now.position, end_of(3));
     assert!(!now.already_registered);
     let oldest = register_reader(
         &fx.core,
@@ -138,11 +156,11 @@ async fn a_reader_registers_at_now_oldest_or_after_a_position_and_a_repeat_gives
     .await
     .expect("register at the oldest");
     assert_eq!(
-        oldest.position.get(),
-        0,
+        oldest.position,
+        end_of(0),
         "nothing was dropped: stand before the first group"
     );
-    let at = FeedPosition::from_stored(2).expect("a position");
+    let at = FeedPosition::end_of_group(2).expect("a position");
     let after = register_reader(
         &fx.core,
         StatementLog::Off,
@@ -152,7 +170,7 @@ async fn a_reader_registers_at_now_oldest_or_after_a_position_and_a_repeat_gives
     )
     .await
     .expect("register after a position");
-    assert_eq!(after.position.get(), 2);
+    assert_eq!(after.position, end_of(2));
     let again = register_reader(
         &fx.core,
         StatementLog::Off,
@@ -164,8 +182,8 @@ async fn a_reader_registers_at_now_oldest_or_after_a_position_and_a_repeat_gives
     .expect("register again");
     assert!(again.already_registered);
     assert_eq!(
-        again.position.get(),
-        2,
+        again.position,
+        end_of(2),
         "the stored position, not the new start"
     );
     let observer = crate::test_support::connect(fx.pool.url()).await;
@@ -188,7 +206,7 @@ async fn a_start_after_a_position_the_feed_never_gave_is_refused() {
     let fx = feed_fixture().await;
     write_groups(&fx, &[1]).await;
     sequence(&fx).await;
-    let ahead = FeedPosition::from_stored(2).expect("a position");
+    let ahead = FeedPosition::end_of_group(2).expect("a position");
     let refused = register_reader(
         &fx.core,
         StatementLog::Off,
@@ -200,14 +218,13 @@ async fn a_start_after_a_position_the_feed_never_gave_is_refused() {
     assert!(
         matches!(
             refused,
-            Err(FeedRegisterError::StartPositionOutOfRange {
-                start: 2,
-                lowest: 0,
-                highest: 1
-            })
+            Err(FeedRegisterError::StartPositionOutOfRange { start, lowest, highest })
+                if start == end_of(2) && lowest == end_of(0) && highest == end_of(1)
         ),
         "got {refused:?}"
     );
+    let code = refused.expect_err("refused").invalid_call_code();
+    assert_eq!(code, Some(InvalidCallCode::FeedStartPositionOutOfRange));
 }
 
 #[tokio::test]
@@ -275,7 +292,7 @@ async fn unregister_waits_for_the_registry_lock_that_a_leaf_drop_decision_holds(
 }
 
 #[tokio::test]
-async fn a_read_returns_whole_groups_in_order_and_empty_when_none_follow() {
+async fn a_read_returns_events_in_order_and_empty_when_none_follow() {
     let fx = feed_fixture().await;
     let reader = name("window");
     let _registered = register_reader(
@@ -290,18 +307,18 @@ async fn a_read_returns_whole_groups_in_order_and_empty_when_none_follow() {
     write_groups(&fx, &[2, 1, 3]).await;
     sequence(&fx).await;
     let FeedRead::Window {
-        groups,
+        events,
         last_position,
     } = read_now(&fx, &reader, 0).await.expect("read")
     else {
         panic!("expected a window");
     };
-    let shape: Vec<(i64, usize)> = groups
-        .iter()
-        .map(|group| (group.position.get(), group.events.len()))
-        .collect();
-    assert_eq!(shape, vec![(1, 2), (2, 1), (3, 3)]);
-    assert_eq!(last_position.get(), 3);
+    assert_eq!(
+        group_shape(&events),
+        vec![(1, 2), (2, 1), (3, 3)],
+        "the events of a window are in feed order, grouped by their group"
+    );
+    assert_eq!(last_position, end_of(3));
     let empty = read_now(&fx, &reader, 3).await.expect("read");
     assert_eq!(
         empty,
@@ -309,19 +326,32 @@ async fn a_read_returns_whole_groups_in_order_and_empty_when_none_follow() {
             position: last_position
         }
     );
-    let FeedRead::Window { groups: tail, .. } = read_now(&fx, &reader, 1).await.expect("read")
+    let FeedRead::Window { events: tail, .. } = read_now(&fx, &reader, 1).await.expect("read")
     else {
         panic!("expected a window");
     };
     assert_eq!(
-        tail.len(),
-        2,
+        group_shape(&tail),
+        vec![(2, 1), (3, 3)],
         "a position below the saved one reads again, never an error"
     );
 }
 
+/// The groups of the events of a window with the count of the events of each:
+/// `(group, events)` in order.
+fn group_shape(events: &[PositionedEvent]) -> Vec<(i64, usize)> {
+    let mut shape: Vec<(i64, usize)> = Vec::new();
+    for item in events {
+        match shape.last_mut() {
+            Some((group, count)) if *group == item.position.group() => *count += 1,
+            Some(_) | None => shape.push((item.position.group(), 1)),
+        }
+    }
+    shape
+}
+
 #[tokio::test]
-async fn a_window_holds_whole_groups_up_to_1000_events_and_the_first_group_always_fits() {
+async fn a_window_holds_at_most_1000_events_and_a_group_over_the_bound_is_cut_into_windows() {
     let fx = feed_fixture().await;
     let reader = name("page");
     let _registered = register_reader(
@@ -335,18 +365,191 @@ async fn a_window_holds_whole_groups_up_to_1000_events_and_the_first_group_alway
     .expect("register");
     write_groups(&fx, &[600, 400, 1, 1_000, 1_000]).await;
     sequence(&fx).await;
-    let mut after = 0;
+    let mut after = end_of(0);
     let mut windows = Vec::new();
     while let FeedRead::Window {
-        groups,
+        events,
         last_position,
-    } = read_now(&fx, &reader, after).await.expect("read")
+    } = read_after(&fx, &reader, after).await.expect("read")
     {
-        let events: usize = groups.iter().map(|group| group.events.len()).sum();
-        windows.push((groups.len(), events));
-        after = last_position.get();
+        windows.push(group_shape(&events));
+        after = last_position;
     }
-    assert_eq!(windows, vec![(2, 1_000), (1, 1), (1, 1_000), (1, 1_000)]);
+    assert_eq!(
+        windows,
+        vec![
+            vec![(1, 600), (2, 400)],
+            vec![(3, 1), (4, 999)],
+            vec![(4, 1), (5, 999)],
+            vec![(5, 1)],
+        ],
+        "every window but the last holds 1,000 events; a window starts and ends inside a group"
+    );
+}
+
+#[tokio::test]
+async fn a_window_cut_inside_a_group_ends_at_the_event_that_the_next_read_follows() {
+    let fx = feed_fixture().await;
+    let reader = name("cut");
+    let _registered = register_reader(
+        &fx.core,
+        StatementLog::Off,
+        &reader,
+        FeedStart::Now,
+        lag(60),
+    )
+    .await
+    .expect("register");
+    write_groups(&fx, &[600, 600]).await;
+    sequence(&fx).await;
+    let FeedRead::Window {
+        events,
+        last_position,
+    } = read_now(&fx, &reader, 0).await.expect("read")
+    else {
+        panic!("expected a window");
+    };
+    assert_eq!(group_shape(&events), vec![(1, 600), (2, 400)]);
+    assert_eq!(last_position, event_at(2, 399));
+    assert_eq!(events[0].position, event_at(1, 0));
+    assert_eq!(events[599].position, end_of(1), "the last event of a group");
+    assert_eq!(events[600].position, event_at(2, 0));
+    let FeedRead::Window {
+        events: rest,
+        last_position: rest_last,
+    } = read_after(&fx, &reader, last_position).await.expect("read")
+    else {
+        panic!("expected a window");
+    };
+    assert_eq!(group_shape(&rest), vec![(2, 200)]);
+    assert_eq!(
+        rest[0].position,
+        event_at(2, 400),
+        "resumes at the next event"
+    );
+    assert_eq!(
+        rest_last,
+        end_of(2),
+        "the last event of a group has the position at the end of its group"
+    );
+}
+
+#[tokio::test]
+async fn a_reader_that_saves_the_position_of_an_event_and_crashes_resumes_at_the_next_event() {
+    let fx = feed_fixture().await;
+    let reader = name("crash");
+    let _registered = register_reader(
+        &fx.core,
+        StatementLog::Off,
+        &reader,
+        FeedStart::Now,
+        lag(60),
+    )
+    .await
+    .expect("register");
+    write_groups(&fx, &[5, 3]).await;
+    sequence(&fx).await;
+    let FeedRead::Window { events, .. } = read_now(&fx, &reader, 0).await.expect("read") else {
+        panic!("expected a window");
+    };
+    assert_eq!(events.len(), 8);
+    let handled: Vec<Uuid> = events[..3]
+        .iter()
+        .map(|item| item.event.subject.expect("a subject"))
+        .collect();
+    let saved = events[2].position;
+    assert_eq!(saved, event_at(1, 2));
+    // The reader process crashes here: it restarts and passes the saved
+    // position of the last event that it handled.
+    let text = saved.to_text().expect("the text form");
+    let restored = FeedPosition::parse(&text).expect("the saved position");
+    let FeedRead::Window {
+        events: resumed, ..
+    } = read_after(&fx, &reader, restored).await.expect("read")
+    else {
+        panic!("expected a window");
+    };
+    let resumed_subjects: Vec<Uuid> = resumed
+        .iter()
+        .map(|item| item.event.subject.expect("a subject"))
+        .collect();
+    let all_subjects: Vec<Uuid> = events
+        .iter()
+        .map(|item| item.event.subject.expect("a subject"))
+        .collect();
+    assert_eq!(
+        [handled, resumed_subjects].concat(),
+        all_subjects,
+        "no event is skipped and none is read twice"
+    );
+    assert_eq!(group_shape(&resumed), vec![(1, 2), (2, 3)]);
+}
+
+#[tokio::test]
+async fn a_start_inside_a_group_resumes_at_the_next_event_and_one_past_the_group_is_refused() {
+    let fx = feed_fixture().await;
+    write_groups(&fx, &[4, 2]).await;
+    sequence(&fx).await;
+    let inside = register_reader(
+        &fx.core,
+        StatementLog::Off,
+        &name("inside"),
+        FeedStart::After(event_at(1, 1)),
+        lag(60),
+    )
+    .await
+    .expect("register inside a group");
+    assert_eq!(inside.position, event_at(1, 1));
+    let FeedRead::Window { events, .. } = read_after(&fx, &name("inside"), inside.position)
+        .await
+        .expect("read")
+    else {
+        panic!("expected a window");
+    };
+    assert_eq!(group_shape(&events), vec![(1, 2), (2, 2)]);
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let stored: i64 = observer
+        .query_one(
+            "SELECT position FROM horsies.horsies_feed_readers WHERE name = 'inside'",
+            &[],
+        )
+        .await
+        .expect("read the reader")
+        .get(0);
+    assert_eq!(
+        stored, 1,
+        "the watermark keeps the group that the reader is inside"
+    );
+    for refused in [
+        event_at(1, 3),
+        event_at(1, 9),
+        event_at(3, 0),
+        event_at(0, 0),
+    ] {
+        let answer = register_reader(
+            &fx.core,
+            StatementLog::Off,
+            &name("refused"),
+            FeedStart::After(refused),
+            lag(60),
+        )
+        .await;
+        assert!(
+            matches!(
+                answer,
+                Err(FeedRegisterError::StartPositionOutOfRange { start, .. }) if start == refused
+            ),
+            "{refused}: {answer:?}"
+        );
+    }
+    let past_end = read_after(&fx, &name("inside"), event_at(2, 1)).await;
+    assert!(
+        matches!(
+            past_end,
+            Err(FeedReadError::PositionPastGroupEnd { event_count: 2, .. })
+        ),
+        "{past_end:?}"
+    );
 }
 
 #[tokio::test]
@@ -369,10 +572,7 @@ async fn a_read_ahead_of_the_feed_or_for_an_unknown_reader_or_below_the_dropped_
     assert!(
         matches!(
             ahead,
-            Err(FeedReadError::PositionAheadOfFeed {
-                after: 5,
-                current: 4
-            })
+            Err(FeedReadError::PositionAheadOfFeed { after, current: 4 }) if after == end_of(5)
         ),
         "got {ahead:?}"
     );
@@ -388,17 +588,16 @@ async fn a_read_ahead_of_the_feed_or_for_an_unknown_reader_or_below_the_dropped_
         .expect("drop groups 1 and 2");
     match read_now(&fx, &reader, 1).await {
         Err(FeedReadError::Gap {
-            after: 1,
+            after,
             resume_after,
-        }) => {
-            assert_eq!(resume_after.get(), 2);
-            let FeedRead::Window { groups, .. } = read_now(&fx, &reader, resume_after.get())
-                .await
-                .expect("read")
+        }) if after == end_of(1) => {
+            assert_eq!(resume_after, end_of(2));
+            let FeedRead::Window { events, .. } =
+                read_after(&fx, &reader, resume_after).await.expect("read")
             else {
                 panic!("expected a window");
             };
-            assert_eq!(groups.first().map(|group| group.position.get()), Some(3));
+            assert_eq!(events.first().map(|item| item.position.group()), Some(3));
         }
         other => panic!("expected a gap, got {other:?}"),
     }
@@ -410,18 +609,16 @@ async fn the_current_position_is_the_next_position_minus_one_and_zero_before_any
     assert_eq!(
         current_position(&fx.core, StatementLog::Off)
             .await
-            .expect("position")
-            .get(),
-        0
+            .expect("position"),
+        end_of(0)
     );
     write_groups(&fx, &[1, 1]).await;
     sequence(&fx).await;
     assert_eq!(
         current_position(&fx.core, StatementLog::Off)
             .await
-            .expect("position")
-            .get(),
-        2
+            .expect("position"),
+        end_of(2)
     );
     let observer = crate::test_support::connect(fx.pool.url()).await;
     observer
@@ -431,9 +628,8 @@ async fn the_current_position_is_the_next_position_minus_one_and_zero_before_any
     assert_eq!(
         current_position(&fx.core, StatementLog::Off)
             .await
-            .expect("position")
-            .get(),
-        0
+            .expect("position"),
+        end_of(0)
     );
 }
 
@@ -596,12 +792,12 @@ async fn a_saved_position_only_moves_up_and_a_lost_save_only_reads_the_groups_ag
         .batch_execute("UPDATE horsies.horsies_feed_readers SET position = 1 WHERE name = 'saver'")
         .await
         .expect("lose the save");
-    let FeedRead::Window { groups, .. } = read_now(&fx, &reader, 0).await.expect("read") else {
+    let FeedRead::Window { events, .. } = read_now(&fx, &reader, 0).await.expect("read") else {
         panic!("expected a window");
     };
     assert_eq!(
-        groups.len(),
+        events.len(),
         3,
-        "nothing was lost: the groups are read again"
+        "nothing was lost: the events are read again"
     );
 }

@@ -469,6 +469,20 @@ impl MoveDifference {
         }
     }
 
+    /// The difference that a stored event holds: its `code` and the fact that
+    /// its data adds after the two version ids (see [`Self::data_fact`]).
+    /// `None` when the code is none of the four, or the fact is present where
+    /// the difference has none or missing where it has one. Pure.
+    pub(crate) const fn from_stored(code: i16, fact: Option<i32>) -> Option<Self> {
+        match (code, fact) {
+            (1, Some(step_seq)) => Some(Self::JournalMismatch { step_seq }),
+            (2, Some(step_seq)) => Some(Self::StepInputChanged { step_seq }),
+            (3, None) => Some(Self::EnteredEnding),
+            (4, Some(signal_name_id)) => Some(Self::BufferedSignalNotAccepted { signal_name_id }),
+            _ => None,
+        }
+    }
+
     /// The fact of the difference that the event data adds after the two
     /// version ids: the step of a step difference, the signal name id of a
     /// buffered signal. Pure.

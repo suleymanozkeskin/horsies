@@ -266,6 +266,8 @@ impl DurableContext {
         let meta = DurableStepMetadata::for_target(write.target_text.clone());
         self.insert_recorded_step_row(tx, write, state, rank, &meta, deadline)
             .await?;
+        self.record_step_change_in(tx, write.kind, write.step_seq, state, deadline)
+            .await?;
         self.insert_recorded_outcome_in_tx(
             tx,
             write,

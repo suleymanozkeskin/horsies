@@ -1,17 +1,18 @@
 //! The typed event family of the feed: what a packed event says, in the
 //! closed types of the catalog.
 //!
-//! One packed event gives one event of this family. A field that the packed
-//! event does not hold is a [`FeedField`], never a guess: either the packed
-//! event does not carry it ([`FeedField::NotPacked`]) or the fact row that
-//! holds it was read and is gone ([`FeedField::FactRowGone`]). Every such field
-//! is behind this one type, so a later change of its source (a writer that
-//! packs it, or a read of its fact row) changes the decoder of that field and
-//! no consumer.
+//! One packed event gives one event of this family. Every production writer
+//! packs every fact of its event (a writer test decodes the events of each
+//! writer and asserts that every field is known). A packed event that lacks a
+//! fact answers a [`FeedField`] with its reason, never a guess: the packed
+//! event does not carry it ([`FeedField::NotPacked`]) or the registry row that
+//! names it is missing ([`FeedField::FactRowGone`]). The one field that
+//! retention removes is the suspect list of an incident
+//! ([`IncidentSuspects::DroppedByRetention`]).
 //!
 //! Nothing here holds a user input, a result or an error value: every
 //! field is an id, a name, a code, a number or a time. A declared error is its
-//! code text only.
+//! code text only ([`DeclaredErrorCode`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -79,6 +80,13 @@ pub(crate) enum RunOrigin {
     },
 }
 
+/// The code of a declared error, as an event carries it. An event never
+/// carries the data of the error: the outcome of the run holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeclaredErrorCode {
+    pub code: String,
+}
+
 /// Why a task run ended, by the end kind. The declared error is its code
 /// only.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,16 +99,14 @@ pub(crate) enum TaskRunEndCause {
     /// the code `TASK_CANCELLED`, which is no cancel cause of a run.
     StoppedAtStopRequest,
     Deadline(DeadlineCause),
-    DeclaredError {
-        code: String,
-    },
+    DeclaredError(DeclaredErrorCode),
 }
 
 /// The failure code of a superseded attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AttemptFailureCode {
     BuiltIn(BuiltInCode),
-    DeclaredError { code: String },
+    DeclaredError(DeclaredErrorCode),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,7 +210,7 @@ pub(crate) enum WorkflowRunEvent {
         run: Uuid,
         facts: WakeUpEndFacts,
     },
-    /// A state change with its cause. The state after the change is not packed.
+    /// A state change with its cause and the state after it.
     StateChanged {
         run: Uuid,
         event_seq: i64,
@@ -219,7 +225,6 @@ pub(crate) enum WorkflowRunEvent {
         quarantine_seq: i64,
         reason: QuarantineReason,
         since: DateTime<Utc>,
-        detail: FeedField<String>,
     },
     CommandApplied {
         run: Uuid,
@@ -262,7 +267,9 @@ pub(crate) enum WorkflowRunEvent {
         run: Uuid,
         event_seq: i64,
         version: FeedField<u16>,
-        detail: FeedField<String>,
+        /// The difference that refused the move, in words made from its code
+        /// and its ids (a step number, a signal name): no user text.
+        detail: String,
     },
 }
 
@@ -273,6 +280,36 @@ pub(crate) enum IncidentExecutionMode {
     SharedThread,
 }
 
+/// A run that was a suspect of an incident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuspectRun {
+    Task(Uuid),
+    Workflow(Uuid),
+}
+
+/// The suspects of one incident that share a definition (a task name, or a
+/// workflow name with its version).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SuspectGroup {
+    pub name: String,
+    /// The workflow version; `None` for a group of task runs.
+    pub workflow_version: Option<u16>,
+    pub count: u32,
+    pub already_suspects: u32,
+    /// The runs that the incident row kept; fewer than `count` when the row
+    /// kept a sample.
+    pub runs: Vec<SuspectRun>,
+}
+
+/// The suspects of an incident: the groups, or the named absence after the
+/// incident row was swept (the only field of the feed that a retention sweep
+/// removes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IncidentSuspects {
+    Groups(Vec<SuspectGroup>),
+    DroppedByRetention,
+}
+
 /// A shared child process died without a known culprit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildProcessIncident {
@@ -280,9 +317,10 @@ pub(crate) struct ChildProcessIncident {
     pub at: DateTime<Utc>,
     pub execution_mode: IncidentExecutionMode,
     pub exit_kind: ChildProcessExitKind,
-    pub worker_id: FeedField<i32>,
-    pub exit_value: FeedField<Option<i32>>,
-    pub suspect_count: FeedField<u16>,
+    pub worker_id: i32,
+    pub exit_value: Option<i32>,
+    pub suspect_count: u16,
+    pub suspects: IncidentSuspects,
 }
 
 /// Why a fire time made no run.

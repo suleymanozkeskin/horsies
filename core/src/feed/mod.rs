@@ -15,6 +15,7 @@
 pub(crate) mod decode;
 pub(crate) mod event;
 pub(crate) mod health;
+pub(crate) mod incident_suspects;
 pub(crate) mod layouts;
 pub(crate) mod packed;
 pub(crate) mod position;

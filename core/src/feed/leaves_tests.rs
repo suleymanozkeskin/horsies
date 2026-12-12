@@ -105,14 +105,14 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
     )
     .await;
     match below {
-        Err(FeedReadError::Gap { resume_after, .. }) => assert_eq!(resume_after.get(), 10),
+        Err(FeedReadError::Gap { resume_after, .. }) => assert_eq!(resume_after.group(), 10),
         other => panic!("expected a gap, got {other:?}"),
     }
     let past = read_feed(
         &context,
         &FeedReadRequest {
             name: &fast,
-            after: FeedPosition::from_stored(10).expect("a position"),
+            after: FeedPosition::end_of_group(10).expect("a position"),
             max_wait: Duration::ZERO,
         },
     )

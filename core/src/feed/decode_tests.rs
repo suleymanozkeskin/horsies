@@ -8,12 +8,11 @@ use std::collections::HashMap;
 use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
-use super::decode::{
-    decode_event, needs_of, read_facts, DecodeFacts, EventDecodeError, IncidentRow, NameCache,
-};
+use super::decode::{decode_event, needs_of, read_facts, DecodeFacts, EventDecodeError, NameCache};
 use super::event::{
-    ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent, FeedField, FireRefusalCode,
-    InboxItemKind, IncidentExecutionMode, RunOrigin, SignalDelivery, TaskRunEndCause, TaskRunEvent,
+    ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode, FeedEvent,
+    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    ScheduleFireRefused, SignalDelivery, SuspectGroup, SuspectRun, TaskRunEndCause, TaskRunEvent,
     WorkflowRunEvent,
 };
 use super::packed::{FeedEventKind, PackedEvent};
@@ -75,6 +74,26 @@ fn stored_event(code: i16, detail: i16, number: i64, body: Vec<u8>) -> PackedEve
     stored
 }
 
+fn suspect_group() -> SuspectGroup {
+    SuspectGroup {
+        name: "jobs.send_mail".to_owned(),
+        workflow_version: None,
+        count: 4,
+        already_suspects: 1,
+        runs: vec![SuspectRun::Task(run(5))],
+    }
+}
+
+/// The data of a kind 9 event: worker, exit value, suspect count.
+fn incident_data(worker: i32, exit_value: i32, suspect_count: i16) -> Vec<u8> {
+    [
+        worker.to_be_bytes().to_vec(),
+        exit_value.to_be_bytes().to_vec(),
+        suspect_count.to_be_bytes().to_vec(),
+    ]
+    .concat()
+}
+
 fn facts() -> DecodeFacts {
     DecodeFacts {
         task_names: HashMap::from([(11, "jobs.send_mail".to_owned())]),
@@ -89,14 +108,7 @@ fn facts() -> DecodeFacts {
             (46, "TASK_CANCELLED".to_owned()),
         ]),
         signal_names: HashMap::from([(51, "approval".to_owned())]),
-        incidents: HashMap::from([(
-            61,
-            IncidentRow {
-                worker_id: 9,
-                exit_value: Some(137),
-                suspect_count: 4,
-            },
-        )]),
+        incidents: HashMap::from([(61, vec![suspect_group()])]),
     }
 }
 
@@ -167,9 +179,9 @@ fn a_task_run_end_gives_its_cause_by_the_end_kind_and_a_declared_error_is_its_co
         cause_of(2, 42),
         (
             RunEndKind::Failed,
-            TaskRunEndCause::DeclaredError {
+            TaskRunEndCause::DeclaredError(DeclaredErrorCode {
                 code: "OVER_QUOTA".to_owned()
-            }
+            })
         )
     );
     assert_eq!(
@@ -350,31 +362,73 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
 }
 
 #[test]
-fn an_incident_reads_its_row_and_a_swept_row_is_a_named_absence() {
-    let incident = decoded(&event(FeedEventKind::ChildProcessIncident, 2, 1, 61));
+fn an_incident_packs_its_facts_and_its_row_gives_its_suspects_and_a_swept_row_is_dropped_by_retention(
+) {
+    let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 61);
+    incident.data = incident_data(9, 137, 4);
     assert_eq!(
-        incident,
+        decoded(&incident),
         FeedEvent::ChildProcessIncident(ChildProcessIncident {
             incident_id: 61,
             at: at(),
             execution_mode: IncidentExecutionMode::SharedAsync,
             exit_kind: ChildProcessExitKind::OsSignal,
-            worker_id: FeedField::Known(9),
-            exit_value: FeedField::Known(Some(137)),
-            suspect_count: FeedField::Known(4),
+            worker_id: 9,
+            exit_value: Some(137),
+            suspect_count: 4,
+            suspects: IncidentSuspects::Groups(vec![suspect_group()]),
         })
     );
-    let swept = decoded(&event(FeedEventKind::ChildProcessIncident, 3, 4, 62));
-    assert!(matches!(
-        swept,
+    let mut swept = event(FeedEventKind::ChildProcessIncident, 3, 4, 62);
+    swept.data = incident_data(9, 0, 4);
+    assert_eq!(
+        decoded(&swept),
         FeedEvent::ChildProcessIncident(ChildProcessIncident {
-            worker_id: FeedField::FactRowGone,
-            exit_value: FeedField::FactRowGone,
-            suspect_count: FeedField::FactRowGone,
+            incident_id: 62,
+            at: at(),
             execution_mode: IncidentExecutionMode::SharedThread,
-            ..
-        })
-    ));
+            exit_kind: ChildProcessExitKind::ProtocolViolation,
+            worker_id: 9,
+            exit_value: None,
+            suspect_count: 4,
+            suspects: IncidentSuspects::DroppedByRetention,
+        }),
+        "every scalar fact is packed; only the suspect list is swept"
+    );
+}
+
+/// The refused fire of the feed and the refused entry of a schedule's fire
+/// history are one fact with the same fields: a text field on either would
+/// fail to compile here.
+#[test]
+fn a_refused_fire_has_no_detail_text_in_the_feed_or_in_the_fire_history() {
+    let in_feed = ScheduleFireRefused {
+        schedule: "nightly".to_owned(),
+        fire_time: at(),
+        code: FireRefusalCode::RunLimitFull,
+        refused_at: at(),
+        skipped_before: 0,
+    };
+    let ScheduleFireRefused {
+        schedule: _,
+        fire_time: _,
+        code: _,
+        refused_at: _,
+        skipped_before: _,
+    } = in_feed;
+    let in_history = crate::broker::schedules::ScheduleFireEntryKind::Refused {
+        cause: crate::broker::schedules::ScheduleRefusalCause::RunLimitFull,
+        refused_at: at(),
+        skipped_before: 0,
+    };
+    let crate::broker::schedules::ScheduleFireEntryKind::Refused {
+        cause: _,
+        refused_at: _,
+        skipped_before: _,
+    } = in_history
+    else {
+        panic!("the entry is a refusal");
+    };
 }
 
 #[test]
@@ -432,17 +486,10 @@ async fn read_all(
         };
         match read_feed(&context, &request).await.expect("read") {
             FeedRead::Window {
-                groups,
+                events,
                 last_position,
             } => {
-                for group in groups {
-                    out.extend(
-                        group
-                            .events
-                            .into_iter()
-                            .map(|event| (group.position, event)),
-                    );
-                }
+                out.extend(events.into_iter().map(|item| (item.position, item.event)));
                 after = last_position;
             }
             FeedRead::Empty { .. } => return out,
@@ -555,7 +602,7 @@ async fn the_nine_kinds_round_trip_through_pending_sequenced_read_and_typed_deco
     sequence_all(&fx).await;
     let read = read_all(&fx, "ten-kinds").await;
     assert_eq!(read.len(), 9);
-    let positions: Vec<i64> = read.iter().map(|(position, _)| position.get()).collect();
+    let positions: Vec<i64> = read.iter().map(|(position, _)| position.group()).collect();
     assert_eq!(
         positions,
         (1..=9).collect::<Vec<i64>>(),
@@ -654,7 +701,9 @@ async fn seed_registries(
              INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (9042, 'OVER_QUOTA'); \
              INSERT INTO horsies.horsies_child_process_incidents \
                  (incident_id, at, worker_id, exit_value, execution_mode, exit_kind, suspect_count, suspects) \
-                 VALUES (9061, now(), {worker}, 137, 2, 1, 4, '\\x01'::bytea)",
+                 VALUES (9061, now(), {worker}, 137, 2, 1, 4, convert_to( \
+                     '{{\"groups\":[{{\"task_name_id\":1,\"task_name\":\"jobs.send_mail\",\"count\":4,\"already_suspects\":1,\"task_run_ids\":[],\"omitted_ids\":0}}]}}', \
+                     'UTF8'))",
             worker = fx.ids.worker_id
         ))
         .await
@@ -683,6 +732,7 @@ async fn nine_kinds(
     stored.reason = Some("operator pause".to_owned());
     let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 9061);
     incident.subject = None;
+    incident.data = incident_data(fx.ids.worker_id, 137, 4);
     let mut refused = event(FeedEventKind::ScheduleFireRefused, 2, 0, 9031);
     refused.subject = None;
     refused.data = [0_i64.to_be_bytes().to_vec(), 1_i32.to_be_bytes().to_vec()].concat();
@@ -771,7 +821,7 @@ fn an_attempt_superseded_names_its_failure_code_from_its_data() {
     assert!(matches!(
         decoded(&superseded),
         FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded {
-            code: FeedField::Known(super::event::AttemptFailureCode::DeclaredError { .. }),
+            code: FeedField::Known(super::event::AttemptFailureCode::DeclaredError(_)),
             ..
         })
     ));
@@ -805,24 +855,13 @@ fn a_signal_names_itself_in_its_data_and_the_end_request_is_the_reserved_name() 
 }
 
 #[test]
-fn an_incident_reads_its_worker_exit_value_and_suspect_count_from_its_data_and_not_from_a_row() {
-    let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 9_999);
-    incident.subject = None;
-    incident.data = [
-        5_i32.to_be_bytes().to_vec(),
-        9_i32.to_be_bytes().to_vec(),
-        3_i16.to_be_bytes().to_vec(),
-    ]
-    .concat();
+fn an_incident_with_no_packed_data_is_refused_and_never_read_from_its_row() {
+    let mut incident = event(FeedEventKind::ChildProcessIncident, 2, 1, 61);
     assert!(matches!(
-        decoded(&incident),
-        FeedEvent::ChildProcessIncident(ChildProcessIncident {
-            worker_id: FeedField::Known(5),
-            exit_value: FeedField::Known(Some(9)),
-            suspect_count: FeedField::Known(3),
-            ..
-        })
+        decode_event(&incident, &facts()),
+        Err(EventDecodeError::DataShape { bytes: 0, .. })
     ));
+    incident.data = incident_data(5, 9, 3);
     incident.data.pop();
     assert!(matches!(
         decode_event(&incident, &facts()),
@@ -903,6 +942,39 @@ fn a_version_move_names_the_version_of_the_registry_row_of_its_second_id() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_refused_version_move_states_its_difference_in_words_made_from_its_code_and_its_ids() {
+    let ids = [21_i32.to_be_bytes(), 21_i32.to_be_bytes()].concat();
+    let with_fact = |fact: i32| [ids.clone(), fact.to_be_bytes().to_vec()].concat();
+    let detail_of = |code: i16, body: Vec<u8>| match decoded(&stored_event(8, code, 108, body)) {
+        FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused { detail, .. }) => detail,
+        other => panic!("expected a refused version move: {other:?}"),
+    };
+    assert_eq!(
+        detail_of(1, with_fact(4)),
+        "the code does not make the recorded call at step 4"
+    );
+    assert_eq!(
+        detail_of(2, with_fact(5)),
+        "the call at step 5 has another input"
+    );
+    assert_eq!(
+        detail_of(3, ids.clone()),
+        "the run entered ending before a wake-up replayed the move"
+    );
+    assert_eq!(
+        detail_of(4, with_fact(51)),
+        "the run buffers the signal approval, which the version does not accept"
+    );
+    for (code, body) in [(1, ids.clone()), (3, with_fact(4)), (9, ids)] {
+        let refused = decode_event(&stored_event(8, code, 109, body), &facts());
+        assert!(
+            matches!(refused, Err(EventDecodeError::DataShape { .. })),
+            "code {code}: {refused:?}"
+        );
+    }
 }
 
 #[test]

@@ -207,15 +207,11 @@ pub(crate) async fn pending_typed_events(url: &str) -> Vec<FeedEvent> {
 }
 
 /// Asserts that no field of `events` is absent: every field of the typed event
-/// is known. `named_gaps` lists the fields that have no packed source by
-/// design, each as it prints (`"detail: NotPacked"`); they are the only
-/// absences allowed.
-pub(crate) fn assert_every_field_known(events: &[FeedEvent], named_gaps: &[&str]) {
+/// is known. A production writer packs every fact of its event, so no event
+/// answers `NotPacked` or `FactRowGone`.
+pub(crate) fn assert_every_field_known(events: &[FeedEvent]) {
     for event in events {
-        let mut printed = format!("{event:?}");
-        for gap in named_gaps {
-            printed = printed.replace(gap, "");
-        }
+        let printed = format!("{event:?}");
         assert!(
             !printed.contains("NotPacked") && !printed.contains("FactRowGone"),
             "a field of the event is absent: {event:?}"
@@ -224,12 +220,10 @@ pub(crate) fn assert_every_field_known(events: &[FeedEvent], named_gaps: &[&str]
 }
 
 /// The typed events of every pending group of the database at `url`, after
-/// asserting that every field is known, except the fields that have no packed
-/// source by design: the detail of a quarantine and of a refused version move,
-/// which only their fact rows hold.
+/// asserting that every field is known.
 pub(crate) async fn assert_pending_events_known(url: &str) -> Vec<FeedEvent> {
     let events = pending_typed_events(url).await;
     assert!(!events.is_empty(), "the writer under test wrote no event");
-    assert_every_field_known(&events, &["detail: NotPacked"]);
+    assert_every_field_known(&events);
     events
 }

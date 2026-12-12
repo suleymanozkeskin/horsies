@@ -14,6 +14,7 @@ use std::time::Duration;
 use super::tests::{idle, runtime_on, send_echo};
 use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
+use crate::broker::repeat::FeedPositionText;
 use crate::core::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
 
@@ -69,11 +70,14 @@ async fn a_feed_reader_reads_the_groups_that_the_steps_of_the_runtime_sequenced(
     assert_eq!(
         registered,
         FeedReaderRegistered {
-            position: 0,
+            position: FeedPositionText::end_of_group(0),
             already_registered: false
         }
     );
-    assert_eq!(runtime.feed_position().await.expect("position"), 0);
+    assert_eq!(
+        runtime.feed_position().await.expect("position"),
+        FeedPositionText::end_of_group(0)
+    );
 
     let _id = send_echo(&runtime, b"1").await;
     assert!(
@@ -84,20 +88,20 @@ async fn a_feed_reader_reads_the_groups_that_the_steps_of_the_runtime_sequenced(
     assert_eq!(pending_groups(&database).await, 0, "the steps sequenced it");
 
     let position = runtime.feed_position().await.expect("position");
-    assert!(position >= 1, "the feed has a group: {position}");
+    assert!(position.group >= 1, "the feed has a group: {position:?}");
     let read = runtime
-        .read_feed(READER, 0, Duration::ZERO)
+        .read_feed(READER, FeedPositionText::end_of_group(0), Duration::ZERO)
         .await
         .expect("read");
     let FeedWindowRead::Window {
-        groups,
+        events,
         last_position,
     } = read
     else {
         panic!("the read of a feed with groups is a window: {read:?}");
     };
     assert_eq!(last_position, position);
-    assert!(groups.iter().all(|group| group.event_count > 0));
+    assert!(!events.is_empty());
 
     let again = runtime
         .register_feed_reader(READER, FeedStartAt::Now, LAG)
@@ -114,7 +118,9 @@ async fn a_feed_reader_reads_the_groups_that_the_steps_of_the_runtime_sequenced(
         .await
         .expect("remove");
     assert!(removed_again.already_absent);
-    let refused = runtime.read_feed(READER, 0, Duration::ZERO).await;
+    let refused = runtime
+        .read_feed(READER, FeedPositionText::end_of_group(0), Duration::ZERO)
+        .await;
     assert!(
         matches!(refused, Err(CallError::Refused { .. })),
         "{refused:?}"
@@ -163,7 +169,10 @@ async fn a_lost_reply_of_a_feed_call_answers_call_again_and_the_repeat_finds_the
         ),
         "{lost_position:?}"
     );
-    assert_eq!(runtime.feed_position().await.expect("the repeat"), 0);
+    assert_eq!(
+        runtime.feed_position().await.expect("the repeat"),
+        FeedPositionText::end_of_group(0)
+    );
 
     runtime
         .lose_next_reply(CallName::UnregisterFeedReader)
@@ -176,7 +185,9 @@ async fn a_lost_reply_of_a_feed_call_answers_call_again_and_the_repeat_finds_the
     assert!(removed.already_absent, "the first call had committed");
 
     runtime.lose_next_reply(CallName::ReadFeed).expect("armed");
-    let lost_read = runtime.read_feed("none", 0, Duration::ZERO).await;
+    let lost_read = runtime
+        .read_feed("none", FeedPositionText::end_of_group(0), Duration::ZERO)
+        .await;
     assert!(
         matches!(lost_read, Err(CallError::Refused { .. })),
         "a refused call is not a lost reply: {lost_read:?}"

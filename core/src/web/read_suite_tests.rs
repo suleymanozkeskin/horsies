@@ -576,11 +576,73 @@ async fn a_stream_window_carries_the_group_that_the_sequencer_moved_after_its_po
         .expect("data");
     let group: serde_json::Value = serde_json::from_str(data).expect("json");
     assert_eq!(group["events"][0]["kind"], "TASK_RUN_SENT");
+    assert_eq!(
+        body.lines().find_map(|line| line.strip_prefix("id: ")),
+        group["position"].as_str(),
+        "the id of a frame is the position of its last event"
+    );
     assert_eq!(group["events"][0]["subject"], subject.to_string());
     assert!(
         !data.contains("reason"),
         "a stream carries no reason text: {data}"
     );
+}
+
+/// The `id:` lines of a stream body, in order.
+fn stream_ids(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("id: "))
+        .collect()
+}
+
+/// The events that the `group` frames of a stream body hold, in order.
+fn stream_event_count(body: &str) -> usize {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| {
+            let group: serde_json::Value = serde_json::from_str(data).expect("json");
+            group["events"].as_array().map_or(0, Vec::len)
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn a_stream_window_cut_inside_a_group_resumes_at_the_next_event_after_its_last_id() {
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let (_, _, start) = get_text(&handler, "/api/events").await;
+    let position = stream_ids(&start)[0].to_owned();
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    for _ in 0..2 {
+        let events: Vec<_> = (0..600)
+            .map(|_| event_of(FeedEventKind::TaskRunSent, Uuid::new_v4(), Utc::now()))
+            .collect();
+        write_group(&client, &events).await;
+    }
+    let moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+        .await
+        .expect("sequence");
+    assert_eq!(moved.groups_moved, 2);
+
+    let (_, _, first) = get_text(&handler, &format!("/api/events?after={position}")).await;
+    assert_eq!(
+        stream_event_count(&first),
+        1_000,
+        "a window holds 1,000 events"
+    );
+    assert_eq!(text_event_names(&first), ["group", "group"], "{first}");
+    let last_id = stream_ids(&first)
+        .last()
+        .copied()
+        .expect("an id")
+        .to_owned();
+    let (_, _, rest) = get_text(&handler, &format!("/api/events?after={last_id}")).await;
+    assert_eq!(
+        stream_event_count(&rest),
+        200,
+        "the next window starts at the event after the last id, inside the group"
+    );
+    assert_eq!(text_event_names(&rest), ["group"], "{rest}");
 }
 
 #[tokio::test]
@@ -605,7 +667,7 @@ async fn an_idle_stream_window_ends_with_its_retry_and_no_group() {
 async fn a_stream_asked_above_the_feed_answers_409_and_a_bad_position_400() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
-    let ahead = crate::broker::repeat::FeedPositionText(1_000_000)
+    let ahead = crate::broker::repeat::FeedPositionText::end_of_group(1_000_000)
         .to_text()
         .expect("a position text");
 

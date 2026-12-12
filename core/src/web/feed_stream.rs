@@ -2,16 +2,20 @@
 //! server-sent events.
 //!
 //! The source is the feed (a position read with no registration). The stream
-//! carries ids, codes and positions only: a group's position, its events'
+//! carries ids, codes and positions only: the position of an event, its
 //! kind, subject and other ids, code, detail, number and time. It carries no
 //! user value and no reason text.
 //!
 //! One response is one bounded window, not an endless body. The framework
 //! neutral handler collects a response whole, so a window ends after its
-//! first groups or after `StreamLimits::window_wait`, and its `retry:` line tells
-//! the client when to ask again with `after=<last id>`. A request with no
+//! first events or after `StreamLimits::window_wait`, and its `retry:` line
+//! tells the client when to ask again with `after=<last id>`. A window holds
+//! at most 1,000 events and may start and end inside a group. Its frames are
+//! one per group (the events of the group that the window holds); the `id:`
+//! of a frame is the position of the last event of the frame, so a client that
+//! saves the last id and crashes resumes at the next event. A request with no
 //! `after` answers the current position at once and waits for nothing: the
-//! client starts from it, and misses no group.
+//! client starts from it, and misses no event.
 
 #![deny(
     clippy::too_many_lines,
@@ -32,14 +36,15 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
-use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
-use crate::core::defaults::FEED_PAGE_ROWS;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use crate::feed::packed::{decode_group, FeedEventKind, PackedDecodeError, PackedEvent};
-use crate::feed::position::{FeedPosition, FeedPositionTextError, NegativePosition};
-use crate::feed::reader::{current_position, FeedFactsError};
+use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::feed::position::{FeedPosition, FeedPositionTextError};
+use crate::feed::reader::{
+    check_window_position, current_position, decode_groups, window_events, FeedFactsError,
+    FeedReadError, PositionedEvent, WindowBounds,
+};
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -80,7 +85,8 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
     "WITH c AS MATERIALIZED ( \
          SELECT dropped_below, next_position FROM horsies.horsies_feed_counter), \
      w AS MATERIALIZED ( \
-         SELECT e.position, sum(e.event_count) OVER (ORDER BY e.position) AS running \
+         SELECT e.position, e.event_count, \
+                sum(e.event_count) OVER (ORDER BY e.position) AS running \
          FROM c CROSS JOIN LATERAL ( \
              SELECT position, event_count FROM horsies.horsies_feed_events \
              WHERE position >= $1 AND NOT (c.dropped_below > $1) \
@@ -92,7 +98,7 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
      LEFT JOIN LATERAL ( \
          SELECT e.position, e.sequenced_at, e.event_count, e.events \
          FROM w JOIN horsies.horsies_feed_events e ON e.position = w.position \
-         WHERE w.running <= $3) g ON true \
+         WHERE w.running - w.event_count < $3) g ON true \
      ORDER BY g.position",
     &[
         ParameterType::Int8,
@@ -114,7 +120,8 @@ pub(crate) struct EventView {
     at: DateTime<Utc>,
 }
 
-/// One group of the feed: its position and its events.
+/// The events of one group that a window holds. `position` is the position of
+/// the last of those events.
 #[derive(Debug, Serialize)]
 pub(crate) struct GroupView {
     position: String,
@@ -152,39 +159,13 @@ impl From<&PackedEvent> for EventView {
     }
 }
 
-/// Why a window of the feed cannot be read.
-#[derive(Debug, thiserror::Error)]
-enum WindowError {
-    /// `after` is above the last group that exists.
-    #[error("the position {after} is above the last position of the feed, {current}")]
-    AheadOfFeed { after: i64, current: i64 },
-    /// Groups after `after` were dropped; `resume_after` is the position to
-    /// ask again with.
-    #[error("the groups after position {after} were dropped; ask again after {resume_after}")]
-    Gap { after: i64, resume_after: String },
-    #[error("the group at position {position} does not decode: {source}")]
-    Undecodable {
-        position: i64,
-        #[source]
-        source: PackedDecodeError,
-    },
-    #[error("the feed read failed: {0}")]
-    Statement(#[source] StatementFailure),
-    #[error(transparent)]
-    Row(#[from] RowDecodeError),
-    #[error(transparent)]
-    Negative(#[from] NegativePosition),
-    #[error("a position text cannot be made: {0}")]
-    Text(#[from] crate::broker::repeat::TextFormError),
-}
-
-fn window_error(error: &WindowError) -> ApiError {
+fn window_error(error: &FeedReadError) -> ApiError {
     match error {
-        WindowError::AheadOfFeed { .. } => {
+        FeedReadError::PositionAheadOfFeed { .. } | FeedReadError::PositionPastGroupEnd { .. } => {
             ApiError::conflict(ApiCode::FeedPositionAhead, error.to_string())
         }
-        WindowError::Gap { .. } => ApiError::conflict(ApiCode::FeedGap, error.to_string()),
-        WindowError::Statement(failure) => {
+        FeedReadError::Gap { .. } => ApiError::conflict(ApiCode::FeedGap, error.to_string()),
+        FeedReadError::Statement(failure) => {
             match crate::broker::error::is_retryable_statement_failure(failure) {
                 true => ApiError::unavailable(error.to_string()),
                 false => ApiError::new(
@@ -194,80 +175,80 @@ fn window_error(error: &WindowError) -> ApiError {
                 ),
             }
         }
-        WindowError::Undecodable { .. }
-        | WindowError::Row(_)
-        | WindowError::Negative(_)
-        | WindowError::Text(_) => ApiError::stored_row("feed window", error),
+        FeedReadError::ReaderNotRegistered { .. }
+        | FeedReadError::GroupUndecodable { .. }
+        | FeedReadError::Unreadable(_)
+        | FeedReadError::StoredPositionNegative(_) => ApiError::stored_row("feed window", error),
     }
 }
 
 /// What one read of the feed found.
 enum Window {
-    Groups(Vec<GroupView>),
+    Events(Vec<PositionedEvent>),
     Nothing,
 }
 
-async fn read_window(pool: &CorePool, after: FeedPosition) -> Result<Window, WindowError> {
+async fn read_window(pool: &CorePool, after: FeedPosition) -> Result<Window, FeedReadError> {
     let deadline = pool.caller_work_deadline();
     let mut connection = pool
         .checkout_before(CheckoutClass::Batch, deadline)
         .await
         .map_err(|cause| {
-            WindowError::Statement(StatementFailure::NotSent {
+            FeedReadError::Statement(StatementFailure::NotSent {
                 statement: READ_WINDOW.name(),
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let next = after.next_group();
-    let rows_bound = i64::try_from(FEED_PAGE_ROWS).unwrap_or(i64::MAX);
-    let events_bound = i64::try_from(FEED_PAGE_EVENTS_MAXIMUM).unwrap_or(i64::MAX);
+    let window = WindowBounds::after(after);
     let bound = READ_WINDOW
         .bind()
-        .value(&next)
-        .value(&rows_bound)
-        .value(&events_bound)
+        .value(&window.first_group)
+        .value(&window.page_rows)
+        .value(&window.events_wanted)
         .finish();
     let rows = query_on(&mut connection, StatementLog::Off, &bound, deadline)
         .await
-        .map_err(WindowError::Statement)?;
+        .map_err(FeedReadError::Statement)?;
     let first = rows.first().ok_or(RowDecodeError::NoRow {
         statement: READ_WINDOW.name(),
     })?;
     let dropped_below: Option<i64> = column(first, &READ_WINDOW, "dropped_below")?;
     let next_position: Option<i64> = column(first, &READ_WINDOW, "next_position")?;
     let current = next_position.map_or(0, |next_position| next_position - 1);
-    if after.get() > current {
-        return Err(WindowError::AheadOfFeed {
-            after: after.get(),
-            current,
-        });
-    }
-    if let Some(dropped_below) = dropped_below.filter(|dropped| *dropped > next) {
-        return Err(WindowError::Gap {
-            after: after.get(),
-            resume_after: FeedPosition::from_stored(dropped_below - 1)?.to_text()?,
-        });
-    }
-    let mut groups = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let position: Option<i64> = column(row, &READ_WINDOW, "position")?;
-        let Some(position) = position else {
-            continue;
-        };
-        let event_count: i16 = column(row, &READ_WINDOW, "event_count")?;
-        let bytes: Vec<u8> = column(row, &READ_WINDOW, "events")?;
-        let events = decode_group(&bytes, event_count)
-            .map_err(|source| WindowError::Undecodable { position, source })?;
-        groups.push(GroupView {
-            position: FeedPosition::from_stored(position)?.to_text()?,
-            sequenced_at: column(row, &READ_WINDOW, "sequenced_at")?,
-            events: events.iter().map(EventView::from).collect(),
-        });
-    }
-    Ok(match groups.is_empty() {
+    check_window_position(after, dropped_below, current)?;
+    let events = window_events(after, decode_groups(&rows, &READ_WINDOW)?)?;
+    Ok(match events.is_empty() {
         true => Window::Nothing,
-        false => Window::Groups(groups),
+        false => Window::Events(events),
     })
+}
+
+/// The frames of a window: the events of each group that the window holds,
+/// with the position of the last of them. Pure.
+fn group_views(events: &[PositionedEvent]) -> Result<Vec<GroupView>, ApiError> {
+    let mut views: Vec<(i64, GroupView)> = Vec::new();
+    for item in events {
+        let group = item.position.group();
+        let text = item
+            .position
+            .to_text()
+            .map_err(|error| ApiError::stored_row("feed position", &error))?;
+        match views.last_mut() {
+            Some((last_group, view)) if *last_group == group => {
+                view.position = text;
+                view.events.push(EventView::from(&item.event));
+            }
+            Some(_) | None => views.push((
+                group,
+                GroupView {
+                    position: text,
+                    sequenced_at: item.sequenced_at,
+                    events: vec![EventView::from(&item.event)],
+                },
+            )),
+        }
+    }
+    Ok(views.into_iter().map(|(_, view)| view).collect())
 }
 
 /// One event of the text form: the optional id, the name, the JSON data.
@@ -327,16 +308,16 @@ fn facts_error(error: &FeedFactsError) -> ApiError {
     }
 }
 
-/// Waits up to `limits.window_wait` for the first groups after `after`.
+/// Waits up to `limits.window_wait` for the first events after `after`.
 async fn wait_for_groups(
     pool: &CorePool,
     after: FeedPosition,
     limits: StreamLimits,
-) -> Result<Window, WindowError> {
+) -> Result<Window, FeedReadError> {
     let until = Instant::now() + limits.window_wait;
     loop {
         match read_window(pool, after).await? {
-            Window::Groups(groups) => return Ok(Window::Groups(groups)),
+            Window::Events(events) => return Ok(Window::Events(events)),
             Window::Nothing => {
                 let left = until.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -395,12 +376,12 @@ pub(crate) async fn events(
         .await
         .map_err(|error| window_error(&error))?;
     match window {
-        Window::Groups(groups) => Ok(stream_response(groups_body(&groups)?)),
+        Window::Events(events) => Ok(stream_response(groups_body(&group_views(&events)?)?)),
         Window::Nothing => {
             let text = after
                 .to_text()
                 .map_err(|error| ApiError::stored_row("feed position", &error))?;
-            let body = format!("retry: {STREAM_RETRY_WHEN_IDLE_MS}\n: no group after {text}\n\n");
+            let body = format!("retry: {STREAM_RETRY_WHEN_IDLE_MS}\n: no event after {text}\n\n");
             Ok(stream_response(body))
         }
     }

@@ -33,11 +33,13 @@ use crate::workflow_engine::durable::waits::{
     StoredWaitKind, WaitAnswerDraft, WaitMember, WaitPlan,
 };
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::signals::matching::{OpenSignalWait, OpenWaitKind, SignalMember};
 use crate::workflow_engine::signals::{
     prepare_match_key, read_reply_fact_in_tx, ReplyFact, SentSignalRef, SignalMatchKey,
     WorkflowRunLeaves,
 };
+use crate::workflow_engine::step_events::record_durable_step_change_in;
 
 static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_insert_open_wait",
@@ -65,9 +67,14 @@ static LOOKUP_SIGNAL_NAME_ID: TypedStatement = TypedStatement::new(
 
 /// The step kind code of a wait.
 pub(super) const fn step_kind_code(kind: StoredWaitKind) -> i16 {
+    durable_step_kind(kind).to_db_code()
+}
+
+/// The step kind of a wait.
+pub(super) const fn durable_step_kind(kind: StoredWaitKind) -> DurableStepKind {
     match kind {
-        StoredWaitKind::First => 13,
-        StoredWaitKind::All => 14,
+        StoredWaitKind::First => DurableStepKind::WaitFirst,
+        StoredWaitKind::All => DurableStepKind::WaitAll,
     }
 }
 
@@ -305,6 +312,9 @@ pub(super) async fn insert_open_wait_step_in_tx(
 /// The answer write of one wait step.
 pub(super) struct WaitAnswerWrite<'a> {
     pub run: WorkflowRunLocation,
+    /// The claim generation of the wake-up that writes the answer.
+    pub wake_up_generation: i64,
+    pub kind: StoredWaitKind,
     pub step_seq: i32,
     pub ended_at: DateTime<Utc>,
     pub ended_rank: i32,
@@ -360,6 +370,7 @@ pub(super) async fn write_wait_answer_in_tx(
             write.step_seq, write.run.workflow_run_id
         )));
     }
+    record_wait_ended_in(tx, log, leaves, write, deadline).await?;
     insert_wait_outcome(tx, log, leaves, write, deadline).await?;
     let open = DELETE_OPEN_WAIT_ROW
         .bind()
@@ -383,6 +394,26 @@ pub(super) async fn write_wait_answer_in_tx(
         }
         WaitAnswerDraft::Recorded(_) => Ok(()),
     }
+}
+
+/// Writes the step change event of the end of the wait step of `write`.
+async fn record_wait_ended_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &LeafNames,
+    write: &WaitAnswerWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    record_durable_step_change_in(
+        tx,
+        log,
+        leaves.step_event_scope_of(write.run, write.wake_up_generation),
+        durable_step_kind(write.kind),
+        write.step_seq,
+        DurableStepState::Succeeded,
+        deadline,
+    )
+    .await
 }
 
 async fn insert_wait_outcome(

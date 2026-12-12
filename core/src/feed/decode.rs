@@ -4,9 +4,9 @@
 //! A packed event holds ids; the family holds names. The names come from
 //! registry reads (task, workflow version, schedule, error code, signal): a
 //! registry row is never deleted, so a name read cannot lose its row, and a
-//! name never changes (a process cache is safe). A fact that only a fact row
-//! holds and that this build does not read stays a [`FeedField`] with its
-//! reason. The one fact row read here is the child process incident row.
+//! name never changes (a process cache is safe). The one fact row read here is
+//! the child process incident row, for its suspect list: a swept row gives
+//! `IncidentSuspects::DroppedByRetention`.
 //!
 //! The decode of one event is pure ([`decode_event`]). The reads of one window
 //! are batched: one statement per registry and one for the incidents, for the
@@ -37,15 +37,17 @@ use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
 use crate::feed::event::{
-    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
-    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, RunOrigin,
-    ScheduleFireRefused, SignalDelivery, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
-    WorkflowRunEvent,
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
+    FeedEvent, FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects,
+    RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup, SuspectRun, TaskRunEndCause,
+    TaskRunEvent, WakeUpEndFacts, WorkflowRunEvent,
 };
+use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
 use crate::feed::layouts::{
     i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
 };
 use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::workflow_engine::durable::version_move::MoveDifference;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 /// The reserved signal name of the end request of a durable function run.
@@ -92,8 +94,18 @@ pub(crate) struct Needs {
     incidents: BTreeSet<i64>,
 }
 
+impl Needs {
+    /// The needs of the workflow versions `ids` alone.
+    pub(crate) fn of_workflow_versions(ids: BTreeSet<i32>) -> Needs {
+        Needs {
+            workflow_versions: ids,
+            ..Needs::default()
+        }
+    }
+}
+
 /// The facts that the decode of a window reads: names by registry, and the
-/// incident rows.
+/// suspect lists of the incident rows.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct DecodeFacts {
     pub task_names: HashMap<i32, String>,
@@ -101,15 +113,8 @@ pub(crate) struct DecodeFacts {
     pub schedule_names: HashMap<i32, String>,
     pub error_codes: HashMap<i32, String>,
     pub signal_names: HashMap<i32, String>,
-    pub incidents: HashMap<i64, IncidentRow>,
-}
-
-/// The scalar facts of one incident row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IncidentRow {
-    pub worker_id: i32,
-    pub exit_value: Option<i32>,
-    pub suspect_count: i16,
+    /// The suspect groups of the incidents whose rows still exist.
+    pub incidents: HashMap<i64, Vec<SuspectGroup>>,
 }
 
 fn id32(number: i64) -> Option<i32> {
@@ -152,6 +157,7 @@ pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEv
             }
             FeedEventKind::WorkflowRunEvent => {
                 needs.signal_names.extend(consumed_signal_name_id(event));
+                needs.signal_names.extend(refused_signal_name_id(event));
                 needs.workflow_versions.extend(moved_to_version_id(event));
             }
             FeedEventKind::WakeUpEnded => {}
@@ -167,6 +173,17 @@ fn consumed_signal_name_id(event: &PackedEvent) -> Option<i32> {
     let (body, _) = split_workflow_event_data(&event.data)?;
     let name_id = i32_at(body, 0)?;
     is_consumed.then_some(name_id)
+}
+
+/// The signal name id of a refused version move whose difference is a
+/// buffered signal that the version does not accept (the third id of its
+/// body). Pure.
+fn refused_signal_name_id(event: &PackedEvent) -> Option<i32> {
+    let is_signal_refusal =
+        event.code == WorkflowEventKind::VersionMoveRefused.to_db_code() && event.detail == 4;
+    let (body, _) = split_workflow_event_data(&event.data)?;
+    let name_id = i32_at(body, 8)?;
+    is_signal_refusal.then_some(name_id)
 }
 
 /// The version id that a version move event moved to (or was refused to): the
@@ -190,6 +207,8 @@ pub(crate) enum FactsReadError {
     Statement(#[source] StatementFailure),
     #[error(transparent)]
     Unreadable(#[from] RowDecodeError),
+    #[error(transparent)]
+    IncidentSuspects(#[from] IncidentSuspectsError),
 }
 
 static READ_TASK_NAMES: TypedStatement = TypedStatement::new(
@@ -223,13 +242,6 @@ static READ_SIGNAL_NAMES: TypedStatement = TypedStatement::new(
      WHERE signal_name_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
-static READ_INCIDENTS: TypedStatement = TypedStatement::new(
-    "feed_decode_read_incidents",
-    "SELECT incident_id AS id, worker_id, exit_value, suspect_count \
-     FROM horsies.horsies_child_process_incidents WHERE incident_id = ANY($1)",
-    &[ParameterType::Int8Array],
-);
-
 /// The names that earlier windows read: a name never changes, so a process
 /// keeps it.
 #[derive(Debug, Default)]
@@ -261,6 +273,13 @@ impl NameCache {
         }
     }
 
+    fn versions_of(&self, ids: &BTreeSet<i32>) -> HashMap<i32, (String, u16)> {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.iter()
+            .filter_map(|id| known.workflow_versions.get(id).map(|v| (*id, v.clone())))
+            .collect()
+    }
+
     fn remember(&self, read: &DecodeFacts) {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         known.task_names.extend(read.task_names.clone());
@@ -272,7 +291,7 @@ impl NameCache {
         known.signal_names.extend(read.signal_names.clone());
     }
 
-    fn answer(&self, needs: &Needs, incidents: HashMap<i64, IncidentRow>) -> DecodeFacts {
+    fn answer(&self, needs: &Needs, incidents: HashMap<i64, Vec<SuspectGroup>>) -> DecodeFacts {
         let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let pick = |wanted: &BTreeSet<i32>| wanted.iter().copied().collect::<Vec<_>>();
         DecodeFacts {
@@ -323,8 +342,40 @@ pub(crate) async fn read_facts(
         incidents: HashMap::new(),
     };
     cache.remember(&read);
-    let incidents = read_incidents(pool, log, &needs.incidents).await?;
+    let incidents = read_incident_groups(pool, log, cache, &needs.incidents).await?;
     Ok(cache.answer(needs, incidents))
+}
+
+/// The suspect groups of the incidents in `wanted` whose rows still exist. The
+/// workflow versions that their groups name come from the registry (through
+/// the cache).
+async fn read_incident_groups(
+    pool: &CorePool,
+    log: StatementLog,
+    cache: &NameCache,
+    wanted: &BTreeSet<i64>,
+) -> Result<HashMap<i64, Vec<SuspectGroup>>, FactsReadError> {
+    let payloads = read_payloads(pool, log, wanted).await?;
+    let version_ids: BTreeSet<i32> = payloads
+        .values()
+        .flat_map(|payload| payload.workflow_groups.iter())
+        .map(|group| group.workflow_version_id)
+        .collect();
+    let missing = cache.missing(&Needs::of_workflow_versions(version_ids.clone()));
+    let read = read_versions(pool, log, &missing.workflow_versions).await?;
+    cache.remember(&DecodeFacts {
+        workflow_versions: read,
+        ..DecodeFacts::default()
+    });
+    let versions = cache.versions_of(&version_ids);
+    let mut groups = HashMap::with_capacity(payloads.len());
+    for (incident_id, payload) in payloads {
+        groups.insert(
+            incident_id,
+            suspect_groups_of(incident_id, &payload, &versions)?,
+        );
+    }
+    Ok(groups)
 }
 
 async fn rows_of(
@@ -395,47 +446,6 @@ async fn read_versions(
         );
     }
     Ok(versions)
-}
-
-async fn read_incidents(
-    pool: &CorePool,
-    log: StatementLog,
-    wanted: &BTreeSet<i64>,
-) -> Result<HashMap<i64, IncidentRow>, FactsReadError> {
-    if wanted.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let ids: Vec<i64> = wanted.iter().copied().collect();
-    let deadline = pool.caller_work_deadline();
-    let mut connection = pool
-        .checkout_before(CheckoutClass::Batch, deadline)
-        .await
-        .map_err(|cause| {
-            FactsReadError::Statement(StatementFailure::NotSent {
-                statement: READ_INCIDENTS.name(),
-                cause: NotSentCause::Checkout(cause),
-            })
-        })?;
-    let rows = query_on(
-        &mut connection,
-        log,
-        &READ_INCIDENTS.bind().value(&ids).finish(),
-        deadline,
-    )
-    .await
-    .map_err(FactsReadError::Statement)?;
-    let mut incidents = HashMap::with_capacity(rows.len());
-    for row in rows {
-        incidents.insert(
-            column(&row, &READ_INCIDENTS, "id")?,
-            IncidentRow {
-                worker_id: column(&row, &READ_INCIDENTS, "worker_id")?,
-                exit_value: column(&row, &READ_INCIDENTS, "exit_value")?,
-                suspect_count: column(&row, &READ_INCIDENTS, "suspect_count")?,
-            },
-        );
-    }
-    Ok(incidents)
 }
 
 // ---------------------------------------------------------------------------
@@ -584,7 +594,7 @@ fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventD
     match end {
         RunEndKind::Completed => Ok(TaskRunEndCause::NoCause),
         RunEndKind::Failed => Ok(BuiltInCode::from_str_code(&text).map_or(
-            TaskRunEndCause::DeclaredError { code: text },
+            TaskRunEndCause::DeclaredError(DeclaredErrorCode { code: text }),
             TaskRunEndCause::BuiltIn,
         )),
         RunEndKind::Cancelled => match text.as_str() {
@@ -618,7 +628,7 @@ fn decode_attempt_superseded(
         Some(id) => {
             let text = name_of(&facts.error_codes, "error code", i64::from(id))?;
             FeedField::Known(BuiltInCode::from_str_code(&text).map_or(
-                AttemptFailureCode::DeclaredError { code: text },
+                AttemptFailureCode::DeclaredError(DeclaredErrorCode { code: text }),
                 AttemptFailureCode::BuiltIn,
             ))
         }
@@ -818,36 +828,34 @@ fn decode_incident(
             code: i64::from(event.detail),
         },
     )?;
-    let packed = match event.data.len() {
-        0 => None,
-        INCIDENT_DATA_BYTES => Some(IncidentRow {
-            worker_id: i32_at(&event.data, 0).unwrap_or_default(),
-            exit_value: i32_at(&event.data, 4).filter(|_| exit_kind.requires_exit_value()),
-            suspect_count: i16_at(&event.data, 8).unwrap_or_default(),
-        }),
-        bytes => {
-            return Err(EventDecodeError::DataShape {
-                kind: event.kind,
-                expected: "empty, or 10 bytes: worker, exit value, suspect count",
-                bytes,
-            })
+    let data = <[u8; INCIDENT_DATA_BYTES]>::try_from(event.data.as_slice()).map_err(|_| {
+        EventDecodeError::DataShape {
+            kind: event.kind,
+            expected: "10 bytes: worker, exit value, suspect count",
+            bytes: event.data.len(),
         }
-    };
-    let row = packed.or_else(|| facts.incidents.get(&event.number).copied());
+    })?;
+    let suspect_count = i16::from_be_bytes([data[8], data[9]]);
+    let suspects = facts.incidents.get(&event.number).cloned().map_or(
+        IncidentSuspects::DroppedByRetention,
+        IncidentSuspects::Groups,
+    );
     Ok(FeedEvent::ChildProcessIncident(ChildProcessIncident {
         incident_id: event.number,
         at: event.at,
         execution_mode,
         exit_kind,
-        worker_id: row.map_or(FeedField::FactRowGone, |row| {
-            FeedField::Known(row.worker_id)
-        }),
-        exit_value: row.map_or(FeedField::FactRowGone, |row| {
-            FeedField::Known(row.exit_value)
-        }),
-        suspect_count: row.map_or(FeedField::FactRowGone, |row| {
-            u16::try_from(row.suspect_count).map_or(FeedField::NotPacked, FeedField::Known)
-        }),
+        worker_id: i32::from_be_bytes([data[0], data[1], data[2], data[3]]),
+        exit_value: Some(i32::from_be_bytes([data[4], data[5], data[6], data[7]]))
+            .filter(|_| exit_kind.requires_exit_value()),
+        suspect_count: u16::try_from(suspect_count).map_err(|_| {
+            EventDecodeError::NumberOutOfRange {
+                kind: event.kind,
+                field: "suspect count",
+                value: i64::from(suspect_count),
+            }
+        })?,
+        suspects,
     }))
 }
 
@@ -1007,7 +1015,7 @@ fn decode_workflow_event(
             run,
             event_seq: seq,
             version: version_of(event, facts),
-            detail: FeedField::NotPacked,
+            detail: move_refusal_detail(event, facts)?,
         },
         WorkflowEventKind::VersionMoved => WorkflowRunEvent::VersionMoved {
             run,
@@ -1034,6 +1042,44 @@ fn version_of(event: &PackedEvent, facts: &DecodeFacts) -> FeedField<u16> {
                 FeedField::Known(*version)
             }),
     }
+}
+
+/// The words of a version move refusal, made from its difference code and its
+/// ids (never from user text). The signal name of a buffered signal is a
+/// registry name.
+fn move_refusal_detail(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<String, EventDecodeError> {
+    let shape = || EventDecodeError::DataShape {
+        kind: event.kind,
+        expected: "a refused version move: two version ids and the fact of its difference",
+        bytes: event.data.len(),
+    };
+    if event.data.len() < 8 {
+        return Err(shape());
+    }
+    let difference =
+        MoveDifference::from_stored(event.detail, i32_at(&event.data, 8)).ok_or_else(shape)?;
+    Ok(match difference {
+        MoveDifference::JournalMismatch { step_seq } => {
+            format!("the code does not make the recorded call at step {step_seq}")
+        }
+        MoveDifference::StepInputChanged { step_seq } => {
+            format!("the call at step {step_seq} has another input")
+        }
+        MoveDifference::EnteredEnding => {
+            "the run entered ending before a wake-up replayed the move".to_owned()
+        }
+        MoveDifference::BufferedSignalNotAccepted { signal_name_id } => {
+            let name = name_of(
+                &facts.signal_names,
+                "signal name",
+                i64::from(signal_name_id),
+            )?;
+            format!("the run buffers the signal {name}, which the version does not accept")
+        }
+    })
 }
 
 /// The workflow run state after an event, from the stored state code of the
@@ -1097,7 +1143,6 @@ fn quarantined(event: &PackedEvent, run: Uuid) -> Result<WorkflowRunEvent, Event
         quarantine_seq: event.number,
         reason,
         since: event.at,
-        detail: FeedField::NotPacked,
     })
 }
 
