@@ -1138,7 +1138,7 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
 
 #[test]
 fn the_longest_error_code_text_has_a_wire_form_in_every_place_that_carries_a_declared_code() {
-    let longest = "C".repeat(MAX_EVENT_DECLARED_CODE_CHARS);
+    let longest = "C".repeat(crate::core::task::error::ERROR_CODE_TEXT_MAX_BYTES);
     let declared = || DeclaredErrorCode::of(&longest);
     let events = [
         task_ended(TaskRunEndCause::DeclaredError(declared())),

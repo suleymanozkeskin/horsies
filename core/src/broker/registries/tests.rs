@@ -2851,7 +2851,7 @@ async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writ
     let refused = client
         .execute(
             "INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (900000, $1)",
-            &[&"c".repeat(65)],
+            &[&"C".repeat(65)],
         )
         .await
         .expect_err("the check refuses a code of 65 bytes");
