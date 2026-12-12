@@ -107,7 +107,7 @@ async fn pools_that_cannot_open_answer_503_database_unavailable() {
         crate::db::EnvironmentError::NotUnicode { name: "PGPASSWORD" },
     ));
 
-    let (status, body) = body_of(probe_failure(error)).await;
+    let (status, body) = body_of(probe_failure(&error)).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["code"], "DATABASE_UNAVAILABLE");
@@ -125,7 +125,7 @@ async fn a_probe_statement_that_may_clear_answers_503_database_unavailable() {
             cause: NotSentCause::ConnectionClosed,
         }));
 
-    let (status, body) = body_of(probe_failure(error)).await;
+    let (status, body) = body_of(probe_failure(&error)).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["code"], "DATABASE_UNAVAILABLE");
@@ -141,7 +141,7 @@ async fn a_probe_statement_that_stays_failed_answers_500_read_failed() {
             }),
         }));
 
-    let (status, body) = body_of(probe_failure(error)).await;
+    let (status, body) = body_of(probe_failure(&error)).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["code"], "READ_FAILED");
@@ -153,7 +153,7 @@ async fn a_probe_row_that_does_not_decode_answers_500_with_its_own_code() {
         statement: "web_schema_ledger_version",
     });
 
-    let (status, body) = body_of(probe_failure(error)).await;
+    let (status, body) = body_of(probe_failure(&error)).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["code"], "DATABASE_SCHEMA_ROW_UNREADABLE");

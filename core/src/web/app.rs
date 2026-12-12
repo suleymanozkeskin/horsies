@@ -99,21 +99,25 @@ impl WebState {
     /// `DATABASE_SCHEMA_ROW_UNREADABLE` for a probe row that does not
     /// decode. No answer is kept: the next request asks again.
     pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
-        let status = self.schema_probe.status().await.map_err(probe_failure)?;
+        let status = self
+            .schema_probe
+            .status()
+            .await
+            .map_err(|error| probe_failure(&error))?;
         if let Some(refusal) = schema_refusal(status) {
             return Err(refusal);
         }
         self.handle
             .pools()
-            .map_err(|error| probe_failure(SchemaProbeError::PoolsCannotOpen(error)))
+            .map_err(|error| probe_failure(&SchemaProbeError::PoolsCannotOpen(error)))
     }
 }
 
 /// The answer for a probe that gave no verdict: one code per cause.
-pub(super) fn probe_failure(error: SchemaProbeError) -> ApiError {
+pub(super) fn probe_failure(error: &SchemaProbeError) -> ApiError {
     match error {
         SchemaProbeError::PoolsCannotOpen(_) => ApiError::unavailable(error.to_string()),
-        SchemaProbeError::StatementFailed(ref cause) => {
+        SchemaProbeError::StatementFailed(cause) => {
             ApiError::from_broker("the schema probe", cause)
         }
         SchemaProbeError::RowUndecodable(_) => ApiError::new(
@@ -260,7 +264,7 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
         .await;
     let schema = match state.schema_probe.status().await {
         Ok(schema) => schema,
-        Err(error) => return probe_failure(error).into_response(),
+        Err(error) => return probe_failure(&error).into_response(),
     };
     let reason = disabled_reason(state.actions, schema);
     Json(MetaResponse {
