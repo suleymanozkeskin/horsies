@@ -14,11 +14,14 @@
 use uuid::Uuid;
 
 use super::{
-    DecodeSample, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM, OPEN_RUN_COUNT_MAXIMUM,
+    BindingOwner, DecodeSample, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM,
+    OPEN_RUN_COUNT_MAXIMUM,
 };
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{RegistrationRequest, WorkflowForm, RESERVED_END_REQUEST_SIGNAL};
+use crate::broker::registries::{
+    RegistrationRequest, RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
+};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -135,6 +138,24 @@ static LIMIT_SEEDS: TypedStatement = TypedStatement::new(
     ],
 );
 
+static BINDING_SCOPES: TypedStatement = TypedStatement::new(
+    "check_live_binding_scopes",
+    "SELECT * FROM ( \
+       SELECT l.name AS limit_name, l.scope AS limit_scope, t.run_limit_scope AS binding_scope, \
+              1::smallint AS owner_kind, t.name AS owner_name, 0::smallint AS owner_version \
+       FROM horsies.horsies_task_names t \
+       JOIN horsies.horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
+       WHERE t.run_limit_scope <> l.scope \
+       UNION ALL \
+       SELECT l.name, l.scope, v.run_limit_scope, 2::smallint, f.name, v.version \
+       FROM horsies.horsies_workflow_versions v \
+       JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+       JOIN horsies.horsies_run_limits l ON l.run_limit_id = v.run_limit_id \
+       WHERE v.run_limit_scope <> l.scope \
+     ) u ORDER BY limit_name, owner_kind, owner_name, owner_version LIMIT $1::bigint",
+    &[ParameterType::Int8],
+);
+
 static RESULT_SAMPLE: TypedStatement = TypedStatement::new(
     "check_live_result_sample",
     "SELECT e.task_run_id, e.result \
@@ -166,6 +187,7 @@ pub(super) async fn registry_findings(
     findings.extend(referenced_tasks(&mut conn, log, declared, deadline).await?);
     findings.extend(unbuilt_graphs(&mut conn, log, declared, deadline).await?);
     findings.extend(limit_seeds(&mut conn, log, declared, deadline).await?);
+    findings.extend(binding_scopes(&mut conn, log, deadline).await?);
     Ok(findings)
 }
 
@@ -344,6 +366,46 @@ async fn limit_seeds(
         });
     }
     Ok(findings)
+}
+
+/// The bindings whose scope differs from the scope of their limit.
+async fn binding_scopes(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
+    let read = BINDING_SCOPES.bind().value(&limit).finish();
+    let rows = query_on(conn, log, &read, deadline).await?;
+    let mut findings = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let owner_kind: i16 = column(row, &BINDING_SCOPES, "owner_kind")?;
+        let name: String = column(row, &BINDING_SCOPES, "owner_name")?;
+        let owner = match owner_kind {
+            1 => BindingOwner::Task { name },
+            _ => BindingOwner::WorkflowVersion {
+                workflow: name,
+                version: column(row, &BINDING_SCOPES, "owner_version")?,
+            },
+        };
+        findings.push(LiveFinding::RunLimitBindingScopeDiffersFromLimit {
+            limit: column(row, &BINDING_SCOPES, "limit_name")?,
+            owner,
+            binding_scope: scope_of(column(row, &BINDING_SCOPES, "binding_scope")?)?,
+            limit_scope: scope_of(column(row, &BINDING_SCOPES, "limit_scope")?)?,
+        });
+    }
+    Ok(findings)
+}
+
+/// The scope of a stored code, which the CHECKs of its columns keep in 1 to 3.
+fn scope_of(code: i16) -> Result<RunLimitScope, BrokerError> {
+    RunLimitScope::from_i16(code).map_err(|cause| {
+        BrokerError::from(RowDecodeError::Shape {
+            statement: BINDING_SCOPES.name(),
+            reason: cause.to_string(),
+        })
+    })
 }
 
 /// Decodes a bounded sample of the newest stored task results with the app's

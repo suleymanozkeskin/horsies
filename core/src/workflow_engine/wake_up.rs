@@ -1487,6 +1487,7 @@ mod tests {
                 place_reuse_after: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
+                scope: RunLimitScope::WholeLimit,
             }],
             tasks: vec![],
             workflows: vec![

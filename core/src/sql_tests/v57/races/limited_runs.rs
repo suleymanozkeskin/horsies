@@ -69,6 +69,7 @@ async fn limited_fixture() -> GraphTestHarness {
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
+            scope: RunLimitScope::WholeLimit,
         })
         .with_workflow(
             WorkflowSpecConfig::graph(LIMITED_GRAPH)

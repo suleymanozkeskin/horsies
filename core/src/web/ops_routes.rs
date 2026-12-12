@@ -391,9 +391,20 @@ async fn limit_runs(
             ApiCode::ObjectNotFound,
             format!("no run limit is named {name:?}"),
         )),
-        LimitRunsRead::LimitHasNoKeyField { name } => Err(ApiError::invalid(format!(
-            "the run limit {name:?} declared no key field, so a key value names no key of it"
-        ))),
+        LimitRunsRead::LimitHasNoKeyField { name } => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiCode::LimitHasNoKeyField,
+            format!(
+                "the scope of the run limit {name:?} is not the input field, so a key value names no key of it"
+            ),
+        )),
+        LimitRunsRead::LimitNotKeyedByCreatingRun { name } => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiCode::LimitNotKeyedByCreatingRun,
+            format!(
+                "the scope of the run limit {name:?} is not the creating run, so a creating-run key names no key of it"
+            ),
+        )),
         LimitRunsRead::Page(page) => {
             let next_cursor = page
                 .next

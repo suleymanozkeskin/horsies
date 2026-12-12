@@ -619,11 +619,14 @@ pub struct RunLimitDeclaration {
     pub initial_max_open: i32,
     pub place_reuse_after: Option<Duration>,
     pub when_full: RunLimitWhenFull,
-    /// The top-level input field that keys the limit, for bindings of scope
-    /// [`RunLimitScope::InputField`]; `None` for a limit that no field keys.
-    /// Part of the limit's definition: a registration that finds another
-    /// value is refused.
+    /// The top-level input field that keys the limit; `Some` exactly when
+    /// `scope` is [`RunLimitScope::InputField`]. Part of the limit's
+    /// definition: a registration that finds another value is refused.
     pub key_field: Option<String>,
+    /// The keying scope of the limit, the one scope of every binding of it.
+    /// Part of the limit's definition: a registration that finds another
+    /// value is refused, and so is a binding of another scope.
+    pub scope: RunLimitScope,
 }
 
 /// Binding from a task name or workflow version to a run limit and keying scope.
@@ -848,6 +851,25 @@ pub struct RegisteredIds {
     pub findings: Vec<RegistrationFinding>,
 }
 
+/// A limit is keyed by an input field exactly when its scope is
+/// [`RunLimitScope::InputField`].
+fn validate_scope_matches_key_field(limit: &RunLimitDeclaration) -> Result<(), RegistrationError> {
+    match (limit.scope, &limit.key_field) {
+        (RunLimitScope::InputField, Some(_))
+        | (RunLimitScope::WholeLimit | RunLimitScope::CreatingRun, None) => Ok(()),
+        (RunLimitScope::InputField, None) => Err(RegistrationError::InvalidDeclaration(format!(
+            "run limit `{}` has scope InputField and no key field",
+            limit.name
+        ))),
+        (RunLimitScope::WholeLimit | RunLimitScope::CreatingRun, Some(field)) => {
+            Err(RegistrationError::InvalidDeclaration(format!(
+                "run limit `{}` has scope {:?} and the key field `{field}`",
+                limit.name, limit.scope
+            )))
+        }
+    }
+}
+
 /// Typed errors and refusals returned by registry registration, takeover, and read operations.
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationError {
@@ -870,6 +892,17 @@ pub enum RegistrationError {
         stored_scope: Option<RunLimitScope>,
         declared_limit_id: Option<i32>,
         declared_scope: Option<RunLimitScope>,
+    },
+
+    #[error(
+        "{owner} binds run limit `{limit_name}` with scope {binding_scope:?}, but the limit has scope {limit_scope:?}"
+    )]
+    RunLimitBindingScopeConflict {
+        /// The task or workflow version that holds the binding.
+        owner: String,
+        limit_name: String,
+        limit_scope: RunLimitScope,
+        binding_scope: RunLimitScope,
     },
 
     #[error("workflow `{workflow_name}` form conflict: stored {stored:?}, declared {declared:?}")]
@@ -1282,6 +1315,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         if let Some(field) = &limit.key_field {
             validate_non_empty_text("run limit key field", field, REGISTRY_NAME_MAX_BYTES)?;
         }
+        validate_scope_matches_key_field(limit)?;
         if !(1..=RUN_LIMIT_MAXIMUM).contains(&limit.initial_max_open) {
             return Err(RegistrationError::InvalidDeclaration(format!(
                 "run limit `{}` initial_max_open {} out of range 1..={RUN_LIMIT_MAXIMUM}",
@@ -1899,6 +1933,34 @@ async fn lookup_run_limit_id(
         )));
     };
     Ok(row.get(0))
+}
+
+/// Refuses a binding whose scope differs from the scope of its limit.
+///
+/// Errors: [`RegistrationError::RunLimitBindingScopeConflict`]; a database
+/// error. Writes nothing.
+async fn ensure_binding_scope_is_limit_scope(
+    tx: &Transaction<'_>,
+    owner: &str,
+    binding: &RunLimitBinding,
+    run_limit_id: i32,
+) -> Result<(), RegistrationError> {
+    let row = tx
+        .query_one(
+            "SELECT scope FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+            &[&run_limit_id],
+        )
+        .await?;
+    let limit_scope = RunLimitScope::from_i16(row.get(0))?;
+    match limit_scope == binding.scope {
+        true => Ok(()),
+        false => Err(RegistrationError::RunLimitBindingScopeConflict {
+            owner: owner.to_owned(),
+            limit_name: binding.limit_name.clone(),
+            limit_scope,
+            binding_scope: binding.scope,
+        }),
+    }
 }
 
 async fn lookup_task_info(
@@ -2523,7 +2585,8 @@ async fn register_worker_in_tx(
                             ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint \
                         END AS place_reuse_after_us, \
                         when_full, \
-                        key_field \
+                        key_field, \
+                        scope \
                  FROM horsies.horsies_run_limits \
                  WHERE name = $1",
                 &[&limit.name],
@@ -2537,6 +2600,7 @@ async fn register_worker_in_tx(
                 let stored_reuse_us: Option<i64> = row.get(2);
                 let stored_when_full: i16 = row.get(3);
                 let stored_key_field: Option<String> = row.get(4);
+                let stored_scope = RunLimitScope::from_i16(row.get(5))?;
 
                 if stored_reuse_us != declared_reuse_us {
                     return Err(RegistrationError::RunLimitDefinitionConflict {
@@ -2562,6 +2626,14 @@ async fn register_worker_in_tx(
                         declared: format!("{:?}", limit.key_field),
                     });
                 }
+                if stored_scope != limit.scope {
+                    return Err(RegistrationError::RunLimitDefinitionConflict {
+                        limit_name: limit.name.clone(),
+                        field: "scope",
+                        stored: format!("{stored_scope:?}"),
+                        declared: format!("{:?}", limit.scope),
+                    });
+                }
                 if live_max_open != limit.initial_max_open {
                     ids.findings
                         .push(RegistrationFinding::RunLimitLiveMaxOpenDiffersFromSeed {
@@ -2576,13 +2648,13 @@ async fn register_worker_in_tx(
                 let new_id = next_int_id(tx, "horsies_run_limits", "run_limit_id").await?;
                 tx.execute(
                     "INSERT INTO horsies.horsies_run_limits ( \
-                         run_limit_id, max_open, place_reuse_after, when_full, name, key_field \
+                         run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope \
                      ) VALUES ( \
                          $1, $2, \
                          CASE WHEN $3::bigint IS NULL THEN NULL \
                               ELSE ($3::bigint || ' microseconds')::interval \
                          END, \
-                         $4, $5, $6 \
+                         $4, $5, $6, $7 \
                      )",
                     &[
                         &new_id,
@@ -2591,6 +2663,7 @@ async fn register_worker_in_tx(
                         &declared_when_full,
                         &limit.name,
                         &limit.key_field,
+                        &limit.scope.as_i16(),
                     ],
                 )
                 .await?;
@@ -2608,10 +2681,18 @@ async fn register_worker_in_tx(
             None => None,
         };
         let (run_limit_id, run_limit_scope) = match &task.run_limit {
-            Some(binding) => (
-                Some(lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?),
-                Some(binding.scope.as_i16()),
-            ),
+            Some(binding) => {
+                let limit_id =
+                    lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?;
+                ensure_binding_scope_is_limit_scope(
+                    tx,
+                    &format!("task `{}`", task.name),
+                    binding,
+                    limit_id,
+                )
+                .await?;
+                (Some(limit_id), Some(binding.scope.as_i16()))
+            }
             None => (None, None),
         };
         let kind_code = task.kind.as_i16();
@@ -2805,10 +2886,18 @@ async fn register_worker_in_tx(
         check_segment_limit_form(wv, workflow_form)?;
         let wake_up_queue_id = lookup_queue_id(tx, &wv.wake_up_queue, &ids.queues).await?;
         let (run_limit_id, run_limit_scope) = match &wv.run_limit {
-            Some(binding) => (
-                Some(lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?),
-                Some(binding.scope.as_i16()),
-            ),
+            Some(binding) => {
+                let limit_id =
+                    lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?;
+                ensure_binding_scope_is_limit_scope(
+                    tx,
+                    &format!("workflow `{}` version {}", wv.workflow_name, wv.version),
+                    binding,
+                    limit_id,
+                )
+                .await?;
+                (Some(limit_id), Some(binding.scope.as_i16()))
+            }
             None => (None, None),
         };
         let mode_code = wv.execution_mode.as_i16();

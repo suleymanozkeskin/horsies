@@ -19,8 +19,8 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitDeclaration, RunLimitWhenFull, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
 };
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -313,6 +313,7 @@ async fn a_run_limit_of_less_than_one_place_is_refused() {
             place_reuse_after: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
+            scope: RunLimitScope::WholeLimit,
         };
         let request = minimal_request(vec![version_one()], vec![limit]);
         let refused = register_worker(&mut client, &request).await;

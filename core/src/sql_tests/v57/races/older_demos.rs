@@ -115,6 +115,7 @@ fn one_place(name: &str) -> RunLimitDeclaration {
         place_reuse_after: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     }
 }
 

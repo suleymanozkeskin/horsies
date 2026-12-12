@@ -114,6 +114,7 @@ mod tests {
                     place_reuse_after: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
+                    scope: RunLimitScope::WholeLimit,
                 },
                 RunLimitDeclaration {
                     name: "wf.refuse_limit".to_owned(),
@@ -121,6 +122,7 @@ mod tests {
                     place_reuse_after: None,
                     when_full: RunLimitWhenFull::Refuse,
                     key_field: None,
+                    scope: RunLimitScope::WholeLimit,
                 },
             ],
             tasks: vec![],
@@ -1598,6 +1600,7 @@ mod tests {
                     place_reuse_after: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
+                    scope: RunLimitScope::CreatingRun,
                 },
                 RunLimitDeclaration {
                     name: "lim.cycle".to_owned(),
@@ -1605,6 +1608,7 @@ mod tests {
                     place_reuse_after: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
+                    scope: RunLimitScope::WholeLimit,
                 },
             ],
             tasks: vec![],

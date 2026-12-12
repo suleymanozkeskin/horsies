@@ -68,6 +68,9 @@ async fn page(
         LimitRunsRead::Page(page) => page,
         LimitRunsRead::NoSuchLimit { name } => panic!("limit {name} not found"),
         LimitRunsRead::LimitHasNoKeyField { name } => panic!("limit {name} has no key field"),
+        LimitRunsRead::LimitNotKeyedByCreatingRun { name } => {
+            panic!("limit {name} is not keyed by the creating run")
+        }
     }
 }
 
@@ -165,9 +168,14 @@ async fn the_role_filter_and_the_page_cursor_split_the_list() {
 async fn another_key_lists_nothing_and_an_unknown_limit_is_named() {
     let fixture = TaskSendFixture::new().await;
     four_sends(&fixture).await;
-    let other_key =
-        LimitRunsRequest::new("wait_whole", LimitKeyFilter::CreatedByNoRun, None, 10, None)
-            .expect("request");
+    let other_key = LimitRunsRequest::new(
+        "wait_per_creating_run",
+        LimitKeyFilter::CreatedByNoRun,
+        None,
+        10,
+        None,
+    )
+    .expect("request");
     assert!(page(&fixture, &other_key).await.runs.is_empty());
 
     let unknown = LimitRunsRequest::new("no_such_limit", LimitKeyFilter::EveryKey, None, 10, None)
@@ -274,4 +282,73 @@ async fn a_key_value_of_a_limit_without_a_key_field_or_of_no_limit_is_named() {
     .await
     .expect("read");
     assert!(matches!(unknown, LimitRunsRead::NoSuchLimit { name } if name == "no_such_limit"));
+}
+
+/// One read of `limit` with `key`, as the caller names them.
+async fn read_with_key(
+    fixture: &TaskSendFixture,
+    limit: &str,
+    key: LimitKeyFilter,
+) -> LimitRunsRead {
+    let request = LimitRunsRequest::new(limit, key, None, 10, None).expect("a valid request");
+    list_limit_runs(&fixture.core, StatementLog::Off, &request)
+        .await
+        .expect("read")
+}
+
+#[tokio::test]
+async fn a_key_value_of_a_limit_keyed_by_the_creating_run_names_no_key_field() {
+    let fixture = TaskSendFixture::new().await;
+    for value in [
+        LimitKeyValue::Text("acme".to_owned()),
+        LimitKeyValue::Int(1),
+    ] {
+        let read = read_with_key(
+            &fixture,
+            "wait_per_creating_run",
+            LimitKeyFilter::InputValue(value),
+        )
+        .await;
+        assert!(
+            matches!(read, LimitRunsRead::LimitHasNoKeyField { name } if name == "wait_per_creating_run")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_creating_run_key_of_a_limit_of_another_scope_is_named() {
+    let fixture = TaskSendFixture::new().await;
+    for limit in ["wait_whole", "wait_per_field"] {
+        for key in [
+            LimitKeyFilter::CreatingRun(Uuid::from_u128(7)),
+            LimitKeyFilter::CreatedByNoRun,
+        ] {
+            let read = read_with_key(&fixture, limit, key).await;
+            assert!(
+                matches!(read, LimitRunsRead::LimitNotKeyedByCreatingRun { ref name } if name == limit),
+                "{limit}: {read:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_creating_run_key_of_a_limit_keyed_by_the_creating_run_reads_a_page() {
+    let fixture = TaskSendFixture::new().await;
+    for key in [
+        LimitKeyFilter::CreatingRun(Uuid::from_u128(7)),
+        LimitKeyFilter::CreatedByNoRun,
+    ] {
+        let read = read_with_key(&fixture, "wait_per_creating_run", key).await;
+        assert!(matches!(read, LimitRunsRead::Page(page) if page.runs.is_empty()));
+    }
+}
+
+#[tokio::test]
+async fn every_key_reads_a_page_of_a_limit_of_each_scope() {
+    let fixture = TaskSendFixture::new().await;
+    for limit in ["wait_whole", "wait_per_field", "wait_per_creating_run"] {
+        let read = read_with_key(&fixture, limit, LimitKeyFilter::EveryKey).await;
+        assert!(matches!(read, LimitRunsRead::Page(_)), "{limit}: {read:?}");
+    }
 }

@@ -113,7 +113,11 @@ pub(super) fn harness_config() -> HarnessConfig {
                 scope: RunLimitScope::InputField,
             }),
         )
-        .with_run_limit(limit("hooks.keyed", RunLimitWhenFull::Wait))
+        .with_run_limit(RunLimitDeclaration {
+            key_field: Some("tenant".to_owned()),
+            scope: RunLimitScope::InputField,
+            ..limit("hooks.keyed", RunLimitWhenFull::Wait)
+        })
         .with_run_limit(limit("hooks.refuse", RunLimitWhenFull::Refuse))
         .with_run_limit(limit("hooks.wait", RunLimitWhenFull::Wait))
         .with_database_step_task("db.write")
@@ -146,6 +150,7 @@ pub(super) fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclarat
         place_reuse_after: None,
         when_full,
         key_field: None,
+        scope: RunLimitScope::WholeLimit,
     }
 }
 
