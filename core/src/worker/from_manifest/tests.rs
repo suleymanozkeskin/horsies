@@ -26,7 +26,7 @@ use crate::broker::history_reads::read_task_run_end;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskKind,
-    TaskOptionsSpec,
+    TaskOptionsSpec, TaskPlacement,
 };
 use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::client::AttemptApp;
@@ -133,11 +133,12 @@ pub(super) fn definitions() -> AppDefinitions {
         run_limits: Vec::new(),
         tasks: vec![TaskDeclaration {
             name: TASK_NAME.to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some("default".to_owned()),
-            execution_mode: Some(ExecutionMode::Isolated),
+            placement: TaskPlacement::Queued {
+                queue_name: "default".to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-            run_limit: None,
             published_value_names: Vec::new(),
         }],
         workflows: Vec::new(),

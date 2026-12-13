@@ -11,14 +11,16 @@
 )]
 
 use super::found::{repeated, Found};
+use super::names::name_in_bounds;
+use crate::broker::registries::QUEUE_NAME_MAX_BYTES;
 use crate::broker::PoolProfile;
 use crate::check::CheckProblemCode;
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
-    ClusterWideCap, Isolated, PoolMaxSize, Queues, SharedAsync, SharedThread,
-    WakeUpCrashLimitChoice, WorkerManifest, WorkerProfileManifest,
+    ClusterWideCap, CustomQueueManifest, Isolated, PoolMaxSize, QueueConcurrency, Queues,
+    SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerProfileManifest,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
@@ -126,12 +128,39 @@ fn claim_problems(manifest: &WorkerManifest, found: &mut Found) {
         );
     }
     if let Queues::Custom { queues } = &claim.queues {
-        for name in repeated(queues.iter().map(|queue| queue.name.as_str())) {
-            found.add(
-                CheckProblemCode::QueueNameRepeated,
-                "queues",
-                &format!("the queue `{name}` is declared more than once"),
-            );
+        served_queue_problems(queues, found);
+    }
+}
+
+/// The problems of the custom queues that the worker serves: no queue, a name
+/// outside its bound, a name declared twice, and a cap of 0.
+fn served_queue_problems(queues: &[CustomQueueManifest], found: &mut Found) {
+    if queues.is_empty() {
+        found.add(
+            CheckProblemCode::WorkerServesNoQueue,
+            "worker",
+            "the worker lists no queue; a worker serves at least one",
+        );
+    }
+    for name in repeated(queues.iter().map(|queue| queue.name.as_str())) {
+        found.add(
+            CheckProblemCode::QueueNameRepeated,
+            "queues",
+            &format!("the queue `{name}` is declared more than once"),
+        );
+    }
+    for queue in queues {
+        let owner = format!("queue {}", queue.name);
+        name_in_bounds(found, &owner, &queue.name, QUEUE_NAME_MAX_BYTES);
+        if let QueueConcurrency::Tasks { tasks } = queue.max_concurrency {
+            if tasks.0.get() == 0 {
+                found.add(
+                    CheckProblemCode::ValueOutOfBound,
+                    &owner,
+                    "`max_concurrency` is 0 tasks; a cap is at least 1, and a queue pause stops \
+                     the claims of a queue",
+                );
+            }
         }
     }
 }

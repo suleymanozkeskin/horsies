@@ -152,10 +152,9 @@ wire_choice!(RunLimitWhenFull {
     RunLimitWhenFull::Refuse => "REFUSE",
 });
 
-// The core holds no `initial_max_open`: the client joins it from the run
-// limit of its definitions.
 wire_answer!(RunLimitState {
     max_open: MaxOpen = |answer| answer.max_open,
+    initial_max_open: MaxOpen = |answer| answer.initial_max_open,
     when_full: RunLimitWhenFull = |answer| answer.when_full,
 });
 

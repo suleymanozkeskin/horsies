@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::broker::enqueue_task::RerunLineage;
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::TaskReadError;
+use crate::broker::registries::RunLimitScope;
 use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::defaults::{
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
@@ -232,6 +233,57 @@ pub fn validate_operator_reason(reason: &str) -> Result<(), TaskRerunError> {
     Ok(())
 }
 
+/// What the key of a rerun's run limit depends on besides the limit's scope.
+#[derive(Debug, Clone, Copy)]
+struct RerunLimitFacts {
+    /// The key that the source run holds (none when the source has no limit).
+    source_key: Option<Uuid>,
+    /// The request replaces the input of the source, so the field that keys
+    /// an input-field limit may differ from the source's.
+    input_overridden: bool,
+}
+
+/// The run limit binding of a task rerun, with its key:
+/// - a whole-limit binding keeps its one key;
+/// - an input-field binding keeps the key of the source run, unless the
+///   request replaces the input, and then the key that the request carries;
+/// - a per-creating-run binding counts the issuer of the rerun, which is no
+///   run: the rerun of an app or an operator is created by no run.
+///
+/// Pure.
+///
+/// Errors: [`TaskRerunError::CorruptCommandRecord`] when the binding is
+/// keyed by an input field and the source holds no key.
+fn rerun_run_limit(
+    declared: Option<&DeclaredRunLimit>,
+    facts: RerunLimitFacts,
+) -> Result<Option<DeclaredRunLimit>, TaskRerunError> {
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+    let limit = match (declared.scope, facts.input_overridden, facts.source_key) {
+        (RunLimitScope::WholeLimit, _, _) | (RunLimitScope::InputField, true, _) => {
+            declared.clone()
+        }
+        (RunLimitScope::InputField, false, Some(limit_key_digest)) => DeclaredRunLimit {
+            limit_key_digest,
+            ..declared.clone()
+        },
+        (RunLimitScope::InputField, false, None) => {
+            return Err(TaskRerunError::CorruptCommandRecord {
+                reason: format!(
+                    "the source of a rerun holds no key of the input-field run limit `{}`",
+                    declared.limit_name
+                ),
+            });
+        }
+        (RunLimitScope::CreatingRun, _, _) => {
+            DeclaredRunLimit::creating_run(declared.limit_name.clone(), None)
+        }
+    };
+    Ok(Some(limit))
+}
+
 /// Pure eligibility evaluation, input re-framing, and pre-codec rerun digest
 /// derivation from a loaded [`RerunSourceSnapshot`].
 pub fn prepare_task_rerun_from_source(
@@ -348,6 +400,14 @@ pub fn prepare_task_rerun_from_source(
         return Err(SendValidationError::MaxAttemptsOutOfRange { max_attempts }.into());
     }
 
+    let declared_run_limit = rerun_run_limit(
+        request.declared_run_limit.as_ref(),
+        RerunLimitFacts {
+            source_key: run.limit_key_digest,
+            input_overridden: request.input_override.is_some(),
+        },
+    )?;
+
     if request.retention_class_id <= 0 {
         return Err(SendValidationError::InvalidRetentionClassId {
             retention_class_id: request.retention_class_id,
@@ -414,7 +474,7 @@ pub fn prepare_task_rerun_from_source(
         due: request.due,
         deadline: request.deadline,
         once: request.once.clone(),
-        declared_run_limit: request.declared_run_limit.clone(),
+        declared_run_limit: declared_run_limit.clone(),
         trace: None,
         sent_at: Some(sent_at),
     };
@@ -514,7 +574,7 @@ pub fn prepare_task_rerun_from_source(
         due: request.due,
         deadline: request.deadline,
         once,
-        declared_run_limit: request.declared_run_limit.clone(),
+        declared_run_limit,
         trace: request.trace.clone(),
     };
 

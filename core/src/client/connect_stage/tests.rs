@@ -1,17 +1,22 @@
 use super::*;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, ExecutionMode, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    RetentionKind, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
 };
 
 fn task(name: &str, queue: Option<&str>, published: &[&str]) -> TaskDeclaration {
+    let placement = match queue {
+        Some(queue_name) => TaskPlacement::Queued {
+            queue_name: queue_name.to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+        },
+        None => TaskPlacement::DatabaseStep,
+    };
     TaskDeclaration {
         name: name.to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: queue.map(str::to_owned),
-        execution_mode: Some(ExecutionMode::Isolated),
+        placement,
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-        run_limit: None,
         published_value_names: published.iter().map(|name| (*name).to_owned()).collect(),
     }
 }

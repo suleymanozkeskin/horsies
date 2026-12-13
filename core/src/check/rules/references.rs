@@ -29,7 +29,7 @@ use crate::worker::from_manifest::AppDefinitions;
 
 /// The names that the definitions list.
 struct Listed<'a> {
-    tasks: HashSet<&'a str>,
+    tasks: HashMap<&'a str, TaskKind>,
     workflows: HashMap<&'a str, WorkflowForm>,
     versions: HashSet<(&'a str, i16)>,
     limits: HashMap<&'a str, RunLimitScope>,
@@ -38,7 +38,11 @@ struct Listed<'a> {
 impl<'a> Listed<'a> {
     fn of(defs: &'a AppDefinitions) -> Self {
         Self {
-            tasks: defs.tasks.iter().map(|task| task.name.as_str()).collect(),
+            tasks: defs
+                .tasks
+                .iter()
+                .map(|task| (task.name.as_str(), task.kind()))
+                .collect(),
             workflows: defs
                 .workflows
                 .iter()
@@ -71,7 +75,7 @@ fn not_listed(found: &mut Found, owner: &str, what: &str, name: &str) {
 pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
     let listed = Listed::of(defs);
     for task in &defs.tasks {
-        if let Some(binding) = &task.run_limit {
+        if let Some(binding) = task.run_limit() {
             limit_listed(found, &format!("task {}", task.name), binding, &listed);
         }
     }
@@ -92,8 +96,8 @@ pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
         let targets = version
             .step_definitions
             .iter()
-            .chain(&version.observed_definitions)
-            .chain(&version.sent_definitions);
+            .chain(version.observed_definitions())
+            .chain(version.sent_definitions());
         for target in targets {
             target_listed(found, &owner, target, &listed);
         }
@@ -104,18 +108,38 @@ pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         match &schedule.target {
-            ScheduleTargetSpec::Task { task_name, .. }
-                if !listed.tasks.contains(task_name.as_str()) =>
-            {
-                not_listed(found, &owner, "task", task_name);
-            }
-            ScheduleTargetSpec::Workflow { workflow_name }
+            ScheduleTargetSpec::Task { task_name, .. } => task_target_listed(
+                found,
+                &owner,
+                task_name,
+                (&listed, CheckProblemCode::ScheduleTargetNotQueuedTask),
+            ),
+            ScheduleTargetSpec::Workflow { workflow_name, .. }
                 if !listed.workflows.contains_key(workflow_name.as_str()) =>
             {
                 not_listed(found, &owner, "workflow", workflow_name);
             }
-            ScheduleTargetSpec::Task { .. } | ScheduleTargetSpec::Workflow { .. } => {}
+            ScheduleTargetSpec::Workflow { .. } => {}
         }
+    }
+}
+
+/// `not_queued` when the task `task_name` is a database step task, and
+/// `DEFINITION_REFERENCED_NOT_LISTED` when the definitions do not list it.
+fn task_target_listed(
+    found: &mut Found,
+    owner: &str,
+    task_name: &str,
+    (listed, not_queued): (&Listed<'_>, CheckProblemCode),
+) {
+    match listed.tasks.get(task_name) {
+        None => not_listed(found, owner, "task", task_name),
+        Some(TaskKind::DatabaseStep) => found.add(
+            not_queued,
+            owner,
+            &format!("the target task `{task_name}` is a database step task, not a queued task"),
+        ),
+        Some(TaskKind::Queued) => {}
     }
 }
 
@@ -127,7 +151,7 @@ fn limit_listed(found: &mut Found, owner: &str, binding: &RunLimitBinding, liste
 
 fn target_listed(found: &mut Found, owner: &str, target: &WaitTarget, listed: &Listed<'_>) {
     match target {
-        WaitTarget::Task(name) if !listed.tasks.contains(name.as_str()) => {
+        WaitTarget::Task(name) if !listed.tasks.contains_key(name.as_str()) => {
             not_listed(found, owner, "task", name);
         }
         WaitTarget::Workflow(name) if !listed.workflows.contains_key(name.as_str()) => {
@@ -139,9 +163,12 @@ fn target_listed(found: &mut Found, owner: &str, target: &WaitTarget, listed: &L
 
 fn hook_listed(found: &mut Found, owner: &str, hook: &HookTargetSpec, listed: &Listed<'_>) {
     match hook {
-        HookTargetSpec::Task { task_name, .. } if !listed.tasks.contains(task_name.as_str()) => {
-            not_listed(found, owner, "task", task_name);
-        }
+        HookTargetSpec::Task { task_name, .. } => task_target_listed(
+            found,
+            owner,
+            task_name,
+            (listed, CheckProblemCode::EndHookTargetNotQueuedTask),
+        ),
         HookTargetSpec::WorkflowVersion {
             workflow_name,
             version,
@@ -156,7 +183,7 @@ fn hook_listed(found: &mut Found, owner: &str, hook: &HookTargetSpec, listed: &L
                 &format!("{workflow_name} {version}"),
             );
         }
-        HookTargetSpec::Task { .. } | HookTargetSpec::WorkflowVersion { .. } => {}
+        HookTargetSpec::WorkflowVersion { .. } => {}
     }
 }
 
@@ -231,11 +258,7 @@ pub(crate) fn run_limit_scope_problems(defs: &AppDefinitions, found: &mut Found)
     let bindings = defs
         .tasks
         .iter()
-        .filter_map(|task| {
-            task.run_limit
-                .as_ref()
-                .map(|b| (format!("task {}", task.name), b))
-        })
+        .filter_map(|task| task.run_limit().map(|b| (format!("task {}", task.name), b)))
         .chain(defs.workflow_versions.iter().filter_map(|version| {
             version.run_limit.as_ref().map(|binding| {
                 (
@@ -302,9 +325,8 @@ fn hook_target_is_keyed(
     scopes: &HashMap<&str, RunLimitScope>,
     hook: &HookTargetSpec,
 ) -> bool {
-    let keyed = |binding: &Option<RunLimitBinding>| {
+    let keyed = |binding: Option<&RunLimitBinding>| {
         binding
-            .as_ref()
             .and_then(|binding| scopes.get(binding.limit_name.as_str()))
             .is_some_and(|scope| *scope == RunLimitScope::InputField)
     };
@@ -312,14 +334,14 @@ fn hook_target_is_keyed(
         HookTargetSpec::Task { task_name, .. } => defs
             .tasks
             .iter()
-            .any(|task| &task.name == task_name && keyed(&task.run_limit)),
+            .any(|task| &task.name == task_name && keyed(task.run_limit())),
         HookTargetSpec::WorkflowVersion {
             workflow_name,
             version,
         } => defs.workflow_versions.iter().any(|candidate| {
             &candidate.workflow_name == workflow_name
                 && candidate.version == *version
-                && keyed(&candidate.run_limit)
+                && keyed(candidate.run_limit.as_ref())
         }),
     }
 }
@@ -463,7 +485,7 @@ fn limits_of_target(defs: &AppDefinitions, target: &WaitTarget) -> Vec<String> {
             .tasks
             .iter()
             .filter(|task| &task.name == name)
-            .filter_map(|task| task.run_limit.as_ref().map(|b| b.limit_name.clone()))
+            .filter_map(|task| task.run_limit().map(|b| b.limit_name.clone()))
             .collect(),
         WaitTarget::Workflow(name) => defs
             .workflow_versions
@@ -496,7 +518,7 @@ pub(crate) fn execution_mode_problems(
 ) {
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
-        let Some(mode) = task.execution_mode else {
+        let Some(mode) = task.execution_mode() else {
             continue;
         };
         if !mode_supported(family, mode, false) {
@@ -553,7 +575,7 @@ fn version_key(version: &WorkflowVersionDeclaration) -> Option<WorkflowCodeKey> 
 /// a body, and each body has a definition.
 pub(crate) fn implementation_problems(defs: &AppDefinitions, code: &AppCode, found: &mut Found) {
     for task in &defs.tasks {
-        let has_body = match task.kind {
+        let has_body = match task.kind() {
             TaskKind::Queued => code.tasks().contains(&task.name),
             TaskKind::DatabaseStep => RegisteredName::new(task.name.clone())
                 .ok()

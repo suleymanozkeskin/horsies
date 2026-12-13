@@ -22,9 +22,9 @@ use super::*;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode, HookTargetSpec,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, SegmentLimit, SignalDeclaration, TaskDeclaration, TaskOptionsSpec,
-    WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_LIMIT, TEST_DURABLE_SEGMENT_STEPS,
+    RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+    WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::WorkflowRunState;
 use crate::core::registry::task::TaskRegistry;
@@ -78,14 +78,18 @@ pub(super) const SLEEP_LENGTH: Duration = Duration::from_secs(3_600);
 const STEPS: u32 = 200;
 
 fn task(name: &str, kind: TaskKind) -> TaskDeclaration {
-    let queued = kind == TaskKind::Queued;
+    let placement = match kind {
+        TaskKind::Queued => TaskPlacement::Queued {
+            queue_name: "default".to_owned(),
+            execution_mode: ExecutionMode::SharedAsync,
+            run_limit: None,
+        },
+        TaskKind::DatabaseStep => TaskPlacement::DatabaseStep,
+    };
     TaskDeclaration {
         name: name.to_owned(),
-        kind,
-        queue_name: queued.then(|| "default".to_owned()),
-        execution_mode: queued.then_some(ExecutionMode::SharedAsync),
+        placement,
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-        run_limit: None,
         published_value_names: Vec::new(),
     }
 }
@@ -93,7 +97,11 @@ fn task(name: &str, kind: TaskKind) -> TaskDeclaration {
 /// The blocking task: it runs on a thread of the blocking pool.
 fn blocking_task() -> TaskDeclaration {
     TaskDeclaration {
-        execution_mode: Some(ExecutionMode::SharedThread),
+        placement: TaskPlacement::Queued {
+            queue_name: "default".to_owned(),
+            execution_mode: ExecutionMode::SharedThread,
+            run_limit: None,
+        },
         ..task(BLOCKING, TaskKind::Queued)
     }
 }
@@ -101,7 +109,11 @@ fn blocking_task() -> TaskDeclaration {
 fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: name.to_owned(),
-        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+        body: WorkflowVersionBody::DurableFunction {
+            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+            observed_definitions: Vec::new(),
+            sent_definitions: Vec::new(),
+        },
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,
@@ -110,8 +122,6 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
         run_deadline: WorkflowRunDeadline::NoDeadline,
         run_hooks: Vec::new(),
         step_definitions: form_steps,
-        observed_definitions: Vec::new(),
-        sent_definitions: Vec::new(),
         signals: Vec::new(),
     }
 }
@@ -199,7 +209,7 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
     ];
     versions.push(hooked);
     let mut graph = version(GRAPH_FLOW, every_step);
-    graph.segment_limit = SegmentLimit::NoSegments;
+    graph.body = WorkflowVersionBody::Graph;
     versions.push(graph);
     versions
 }

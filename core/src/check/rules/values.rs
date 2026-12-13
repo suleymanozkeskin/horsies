@@ -12,10 +12,10 @@
 
 use super::found::Found;
 use crate::broker::registries::{
-    HookTargetSpec, StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM,
-    HOOKS_PER_SUBJECT_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY,
-    MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM,
-    STORED_VALUE_MIN_BYTES,
+    HookTargetSpec, ScheduleTargetSpec, StoredLengthError, WorkflowRunDeadline,
+    BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS,
+    MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM,
+    STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::check::CheckProblemCode;
 use crate::core::workflow::WorkflowVersionNumber;
@@ -108,6 +108,24 @@ pub(crate) fn bound_problems(defs: &AppDefinitions, found: &mut Found) {
     cluster_bound_problems(defs, found);
 }
 
+/// `VALUE_OUT_OF_BOUND` for the priority of a task schedule outside
+/// `MIN_PRIORITY..=MAX_PRIORITY`.
+fn schedule_priority_problem(found: &mut Found, owner: &str, target: &ScheduleTargetSpec) {
+    match target {
+        ScheduleTargetSpec::Task {
+            priority: Some(priority),
+            ..
+        } => in_range(
+            found,
+            owner,
+            "priority",
+            i64::from(*priority),
+            (i64::from(MIN_PRIORITY), i64::from(MAX_PRIORITY)),
+        ),
+        ScheduleTargetSpec::Task { priority: None, .. } | ScheduleTargetSpec::Workflow { .. } => {}
+    }
+}
+
 fn schedule_bound_problems(defs: &AppDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
@@ -118,7 +136,8 @@ fn schedule_bound_problems(defs: &AppDefinitions, found: &mut Found) {
             i64::from(schedule.catch_up),
             (1, i64::from(i32::MAX)),
         );
-        if let Err(cause) = schedule.retention_class.kind.leaf_days() {
+        schedule_priority_problem(found, &owner, &schedule.target);
+        if let Err(cause) = schedule.retention_class().kind.leaf_days() {
             found.add(
                 CheckProblemCode::ValueOutOfBound,
                 &owner,

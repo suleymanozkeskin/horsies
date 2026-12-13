@@ -50,6 +50,7 @@ use crate::workflow_engine::signals::target_run::{
 use crate::workflow_engine::signals::{
     end_request_dedup_digest, poke_notices, signal_payload_digest, PreparedMatchKey,
     PreparedSignal, SignalNameKind, SignalRefusal, SignalSendError, SignalSender,
+    SignalTargetKnowledge,
 };
 
 /// `horsies_operator_commands.kind` of an end request.
@@ -700,6 +701,7 @@ async fn send_end_request_signal(
     };
     let prepared = PreparedSignal {
         target: command.target,
+        target_knowledge: SignalTargetKnowledge::Located,
         expected_workflow_name: None,
         name: SignalNameKind::EndRequest {
             reason: command.operator_reason.clone(),

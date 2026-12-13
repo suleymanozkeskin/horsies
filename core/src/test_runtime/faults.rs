@@ -34,12 +34,14 @@ pub(crate) const LOST_REPLY_NOT_ARMABLE: [CallName; 3] =
     [CallName::Parse, CallName::TestRuntime, CallName::Serve];
 
 /// The calls after whose commit the crash point `AfterSendCommit` fires: the
-/// calls that send or start runs.
-pub(crate) const AFTER_SEND_COMMIT_CALLS: [CallName; 4] = [
+/// six calls that create runs.
+pub(crate) const AFTER_SEND_COMMIT_CALLS: [CallName; 6] = [
     CallName::Send,
     CallName::SendBatch,
     CallName::Start,
     CallName::StartBatch,
+    CallName::SignalOrStart,
+    CallName::Rerun,
 ];
 
 /// The engine state of a runtime: the in-process worker, replaced after a

@@ -775,6 +775,42 @@ async fn a_lost_reply_of_a_repeat_answers_a_lost_call_that_a_second_repeat_repai
     fx.runtime.close().await.expect("close");
 }
 
+/// The crash point `AfterSendCommit` fires after each of the six calls that
+/// create runs: the call commits, the process crashes, the runtime recovers
+/// and the call answers its lost reply form.
+#[test]
+fn the_crash_after_a_send_commit_fires_after_each_call_that_creates_a_run() {
+    on_big_stack(|| async {
+        let fx = Fx::new().await;
+        let creating = [
+            "send_task",
+            "send_task_batch",
+            "start_workflow",
+            "start_workflow_batch",
+            "signal_or_start_workflow",
+            "rerun_task_run",
+        ];
+        let mut failures = Vec::new();
+        for op in creating {
+            let Some((args, values)) = args_of(&fx, op).await else {
+                failures.push(format!("{op}: no case"));
+                continue;
+            };
+            fx.runtime.crash_at(CrashPoint::AfterSendCommit);
+            let record = refused(fx.call(op, args, &values).await);
+            if fx.runtime.crash_armed().is_some() {
+                failures.push(format!("{op}: the crash point did not fire"));
+            }
+            let class = record["class"].as_str().unwrap_or_default();
+            if !class.starts_with("OutcomeUnknown") {
+                failures.push(format!("{op}: answered {record}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        fx.runtime.close().await.expect("close");
+    });
+}
+
 /// The caller transaction calls: arm, run in a caller's transaction, and
 /// answer `CallerTransactionFailed` with a lost connection.
 #[test]

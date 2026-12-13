@@ -19,9 +19,9 @@ use crate::broker::queue_pauses::{
 use crate::broker::registries::{
     register_worker, ClusterCapDeclaration, ClusterSettingsDeclaration, ExecutionMode,
     QueueDeclaration, RegisteredIds, RegistrationRequest, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget,
-    WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_LIMIT,
+    RetentionFamily, RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+    WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -208,20 +208,22 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
             tasks: vec![
                 TaskDeclaration {
                     name: "cap_task".to_owned(),
-                    kind: TaskKind::Queued,
-                    queue_name: Some("capped_q".to_owned()),
-                    execution_mode: Some(ExecutionMode::Isolated),
+                    placement: TaskPlacement::Queued {
+                        queue_name: "capped_q".to_owned(),
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                    },
                     options: TaskOptionsSpec::new(opts_digest, opts.clone()),
-                    run_limit: None,
                     published_value_names: Vec::new(),
                 },
                 TaskDeclaration {
                     name: "unlim_task".to_owned(),
-                    kind: TaskKind::Queued,
-                    queue_name: Some("unlimited_q".to_owned()),
-                    execution_mode: Some(ExecutionMode::Isolated),
+                    placement: TaskPlacement::Queued {
+                        queue_name: "unlimited_q".to_owned(),
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                    },
                     options: TaskOptionsSpec::new(opts_digest, opts),
-                    run_limit: None,
                     published_value_names: Vec::new(),
                 },
             ],
@@ -477,20 +479,22 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
             tasks: vec![
                 TaskDeclaration {
                     name: "task_a".to_owned(),
-                    kind: TaskKind::Queued,
-                    queue_name: Some("shared_q".to_owned()),
-                    execution_mode: Some(ExecutionMode::Isolated),
+                    placement: TaskPlacement::Queued {
+                        queue_name: "shared_q".to_owned(),
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                    },
                     options: TaskOptionsSpec::new(opts_digest, opts.clone()),
-                    run_limit: None,
                     published_value_names: Vec::new(),
                 },
                 TaskDeclaration {
                     name: "task_b".to_owned(),
-                    kind: TaskKind::Queued,
-                    queue_name: Some("shared_q".to_owned()),
-                    execution_mode: Some(ExecutionMode::Isolated),
+                    placement: TaskPlacement::Queued {
+                        queue_name: "shared_q".to_owned(),
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                    },
                     options: TaskOptionsSpec::new(opts_digest, opts),
-                    run_limit: None,
                     published_value_names: Vec::new(),
                 },
             ],
@@ -1167,11 +1171,12 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             run_limits: Vec::new(),
             tasks: vec![TaskDeclaration {
                 name: "wf_step_task".to_owned(),
-                kind: TaskKind::Queued,
-                queue_name: Some("wf_q".to_owned()),
-                execution_mode: Some(ExecutionMode::Isolated),
+                placement: TaskPlacement::Queued {
+                    queue_name: "wf_q".to_owned(),
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: None,
+                },
                 options: TaskOptionsSpec::new(opts_digest, opts),
-                run_limit: None,
                 published_value_names: Vec::new(),
             }],
             workflows: vec![WorkflowDeclaration {
@@ -1182,7 +1187,11 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             }],
             workflow_versions: vec![WorkflowVersionDeclaration {
                 workflow_name: "demo_wf".to_owned(),
-                segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: Vec::new(),
+                    sent_definitions: Vec::new(),
+                },
                 version: 1,
                 wake_up_queue: "wf_q".to_owned(),
                 wake_up_priority: 50,
@@ -1191,8 +1200,6 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: Vec::new(),
                 step_definitions: vec![WaitTarget::Task("wf_step_task".to_owned())],
-                observed_definitions: Vec::new(),
-                sent_definitions: Vec::new(),
                 signals: vec![],
             }],
             code_schedules: Vec::new(),
@@ -1707,11 +1714,12 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
         run_limits: Vec::new(),
         tasks: vec![TaskDeclaration {
             name: "long_queue_task".to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some(queue_name.to_owned()),
-            execution_mode: Some(ExecutionMode::Isolated),
+            placement: TaskPlacement::Queued {
+                queue_name: queue_name.to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::new(opts_digest, opts),
-            run_limit: None,
             published_value_names: Vec::new(),
         }],
         workflows: Vec::new(),

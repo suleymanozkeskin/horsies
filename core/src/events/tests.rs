@@ -550,6 +550,9 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 run: vector_run(),
                 event_seq: 13,
                 step: step(2),
+                kind: StepKindField::Known {
+                    value: StepKindNotice::Sleep,
+                },
             }),
         ),
         (
@@ -1483,8 +1486,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_one() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 21);
+fn the_contract_version_of_the_feed_notice_is_twenty_two() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 22);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {

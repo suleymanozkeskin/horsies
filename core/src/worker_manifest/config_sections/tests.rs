@@ -185,7 +185,7 @@ fn a_profile_field_has_its_config_path() {
 fn the_claim_section_has_the_queues_and_the_claim_values_of_the_config() {
     let mut config = config();
     config.queue_mode = QueueMode::Custom;
-    config.custom_queues = Some(vec![queue("high", 1, Some(0)), queue("low", 100, None)]);
+    config.custom_queues = Some(vec![queue("high", 1, Some(3)), queue("low", 100, None)]);
     config.prefetch_buffer = 0;
     config.claim_lease_ms = None;
     config.max_claim_renew_age_ms = 180_000;

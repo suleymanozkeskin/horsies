@@ -35,7 +35,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx,
     outbox_signal_in_tx, outbox_start_in_tx, send_in_caller_tx, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, CallerSendOutcome, DeferredCallRecord,
+    CallAnswerOutcome, CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::terminalization::EndBatchOptions;
@@ -802,5 +802,102 @@ async fn shutting_down_the_worker_closes_the_relay_pools_of_its_app_databases() 
         "{:?}",
         only.outcome
     );
+    world.teardown().await;
+}
+
+/// A start of the signal workflow `wf.sig` whose run id the call names.
+fn signal_workflow_start(
+    h: &GraphTestHarness,
+) -> crate::workflow_engine::start::PreparedWorkflowStart {
+    let item = WorkflowStartItem::new("wf.sig", Some(1), h.workflow_class_id, b"{}".to_vec());
+    prepare_workflow_start(&item, &Default::default()).expect("prepare start")
+}
+
+#[tokio::test]
+async fn a_signal_to_a_run_that_starts_in_the_same_callers_transaction_finds_its_run_when_the_relay_applies_it(
+) {
+    let world = relay_world().await;
+    let start = signal_workflow_start(&world.h);
+    // The class that holds the call is another class than the class of the
+    // run, as it is for a call that does not know its run.
+    let holding_class = world.h.task_class_id;
+    assert_ne!(holding_class, world.h.workflow_class_id);
+    let signal = signal_to(&world.h, start.workflow_run_id).for_run_not_yet_located(holding_class);
+    assert_eq!(
+        signal.target_knowledge(),
+        crate::workflow_engine::signals::SignalTargetKnowledge::NotYetLocated
+    );
+    let started = commit_outbox_call(&world, OutboxCall::Start(&start)).await;
+    let signaled = commit_outbox_call(&world, OutboxCall::Signal(&signal)).await;
+
+    with_running_relays(&world, async {
+        let _waited = wait_until_applied(&world, &started, RELAY_WAIT_BOUND).await;
+        let _waited = wait_until_applied(&world, &signaled, RELAY_WAIT_BOUND).await;
+    })
+    .await;
+
+    let answer = outbox_answer(&world, &signaled).await;
+    let CallAnswerOutcome::Applied(AppliedCommandOutcome::SignalSent { receiver, .. }) = answer
+    else {
+        panic!("the signal is applied: {answer:?}");
+    };
+    assert_eq!(receiver.workflow_run_id, start.workflow_run_id);
+    assert_eq!(receiver.retention_class_id, world.h.workflow_class_id);
+    let delivered: i64 = world
+        .h
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            &[&start.workflow_run_id],
+        )
+        .await
+        .expect("the signal rows")
+        .get(0);
+    assert_eq!(
+        delivered, 1,
+        "the signal reached the run that the start made"
+    );
+    world.teardown().await;
+}
+
+#[tokio::test]
+async fn a_signal_to_a_run_that_never_starts_is_refused_at_apply_as_run_not_found() {
+    let world = relay_world().await;
+    let nowhere = mint_workflow_id().expect("a run id");
+    let signal = signal_to(&world.h, nowhere).for_run_not_yet_located(world.h.workflow_class_id);
+    let held = commit_outbox_call(&world, OutboxCall::Signal(&signal)).await;
+
+    with_running_relays(&world, async {
+        let started = Instant::now();
+        loop {
+            match outbox_answer(&world, &held).await {
+                CallAnswerOutcome::NotYetApplied => {}
+                CallAnswerOutcome::RefusedAtApply(refusal) => {
+                    assert!(
+                        matches!(
+                            refusal,
+                            CallRefusedAtApply::RunNotFound { .. }
+                                | CallRefusedAtApply::RunNotFoundMayStillCommit { .. }
+                        ),
+                        "{refusal:?}"
+                    );
+                    break;
+                }
+                other @ (CallAnswerOutcome::Applied(_)
+                | CallAnswerOutcome::NotCommittedYet
+                | CallAnswerOutcome::NotCommitted
+                | CallAnswerOutcome::OutcomeUnknowable(_)) => {
+                    panic!("the answer of the held signal: {other:?}")
+                }
+            }
+            assert!(
+                started.elapsed() < RELAY_WAIT_BOUND,
+                "the relay did not answer"
+            );
+            tokio::time::sleep(ANSWER_POLL_PAUSE).await;
+        }
+    })
+    .await;
     world.teardown().await;
 }

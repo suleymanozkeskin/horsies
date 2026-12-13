@@ -80,6 +80,10 @@ pub enum CheckProblemCode {
     NameInvalid,
     /// The check problem `DEFINITION_REFERENCED_NOT_LISTED`.
     DefinitionReferencedNotListed,
+    /// An end hook targets a task that is not a queued task (a database step task).
+    EndHookTargetNotQueuedTask,
+    /// A schedule targets a task that is not a queued task (a database step task).
+    ScheduleTargetNotQueuedTask,
     /// The check problem `DEFINITION_LIST_ABOVE_MAXIMUM`.
     DefinitionListAboveMaximum,
     /// The check problem `DATABASE_URL_MALFORMED`.
@@ -90,6 +94,8 @@ pub enum CheckProblemCode {
     WorkflowPolicyMissing,
     /// The check problem `WORKER_HAS_NO_CHILD_PROCESSES`.
     WorkerHasNoChildProcesses,
+    /// The worker of the config serves no queue.
+    WorkerServesNoQueue,
     /// The check problem `WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT`.
     WakeUpSliceAndLingerNotBelowTimeLimit,
     /// The check problem `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`.
@@ -110,6 +116,10 @@ pub enum CheckProblemCode {
     RunLimitNameRepeated,
     /// The check problem `SCHEDULE_NAME_REPEATED`.
     ScheduleNameRepeated,
+    /// Two workflow definitions carry one workflow name.
+    WorkflowNameRepeated,
+    /// A graph and a durable function carry one workflow name.
+    WorkflowFormMismatch,
     /// The check problem `SCHEDULE_INPUT_DOES_NOT_FIT`.
     ScheduleInputDoesNotFit,
     /// The check problem `DURABLE_BODY_READS_CLOCK`.

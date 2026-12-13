@@ -180,11 +180,10 @@ impl RegistryConflict {
             | RegistrationError::WorkflowFormConflict { .. }
             | RegistrationError::ReservedSignalName { .. }
             | RegistrationError::SignalOnGraphWorkflow { .. }
-            | RegistrationError::SegmentLimitOnGraphVersion { .. }
-            | RegistrationError::SegmentLimitMissing { .. }
             | RegistrationError::RunLimitWaitCycle { .. }
             | RegistrationError::ClusterCapWithPrefetch
             | RegistrationError::InvalidDeclaration(_)
+            | RegistrationError::RefusedByCheckRule { .. }
             | RegistrationError::WorkerNotRegistered { .. }
             | RegistrationError::WorkerNotLive { .. }
             | RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. }
@@ -193,17 +192,6 @@ impl RegistryConflict {
             | RegistrationError::HostNameInvalid { .. }
             | RegistrationError::RegistryIdRangeExhausted { .. }
             | RegistrationError::QueueNotRegistered { .. }
-            | RegistrationError::WorkflowListedTwice { .. }
-            | RegistrationError::QueuedTaskWithoutQueueName { .. }
-            | RegistrationError::QueuedTaskWithoutExecutionMode { .. }
-            | RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode { .. }
-            | RegistrationError::DatabaseStepTaskWithRunLimit { .. }
-            | RegistrationError::EndHookTargetNotQueuedTask { .. }
-            | RegistrationError::ScheduleTargetNotQueuedTask { .. }
-            | RegistrationError::TaskScheduleRetentionClassNotOfTasks { .. }
-            | RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows { .. }
-            | RegistrationError::SchedulePriorityOutOfRange { .. }
-            | RegistrationError::GraphVersionDeclaresObservedOrSentRuns { .. }
             | RegistrationError::InvariantBroken(_)) => Err(NotAConflict::OtherRefusal(other)),
         }
     }
@@ -251,9 +239,7 @@ async fn run_limit_ids(
 ) -> Result<HashMap<String, i32>, BrokerError> {
     let mut wanted = names_of(declared.run_limits.iter().map(|limit| limit.name.as_str()));
     wanted.extend(names_of(declared.tasks.iter().filter_map(|task| {
-        task.run_limit
-            .as_ref()
-            .map(|binding| binding.limit_name.as_str())
+        task.run_limit().map(|binding| binding.limit_name.as_str())
     })));
     wanted.extend(names_of(declared.workflow_versions.iter().filter_map(
         |version| {
@@ -353,7 +339,7 @@ async fn task_limit_findings(
         let Some(task) = declared.tasks.iter().find(|task| task.name == name) else {
             continue;
         };
-        let wanted = binding_of(task.run_limit.as_ref(), limits);
+        let wanted = binding_of(task.run_limit(), limits);
         findings.extend(finding_of(compare_task_run_limit(&name, stored, wanted))?);
     }
     Ok(findings)

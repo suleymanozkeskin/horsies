@@ -675,7 +675,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (72 variants)
+// 7. DeployCode (55 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -721,24 +721,8 @@ pub enum DeployCode {
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
-    SegmentLimitOnGraphVersion,
-    SegmentLimitMissing,
     WorkerHostNameInvalid,
     RegistryIdRangeExhausted,
-    QueuedTaskWithoutQueueName,
-    QueuedTaskWithoutExecutionMode,
-    DatabaseStepTaskWithQueueOrExecutionMode,
-    DatabaseStepTaskWithRunLimit,
-    EndHookTargetNotQueuedTask,
-    ScheduleTargetNotQueuedTask,
-    TaskScheduleRetentionClassNotOfTasks,
-    WorkflowScheduleRetentionClassNotOfWorkflows,
-    SchedulePriorityOutOfRange,
-    GraphVersionDeclaresObservedOrSentRuns,
-    WorkerServesNoQueue,
-    ServedQueueNameEmpty,
-    ServedQueueNameTooLong,
-    ServedQueueCapOfZero,
     WorkerPlacementNotOnLinux,
     WorkerAllowedCpusUnreadable,
     WorkerTooFewCoresForOwnCore,
@@ -753,11 +737,10 @@ pub enum DeployCode {
     SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
-    WorkflowListedTwice,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 55] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -797,24 +780,8 @@ impl DeployCode {
         Self::WorkflowFormConflict,
         Self::VersionDefinitionConflict,
         Self::ScheduleNameOwnedByData,
-        Self::SegmentLimitOnGraphVersion,
-        Self::SegmentLimitMissing,
         Self::WorkerHostNameInvalid,
         Self::RegistryIdRangeExhausted,
-        Self::QueuedTaskWithoutQueueName,
-        Self::QueuedTaskWithoutExecutionMode,
-        Self::DatabaseStepTaskWithQueueOrExecutionMode,
-        Self::DatabaseStepTaskWithRunLimit,
-        Self::EndHookTargetNotQueuedTask,
-        Self::ScheduleTargetNotQueuedTask,
-        Self::TaskScheduleRetentionClassNotOfTasks,
-        Self::WorkflowScheduleRetentionClassNotOfWorkflows,
-        Self::SchedulePriorityOutOfRange,
-        Self::GraphVersionDeclaresObservedOrSentRuns,
-        Self::WorkerServesNoQueue,
-        Self::ServedQueueNameEmpty,
-        Self::ServedQueueNameTooLong,
-        Self::ServedQueueCapOfZero,
         Self::WorkerPlacementNotOnLinux,
         Self::WorkerAllowedCpusUnreadable,
         Self::WorkerTooFewCoresForOwnCore,
@@ -829,7 +796,6 @@ impl DeployCode {
         Self::SessionUrlKeepsNoSessionState,
         Self::AppDatabaseRelayListenNotDelivered,
         Self::ListenerSubscriptionLimitReached,
-        Self::WorkflowListedTwice,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -875,32 +841,8 @@ impl DeployCode {
             Self::WorkflowFormConflict => "WORKFLOW_FORM_CONFLICT",
             Self::VersionDefinitionConflict => "VERSION_DEFINITION_CONFLICT",
             Self::ScheduleNameOwnedByData => "SCHEDULE_NAME_OWNED_BY_DATA",
-            Self::SegmentLimitOnGraphVersion => "SEGMENT_LIMIT_ON_GRAPH_VERSION",
-            Self::SegmentLimitMissing => "SEGMENT_LIMIT_MISSING",
             Self::WorkerHostNameInvalid => "WORKER_HOST_NAME_INVALID",
             Self::RegistryIdRangeExhausted => "REGISTRY_ID_RANGE_EXHAUSTED",
-            Self::QueuedTaskWithoutQueueName => "QUEUED_TASK_WITHOUT_QUEUE_NAME",
-            Self::QueuedTaskWithoutExecutionMode => "QUEUED_TASK_WITHOUT_EXECUTION_MODE",
-            Self::DatabaseStepTaskWithQueueOrExecutionMode => {
-                "DATABASE_STEP_TASK_WITH_QUEUE_OR_EXECUTION_MODE"
-            }
-            Self::DatabaseStepTaskWithRunLimit => "DATABASE_STEP_TASK_WITH_RUN_LIMIT",
-            Self::EndHookTargetNotQueuedTask => "END_HOOK_TARGET_NOT_QUEUED_TASK",
-            Self::ScheduleTargetNotQueuedTask => "SCHEDULE_TARGET_NOT_QUEUED_TASK",
-            Self::TaskScheduleRetentionClassNotOfTasks => {
-                "TASK_SCHEDULE_RETENTION_CLASS_NOT_OF_TASKS"
-            }
-            Self::WorkflowScheduleRetentionClassNotOfWorkflows => {
-                "WORKFLOW_SCHEDULE_RETENTION_CLASS_NOT_OF_WORKFLOWS"
-            }
-            Self::SchedulePriorityOutOfRange => "SCHEDULE_PRIORITY_OUT_OF_RANGE",
-            Self::GraphVersionDeclaresObservedOrSentRuns => {
-                "GRAPH_VERSION_DECLARES_OBSERVED_OR_SENT_RUNS"
-            }
-            Self::WorkerServesNoQueue => "WORKER_SERVES_NO_QUEUE",
-            Self::ServedQueueNameEmpty => "SERVED_QUEUE_NAME_EMPTY",
-            Self::ServedQueueNameTooLong => "SERVED_QUEUE_NAME_TOO_LONG",
-            Self::ServedQueueCapOfZero => "SERVED_QUEUE_CAP_OF_ZERO",
             Self::WorkerPlacementNotOnLinux => "WORKER_PLACEMENT_NOT_ON_LINUX",
             Self::WorkerAllowedCpusUnreadable => "WORKER_ALLOWED_CPUS_UNREADABLE",
             Self::WorkerTooFewCoresForOwnCore => "WORKER_TOO_FEW_CORES_FOR_OWN_CORE",
@@ -915,7 +857,6 @@ impl DeployCode {
             Self::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
             Self::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
             Self::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
-            Self::WorkflowListedTwice => "WORKFLOW_LISTED_TWICE",
         }
     }
 
@@ -964,32 +905,8 @@ impl DeployCode {
             "WORKFLOW_FORM_CONFLICT" => Some(Self::WorkflowFormConflict),
             "VERSION_DEFINITION_CONFLICT" => Some(Self::VersionDefinitionConflict),
             "SCHEDULE_NAME_OWNED_BY_DATA" => Some(Self::ScheduleNameOwnedByData),
-            "SEGMENT_LIMIT_ON_GRAPH_VERSION" => Some(Self::SegmentLimitOnGraphVersion),
-            "SEGMENT_LIMIT_MISSING" => Some(Self::SegmentLimitMissing),
             "WORKER_HOST_NAME_INVALID" => Some(Self::WorkerHostNameInvalid),
             "REGISTRY_ID_RANGE_EXHAUSTED" => Some(Self::RegistryIdRangeExhausted),
-            "QUEUED_TASK_WITHOUT_QUEUE_NAME" => Some(Self::QueuedTaskWithoutQueueName),
-            "QUEUED_TASK_WITHOUT_EXECUTION_MODE" => Some(Self::QueuedTaskWithoutExecutionMode),
-            "DATABASE_STEP_TASK_WITH_QUEUE_OR_EXECUTION_MODE" => {
-                Some(Self::DatabaseStepTaskWithQueueOrExecutionMode)
-            }
-            "DATABASE_STEP_TASK_WITH_RUN_LIMIT" => Some(Self::DatabaseStepTaskWithRunLimit),
-            "END_HOOK_TARGET_NOT_QUEUED_TASK" => Some(Self::EndHookTargetNotQueuedTask),
-            "SCHEDULE_TARGET_NOT_QUEUED_TASK" => Some(Self::ScheduleTargetNotQueuedTask),
-            "TASK_SCHEDULE_RETENTION_CLASS_NOT_OF_TASKS" => {
-                Some(Self::TaskScheduleRetentionClassNotOfTasks)
-            }
-            "WORKFLOW_SCHEDULE_RETENTION_CLASS_NOT_OF_WORKFLOWS" => {
-                Some(Self::WorkflowScheduleRetentionClassNotOfWorkflows)
-            }
-            "SCHEDULE_PRIORITY_OUT_OF_RANGE" => Some(Self::SchedulePriorityOutOfRange),
-            "GRAPH_VERSION_DECLARES_OBSERVED_OR_SENT_RUNS" => {
-                Some(Self::GraphVersionDeclaresObservedOrSentRuns)
-            }
-            "WORKER_SERVES_NO_QUEUE" => Some(Self::WorkerServesNoQueue),
-            "SERVED_QUEUE_NAME_EMPTY" => Some(Self::ServedQueueNameEmpty),
-            "SERVED_QUEUE_NAME_TOO_LONG" => Some(Self::ServedQueueNameTooLong),
-            "SERVED_QUEUE_CAP_OF_ZERO" => Some(Self::ServedQueueCapOfZero),
             "WORKER_PLACEMENT_NOT_ON_LINUX" => Some(Self::WorkerPlacementNotOnLinux),
             "WORKER_ALLOWED_CPUS_UNREADABLE" => Some(Self::WorkerAllowedCpusUnreadable),
             "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" => Some(Self::WorkerTooFewCoresForOwnCore),
@@ -1006,7 +923,6 @@ impl DeployCode {
                 Some(Self::AppDatabaseRelayListenNotDelivered)
             }
             "LISTENER_SUBSCRIPTION_LIMIT_REACHED" => Some(Self::ListenerSubscriptionLimitReached),
-            "WORKFLOW_LISTED_TWICE" => Some(Self::WorkflowListedTwice),
             _ => None,
         }
     }
@@ -2906,7 +2822,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 72);
+        assert_eq!(DeployCode::ALL.len(), 55);
         assert_eq!(InvalidCallCode::ALL.len(), 37);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

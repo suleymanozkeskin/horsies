@@ -20,7 +20,8 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
     RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -265,7 +266,7 @@ fn minimal_request(
 fn version_one() -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: "wf.one".to_owned(),
-        segment_limit: crate::broker::registries::SegmentLimit::NoSegments,
+        body: WorkflowVersionBody::Graph,
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,
@@ -274,8 +275,6 @@ fn version_one() -> WorkflowVersionDeclaration {
         run_deadline: WorkflowRunDeadline::NoDeadline,
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
-        observed_definitions: Vec::new(),
-        sent_definitions: Vec::new(),
         signals: Vec::new(),
     }
 }

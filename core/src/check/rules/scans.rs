@@ -158,13 +158,13 @@ fn call_problems(
         found,
         CheckProblemCode::ObservedRunNotInDefinitions,
         (owner, "observed_definitions"),
-        (&scan.observed_calls, &version.observed_definitions),
+        (&scan.observed_calls, version.observed_definitions()),
     );
     missing_calls(
         found,
         CheckProblemCode::SentRunNotInDefinitions,
         (owner, "sent_definitions"),
-        (&scan.sent_calls, &version.sent_definitions),
+        (&scan.sent_calls, version.sent_definitions()),
     );
 }
 
@@ -176,7 +176,7 @@ fn inline_step_problems(
     input: &DefinitionsUnderCheck<'_>,
 ) {
     let subject = format!("{owner} inline step {}", task.name);
-    if let Some(mode) = task.execution_mode {
+    if let Some(mode) = task.execution_mode() {
         if !inline_step_allowed(version.execution_mode, mode) {
             found.add(
                 CheckProblemCode::InlineStepIsolationRefused,
@@ -188,7 +188,7 @@ fn inline_step_problems(
             );
         }
     }
-    if task.run_limit.is_some() {
+    if task.run_limit().is_some() {
         found.add(
             CheckProblemCode::InlineStepOfLimitedTask,
             &subject,

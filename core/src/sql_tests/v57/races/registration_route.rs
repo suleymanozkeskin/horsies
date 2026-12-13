@@ -25,7 +25,7 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity,
+    RegistrationRequest, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::core::task::SendOnce;
@@ -59,11 +59,12 @@ fn moving_deploy() -> RegistrationRequest {
         run_limits: vec![],
         tasks: vec![TaskDeclaration {
             name: PLAIN_TASK.to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some("secondary".to_owned()),
-            execution_mode: Some(ExecutionMode::Isolated),
+            placement: TaskPlacement::Queued {
+                queue_name: "secondary".to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::from_encoded(b"opts:plain_task:next".to_vec()),
-            run_limit: None,
             published_value_names: vec![],
         }],
         workflows: vec![],

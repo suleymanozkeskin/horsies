@@ -26,6 +26,7 @@ use super::support::{
     event_of, feed_fixture, pending_groups, send_plain, sequenced_groups, write_group, PLAIN_TASK,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
@@ -1232,4 +1233,49 @@ fn a_task_run_that_a_stop_request_ended_names_its_own_cause_and_no_cancel_cause_
             cause: TaskRunEndCause::StoppedAtStopRequest,
         })
     );
+}
+
+/// A kind 8 step change event of the step 7 with the body `body`.
+fn step_change(body: Vec<u8>) -> PackedEvent {
+    let mut change = event(FeedEventKind::WorkflowRunEvent, 3, 4, 300);
+    change.data = [body, trailer(Some(7), 0)].concat();
+    change
+}
+
+#[test]
+fn a_step_change_event_decodes_the_kind_of_its_step_from_its_data() {
+    let body = [9_i64.to_be_bytes().to_vec(), 5_i16.to_be_bytes().to_vec()].concat();
+    assert!(matches!(
+        decoded(&step_change(body)),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+            step: FeedField::Known(7),
+            kind: FeedField::Known(WorkflowStepKind::Sleep),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_step_change_event_with_the_generation_alone_has_no_packed_kind() {
+    let body = 9_i64.to_be_bytes().to_vec();
+    assert!(matches!(
+        decoded(&step_change(body)),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+            kind: FeedField::NotPacked,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_step_change_event_with_a_kind_outside_the_catalog_does_not_decode() {
+    let body = [9_i64.to_be_bytes().to_vec(), 99_i16.to_be_bytes().to_vec()].concat();
+    assert!(matches!(
+        decode_event(&step_change(body), &facts()),
+        Err(EventDecodeError::CodeNotInCatalog {
+            field: "step kind",
+            code: 99,
+            ..
+        })
+    ));
 }

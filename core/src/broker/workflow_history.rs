@@ -167,8 +167,6 @@ pub struct HistorySourceRows {
     pub wake_ups: Vec<WakeUpRow>,
     /// Every state change and quarantine event of the run, in seq order.
     pub state_events: Vec<StateEventRow>,
-    /// The kind of each step that a listed event names.
-    pub step_kinds: HashMap<i32, WorkflowStepKind>,
 }
 
 /// How a source is cut after a position.
@@ -284,15 +282,12 @@ pub async fn read_history_sources(
         let wake_ups =
             read_wake_ups(&mut tx, log, &leaves, location, after, limit, deadline).await?;
         let state_events = read_state_events(&mut tx, log, &leaves, location, deadline).await?;
-        let step_kinds =
-            read_step_kinds(&mut tx, log, &leaves, location, &events, deadline).await?;
         Ok::<_, WorkflowReadError>(HistorySourceRows {
             location,
             events,
             signals,
             wake_ups,
             state_events,
-            step_kinds,
         })
     }
     .await;
@@ -506,59 +501,6 @@ async fn read_state_events(
                 kind,
                 code: code.ok_or_else(|| shape(STMT, "a state event has no code".to_owned()))?,
             })
-        })
-        .collect()
-}
-
-async fn read_step_kinds(
-    tx: &mut crate::db::Transaction<'_>,
-    log: StatementLog,
-    leaves: &WorkflowRunLeaves,
-    location: WorkflowRunLocation,
-    events: &[StoredEventRow],
-    deadline: WorkDeadline,
-) -> Result<HashMap<i32, WorkflowStepKind>, WorkflowReadError> {
-    const STMT: &str = "workflow_history_step_kinds";
-    let mut seqs: Vec<i32> = events
-        .iter()
-        .filter(|event| event.kind == WorkflowEventKind::NonTaskStepChange)
-        .filter_map(|event| event.step_seq)
-        .collect();
-    seqs.sort_unstable();
-    seqs.dedup();
-    if seqs.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let sql = format!(
-        "SELECT s.step_seq, s.kind FROM horsies.{} s \
-         WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq = ANY($3)",
-        leaves.steps
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        STMT,
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4Array,
-        ],
-        &[
-            &location.workflow_run_id,
-            &location.retention_class_id,
-            &seqs,
-        ],
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    rows.iter()
-        .map(|row| {
-            let kind_raw: i16 = col(row, STMT, "kind")?;
-            let kind = WorkflowStepKind::from_db_code(kind_raw)
-                .ok_or_else(|| shape(STMT, format!("unknown step kind {kind_raw}")))?;
-            Ok((col(row, STMT, "step_seq")?, kind))
         })
         .collect()
 }

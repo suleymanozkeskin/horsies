@@ -63,6 +63,7 @@ use crate::operations::caller::signals::signal_or_start::{
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
 use crate::workflow_engine::signals::{
     validate_signal_name, PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalNameKind,
+    SignalTargetKnowledge,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
@@ -108,7 +109,10 @@ pub(crate) struct HeldSignalValues {
 pub(crate) enum HeldSignalCommand {
     /// Kind 2: one signal to one run, of the workflow the caller's ref names.
     Signal {
+        /// The run, with the class of the run or, when the call did not find
+        /// the run, the class of the row that holds the call.
         target: WorkflowRunLocation,
+        target_knowledge: SignalTargetKnowledge,
         expected_workflow_name: String,
         values: HeldSignalValues,
     },
@@ -367,15 +371,24 @@ fn bounded_payload(buf: Vec<u8>) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     Ok(buf)
 }
 
+/// The target flag of a held signal whose run the call found.
+const TARGET_LOCATED: u8 = 0;
+/// The target flag of a held signal whose run the call did not find.
+const TARGET_NOT_YET_LOCATED: u8 = 1;
+
 /// The payload of a held signal (kind 2).
 pub(crate) fn encode_signal_payload(
-    target: WorkflowRunLocation,
+    (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
     expected_workflow_name: &str,
     values: &HeldSignalValues,
 ) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let mut buf = payload_header(HeldSignalKind::Signal).to_vec();
     buf.extend_from_slice(target.workflow_run_id.as_bytes());
     buf.extend_from_slice(&target.retention_class_id.to_be_bytes());
+    buf.push(match target_knowledge {
+        SignalTargetKnowledge::Located => TARGET_LOCATED,
+        SignalTargetKnowledge::NotYetLocated => TARGET_NOT_YET_LOCATED,
+    });
     write_bytes(&mut buf, expected_workflow_name.as_bytes())?;
     write_values(&mut buf, values)?;
     bounded_payload(buf)
@@ -411,6 +424,14 @@ pub(crate) fn decode_held_signal_payload(
             let retention_class_id = reader
                 .read_i16()
                 .map_err(|_| malformed("truncated held signal target class"))?;
+            let target_knowledge = match reader
+                .read_u8()
+                .map_err(|_| malformed("truncated held signal target flag"))?
+            {
+                TARGET_LOCATED => SignalTargetKnowledge::Located,
+                TARGET_NOT_YET_LOCATED => SignalTargetKnowledge::NotYetLocated,
+                _ => return Err(malformed("invalid held signal target flag")),
+            };
             let expected_workflow_name = reader
                 .read_string()
                 .map_err(|_| malformed("invalid held signal workflow name"))?;
@@ -419,6 +440,7 @@ pub(crate) fn decode_held_signal_payload(
                     workflow_run_id,
                     retention_class_id,
                 },
+                target_knowledge,
                 expected_workflow_name,
                 values: read_values(&mut reader)?,
             }
@@ -635,17 +657,51 @@ mod pure_tests {
                 stored_text: b"\x00eu".to_vec()
             }
         );
-        let bytes = encode_signal_payload(prepared.target, "wf.held", &values).expect("encode");
+        let bytes = encode_signal_payload(
+            (prepared.target, prepared.target_knowledge),
+            "wf.held",
+            &values,
+        )
+        .expect("encode");
         let decoded = decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
         assert_eq!(
             decoded,
             HeldSignalCommand::Signal {
                 target: prepared.target,
+                target_knowledge: SignalTargetKnowledge::Located,
                 expected_workflow_name: "wf.held".to_owned(),
                 values,
             }
         );
         assert!(decode_held_signal_payload(HeldSignalKind::SignalOrStart, &bytes).is_err());
+    }
+
+    #[test]
+    fn a_held_signal_for_a_run_not_yet_located_keeps_that_fact_through_its_payload() {
+        let prepared = prepared_signal(SignalMatchKey::NoKey).for_run_not_yet_located(9);
+        let command_id = prepared.request_id;
+        let values = encode_held_values(None, &prepared, command_id, PayloadBound::StoredMaximum)
+            .expect("values");
+        let bytes = encode_signal_payload(
+            (prepared.target, prepared.target_knowledge),
+            "wf.held",
+            &values,
+        )
+        .expect("encode");
+        let decoded = decode_held_signal_payload(HeldSignalKind::Signal, &bytes).expect("decode");
+        let HeldSignalCommand::Signal {
+            target,
+            target_knowledge,
+            ..
+        } = decoded
+        else {
+            panic!("a held signal");
+        };
+        assert_eq!(target_knowledge, SignalTargetKnowledge::NotYetLocated);
+        assert_eq!(
+            target.retention_class_id, 9,
+            "the class that holds the call"
+        );
     }
 
     #[test]

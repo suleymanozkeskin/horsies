@@ -336,6 +336,7 @@ static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
          l.run_limit_id, \
          l.name, \
          l.max_open, \
+         l.initial_max_open, \
          l.when_full, \
          CASE WHEN l.place_reuse_after IS NULL THEN NULL \
               ELSE round(extract(epoch FROM l.place_reuse_after) * 1000000)::bigint \
@@ -346,7 +347,8 @@ static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
      FROM horsies.horsies_run_limits l \
      LEFT JOIN horsies.horsies_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
      WHERE l.name = $1 \
-     GROUP BY l.run_limit_id, l.name, l.max_open, l.when_full, l.place_reuse_after",
+     GROUP BY l.run_limit_id, l.name, l.max_open, l.initial_max_open, l.when_full, \
+              l.place_reuse_after",
     &[ParameterType::Text],
 );
 
@@ -457,6 +459,8 @@ pub struct RunLimitFacts {
     pub run_limit_id: i32,
     pub name: String,
     pub max_open: i32,
+    /// The `max_open` that the first registration of the limit wrote.
+    pub initial_max_open: i32,
     pub when_full: RunLimitWhenFull,
     pub place_reuse_after: Option<Duration>,
     pub total_holders: i64,
@@ -1260,6 +1264,7 @@ pub async fn read_run_limit_facts(
     let run_limit_id: i32 = column(row, &READ_RUN_LIMIT_FACTS, "run_limit_id")?;
     let limit_name: String = column(row, &READ_RUN_LIMIT_FACTS, "name")?;
     let max_open: i32 = column(row, &READ_RUN_LIMIT_FACTS, "max_open")?;
+    let initial_max_open: i32 = column(row, &READ_RUN_LIMIT_FACTS, "initial_max_open")?;
     let when_full_code: i16 = column(row, &READ_RUN_LIMIT_FACTS, "when_full")?;
     let when_full = match when_full_code {
         1 => RunLimitWhenFull::Wait,
@@ -1290,6 +1295,7 @@ pub async fn read_run_limit_facts(
         run_limit_id,
         name: limit_name,
         max_open,
+        initial_max_open,
         when_full,
         place_reuse_after,
         total_holders,

@@ -23,7 +23,7 @@ use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::signals::{
     prepare_match_key, validate_signal_name, HeldSignalParts, PreparedMatchKey, PreparedSignal,
-    SignalMatchKey, SignalNameKind,
+    SignalMatchKey, SignalNameKind, SignalTargetKnowledge,
 };
 
 /// The text form of a lost signal.
@@ -101,6 +101,7 @@ pub(crate) fn read_prepared_signal(
             workflow_run_id,
             retention_class_id,
         },
+        target_knowledge: SignalTargetKnowledge::Located,
         expected_workflow_name,
         signal_name,
         payload_plain,

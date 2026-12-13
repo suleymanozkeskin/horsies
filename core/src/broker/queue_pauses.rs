@@ -791,7 +791,7 @@ mod tests {
     use crate::broker::registries::{
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity,
+        TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
     };
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::value_codec::digest_plain_bytes;
@@ -845,11 +845,12 @@ mod tests {
                 run_limits: Vec::new(),
                 tasks: vec![TaskDeclaration {
                     name: "jobs.alpha".to_owned(),
-                    kind: TaskKind::Queued,
-                    queue_name: Some("alpha".to_owned()),
-                    execution_mode: Some(ExecutionMode::Isolated),
+                    placement: TaskPlacement::Queued {
+                        queue_name: "alpha".to_owned(),
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                    },
                     options: TaskOptionsSpec::new(options_digest, options_bytes),
-                    run_limit: None,
                     published_value_names: Vec::new(),
                 }],
                 workflows: Vec::new(),

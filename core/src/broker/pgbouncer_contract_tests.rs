@@ -36,7 +36,7 @@ use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
 };
 use crate::core::config::PostgresConfig;
 use crate::core::history::commands::CoverageOptions;
@@ -239,11 +239,12 @@ fn probe_registration() -> RegistrationRequest {
         run_limits: vec![],
         tasks: vec![TaskDeclaration {
             name: PROBE_TASK.to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some("default".to_owned()),
-            execution_mode: Some(ExecutionMode::Isolated),
+            placement: TaskPlacement::Queued {
+                queue_name: "default".to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::from_encoded(b"opts:pgbouncer_probe_task".to_vec()),
-            run_limit: None,
             published_value_names: vec![],
         }],
         workflows: vec![],

@@ -23,6 +23,7 @@ use super::{
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::WorkflowEventKind;
 use crate::feed::event::{FeedEvent, FeedField, WorkflowRunEvent};
 
@@ -103,20 +104,30 @@ async fn second_wake_up(fx: &DurableFixture) -> i64 {
     begun.claim_generation
 }
 
-/// The steps that the step change events of the pending feed groups name.
-async fn recorded_steps_of_the_feed(fx: &DurableFixture) -> Vec<i32> {
+/// The steps that the step change events of the pending feed groups name,
+/// each with its kind.
+async fn recorded_steps_of_the_feed(fx: &DurableFixture) -> Vec<(i32, WorkflowStepKind)> {
     let events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
     let mut steps = Vec::new();
     for event in events {
         if let FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
             step: FeedField::Known(step),
+            kind: FeedField::Known(kind),
             ..
         }) = event
         {
-            steps.extend(i32::try_from(step));
+            steps.extend(i32::try_from(step).map(|step| (step, kind)));
         }
     }
     steps
+}
+
+/// The data of a step change event: the generation of the wake-up, then the
+/// stored kind of the step.
+fn data_of(generation: i64, kind: WorkflowStepKind) -> Vec<u8> {
+    let mut data = generation.to_be_bytes().to_vec();
+    data.extend((kind as i16).to_be_bytes());
+    data
 }
 
 #[tokio::test]
@@ -125,13 +136,25 @@ async fn a_durable_step_with_no_task_run_writes_one_event_for_each_state_and_a_t
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
 
-    let generation_one = first_wake_up(&fx).await.to_be_bytes().to_vec();
+    let generation_one = first_wake_up(&fx).await;
     assert_eq!(
         step_changes(&fx, run).await,
         vec![
-            (1, STEP_SUCCEEDED, generation_one.clone()),
-            (2, STEP_SUCCEEDED, generation_one.clone()),
-            (3, STEP_STARTED, generation_one),
+            (
+                1,
+                STEP_SUCCEEDED,
+                data_of(generation_one, WorkflowStepKind::RecordedValue)
+            ),
+            (
+                2,
+                STEP_SUCCEEDED,
+                data_of(generation_one, WorkflowStepKind::PublishedValue)
+            ),
+            (
+                3,
+                STEP_STARTED,
+                data_of(generation_one, WorkflowStepKind::Sleep)
+            ),
         ],
         "one event for each step: its final state in the transaction that wrote it"
     );
@@ -145,17 +168,26 @@ async fn a_durable_step_with_no_task_run_writes_one_event_for_each_state_and_a_t
         )
         .await
         .expect("advance the clock");
-    let generation_two = second_wake_up(&fx).await.to_be_bytes().to_vec();
+    let generation_two = second_wake_up(&fx).await;
     let changes = step_changes(&fx, run).await;
     assert_eq!(
         changes[3..],
-        [(3, STEP_SUCCEEDED, generation_two)],
+        [(
+            3,
+            STEP_SUCCEEDED,
+            data_of(generation_two, WorkflowStepKind::Sleep)
+        )],
         "the sleep ends once, and the queued task step writes none: {changes:?}"
     );
 
     assert_eq!(
         recorded_steps_of_the_feed(&fx).await,
-        vec![1, 2, 3, 3],
-        "each step change reaches the feed with its step"
+        vec![
+            (1, WorkflowStepKind::RecordedValue),
+            (2, WorkflowStepKind::PublishedValue),
+            (3, WorkflowStepKind::Sleep),
+            (3, WorkflowStepKind::Sleep),
+        ],
+        "each step change reaches the feed with its step and the kind of the step"
     );
 }

@@ -474,8 +474,8 @@ pub(super) fn claim_setup_of(
 fn bodies_of(ids: &RegisteredIds, definitions: &AppDefinitions) -> RegisteredTaskBodies {
     RegisteredTaskBodies::from_ids(definitions.tasks.iter().filter_map(|task| {
         match (
-            task.kind,
-            task.execution_mode,
+            task.kind(),
+            task.execution_mode(),
             ids.task_names.get(&task.name),
         ) {
             (TaskKind::Queued, Some(mode), Some(&task_name_id)) => Some((task_name_id, mode)),

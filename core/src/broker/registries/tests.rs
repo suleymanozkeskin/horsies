@@ -84,11 +84,12 @@ fn uncapped_queue(name: &str, priority: i16) -> QueueDeclaration {
 fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration {
     TaskDeclaration {
         name: name.to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some(queue.to_owned()),
-        execution_mode: Some(mode),
+        placement: TaskPlacement::Queued {
+            queue_name: queue.to_owned(),
+            execution_mode: mode,
+            run_limit: None,
+        },
         options: TaskOptionsSpec::from_encoded(b"default-task-options".to_vec()),
-        run_limit: None,
         published_value_names: vec![],
     }
 }
@@ -113,9 +114,9 @@ fn simple_version(
 ) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: workflow_name.to_owned(),
-        segment_limit: match GRAPH_WORKFLOWS_WITH_VERSIONS.contains(&workflow_name) {
-            true => SegmentLimit::NoSegments,
-            false => TEST_DURABLE_SEGMENT_LIMIT,
+        body: match GRAPH_WORKFLOWS_WITH_VERSIONS.contains(&workflow_name) {
+            true => WorkflowVersionBody::Graph,
+            false => test_durable_body(),
         },
         version,
         wake_up_queue: wake_up_queue.to_owned(),
@@ -125,8 +126,6 @@ fn simple_version(
         run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
         run_hooks: vec![],
         step_definitions: vec![],
-        observed_definitions: vec![],
-        sent_definitions: vec![],
         signals: vec![],
     }
 }
@@ -373,44 +372,44 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         tasks: vec![
             TaskDeclaration {
                 name: "task.isolated".to_owned(),
-                kind: TaskKind::Queued,
-                queue_name: Some("default".to_owned()),
-                execution_mode: Some(ExecutionMode::Isolated),
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: Some(RunLimitBinding {
+                        limit_name: "lim.wait".to_owned(),
+                        scope: RunLimitScope::WholeLimit,
+                    }),
+                },
                 options: shared_opts.clone(),
-                run_limit: Some(RunLimitBinding {
-                    limit_name: "lim.wait".to_owned(),
-                    scope: RunLimitScope::WholeLimit,
-                }),
                 published_value_names: vec!["progress".to_owned(), "summary".to_owned()],
             },
             TaskDeclaration {
                 name: "task.shared_async".to_owned(),
-                kind: TaskKind::Queued,
-                queue_name: Some("capped_small".to_owned()),
-                execution_mode: Some(ExecutionMode::SharedAsync),
+                placement: TaskPlacement::Queued {
+                    queue_name: "capped_small".to_owned(),
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: Some(RunLimitBinding {
+                        limit_name: "lim.refuse".to_owned(),
+                        scope: RunLimitScope::InputField,
+                    }),
+                },
                 options: shared_opts.clone(),
-                run_limit: Some(RunLimitBinding {
-                    limit_name: "lim.refuse".to_owned(),
-                    scope: RunLimitScope::InputField,
-                }),
                 published_value_names: vec![],
             },
             TaskDeclaration {
                 name: "task.shared_thread".to_owned(),
-                kind: TaskKind::Queued,
-                queue_name: Some("default".to_owned()),
-                execution_mode: Some(ExecutionMode::SharedThread),
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::SharedThread,
+                    run_limit: None,
+                },
                 options: distinct_opts.clone(),
-                run_limit: None,
                 published_value_names: vec![],
             },
             TaskDeclaration {
                 name: "task.db_step".to_owned(),
-                kind: TaskKind::DatabaseStep,
-                queue_name: None,
-                execution_mode: None,
+                placement: TaskPlacement::DatabaseStep,
                 options: distinct_opts.clone(),
-                run_limit: None,
                 published_value_names: vec!["db_val".to_owned()],
             },
         ],
@@ -437,7 +436,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         workflow_versions: vec![
             WorkflowVersionDeclaration {
                 workflow_name: "wf.graph".to_owned(),
-                segment_limit: SegmentLimit::NoSegments,
+                body: WorkflowVersionBody::Graph,
                 version: 1,
                 wake_up_queue: "wakeups".to_owned(),
                 wake_up_priority: 25,
@@ -446,13 +445,15 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_timed.clone(), hook_wf_durable.clone()],
                 step_definitions: vec![WaitTarget::Task("task.shared_thread".to_owned())],
-                observed_definitions: vec![],
-                sent_definitions: vec![],
                 signals: vec![],
             },
             WorkflowVersionDeclaration {
                 workflow_name: "wf.durable".to_owned(),
-                segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: vec![],
+                    sent_definitions: vec![WaitTarget::Task("task.isolated".to_owned())],
+                },
                 version: 1,
                 wake_up_queue: "wakeups".to_owned(),
                 wake_up_priority: 40,
@@ -461,8 +462,6 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![hook_task_no_deadline.clone(), hook_wf_graph.clone()],
                 step_definitions: vec![WaitTarget::Task("task.db_step".to_owned())],
-                observed_definitions: vec![],
-                sent_definitions: vec![WaitTarget::Task("task.isolated".to_owned())],
                 signals: vec![],
             },
         ],
@@ -473,8 +472,8 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     task_name: "task.isolated".to_owned(),
                     priority: Some(20),
                     deadline_after: Some(Duration::from_secs(300)),
+                    retention: task_rc_14.kind,
                 },
-                retention_class: task_rc_14,
                 pattern: "*/5 * * * *".to_owned(),
                 time_zone: "UTC".to_owned(),
                 catch_up: 3,
@@ -487,8 +486,8 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 name: "sched.workflow".to_owned(),
                 target: ScheduleTargetSpec::Workflow {
                     workflow_name: "wf.durable".to_owned(),
+                    retention: wf_rc_365.kind,
                 },
-                retention_class: wf_rc_365,
                 pattern: "0 0 * * *".to_owned(),
                 time_zone: "America/New_York".to_owned(),
                 catch_up: 1,
@@ -713,8 +712,8 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
             task_name: "t.movable".to_owned(),
             priority: Some(50),
             deadline_after: None,
+            retention: task_rc.kind,
         },
-        retention_class: task_rc,
         pattern: "0 * * * *".to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
@@ -770,8 +769,8 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let mut req3 = req2.clone();
     req3.worker = default_worker("worker-v3");
     let new_opts = TaskOptionsSpec::from_encoded(b"updated-task-options".to_vec());
-    req3.tasks[0].queue_name = Some("q2".to_owned());
-    req3.tasks[0].execution_mode = Some(ExecutionMode::SharedThread);
+    req3.tasks[0].set_queue_name("q2");
+    req3.tasks[0].set_execution_mode(ExecutionMode::SharedThread);
     req3.tasks[0].options = new_opts.clone();
     req3.cluster_settings.stored_value_limit = 4_194_304;
     req3.cluster_settings.batches_at_once = 9;
@@ -858,10 +857,10 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
         scope: RunLimitScope::WholeLimit,
     });
     let mut limited_task = queued_task("task.lim", "default", ExecutionMode::Isolated);
-    limited_task.run_limit = Some(RunLimitBinding {
+    limited_task.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.a".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     base.tasks.push(limited_task);
     base.tasks
         .push(queued_task("task.free", "default", ExecutionMode::Isolated));
@@ -961,27 +960,27 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
 
     // 4. TaskRunLimitConflict: remove limit, change limit, change scope, add limit.
     let mut task_drop_limit = base.clone();
-    task_drop_limit.tasks[0].run_limit = None;
+    task_drop_limit.tasks[0].set_run_limit(None);
     assert!(matches!(
         register_worker(&mut client, &task_drop_limit).await,
         Err(RegistrationError::TaskRunLimitConflict { .. })
     ));
 
     let mut task_swap_limit = base.clone();
-    task_swap_limit.tasks[0].run_limit = Some(RunLimitBinding {
+    task_swap_limit.tasks[0].set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.b".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     assert!(matches!(
         register_worker(&mut client, &task_swap_limit).await,
         Err(RegistrationError::TaskRunLimitConflict { .. })
     ));
 
     let mut task_change_scope = base.clone();
-    task_change_scope.tasks[0].run_limit = Some(RunLimitBinding {
+    task_change_scope.tasks[0].set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.a".to_owned(),
         scope: RunLimitScope::InputField,
-    });
+    }));
     assert!(matches!(
         register_worker(&mut client, &task_change_scope).await,
         Err(RegistrationError::RunLimitBindingScopeConflict {
@@ -992,10 +991,10 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     ));
 
     let mut task_add_limit = base.clone();
-    task_add_limit.tasks[1].run_limit = Some(RunLimitBinding {
+    task_add_limit.tasks[1].set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.b".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     assert!(matches!(
         register_worker(&mut client, &task_add_limit).await,
         Err(RegistrationError::TaskRunLimitConflict { .. })
@@ -1120,8 +1119,8 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
             task_name: "t.sched".to_owned(),
             priority: Some(50),
             deadline_after: None,
+            retention: task_rc.kind,
         },
-        retention_class: task_rc,
         pattern: "0 * * * *".to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
@@ -1286,10 +1285,10 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         scope: RunLimitScope::CreatingRun,
     });
     let mut task_alpha = queued_task("task.alpha", "default", ExecutionMode::Isolated);
-    task_alpha.run_limit = Some(RunLimitBinding {
+    task_alpha.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.alpha".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     seed.tasks.push(task_alpha);
     seed.workflows
         .push(simple_workflow("wf.a", WorkflowForm::DurableFunction));
@@ -1375,7 +1374,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         limit_name: "lim.tree".to_owned(),
         scope: RunLimitScope::CreatingRun,
     });
-    wt2.observed_definitions
+    wt2.observed_definitions_mut()
         .push(WaitTarget::Workflow("wf.tree".to_owned()));
     tree_obs.workflow_versions.push(wt2);
     let err = register_worker(&mut client, &tree_obs).await.unwrap_err();
@@ -1391,7 +1390,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         limit_name: "lim.alpha".to_owned(),
         scope: RunLimitScope::WholeLimit,
     });
-    ws.sent_definitions
+    ws.sent_definitions_mut()
         .push(WaitTarget::Task("task.alpha".to_owned()));
     sent_ok.workflow_versions.push(ws);
     let sent_ids = register_worker(&mut client, &sent_ok)
@@ -1437,10 +1436,10 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         scope: RunLimitScope::WholeLimit,
     });
     let mut task_a = queued_task("task.src_a", "default", ExecutionMode::Isolated);
-    task_a.run_limit = Some(RunLimitBinding {
+    task_a.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.src_a".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     req1.tasks.push(task_a);
     req1.workflows
         .push(simple_workflow("wf.src_a", WorkflowForm::DurableFunction));
@@ -1581,7 +1580,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         scope: RunLimitScope::WholeLimit,
     });
     wfy_v2
-        .observed_definitions
+        .observed_definitions_mut()
         .push(WaitTarget::Workflow("wf.x".to_owned()));
     req_y2.workflow_versions.push(wfy_v2);
     assert!(matches!(
@@ -1716,11 +1715,12 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
     let mut old_req = empty_request("old-worker");
     old_req.tasks.push(TaskDeclaration {
         name: "t.takeover".to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some("old_q".to_owned()),
-        execution_mode: Some(ExecutionMode::SharedAsync),
+        placement: TaskPlacement::Queued {
+            queue_name: "old_q".to_owned(),
+            execution_mode: ExecutionMode::SharedAsync,
+            run_limit: None,
+        },
         options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
-        run_limit: None,
         published_value_names: vec![],
     });
     old_req.cluster_settings.stored_value_limit = 2_048;
@@ -1730,20 +1730,22 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
 
     let proposal_a = TaskDeclaration {
         name: "t.takeover".to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some("new_q_a".to_owned()),
-        execution_mode: Some(ExecutionMode::SharedThread),
+        placement: TaskPlacement::Queued {
+            queue_name: "new_q_a".to_owned(),
+            execution_mode: ExecutionMode::SharedThread,
+            run_limit: None,
+        },
         options: TaskOptionsSpec::from_encoded(b"new-options-a".to_vec()),
-        run_limit: None,
         published_value_names: vec![],
     };
     let proposal_b = TaskDeclaration {
         name: "t.takeover".to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some("new_q_b".to_owned()),
-        execution_mode: Some(ExecutionMode::Isolated),
+        placement: TaskPlacement::Queued {
+            queue_name: "new_q_b".to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+        },
         options: TaskOptionsSpec::from_encoded(b"new-options-b".to_vec()),
-        run_limit: None,
         published_value_names: vec![],
     };
 
@@ -1945,10 +1947,10 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
 
     let mut dead_req = empty_request("dead-owner");
     let mut t = queued_task("task.locked_limit", "default", ExecutionMode::Isolated);
-    t.run_limit = Some(RunLimitBinding {
+    t.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.fixed".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     dead_req.tasks.push(t);
     let dead_ids = register_worker(&mut client, &dead_req).await.unwrap();
     client
@@ -1961,10 +1963,10 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
 
     // Attempting takeover with a changed run_limit_scope is refused.
     let mut conflicting = queued_task("task.locked_limit", "default", ExecutionMode::SharedAsync);
-    conflicting.run_limit = Some(RunLimitBinding {
+    conflicting.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.fixed".to_owned(),
         scope: RunLimitScope::InputField,
-    });
+    }));
     let err = takeover_dead_task_registrations(
         &mut client,
         live_ids.worker_id,
@@ -2004,10 +2006,10 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
         scope: RunLimitScope::WholeLimit,
     });
     let mut task = queued_task("task.long_bounds", "default", ExecutionMode::Isolated);
-    task.run_limit = Some(RunLimitBinding {
+    task.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.weekly_reuse".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     req.tasks.push(task);
     req.workflows
         .push(simple_workflow("wf.long_hook", WorkflowForm::Graph));
@@ -2024,8 +2026,8 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
             task_name: "task.long_bounds".to_owned(),
             priority: Some(50),
             deadline_after: Some(four_hundred_day_deadline),
+            retention: task_rc.kind,
         },
-        retention_class: task_rc,
         pattern: "*/5 * * * *".to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 50_000,
@@ -2292,7 +2294,7 @@ fn b_v1() -> WorkflowVersionDeclaration {
 /// `wf.cyc_a` v2, which observes every version of `wf.cyc_b`.
 fn a_v2() -> WorkflowVersionDeclaration {
     let mut a_v2 = limited_version("wf.cyc_a", 2, CYCLE_LIMIT_OF_A);
-    a_v2.observed_definitions
+    a_v2.observed_definitions_mut()
         .push(WaitTarget::Workflow("wf.cyc_b".to_owned()));
     a_v2
 }
@@ -2651,10 +2653,10 @@ async fn a_binding_of_another_scope_than_its_limit_is_refused_for_a_task_and_a_w
 
     let mut task_request = limits.clone();
     let mut task = queued_task("task.bound", "default", ExecutionMode::Isolated);
-    task.run_limit = Some(RunLimitBinding {
+    task.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.whole".to_owned(),
         scope: RunLimitScope::CreatingRun,
-    });
+    }));
     task_request.tasks.push(task);
     assert!(matches!(
         register_worker(&mut client, &task_request).await,
@@ -2704,10 +2706,10 @@ async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_l
         .run_limits
         .push(scoped_limit("lim.whole", RunLimitScope::WholeLimit));
     let mut task = queued_task("task.bound", "default", ExecutionMode::Isolated);
-    task.run_limit = Some(RunLimitBinding {
+    task.set_run_limit(Some(RunLimitBinding {
         limit_name: "lim.whole".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     request.tasks.push(task);
     request
         .workflows
@@ -2862,4 +2864,196 @@ async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writ
         constraint.as_deref(),
         Some("horsies_error_codes_code_shape")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Declarations that a rule of the client check refuses first
+// ---------------------------------------------------------------------------
+
+fn refused_rule(error: RegistrationError) -> CheckProblemCode {
+    match error {
+        RegistrationError::RefusedByCheckRule { rule, .. } => rule,
+        other => panic!("expected a refusal by a check rule, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_workflow_declared_twice_in_one_form_is_refused_by_the_name_rule() {
+    let mut req = empty_request("twice");
+    req.workflows = vec![
+        simple_workflow("wf.dup", WorkflowForm::Graph),
+        simple_workflow("wf.dup", WorkflowForm::Graph),
+    ];
+    let error = validate_registration_request(&req).expect_err("a repeated workflow");
+    assert_eq!(refused_rule(error), CheckProblemCode::WorkflowNameRepeated);
+}
+
+#[test]
+fn a_workflow_declared_in_two_forms_is_refused_by_the_form_rule() {
+    let mut req = empty_request("two-forms");
+    req.workflows = vec![
+        simple_workflow("wf.dup", WorkflowForm::Graph),
+        simple_workflow("wf.dup", WorkflowForm::DurableFunction),
+    ];
+    let error = validate_registration_request(&req).expect_err("a workflow in two forms");
+    assert_eq!(refused_rule(error), CheckProblemCode::WorkflowFormMismatch);
+}
+
+#[test]
+fn a_version_of_another_form_than_its_workflow_is_refused_by_the_form_rule() {
+    let graph = simple_version("wf.long_hook", 1, "default", ExecutionMode::Isolated);
+    let error = check_version_form(&graph, WorkflowForm::DurableFunction)
+        .expect_err("a graph version of a durable function");
+    assert_eq!(refused_rule(error), CheckProblemCode::WorkflowFormMismatch);
+    assert!(check_version_form(&graph, WorkflowForm::Graph).is_ok());
+}
+
+#[test]
+fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
+    let mut req = empty_request("priority");
+    req.retention_classes = vec![RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Forever,
+    }];
+    req.code_schedules = vec![CodeScheduleDeclaration {
+        name: "s".to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "t".to_owned(),
+            priority: Some(101),
+            deadline_after: None,
+            retention: RetentionKind::Forever,
+        },
+        pattern: "* * * * *".to_owned(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: Vec::new(),
+        request_digest: Uuid::nil(),
+        next_fire_at: Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap(),
+        config_hash: [0; 32],
+    }];
+    let error = validate_registration_request(&req).expect_err("a priority above 100");
+    assert_eq!(refused_rule(error), CheckProblemCode::ValueOutOfBound);
+}
+
+fn database_step_task(name: &str) -> TaskDeclaration {
+    TaskDeclaration {
+        name: name.to_owned(),
+        placement: TaskPlacement::DatabaseStep,
+        options: TaskOptionsSpec::from_encoded(b"database-step-options".to_vec()),
+        published_value_names: vec![],
+    }
+}
+
+#[tokio::test]
+async fn a_run_hook_on_a_database_step_task_is_refused_by_the_hook_rule() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut req = empty_request("hook-step");
+    req.queues.push(uncapped_queue("default", 50));
+    req.tasks.push(database_step_task("task.step"));
+    let mut hooked = simple_version("wf.long_hook", 1, "default", ExecutionMode::Isolated);
+    hooked.run_hooks = vec![HookTargetSpec::Task {
+        task_name: "task.step".to_owned(),
+        deadline: EndHookDeadline::NoDeadline,
+    }];
+    req.workflows
+        .push(simple_workflow("wf.long_hook", WorkflowForm::Graph));
+    req.workflow_versions.push(hooked);
+    let error = register_worker(&mut client, &req)
+        .await
+        .expect_err("a hook on a database step task");
+    assert_eq!(
+        refused_rule(error),
+        CheckProblemCode::EndHookTargetNotQueuedTask
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut req = empty_request("schedule-step");
+    req.queues.push(uncapped_queue("default", 50));
+    req.retention_classes = vec![RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Forever,
+    }];
+    req.tasks.push(database_step_task("task.step"));
+    req.code_schedules = vec![CodeScheduleDeclaration {
+        name: "s".to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "task.step".to_owned(),
+            priority: None,
+            deadline_after: None,
+            retention: RetentionKind::Forever,
+        },
+        pattern: "* * * * *".to_owned(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: Vec::new(),
+        request_digest: Uuid::nil(),
+        next_fire_at: Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap(),
+        config_hash: [0; 32],
+    }];
+    let error = register_worker(&mut client, &req)
+        .await
+        .expect_err("a schedule on a database step task");
+    assert_eq!(
+        refused_rule(error),
+        CheckProblemCode::ScheduleTargetNotQueuedTask
+    );
+    db.drop().await;
+}
+
+/// The live bound and the seed of the run limit `lim.seed`.
+async fn seeds_of_the_limit(client: &tokio_postgres::Client) -> (i32, i32) {
+    let row = client
+        .query_one(
+            "SELECT max_open, initial_max_open FROM horsies.horsies_run_limits \
+             WHERE name = 'lim.seed'",
+            &[],
+        )
+        .await
+        .expect("the run limit row");
+    (row.get(0), row.get(1))
+}
+
+#[tokio::test]
+async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_changes_it() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let limit_of = |seed: i32| RunLimitDeclaration {
+        name: "lim.seed".to_owned(),
+        initial_max_open: seed,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+    };
+    let mut first = empty_request("seed-first");
+    first.run_limits.push(limit_of(5));
+    register_worker(&mut client, &first)
+        .await
+        .expect("the first registration");
+    assert_eq!(seeds_of_the_limit(&client).await, (5, 5));
+
+    client
+        .execute(
+            "UPDATE horsies.horsies_run_limits SET max_open = 8 WHERE name = 'lim.seed'",
+            &[],
+        )
+        .await
+        .expect("an operator raises the bound");
+    let mut second = empty_request("seed-second");
+    second.run_limits.push(limit_of(3));
+    register_worker(&mut client, &second)
+        .await
+        .expect("the second registration");
+    assert_eq!(
+        seeds_of_the_limit(&client).await,
+        (8, 5),
+        "the bound is the operator's and the seed is the first one"
+    );
+    db.drop().await;
 }

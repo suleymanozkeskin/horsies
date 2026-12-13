@@ -13,7 +13,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, WorkerIdentity,
+    TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::db::CorePool;
@@ -171,11 +171,8 @@ impl TaskSendFixture {
                 ),
                 TaskDeclaration {
                     name: "db_step_task".to_owned(),
-                    kind: TaskKind::DatabaseStep,
-                    queue_name: None,
-                    execution_mode: None,
+                    placement: TaskPlacement::DatabaseStep,
                     options: TaskOptionsSpec::from_encoded(b"db-step-options".to_vec()),
-                    run_limit: None,
                     published_value_names: vec![],
                 },
                 task_decl(
@@ -351,14 +348,15 @@ fn task_decl(
 ) -> TaskDeclaration {
     TaskDeclaration {
         name: name.to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some(queue.to_owned()),
-        execution_mode: Some(mode),
+        placement: TaskPlacement::Queued {
+            queue_name: queue.to_owned(),
+            execution_mode: mode,
+            run_limit: limit.map(|(limit_name, scope)| RunLimitBinding {
+                limit_name: limit_name.to_owned(),
+                scope,
+            }),
+        },
         options: TaskOptionsSpec::from_encoded(format!("opts:{name}").into_bytes()),
-        run_limit: limit.map(|(limit_name, scope)| RunLimitBinding {
-            limit_name: limit_name.to_owned(),
-            scope,
-        }),
         published_value_names: vec![],
     }
 }

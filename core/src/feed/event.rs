@@ -26,6 +26,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::core::task::error::ErrorCodeText;
 
 use crate::catalog::{
@@ -288,6 +289,7 @@ pub(crate) enum WorkflowRunEvent {
         run: Uuid,
         event_seq: i64,
         step: FeedField<u32>,
+        kind: FeedField<WorkflowStepKind>,
     },
     ChildStepReleased {
         run: Uuid,

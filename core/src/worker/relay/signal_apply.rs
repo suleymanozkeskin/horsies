@@ -42,7 +42,9 @@ use crate::broker::outbox::{
     CallerCommandAnswerCode, HeldMatchKey, HeldSignalCommand, HeldSignalKind, HeldSignalValues,
     SignalRefusedAtApply,
 };
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
+};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::SIGNAL_OR_START_TRIES;
 use crate::core::value_codec::{
@@ -54,7 +56,7 @@ use crate::workflow_engine::signals::{
     prepare_held_signal_or_start, prepare_match_key, signal_or_start_in_tx, HeldSignalParts,
     PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalApplyOutcome, SignalMatchKey,
     SignalOrStartAnswer, SignalOrStartError, SignalOrStartRefusal, SignalOrStartTry, SignalRefusal,
-    SignalSendAnswer, SignalSendError,
+    SignalSendAnswer, SignalSendError, SignalTargetKnowledge,
 };
 
 /// The inputs of one held signal apply.
@@ -225,13 +227,14 @@ fn plain_values(
 fn plain_signal(
     codec: Option<&dyn ValueCodec>,
     command_id: Uuid,
-    target: WorkflowRunLocation,
+    (target, target_knowledge): (WorkflowRunLocation, SignalTargetKnowledge),
     expected_workflow_name: String,
     values: HeldSignalValues,
 ) -> Result<PreparedSignal, CallRefusedAtApply> {
     let (payload_plain, match_key) = plain_values(codec, command_id, &values)?;
     Ok(PreparedSignal::from_held(HeldSignalParts {
         target,
+        target_knowledge,
         expected_workflow_name,
         signal_name: values.signal_name,
         payload_plain,
@@ -251,10 +254,17 @@ fn plain_call(
     match command {
         HeldSignalCommand::Signal {
             target,
+            target_knowledge,
             expected_workflow_name,
             values,
-        } => plain_signal(codec, command_id, target, expected_workflow_name, values)
-            .map(|signal| PlainCall::Signal(Box::new(signal))),
+        } => plain_signal(
+            codec,
+            command_id,
+            (target, target_knowledge),
+            expected_workflow_name,
+            values,
+        )
+        .map(|signal| PlainCall::Signal(Box::new(signal))),
         HeldSignalCommand::SignalOrStart { start, values } => {
             if start.workflow_run_id != command_id {
                 return Err(CallRefusedAtApply::PayloadMalformed);
@@ -264,7 +274,13 @@ fn plain_call(
                 retention_class_id: start.retention_class_id,
             };
             let expected = start.workflow_name.clone();
-            let signal = plain_signal(codec, command_id, new_run, expected, values)?;
+            let signal = plain_signal(
+                codec,
+                command_id,
+                (new_run, SignalTargetKnowledge::Located),
+                expected,
+                values,
+            )?;
             prepare_held_signal_or_start(*start, signal)
                 .map(|prepared| PlainCall::SignalOrStart(Box::new(prepared)))
                 .map_err(|_| CallRefusedAtApply::PayloadMalformed)
@@ -276,11 +292,47 @@ fn plain_call(
 // Kind 2: the signal
 // ---------------------------------------------------------------------------
 
-async fn apply_signal(
+/// The signal with its receiving run found. A signal whose run the call did
+/// not find (the run may start in the caller's own transaction, applied
+/// before this call) finds the run here, under the lock order of the relay:
+/// the retention class of the run replaces the class that holds the call.
+///
+/// Errors: the refusal that stores an absent run, or the failure of the read.
+async fn located_signal(
     tx: &mut Transaction<'_>,
     apply: &HeldSignalApply<'_>,
     prepared: &PreparedSignal,
+) -> Result<Result<PreparedSignal, CallRefusedAtApply>, RelayError> {
+    match prepared.target_knowledge() {
+        SignalTargetKnowledge::Located => Ok(Ok(prepared.clone())),
+        SignalTargetKnowledge::NotYetLocated => {
+            let run_id = prepared.target().workflow_run_id;
+            let found = locate_workflow_run_in(tx, apply.log, run_id, apply.deadline)
+                .await
+                .map_err(|error| RelayError::Broker(error.into_broker()))?;
+            Ok(match found {
+                WorkflowReadOutcome::Found(location) => {
+                    let mut located = prepared.clone();
+                    located.target = location;
+                    located.target_knowledge = SignalTargetKnowledge::Located;
+                    Ok(located)
+                }
+                WorkflowReadOutcome::Absent(reason) => Err(absence_refusal(run_id, reason)),
+            })
+        }
+    }
+}
+
+async fn apply_signal(
+    tx: &mut Transaction<'_>,
+    apply: &HeldSignalApply<'_>,
+    held: &PreparedSignal,
 ) -> Result<ApplyDisposition, RelayError> {
+    let located = match located_signal(tx, apply, held).await? {
+        Ok(located) => located,
+        Err(refusal) => return Ok(ApplyDisposition::Refused(refusal)),
+    };
+    let prepared = &located;
     let receiver = prepared.target();
     let locked =
         lock_run_exclusive_in(tx, apply.log, receiver.workflow_run_id, apply.deadline).await;
