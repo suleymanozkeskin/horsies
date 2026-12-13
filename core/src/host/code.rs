@@ -88,8 +88,15 @@ pub enum StoredValueOwner {
         name: RegisteredName,
         version: WorkflowVersionNumber,
     },
-    /// The input that a code schedule stores.
-    ScheduleInput(RegisteredName),
+    /// The input of a task: the stored input of a data schedule whose target
+    /// is the task.
+    TaskInput(RegisteredName),
+    /// The input of a workflow version: the stored input of a data schedule
+    /// whose target is the workflow, at its newest version of this build.
+    WorkflowInput {
+        name: RegisteredName,
+        version: WorkflowVersionNumber,
+    },
 }
 
 /// Why a stored value does not fit the type of this build.

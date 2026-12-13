@@ -189,7 +189,7 @@ async fn connection_findings(
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
 ) -> Vec<LiveFinding> {
-    if inputs.config.database.pgbouncer_transaction_mode {
+    if inputs.config.database.pgbouncer_transaction_mode() {
         // Pooled client connections do not map 1:1 to server backends.
         return Vec::new();
     }

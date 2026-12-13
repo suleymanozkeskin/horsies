@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::check::blueprint::BuiltBlueprint;
+use crate::check::inputs::{DurableBodyScan, TaskCheckDeclaration};
 use crate::check::problem_code::CheckProblemCode;
 use crate::client::{ClientConfig, ClientConfigData};
 use crate::host::AppCode;
@@ -177,6 +178,10 @@ pub struct ClientInputs {
     pub host_problems: Vec<CheckProblem>,
     /// The graphs that the builders gave for their check inputs.
     pub blueprints: Vec<BuiltBlueprint>,
+    /// The retry, timeout and error codes of each task.
+    pub task_checks: Vec<TaskCheckDeclaration>,
+    /// The scan of the body of each durable function version.
+    pub body_scans: Vec<DurableBodyScan>,
 }
 
 /// Inputs that passed every static check. Only the code of [`crate::check`]

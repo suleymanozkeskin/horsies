@@ -189,7 +189,7 @@ fn the_code_of_an_app_gives_back_what_its_parts_hold() {
     });
     assert!(code.value_type_check(&owner).is_some());
     assert!(code
-        .value_type_check(&StoredValueOwner::ScheduleInput(
+        .value_type_check(&StoredValueOwner::TaskInput(
             RegisteredName::new("t.a".to_owned()).expect("a short name")
         ))
         .is_none());

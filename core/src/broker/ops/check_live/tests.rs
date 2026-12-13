@@ -182,7 +182,7 @@ fn empty_host() -> AppCode {
 fn depends_on_the_server(finding: &LiveFinding) -> bool {
     matches!(
         finding,
-        LiveFinding::SynchronousReplicationOff
+        LiveFinding::SynchronousReplicationOff { .. }
             | LiveFinding::IdleTransactionTimeoutOff
             | LiveFinding::AutovacuumNaptimeAboveOneSecond { .. }
     )
@@ -844,6 +844,7 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 // ---------------------------------------------------------------------------
 
 use super::settings::{findings_of_settings, read_server_settings, ServerSettings};
+use super::{SynchronousCommit, SynchronousReplicationGap};
 use crate::broker::registries::{
     register_worker, RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
@@ -855,6 +856,7 @@ use crate::workflow_engine::graph_runtime::{GraphBuildContext, GraphBuilder, Gra
 fn standard_settings() -> ServerSettings {
     ServerSettings {
         standby_names: "standby".to_owned(),
+        synchronous_commit: SynchronousCommit::On,
         idle_timeout: Duration::from_secs(10),
         naptime: Duration::from_secs(1),
     }
@@ -866,11 +868,54 @@ fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_find
         standby_names: String::new(),
         ..standard_settings()
     };
-    assert_eq!(
-        findings_of_settings(&none, WakeUpTimeLimit::NoWorker).len(),
-        1
-    );
+    assert!(matches!(
+        findings_of_settings(&none, WakeUpTimeLimit::NoWorker).as_slice(),
+        [LiveFinding::SynchronousReplicationOff {
+            cause: SynchronousReplicationGap::NoStandbyNames
+        }]
+    ));
     assert!(findings_of_settings(&standard_settings(), WakeUpTimeLimit::NoWorker).is_empty());
+}
+
+#[test]
+fn a_blank_standby_list_is_the_synchronous_replication_off_finding() {
+    let blank = ServerSettings {
+        standby_names: "  ".to_owned(),
+        ..standard_settings()
+    };
+    assert!(matches!(
+        findings_of_settings(&blank, WakeUpTimeLimit::NoWorker).as_slice(),
+        [LiveFinding::SynchronousReplicationOff {
+            cause: SynchronousReplicationGap::NoStandbyNames
+        }]
+    ));
+}
+
+#[test]
+fn a_standby_that_a_commit_does_not_wait_for_is_the_synchronous_replication_off_finding() {
+    for commit in [SynchronousCommit::Off, SynchronousCommit::Local] {
+        let settings = ServerSettings {
+            synchronous_commit: commit,
+            ..standard_settings()
+        };
+        assert!(matches!(
+            findings_of_settings(&settings, WakeUpTimeLimit::NoWorker).as_slice(),
+            [LiveFinding::SynchronousReplicationOff {
+                cause: SynchronousReplicationGap::CommitDoesNotWait { .. }
+            }]
+        ));
+    }
+    for commit in [
+        SynchronousCommit::RemoteWrite,
+        SynchronousCommit::On,
+        SynchronousCommit::RemoteApply,
+    ] {
+        let settings = ServerSettings {
+            synchronous_commit: commit,
+            ..standard_settings()
+        };
+        assert!(findings_of_settings(&settings, WakeUpTimeLimit::NoWorker).is_empty());
+    }
 }
 
 #[test]
@@ -1277,10 +1322,11 @@ async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
 }
 
 #[tokio::test]
-async fn a_claimed_task_run_of_a_dead_worker_is_task_runs_without_live_worker() {
+async fn waiting_task_runs_of_a_task_that_a_dead_worker_registered_are_task_runs_without_live_worker(
+) {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    let task_run_id = send_plain_task(&fx).await;
+    let _task_run_id = send_plain_task(&fx).await;
     let config = config_of(fx.pool.url());
     let request = declared(&[], &[]);
     let inputs = LiveCheckInputs {
@@ -1293,15 +1339,6 @@ async fn a_claimed_task_run_of_a_dead_worker_is_task_runs_without_live_worker() 
         host: &empty_host(),
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     };
-    let claim = "UPDATE horsies.horsies_attempt_queue SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
-                 WHERE task_run_id = $1";
-    client
-        .execute(claim, &[&task_run_id, &fx.ids.worker_id])
-        .await
-        .expect("claim the attempt");
     let live = findings_of(&fx, &inputs).await;
     assert!(!live
         .iter()
@@ -1412,34 +1449,53 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
     );
 }
 
-#[tokio::test]
-async fn a_stored_schedule_input_that_the_type_rejects_is_schedule_stored_input_does_not_fit() {
-    let harness = GraphTestHarness::default_harness().await;
+async fn schedule_input_finding_found(
+    harness: &GraphTestHarness,
+    stored: &RegistrationRequest,
+    host: &AppCode,
+) -> bool {
     let config = config_of(harness.db.url());
+    let inputs = LiveCheckInputs {
+        declared: stored,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host,
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
+        .await
+        .expect("the live check runs");
+    matches!(answer, LiveCheckAnswer::Problems(ref list)
+        if list.iter().any(|f| matches!(f, LiveFinding::ScheduleStoredInputDoesNotFit { .. })))
+}
+
+#[tokio::test]
+async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_stored_input_does_not_fit(
+) {
+    let harness = GraphTestHarness::default_harness().await;
     let mut stored = own_registry();
     stored.retention_classes = vec![task_retention()];
     stored.code_schedules = vec![code_schedule("sched.input", task_retention())];
     register(&harness, &stored).await;
     let accepting = empty_host();
-    let rejecting = host_with(StoredValueOwner::ScheduleInput(name("sched.input")), vec![]);
-    for (host, expected) in [(&accepting, false), (&rejecting, true)] {
-        let inputs = LiveCheckInputs {
-            declared: &stored,
-            config: &config,
-            workload: WorkerWorkloadKind::WithWorkflows,
-            codec: None,
-            sample: DecodeSample::new(10).expect("a sample"),
-            separate_databases: &[],
-            host,
-            wake_up_time_limit: WakeUpTimeLimit::NoWorker,
-        };
-        let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
-            .await
-            .expect("the live check runs");
-        let found = matches!(answer, LiveCheckAnswer::Problems(ref list)
-            if list.iter().any(|f| matches!(f, LiveFinding::ScheduleStoredInputDoesNotFit { .. })));
-        assert_eq!(found, expected);
-    }
+    let rejecting = host_with(StoredValueOwner::TaskInput(name("t.live")), vec![]);
+    assert!(
+        !schedule_input_finding_found(&harness, &stored, &rejecting).await,
+        "a schedule of code is written again by the registration: it is not read"
+    );
+    let client = crate::test_support::connect(harness.db.url()).await;
+    client
+        .batch_execute(
+            "SET session_replication_role = replica; \
+             UPDATE horsies.horsies_schedule_definitions SET owner = 2, command_id = gen_random_uuid();",
+        )
+        .await
+        .expect("make the schedule a data schedule");
+    assert!(!schedule_input_finding_found(&harness, &stored, &accepting).await);
+    assert!(schedule_input_finding_found(&harness, &stored, &rejecting).await);
     harness.teardown().await;
 }
 
@@ -1555,18 +1611,56 @@ async fn a_separate_database_with_an_old_outbox_table_is_app_database_outbox_sch
 }
 
 #[test]
+fn the_server_settings_that_bound_a_frozen_holder_and_an_unreadable_app_database_block_a_deploy() {
+    use super::live_problems_of;
+    use crate::check::CheckSeverity;
+    let blocking = [
+        LiveFinding::IdleTransactionTimeoutOff,
+        LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
+            idle_timeout: Duration::from_secs(70),
+            wake_up_time_limit: Duration::from_secs(60),
+        },
+        LiveFinding::AppDatabaseUnreadable {
+            database: crate::core::config::app_databases::AppDatabaseName::parse("app")
+                .expect("a name"),
+            cause: "refused".to_owned(),
+        },
+    ];
+    for finding in &blocking {
+        assert_eq!(
+            live_problems_of(finding).severity,
+            CheckSeverity::Problem,
+            "{finding:?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_codec_that_cannot_decode_a_sample_is_a_finding_that_does_not_block() {
+    use super::live_problems_of;
+    use crate::check::CheckSeverity;
+    let finding = LiveFinding::ValueCodecCannotDecode {
+        task_run_id: uuid::Uuid::from_u128(1),
+        cause: crate::core::value_codec::ValueCodecError::MalformedHeader { header: None },
+    };
+    assert_eq!(live_problems_of(&finding).severity, CheckSeverity::Finding);
+}
+
+#[test]
 fn every_live_finding_has_a_problem_with_a_live_code() {
     use super::live_problems_of;
     use crate::check::CheckOrigin;
     let samples = [
-        LiveFinding::SynchronousReplicationOff,
+        LiveFinding::SynchronousReplicationOff {
+            cause: SynchronousReplicationGap::NoStandbyNames,
+        },
         LiveFinding::IdleTransactionTimeoutOff,
         LiveFinding::ChildProcessExitNotSeen {
             worker_id: 1,
             child_pid: 2,
         },
         LiveFinding::TaskRunsWithoutLiveWorker {
-            worker_id: 1,
+            task: "t".to_owned(),
             task_runs: 2,
         },
         LiveFinding::RegistryConflict(RegistryConflict::EndHookTargetMaximum { rows: 5 }),

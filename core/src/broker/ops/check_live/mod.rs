@@ -133,14 +133,25 @@ pub struct LiveCheckInputs<'a> {
     pub wake_up_time_limit: WakeUpTimeLimit,
 }
 
-/// The wake-up time limit that the idle transaction timeout of the server is
-/// compared with.
+pub use crate::check::WakeUpTimeLimit;
+
+/// The `synchronous_commit` setting of the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeUpTimeLimit {
-    /// The config has a worker, with this wake-up time limit.
-    OfWorker(std::time::Duration),
-    /// The config has no worker: no time limit to compare with.
-    NoWorker,
+pub enum SynchronousCommit {
+    Off,
+    Local,
+    RemoteWrite,
+    On,
+    RemoteApply,
+}
+
+/// Why a commit does not wait for a synchronous standby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynchronousReplicationGap {
+    /// `synchronous_standby_names` names no standby.
+    NoStandbyNames,
+    /// A standby is named, and `synchronous_commit` makes a commit not wait for it.
+    CommitDoesNotWait { commit: SynchronousCommit },
 }
 
 /// What a problem of a deploy is about, one variant per problem.
@@ -220,9 +231,9 @@ pub enum LiveFinding {
         queue: String,
         execution: crate::core::task::Execution,
     },
-    /// The server has no synchronous standby: a commit is not replicated
+    /// A commit does not wait for a synchronous standby: it is not replicated
     /// before it is acknowledged.
-    SynchronousReplicationOff,
+    SynchronousReplicationOff { cause: SynchronousReplicationGap },
     /// The server does not end idle transactions.
     IdleTransactionTimeoutOff,
     /// The server ends idle transactions only after the wake-up time limit or
@@ -257,8 +268,8 @@ pub enum LiveFinding {
     },
     /// A live worker killed a child process and saw no exit.
     ChildProcessExitNotSeen { worker_id: i32, child_pid: i32 },
-    /// A worker that was declared dead still holds claimed or begun task runs.
-    TaskRunsWithoutLiveWorker { worker_id: i32, task_runs: u64 },
+    /// Task runs wait for a task whose registering worker is dead.
+    TaskRunsWithoutLiveWorker { task: String, task_runs: u64 },
     /// A registration of this build would meet a conflict with the registry.
     RegistryConflict(RegistryConflict),
     /// The outbox table of the separate app database is not the table of this

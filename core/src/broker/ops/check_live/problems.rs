@@ -13,7 +13,7 @@
     clippy::unused_result_ok
 )]
 
-use super::{LiveFinding, RegistryConflict, TaskReference};
+use super::{LiveFinding, RegistryConflict, SynchronousReplicationGap, TaskReference};
 use crate::check::{CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, ProblemList};
 use crate::host::StoredValueOwner;
 
@@ -41,7 +41,10 @@ fn owner_subject(owner: &StoredValueOwner) -> String {
         StoredValueOwner::WorkflowOutcome { name, version } => {
             format!("workflow {} version {}", name.as_str(), version.get())
         }
-        StoredValueOwner::ScheduleInput(name) => format!("schedule {}", name.as_str()),
+        StoredValueOwner::TaskInput(name) => format!("task {} input", name.as_str()),
+        StoredValueOwner::WorkflowInput { name, version } => {
+            format!("workflow {} version {} input", name.as_str(), version.get())
+        }
     }
 }
 
@@ -144,7 +147,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
         ),
         LiveFinding::ValueCodecCannotDecode {
             task_run_id, cause, ..
-        } => problem(
+        } => advice(
             CheckProblemCode::ValueCodecCannotDecode,
             &format!("task run {task_run_id}"),
             &cause.to_string(),
@@ -159,7 +162,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             database.as_str(),
             "the database has no outbox table",
         ),
-        LiveFinding::AppDatabaseUnreadable { database, cause } => advice(
+        LiveFinding::AppDatabaseUnreadable { database, cause } => problem(
             CheckProblemCode::AppDatabaseUnreadable,
             database.as_str(),
             cause,
@@ -197,12 +200,19 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             &format!("queue {queue} {execution}"),
             "work waits and no live worker serves the route",
         ),
-        LiveFinding::SynchronousReplicationOff => advice(
+        LiveFinding::SynchronousReplicationOff { cause } => advice(
             CheckProblemCode::SynchronousReplicationOff,
             "server",
-            "synchronous_standby_names is empty: no commit waits for a standby",
+            &match cause {
+                SynchronousReplicationGap::NoStandbyNames => {
+                    "synchronous_standby_names names no standby: no commit waits for one".to_owned()
+                }
+                SynchronousReplicationGap::CommitDoesNotWait { commit } => format!(
+                    "synchronous_commit is {commit:?}: a commit does not wait for the standby"
+                ),
+            },
         ),
-        LiveFinding::IdleTransactionTimeoutOff => advice(
+        LiveFinding::IdleTransactionTimeoutOff => problem(
             CheckProblemCode::IdleTransactionTimeoutOff,
             "server",
             "idle_in_transaction_session_timeout is 0: a frozen client holds its locks",
@@ -210,7 +220,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
         LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
             idle_timeout,
             wake_up_time_limit,
-        } => advice(
+        } => problem(
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
             "server",
             &format!(
@@ -268,13 +278,10 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             &format!("worker {worker_id}"),
             &format!("child process {child_pid} was killed and its exit was not seen"),
         ),
-        LiveFinding::TaskRunsWithoutLiveWorker {
-            worker_id,
-            task_runs,
-        } => advice(
+        LiveFinding::TaskRunsWithoutLiveWorker { task, task_runs } => advice(
             CheckProblemCode::TaskRunsWithoutLiveWorker,
-            &format!("worker {worker_id}"),
-            &format!("{task_runs} claimed or begun task runs belong to a dead worker"),
+            task,
+            &format!("{task_runs} task runs wait, and the worker that registered the task is dead"),
         ),
         LiveFinding::RegistryConflict(conflict) => conflict_problem(conflict),
         LiveFinding::AppOutboxSchemaOld { database, detail } => problem(

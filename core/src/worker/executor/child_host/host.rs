@@ -562,20 +562,16 @@ pub(super) fn child_broker_config(
         .ok()
         .and_then(NonZeroU32::new)
         .expect("a child pool max_size is from 1 to MAX_CHILD_POOL_CONNECTIONS");
-    let (pgbouncer_transaction_mode, session_database) = match &connection.server_sessions {
-        ServerSessions::Kept => (false, SessionDatabase::SameAsDatabaseUrl),
+    let session_database = match &connection.server_sessions {
+        ServerSessions::Kept => SessionDatabase::SameAsDatabaseUrl,
         ServerSessions::PgBouncerTransactionMode {
             session_database_url,
-        } => (
-            true,
-            SessionDatabase::Separate {
-                url: session_database_url.as_str().to_owned(),
-            },
-        ),
+        } => SessionDatabase::Separate {
+            url: session_database_url.as_str().to_owned(),
+        },
     };
     PostgresConfig {
         session_database,
-        pgbouncer_transaction_mode,
         pool_pre_ping: pool.check,
         pool_timeout_seconds: CHILD_POOL_CHECKOUT_WAIT_SECONDS,
         pool_recycle: CHILD_POOL_MAX_AGE,
@@ -1674,7 +1670,7 @@ mod tests {
                 tcp_user_timeout: TcpUserTimeout::After(Duration::from_millis(1500)),
             }
         );
-        assert!(!config.pgbouncer_transaction_mode);
+        assert!(!config.pgbouncer_transaction_mode());
         assert_eq!(config.session_database, SessionDatabase::SameAsDatabaseUrl);
     }
 
@@ -1691,7 +1687,7 @@ mod tests {
             },
         };
         let config = child_broker_config(URL, &connection, child_pool(2, false));
-        assert!(config.pgbouncer_transaction_mode);
+        assert!(config.pgbouncer_transaction_mode());
         assert_eq!(config.effective_session_database_url(), SESSION_URL);
         assert_eq!(
             config.socket_settings(),

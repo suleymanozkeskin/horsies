@@ -17,12 +17,13 @@ use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, Worke
 use crate::core::PostgresConfigError;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
-    ClusterWideCap, Isolated, PoolMaxSize, Queues, SchedulerChoice, SharedAsync, SharedThread,
+    ClusterWideCap, Isolated, PoolMaxSize, Queues, SharedAsync, SharedThread,
     WakeUpCrashLimitChoice, WorkerManifest, WorkerProfileManifest,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
-/// has `DATABASE_URL_MALFORMED`; a setting outside its bound has
+/// has `DATABASE_URL_MALFORMED`; a session URL that is the database URL has
+/// `POOLER_SESSION_URL_EQUALS_DATABASE_URL`; a setting outside its bound has
 /// `VALUE_OUT_OF_BOUND`. Pure.
 pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProblemCode {
     match refusal {
@@ -30,10 +31,11 @@ pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProb
         ConnectInputsRefused::Sizing { .. } => CheckProblemCode::ValueOutOfBound,
         ConnectInputsRefused::Config(cause) => match cause {
             PostgresConfigError::InvalidUrlScheme(_)
-            | PostgresConfigError::InvalidSessionUrlScheme(_)
-            | PostgresConfigError::MissingSessionDatabase
-            | PostgresConfigError::SessionUrlIsTransactionPoolUrl => {
+            | PostgresConfigError::InvalidSessionUrlScheme(_) => {
                 CheckProblemCode::DatabaseUrlMalformed
+            }
+            PostgresConfigError::SessionUrlIsTransactionPoolUrl => {
+                CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl
             }
             PostgresConfigError::SocketValueOutOfBounds(_) => CheckProblemCode::ValueOutOfBound,
         },
@@ -62,7 +64,8 @@ pub(crate) fn database_problems(
     }
 }
 
-/// The problems of the worker and the scheduler of the config.
+/// The problems of the worker of the config. A process with no worker or no
+/// scheduler has none: the definitions are shared by every process of an app.
 pub(crate) fn worker_problems(config: &ClientConfigData, defs: &AppDefinitions, found: &mut Found) {
     if let WorkerChoice::Worker(manifest) = &config.worker {
         recovery_problems(manifest, defs, found);
@@ -70,14 +73,6 @@ pub(crate) fn worker_problems(config: &ClientConfigData, defs: &AppDefinitions, 
         for (name, profile) in &manifest.profiles {
             profile_problems(name, profile, found);
         }
-    }
-    match (&config.scheduler, defs.code_schedules.is_empty()) {
-        (SchedulerChoice::NoScheduler, false) => found.add(
-            CheckProblemCode::SchedulerConfigMissing,
-            "scheduler",
-            "the definitions have code schedules and the config runs no scheduler",
-        ),
-        (SchedulerChoice::NoScheduler, true) | (SchedulerChoice::RunScheduler { .. }, _) => {}
     }
 }
 
@@ -92,15 +87,20 @@ fn recovery_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &m
             &format!("self_stop_after is {self_stop} ms; the beat interval is {beat} ms"),
         );
     }
-    if defs.workflow_versions.is_empty() {
-        return;
-    }
-    if matches!(recovery.wake_up_crash_limit, WakeUpCrashLimitChoice::NotSet) {
-        found.add(
-            CheckProblemCode::WorkflowPolicyMissing,
-            "worker",
-            "the definitions have workflows and the worker has no wake-up crash limit",
-        );
+    match (
+        &recovery.wake_up_crash_limit,
+        defs.workflow_versions.is_empty(),
+    ) {
+        (WakeUpCrashLimitChoice::NotSet, false) => {
+            found.add(
+                CheckProblemCode::WorkflowPolicyMissing,
+                "worker",
+                "the definitions have workflows and the worker has no wake-up crash limit",
+            );
+            return;
+        }
+        (WakeUpCrashLimitChoice::NotSet, true) => return,
+        (WakeUpCrashLimitChoice::Limit { .. }, _) => {}
     }
     let slice = recovery.wake_up_time_slice_ms.0.get();
     let linger = recovery.wake_up_linger_ms.0.get();

@@ -258,4 +258,12 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
     ServerConnectionLimitUnreadable,
+    /// A graph node reads the value of a node that its `waits_for` does not require to succeed.
+    NodeValueNotRequiredByWaitsFor,
+    /// A quorum of 0: a quorum must be at least 1.
+    QuorumNotAboveZero,
+    /// The pooler session URL is the same URL as the database URL.
+    PoolerSessionUrlEqualsDatabaseUrl,
+    /// A duration is not a whole number of microseconds.
+    DurationNotWholeMicroseconds,
 }

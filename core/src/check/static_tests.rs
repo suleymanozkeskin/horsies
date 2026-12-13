@@ -27,6 +27,7 @@ use crate::broker::registries::{
     WorkflowRunDeadline, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
     TEST_DURABLE_SEGMENT_LIMIT,
 };
+use crate::catalog::BuiltInCode;
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
 use crate::client::{TelemetrySettings, WorkerChoice};
 use crate::core::config::app_databases::AppDatabasesManifest;
@@ -220,10 +221,13 @@ fn code_of(defs: &AppDefinitions) -> AppCode {
 struct Fixture {
     defs: AppDefinitions,
     blueprints: Vec<BuiltBlueprint>,
+    task_checks: Vec<TaskCheckDeclaration>,
+    body_scans: Vec<DurableBodyScan>,
     family: ClientFamily,
     code: Option<AppCode>,
     manifest: Value,
     database_url: String,
+    session_url: Option<String>,
     scheduler: SchedulerChoice,
 }
 
@@ -234,12 +238,16 @@ impl Fixture {
             blueprints: vec![BuiltBlueprint {
                 workflow_name: "wf.g".to_owned(),
                 version: 1,
+                check_input: Vec::new(),
                 blueprint: one_task_blueprint(),
             }],
+            task_checks: Vec::new(),
+            body_scans: Vec::new(),
             family: ClientFamily::Python,
             code: None,
             manifest: manifest(&json!({"batch": full_profile()}), &named("batch")),
             database_url: "postgresql://u@h/d".to_owned(),
+            session_url: None,
             scheduler: SchedulerChoice::NoScheduler,
         }
     }
@@ -248,7 +256,10 @@ impl Fixture {
         let code = self.code.unwrap_or_else(|| code_of(&self.defs));
         let worker = WorkerChoice::Worker(Box::new(parsed(&self.manifest)));
         let config = ClientConfigData {
-            database: PostgresConfig::from_database_url(self.database_url),
+            database: match self.session_url {
+                Some(session) => PostgresConfig::from_pgbouncer_urls(self.database_url, session),
+                None => PostgresConfig::from_database_url(self.database_url),
+            },
             app_databases: AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
             worker,
             scheduler: self.scheduler,
@@ -267,6 +278,8 @@ impl Fixture {
             code,
             host_problems: Vec::new(),
             blueprints: self.blueprints,
+            task_checks: self.task_checks,
+            body_scans: self.body_scans,
         };
         match check_client(inputs) {
             Ok(_) => Vec::new(),
@@ -676,8 +689,8 @@ rule_case!(
 );
 
 rule_case!(
-    the_end_request_on_a_graph_is_signal_reply_on_graph,
-    SignalReplyOnGraph,
+    the_end_request_on_a_graph_is_signal_name_reserved,
+    SignalNameReserved,
     |f| {
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
@@ -710,16 +723,37 @@ rule_case!(
     }
 );
 
-fn with_retry_for(codes: &[&str]) -> TaskOptionsSpec {
-    let text = json!({"retry_policy": {"max_retries": 1, "retry_for": codes}}).to_string();
-    TaskOptionsSpec::from_encoded(text.into_bytes())
+fn retry_check(
+    task: &str,
+    declared: &[&str],
+    codes: Vec<RetryCodeDeclaration>,
+) -> TaskCheckDeclaration {
+    TaskCheckDeclaration {
+        task_name: task.to_owned(),
+        timeout: Duration::from_secs(30),
+        declared_error_codes: declared.iter().map(|code| (*code).to_owned()).collect(),
+        retry: RetryDeclaration::RetryOn { codes },
+    }
+}
+
+fn declared(code: &str) -> RetryCodeDeclaration {
+    RetryCodeDeclaration::Declared(code.to_owned())
 }
 
 rule_case!(
-    a_retry_code_that_nobody_declares_is_retry_code_not_declared_by_task,
+    a_retry_code_that_the_task_does_not_declare_is_retry_code_not_declared_by_task,
     RetryCodeNotDeclaredByTask,
     |f| {
-        f.defs.tasks[0].options = with_retry_for(&["UNKNOWN_CODE"]);
+        f.task_checks = vec![retry_check("t.a", &[], vec![declared("MY_ERROR")])];
+    }
+);
+
+rule_case!(
+    a_built_in_code_that_a_retry_never_names_is_retry_code_not_declared_by_task,
+    RetryCodeNotDeclaredByTask,
+    |f| {
+        let code = RetryCodeDeclaration::BuiltIn(BuiltInCode::StepInputRefused);
+        f.task_checks = vec![retry_check("t.a", &[], vec![code])];
     }
 );
 
@@ -727,7 +761,28 @@ rule_case!(
     a_retry_code_named_twice_is_retry_code_named_twice,
     RetryCodeNamedTwice,
     |f| {
-        f.defs.tasks[0].options = with_retry_for(&["MY_ERROR", "MY_ERROR"]);
+        f.task_checks = vec![retry_check(
+            "t.a",
+            &["MY_ERROR"],
+            vec![declared("MY_ERROR"), declared("MY_ERROR")],
+        )];
+    }
+);
+
+rule_case!(
+    a_crash_retry_without_every_process_loss_code_is_certain_crash_retry_without_loss_codes,
+    CertainCrashRetryWithoutLossCodes,
+    |f| {
+        let crash = RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptCrashedItsChildProcess);
+        f.task_checks = vec![retry_check("t.a", &[], vec![crash])];
+    }
+);
+
+rule_case!(
+    a_task_check_of_a_task_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
+    DefinitionReferencedNotListed,
+    |f| {
+        f.task_checks = vec![retry_check("t.gone", &[], Vec::new())];
     }
 );
 
@@ -973,13 +1028,14 @@ rule_case!(
     }
 );
 
-rule_case!(
-    code_schedules_and_no_scheduler_are_scheduler_config_missing,
-    SchedulerConfigMissing,
-    |f| {
-        f.defs.code_schedules = vec![schedule("s", Vec::new())];
-    }
-);
+#[test]
+fn a_process_with_code_schedules_and_no_scheduler_has_no_scheduler_problem() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.code_schedules = vec![schedule("s", Vec::new())];
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::SchedulerConfigMissing));
+}
 
 rule_case!(
     a_prefetch_buffer_with_a_cluster_cap_is_cluster_cap_with_prefetch,
@@ -1028,3 +1084,386 @@ rule_case!(
         );
     }
 );
+
+// --- sibling codes of the causes that one code held ---
+
+fn value_reader(dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
+    let mut reader = GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+        spec.input_bindings = vec![NodeInputBinding::NodeValue {
+            field: "x".to_owned(),
+            source_step_seq: 0,
+        }];
+    }
+    reader
+}
+
+rule_case!(
+    a_value_of_a_dependency_that_waits_for_does_not_require_is_node_value_not_required_by_waits_for,
+    NodeValueNotRequiredByWaitsFor,
+    |f| {
+        let reader = value_reader(vec![GraphEdge::ended(0)]);
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![node(0, "a", vec![]), reader],
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+#[test]
+fn a_value_of_a_node_that_is_no_dependency_is_not_the_waits_for_code() {
+    let mut fixture = Fixture::clean();
+    set_blueprint(
+        &mut fixture,
+        bp(vec![node(0, "a", vec![]), value_reader(vec![])], both_end()),
+    );
+    let found = fixture.problems();
+    assert!(found.contains(&CheckProblemCode::NodeInputNotADependency));
+    assert!(!found.contains(&CheckProblemCode::NodeValueNotRequiredByWaitsFor));
+}
+
+rule_case!(
+    a_quorum_of_zero_is_quorum_not_above_zero,
+    QuorumNotAboveZero,
+    |f| {
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![node(0, "a", vec![])],
+                GraphEndRule::quorum_of(Some(0), 0, vec![GraphEdge::succeeded(0)]),
+            ),
+        );
+    }
+);
+
+#[test]
+fn a_quorum_of_zero_is_not_the_above_dependency_count_code() {
+    let mut fixture = Fixture::clean();
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![node(0, "a", vec![])],
+            GraphEndRule::quorum_of(Some(0), 0, vec![GraphEdge::succeeded(0)]),
+        ),
+    );
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::QuorumAboveDependencyCount));
+}
+
+rule_case!(
+    a_session_url_that_is_the_database_url_is_pooler_session_url_equals_database_url,
+    PoolerSessionUrlEqualsDatabaseUrl,
+    |f| {
+        f.session_url = Some(f.database_url.clone());
+    }
+);
+
+rule_case!(
+    a_run_deadline_with_nanoseconds_is_duration_not_whole_microseconds,
+    DurationNotWholeMicroseconds,
+    |f| {
+        f.defs.workflow_versions[0].run_deadline =
+            WorkflowRunDeadline::AfterDue(Duration::new(3_600, 1));
+    }
+);
+
+// --- the end hooks of a node ---
+
+fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
+    let mut only = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
+        spec.end_hooks = hooks;
+    }
+    set_blueprint(
+        f,
+        bp(
+            vec![only],
+            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        ),
+    );
+}
+
+rule_case!(
+    nine_end_hooks_of_a_node_are_end_hook_count_above_maximum,
+    EndHookCountAboveMaximum,
+    |f| {
+        set_node_hooks(&mut f, (0..9).map(|_| hook("t.b")).collect());
+    }
+);
+
+rule_case!(
+    an_end_hook_deadline_of_a_node_with_nanoseconds_is_duration_not_whole_microseconds,
+    DurationNotWholeMicroseconds,
+    |f| {
+        let late = HookTargetSpec::Task {
+            task_name: "t.b".to_owned(),
+            deadline: EndHookDeadline::AfterEnd(Duration::new(10, 1)),
+        };
+        set_node_hooks(&mut f, vec![late]);
+    }
+);
+
+rule_case!(
+    an_end_hook_deadline_of_a_node_of_zero_is_duration_not_above_zero,
+    DurationNotAboveZero,
+    |f| {
+        let zero = HookTargetSpec::Task {
+            task_name: "t.b".to_owned(),
+            deadline: EndHookDeadline::AfterEnd(Duration::ZERO),
+        };
+        set_node_hooks(&mut f, vec![zero]);
+    }
+);
+
+rule_case!(
+    an_end_hook_of_a_node_on_an_unlisted_task_is_definition_referenced_not_listed,
+    DefinitionReferencedNotListed,
+    |f| {
+        set_node_hooks(&mut f, vec![hook("t.gone")]);
+    }
+);
+
+rule_case!(
+    an_end_hook_of_a_node_on_a_keyed_task_is_run_limit_key_on_end_hook_target,
+    RunLimitKeyOnEndHookTarget,
+    |f| {
+        f.defs.run_limits = vec![limit("lim", RunLimitScope::InputField)];
+        f.defs.tasks[1].run_limit = bind("lim", RunLimitScope::InputField);
+        set_node_hooks(&mut f, vec![hook("t.b")]);
+    }
+);
+
+// --- a graph that starts itself ---
+
+/// The stored form of a plain JSON input: the plain codec header and the text.
+fn plain_json(text: &str) -> Vec<u8> {
+    let mut stored = vec![crate::core::value_codec::CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(text.as_bytes());
+    stored
+}
+
+fn self_starting_child(check_input: &[u8], dependencies: Vec<GraphEdge>) -> Fixture {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0]
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.g".to_owned()));
+    let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
+    spec.version = Some(1);
+    spec.static_input = Some(check_input.to_vec());
+    let child = GraphNodeSpec::child(0, "again", spec, dependencies);
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![child],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        ),
+    );
+    fixture.blueprints[0].check_input = check_input.to_vec();
+    fixture
+}
+
+#[test]
+fn a_graph_that_starts_itself_with_its_input_and_waits_for_nothing_is_graph_nests_itself_without_waits_for(
+) {
+    let found = self_starting_child(&plain_json("{\"n\":1}"), vec![]).problems();
+    assert!(found.contains(&CheckProblemCode::GraphNestsItselfWithoutWaitsFor));
+}
+
+#[test]
+fn a_graph_that_starts_itself_after_a_node_is_not_reported() {
+    let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
+    let first = node(0, "first", vec![]);
+    let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
+    spec.version = Some(1);
+    spec.static_input = Some(plain_json("{\"n\":1}"));
+    let child = GraphNodeSpec::child(1, "again", spec, vec![GraphEdge::succeeded(0)]);
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![first, child],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::GraphNestsItselfWithoutWaitsFor));
+}
+
+#[test]
+fn a_graph_that_starts_itself_with_another_input_is_not_reported() {
+    let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
+    fixture.blueprints[0].check_input = plain_json("{\"n\":2}");
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::GraphNestsItselfWithoutWaitsFor));
+}
+
+#[test]
+fn a_graph_that_starts_another_graph_is_not_reported() {
+    let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
+    fixture.defs.workflow_versions[0]
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.d".to_owned()));
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::ChildWorkflow(spec) =
+        &mut fixture.blueprints[0].blueprint.nodes[0].kind
+    {
+        spec.workflow_name = "wf.d".to_owned();
+    }
+    assert!(!fixture
+        .problems()
+        .contains(&CheckProblemCode::GraphNestsItselfWithoutWaitsFor));
+}
+
+// --- the scan of a durable body ---
+
+fn scan_of(fixture: &mut Fixture) -> &mut DurableBodyScan {
+    fixture.body_scans.push(DurableBodyScan {
+        workflow_name: "wf.d".to_owned(),
+        version: 1,
+        body_kind: BodyKind::Async,
+        step_calls: vec![WaitTarget::Task("t.a".to_owned())],
+        observed_calls: Vec::new(),
+        sent_calls: Vec::new(),
+        inline_step_tasks: Vec::new(),
+    });
+    fixture.body_scans.last_mut().expect("the scan just pushed")
+}
+
+#[test]
+fn a_scan_of_the_calls_that_the_version_lists_has_no_problem() {
+    let mut fixture = Fixture::clean();
+    scan_of(&mut fixture).inline_step_tasks = vec!["t.a".to_owned()];
+    assert_eq!(fixture.problems(), Vec::new());
+}
+
+rule_case!(
+    a_step_call_that_the_version_does_not_list_is_step_call_not_in_definitions,
+    StepCallNotInDefinitions,
+    |f| {
+        scan_of(&mut f).step_calls = vec![WaitTarget::Task("t.b".to_owned())];
+    }
+);
+
+rule_case!(
+    an_observed_run_that_the_version_does_not_list_is_observed_run_not_in_definitions,
+    ObservedRunNotInDefinitions,
+    |f| {
+        scan_of(&mut f).observed_calls = vec![WaitTarget::Workflow("wf.g".to_owned())];
+    }
+);
+
+rule_case!(
+    a_sent_run_that_the_version_does_not_list_is_sent_run_not_in_definitions,
+    SentRunNotInDefinitions,
+    |f| {
+        scan_of(&mut f).sent_calls = vec![WaitTarget::Task("t.a".to_owned())];
+    }
+);
+
+rule_case!(
+    a_scan_of_a_version_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
+    DefinitionReferencedNotListed,
+    |f| {
+        scan_of(&mut f).version = 9;
+    }
+);
+
+rule_case!(
+    a_blocking_durable_body_of_a_shared_async_version_is_execution_mode_body_kind_mismatch,
+    ExecutionModeBodyKindMismatch,
+    |f| {
+        scan_of(&mut f).body_kind = BodyKind::Blocking;
+    }
+);
+
+rule_case!(
+    an_inline_step_of_a_task_that_the_seat_cannot_run_is_inline_step_isolation_refused,
+    InlineStepIsolationRefused,
+    |f| {
+        scan_of(&mut f).inline_step_tasks = vec!["t.b".to_owned()];
+    }
+);
+
+rule_case!(
+    an_inline_step_of_a_limited_task_is_inline_step_of_limited_task,
+    InlineStepOfLimitedTask,
+    |f| {
+        f.defs.run_limits = vec![limit("lim", RunLimitScope::WholeLimit)];
+        f.defs.tasks[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
+        scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
+    }
+);
+
+rule_case!(
+    an_inline_step_of_a_task_that_publishes_is_inline_step_task_publishes_value,
+    InlineStepTaskPublishesValue,
+    |f| {
+        f.defs.tasks[0].published_value_names = vec!["out".to_owned()];
+        scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
+    }
+);
+
+rule_case!(
+    an_inline_step_with_a_timeout_not_below_the_wake_up_limit_is_inline_step_timeout_not_below_wake_up_time_limit,
+    InlineStepTimeoutNotBelowWakeUpTimeLimit,
+    |f| {
+        f.task_checks = vec![TaskCheckDeclaration {
+            task_name: "t.a".to_owned(),
+            timeout: Duration::from_secs(3_600),
+            declared_error_codes: Vec::new(),
+            retry: RetryDeclaration::NoRetry,
+        }];
+        scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
+    }
+);
+
+// --- the rules of the config that a process without a worker or a scheduler keeps ---
+
+#[test]
+fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_definitions() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions.clear();
+    fixture.defs.workflows.clear();
+    fixture.blueprints.clear();
+    patch(
+        &mut fixture,
+        &["recovery", "wake_up_time_slice_ms"],
+        json!(58_000),
+    );
+    assert!(fixture
+        .problems()
+        .contains(&CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit));
+}
+
+#[test]
+fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.cluster_settings.stored_value_limit = 1;
+    fixture.defs.code_schedules = vec![schedule("s", vec![0; 2_000])];
+    let found = fixture.problems();
+    assert!(found.contains(&CheckProblemCode::ValueOutOfBound));
+    assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
+    assert!(!found.contains(&CheckProblemCode::NodeInputTooLarge));
+}
+
+#[test]
+fn a_retry_policy_of_declared_and_retryable_codes_with_every_loss_code_is_clean() {
+    let mut codes = vec![
+        declared("MY_ERROR"),
+        RetryCodeDeclaration::BuiltIn(BuiltInCode::TaskTimeout),
+        RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptCrashedItsChildProcess),
+    ];
+    codes.extend(
+        crate::catalog::PROCESS_LOSS_CODES
+            .iter()
+            .copied()
+            .map(RetryCodeDeclaration::BuiltIn),
+    );
+    let mut fixture = Fixture::clean();
+    fixture.task_checks = vec![retry_check("t.a", &["MY_ERROR"], codes)];
+    assert_eq!(fixture.problems(), Vec::new());
+}

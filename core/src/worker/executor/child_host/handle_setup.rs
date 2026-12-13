@@ -54,17 +54,13 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
         .and_then(|count| PoolSize::try_from(count).ok())
         .expect("a child pool max_size is from 1 to MAX_CHILD_POOL_CONNECTIONS");
     let no_overflow = PoolConnections::try_from(0).expect("0 is a connection count");
-    let (session_database, pgbouncer_transaction_mode) = match &database.connection.server_sessions
-    {
-        ServerSessions::Kept => (SessionDatabase::SameAsDatabaseUrl, false),
+    let session_database = match &database.connection.server_sessions {
+        ServerSessions::Kept => SessionDatabase::SameAsDatabaseUrl,
         ServerSessions::PgBouncerTransactionMode {
             session_database_url,
-        } => (
-            SessionDatabase::Separate {
-                url: DatabaseUrl::new(session_database_url.as_str().to_owned()),
-            },
-            true,
-        ),
+        } => SessionDatabase::Separate {
+            url: DatabaseUrl::new(session_database_url.as_str().to_owned()),
+        },
     };
     Ok(ChildHandleSetup {
         manifest: ProducerManifest {
@@ -72,7 +68,6 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
             database: DatabaseManifest {
                 database_url: DatabaseUrl::new(database.database_url.as_str().to_owned()),
                 session_database,
-                pgbouncer_transaction_mode,
                 pool_pre_ping: pool.check,
                 pool_size: connections,
                 max_overflow: no_overflow,
@@ -157,7 +152,6 @@ mod tests {
             database.session_database,
             SessionDatabase::SameAsDatabaseUrl
         );
-        assert!(!database.pgbouncer_transaction_mode);
         assert!(database.pool_pre_ping);
         assert_eq!(database.pool_size.get(), 3);
         assert_eq!(database.max_overflow.get(), 0);
@@ -204,7 +198,6 @@ mod tests {
         ))
         .expect("a shared thread child with database config has a core handle setup");
         let database = &setup.manifest.database;
-        assert!(database.pgbouncer_transaction_mode);
         match &database.session_database {
             SessionDatabase::Separate { url } => {
                 assert_eq!(url.expose(), "postgresql://user:secret@direct/app");

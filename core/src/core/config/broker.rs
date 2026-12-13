@@ -34,8 +34,8 @@ pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 10;
 pub struct PostgresConfig {
     /// PostgreSQL runtime connection URL.
     ///
-    /// This may point at a PgBouncer transaction-pool endpoint when
-    /// `pgbouncer_transaction_mode` is true.
+    /// This points at a PgBouncer transaction-pool endpoint when
+    /// `session_database` is [`SessionDatabase::Separate`].
     pub database_url: String,
 
     /// Where the session pool connects: schema initialization, partition
@@ -44,20 +44,12 @@ pub struct PostgresConfig {
     ///
     /// PgBouncer transaction pooling cannot preserve session state for
     /// LISTEN/NOTIFY, so pooled runtime deployments must name a direct or
-    /// session-pooled URL here ([`SessionDatabase::Separate`]).
+    /// session-pooled URL here ([`SessionDatabase::Separate`]). A separate
+    /// session database is the PgBouncer transaction mode: SQLx's local
+    /// statement cache is off, and the pooler endpoint must have prepared
+    /// statement tracking enabled (`max_prepared_statements > 0`).
     #[serde(default)]
     pub session_database: SessionDatabase,
-
-    /// Configure the runtime pool for PgBouncer transaction pooling.
-    ///
-    /// SQLx uses protocol-level prepared statements for parameterized
-    /// Postgres queries. The PgBouncer endpoint must therefore have prepared
-    /// statement tracking enabled (`max_prepared_statements > 0`). This flag
-    /// disables SQLx's local statement cache and requires a separate
-    /// `session_database` so schema initialization and LISTEN/NOTIFY continue
-    /// to use a session-capable connection.
-    #[serde(default)]
-    pub pgbouncer_transaction_mode: bool,
 
     /// Whether to pre-ping the connection pool.
     #[serde(default = "default_true")]
@@ -165,10 +157,6 @@ impl std::fmt::Debug for PostgresConfig {
         f.debug_struct("PostgresConfig")
             .field("database_url", &mask_url(&self.database_url))
             .field("session_database", &self.session_database)
-            .field(
-                "pgbouncer_transaction_mode",
-                &self.pgbouncer_transaction_mode,
-            )
             .field("pool_pre_ping", &self.pool_pre_ping)
             .field("worker_pool_pre_ping", &self.worker_pool_pre_ping)
             .field("pool_size", &self.pool_size)
@@ -210,8 +198,6 @@ struct PostgresConfigWire {
     database_url: String,
     #[serde(default)]
     session_database: SessionDatabase,
-    #[serde(default)]
-    pgbouncer_transaction_mode: bool,
     #[serde(default = "default_true")]
     pool_pre_ping: bool,
     #[serde(default)]
@@ -249,7 +235,6 @@ impl<'de> Deserialize<'de> for PostgresConfig {
         Ok(Self {
             database_url: wire.database_url,
             session_database: wire.session_database,
-            pgbouncer_transaction_mode: wire.pgbouncer_transaction_mode,
             pool_pre_ping: wire.pool_pre_ping,
             worker_pool_pre_ping: wire.worker_pool_pre_ping,
             pool_size: wire.pool_size,
@@ -400,8 +385,6 @@ pub enum PostgresConfigError {
          write 'postgresql://' instead"
     )]
     InvalidSessionUrlScheme(String),
-    #[error("pgbouncer_transaction_mode=true requires a separate session_database for schema initialization, partition maintenance, and LISTEN/NOTIFY")]
-    MissingSessionDatabase,
     #[error(
         "session_database must not use the transaction-pool URL: partition maintenance \
          and LISTEN require PostgreSQL session affinity; use a direct or session-capable \
@@ -436,7 +419,6 @@ impl PostgresConfig {
         Self {
             database_url: url.into(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: default_true(),
             worker_pool_pre_ping: false,
             pool_size: default_pool_size(),
@@ -469,8 +451,13 @@ impl PostgresConfig {
         config.session_database = SessionDatabase::Separate {
             url: session_database_url.into(),
         };
-        config.pgbouncer_transaction_mode = true;
         config
+    }
+
+    /// Whether the pool runs in PgBouncer transaction mode: the config names a
+    /// separate session database.
+    pub fn pgbouncer_transaction_mode(&self) -> bool {
+        matches!(self.session_database, SessionDatabase::Separate { .. })
     }
 
     /// Return the URL used for schema initialization, partition maintenance,
@@ -508,8 +495,8 @@ impl PostgresConfig {
     /// Validate the configuration.
     ///
     /// Accepts only the `postgresql://` and `postgres://` schemes for both
-    /// URLs. In PgBouncer transaction mode, requires a separate session
-    /// database whose URL differs from `database_url`. Then refuses the
+    /// URLs. A separate session database (the PgBouncer transaction mode)
+    /// has a URL that differs from `database_url`. Then refuses the
     /// first TCP keepalive or user timeout value outside its bound
     /// ([`PostgresConfigError::SocketValueOutOfBounds`]).
     pub fn validate(&self) -> Result<(), PostgresConfigError> {
@@ -518,19 +505,14 @@ impl PostgresConfig {
                 &self.database_url,
             )));
         }
-        match (&self.session_database, self.pgbouncer_transaction_mode) {
-            (SessionDatabase::Separate { url }, _) if !is_postgres_url(url) => {
+        if let SessionDatabase::Separate { url } = &self.session_database {
+            if !is_postgres_url(url) {
                 return Err(PostgresConfigError::InvalidSessionUrlScheme(url_scheme(
                     url,
                 )));
             }
-            (SessionDatabase::SameAsDatabaseUrl, true) => {
-                return Err(PostgresConfigError::MissingSessionDatabase);
-            }
-            (SessionDatabase::Separate { url }, true) if *url == self.database_url => {
+            if *url == self.database_url {
                 return Err(PostgresConfigError::SessionUrlIsTransactionPoolUrl);
-            }
-            (SessionDatabase::SameAsDatabaseUrl, false) | (SessionDatabase::Separate { .. }, _) => {
             }
         }
         self.tcp_keepalives
@@ -575,7 +557,6 @@ mod tests {
             session_database: SessionDatabase::Separate {
                 url: "postgresql://user:topsecret@localhost/db".to_owned(),
             },
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
@@ -597,7 +578,6 @@ mod tests {
         let config = PostgresConfig {
             database_url: "postgresql://user:pass@localhost/db".to_owned(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
@@ -617,7 +597,6 @@ mod tests {
         let config = PostgresConfig {
             database_url: "postgres://user:pass@localhost/db".to_owned(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
@@ -637,7 +616,6 @@ mod tests {
         let config = PostgresConfig {
             database_url: "mysql://user:pass@localhost/db".to_owned(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
@@ -659,7 +637,7 @@ mod tests {
         assert!(config.pool_pre_ping);
         assert!(!config.echo);
         assert_eq!(config.session_database, SessionDatabase::SameAsDatabaseUrl);
-        assert!(!config.pgbouncer_transaction_mode);
+        assert!(!config.pgbouncer_transaction_mode());
         assert!(!config.retain_rerun_input_default);
     }
 
@@ -688,19 +666,16 @@ mod tests {
             config.effective_session_database_url(),
             "postgresql://user:pass@direct/db",
         );
-        assert!(config.pgbouncer_transaction_mode);
+        assert!(config.pgbouncer_transaction_mode());
         assert!(config.validate().is_ok());
     }
 
     #[test]
-    fn pgbouncer_requires_session_database_url() {
-        let mut config = PostgresConfig::from_database_url("postgresql://user:pass@pooler/db");
-        config.pgbouncer_transaction_mode = true;
+    fn a_config_with_no_separate_session_database_is_not_in_transaction_mode() {
+        let config = PostgresConfig::from_database_url("postgresql://user:pass@direct/db");
 
-        assert!(matches!(
-            config.validate(),
-            Err(PostgresConfigError::MissingSessionDatabase),
-        ));
+        assert!(!config.pgbouncer_transaction_mode());
+        assert!(config.validate().is_ok());
     }
 
     /// A TCP keepalive value outside its bound is refused by `validate`,
@@ -760,11 +735,8 @@ mod tests {
             Err(PostgresConfigError::SessionUrlIsTransactionPoolUrl),
         ));
 
-        // Outside PgBouncer mode the two roles may share one URL.
-        let mut direct = PostgresConfig::from_database_url("postgresql://user:pass@direct/db");
-        direct.session_database = SessionDatabase::Separate {
-            url: "postgresql://user:pass@direct/db".to_owned(),
-        };
+        // With no separate session database the two roles share one URL.
+        let direct = PostgresConfig::from_database_url("postgresql://user:pass@direct/db");
         assert!(direct.validate().is_ok());
     }
 

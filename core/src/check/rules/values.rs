@@ -1,5 +1,5 @@
 //! The static rules about values: numbers inside their bounds, durations above
-//! zero, sizes, the counts of hooks, and the retry codes of a task.
+//! zero, sizes, and the counts of hooks.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,10 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashSet;
-
-use super::found::{repeated, Found};
-use super::names::is_built_in_code;
+use super::found::Found;
 use crate::broker::registries::{
     HookTargetSpec, StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM,
     HOOKS_PER_SUBJECT_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY,
@@ -41,19 +38,24 @@ fn in_range(
     }
 }
 
-/// The problem of a length that cannot be stored: zero is
-/// `DURATION_NOT_ABOVE_ZERO`; the other causes are `VALUE_OUT_OF_BOUND`.
+/// The code of a length that cannot be stored: zero is
+/// `DURATION_NOT_ABOVE_ZERO`, a part of a microsecond is
+/// `DURATION_NOT_WHOLE_MICROSECONDS`, and a length above its maximum is
+/// `VALUE_OUT_OF_BOUND`. Pure.
+pub(super) fn length_code(cause: StoredLengthError) -> CheckProblemCode {
+    match cause {
+        StoredLengthError::NotPositive => CheckProblemCode::DurationNotAboveZero,
+        StoredLengthError::NotWholeMicroseconds => CheckProblemCode::DurationNotWholeMicroseconds,
+        StoredLengthError::AboveMaximum { .. } => CheckProblemCode::ValueOutOfBound,
+    }
+}
+
+/// The problem of a length that cannot be stored, when there is one.
 fn length_problem(found: &mut Found, owner: &str, field: &str, refusal: Option<StoredLengthError>) {
     let Some(cause) = refusal else {
         return;
     };
-    let code = match cause {
-        StoredLengthError::NotPositive => CheckProblemCode::DurationNotAboveZero,
-        StoredLengthError::NotWholeMicroseconds | StoredLengthError::AboveMaximum { .. } => {
-            CheckProblemCode::ValueOutOfBound
-        }
-    };
-    found.add(code, owner, &format!("`{field}`: {cause}"));
+    found.add(length_code(cause), owner, &format!("`{field}`: {cause}"));
 }
 
 /// The bounds of the numbers of tasks, workflow versions, run limits, signals
@@ -240,17 +242,31 @@ pub(crate) fn duration_problems(defs: &AppDefinitions, found: &mut Found) {
     }
 }
 
+/// The stored value limit of the cluster settings when it is inside its bound.
+/// A limit outside its bound is `VALUE_OUT_OF_BOUND`, and no size is judged by
+/// it. Pure.
+pub(super) fn usable_stored_value_limit(defs: &AppDefinitions) -> Option<usize> {
+    let limit = defs.cluster_settings.stored_value_limit;
+    match (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM).contains(&limit) {
+        true => usize::try_from(limit).ok(),
+        false => None,
+    }
+}
+
 /// `SCHEDULE_INPUT_TOO_LARGE`, `END_HOOK_COUNT_ABOVE_MAXIMUM` and
 /// `LIMITED_WORKFLOW_WITHOUT_DEADLINE`.
 pub(crate) fn size_and_count_problems(defs: &AppDefinitions, found: &mut Found) {
-    let cap = u64::try_from(defs.cluster_settings.stored_value_limit).unwrap_or(0);
+    let cap = usable_stored_value_limit(defs);
     for schedule in &defs.code_schedules {
-        let size = u64::try_from(schedule.input.len()).unwrap_or(u64::MAX);
-        if size > cap {
+        let size = schedule.input.len();
+        if cap.is_some_and(|cap| size > cap) {
             found.add(
                 CheckProblemCode::ScheduleInputTooLarge,
                 &format!("schedule {}", schedule.name),
-                &format!("the input has {size} bytes; the cluster stored value limit is {cap}"),
+                &format!(
+                    "the input has {size} bytes; the cluster stored value limit is {}",
+                    defs.cluster_settings.stored_value_limit
+                ),
             );
         }
     }
@@ -280,57 +296,6 @@ pub(crate) fn size_and_count_problems(defs: &AppDefinitions, found: &mut Found) 
                     binding.limit_name
                 ),
             );
-        }
-    }
-}
-
-/// The codes of `retry_for` in the stored options of a task. Options that are
-/// no JSON text of that form name no retry code.
-fn retry_codes_of(encoded: &[u8]) -> Vec<String> {
-    let Ok(options) = serde_json::from_slice::<serde_json::Value>(encoded) else {
-        return Vec::new();
-    };
-    options
-        .get("retry_policy")
-        .and_then(|policy| policy.get("retry_for"))
-        .and_then(|codes| codes.as_array())
-        .map(|codes| {
-            codes
-                .iter()
-                .filter_map(|code| code.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// `RETRY_CODE_NAMED_TWICE` and `RETRY_CODE_NOT_DECLARED_BY_TASK`: a retry code
-/// is named once, and is a built-in code or an error code of the definitions.
-pub(crate) fn retry_code_problems(defs: &AppDefinitions, found: &mut Found) {
-    let declared: HashSet<&str> = defs.error_codes.iter().map(String::as_str).collect();
-    for task in &defs.tasks {
-        let owner = format!("task {}", task.name);
-        let codes = retry_codes_of(&task.options.encoded);
-        for code in repeated(codes.iter().map(String::as_str)) {
-            found.add(
-                CheckProblemCode::RetryCodeNamedTwice,
-                &owner,
-                &format!("`{code}` is in retry_for twice"),
-            );
-        }
-        let mut distinct = HashSet::new();
-        for code in &codes {
-            if !distinct.insert(code.as_str()) {
-                continue;
-            }
-            if !is_built_in_code(code) && !declared.contains(code.as_str()) {
-                found.add(
-                    CheckProblemCode::RetryCodeNotDeclaredByTask,
-                    &owner,
-                    &format!(
-                        "`{code}` is neither a built-in code nor an error code of the definitions"
-                    ),
-                );
-            }
         }
     }
 }

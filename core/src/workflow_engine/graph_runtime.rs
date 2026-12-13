@@ -40,7 +40,9 @@ use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORI
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
-use crate::workflow_engine::hooks::target_ids::check_end_hook_declaration;
+use crate::workflow_engine::hooks::target_ids::{
+    check_end_hook_declaration, EndHookDeclarationRefusal,
+};
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -770,7 +772,7 @@ impl GraphBuilderRegistry {
 
 /// Descriptive validation problem returned by [`validate_graph_blueprint`] and
 /// [`check_graph_inputs`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphValidationProblem {
     /// `check_inputs` was empty (at least one sample input is required).
     CheckInputsEmpty,
@@ -794,20 +796,42 @@ pub enum GraphValidationProblem {
     DuplicateDependency { step_seq: i32, dep_step_seq: i32 },
     /// Graph dependency edges contain a cycle.
     GraphCycleDetected,
-    /// A node's end hook list is not 1 to `HOOKS_PER_SUBJECT_MAXIMUM`
-    /// registered target ids.
-    InvalidEndHooks { step_seq: i32, reason: String },
+    /// A node's end hook list is refused: more than `HOOKS_PER_SUBJECT_MAXIMUM`
+    /// hooks, or a hook deadline that cannot be stored.
+    InvalidEndHooks {
+        step_seq: i32,
+        refusal: EndHookDeclarationRefusal,
+    },
     /// Join node or end join has zero members.
     EmptyJoin { context: String },
-    /// `QuorumOf(k)` requires `1 <= k <= member_count`.
-    QuorumOutOfBounds {
+    /// `QuorumOf(k)` has `k = 0`: a quorum needs at least one member.
+    QuorumNotAboveZero {
+        context: String,
+        member_count: usize,
+    },
+    /// `QuorumOf(k)` has `k` above the member count.
+    QuorumAboveMemberCount {
         context: String,
         min_met: u16,
         member_count: usize,
     },
-    /// `node.value()` or `values_of(...)` references a node that is not
-    /// guaranteed to have succeeded when this node starts, or produces no value.
+    /// `node.value()` or `values_of(...)` references a node that this node
+    /// does not wait for: it is not a dependency.
+    ValueBindingNotDependency {
+        step_seq: i32,
+        field: String,
+        source_step_seq: i32,
+    },
+    /// `node.value()` or `values_of(...)` references a dependency that the
+    /// `waits_for` of this node does not require to have succeeded.
     ValueBindingNotGuaranteedSucceeded {
+        step_seq: i32,
+        field: String,
+        source_step_seq: i32,
+    },
+    /// `node.value()` or `values_of(...)` references a node that produces no
+    /// value (a sleep or a join).
+    ValueBindingOfNodeWithoutValue {
         step_seq: i32,
         field: String,
         source_step_seq: i32,
@@ -865,9 +889,14 @@ impl GraphValidationProblem {
             Self::GraphCycleDetected => "GRAPH_CYCLE_DETECTED",
             Self::InvalidEndHooks { .. } => "GRAPH_INVALID_END_HOOKS",
             Self::EmptyJoin { .. } => "GRAPH_EMPTY_JOIN",
-            Self::QuorumOutOfBounds { .. } => "GRAPH_QUORUM_OUT_OF_BOUNDS",
+            Self::QuorumNotAboveZero { .. } => "GRAPH_QUORUM_NOT_ABOVE_ZERO",
+            Self::QuorumAboveMemberCount { .. } => "GRAPH_QUORUM_ABOVE_MEMBER_COUNT",
+            Self::ValueBindingNotDependency { .. } => "GRAPH_VALUE_BINDING_NOT_DEPENDENCY",
             Self::ValueBindingNotGuaranteedSucceeded { .. } => {
                 "GRAPH_VALUE_BINDING_NOT_GUARANTEED_SUCCEEDED"
+            }
+            Self::ValueBindingOfNodeWithoutValue { .. } => {
+                "GRAPH_VALUE_BINDING_OF_NODE_WITHOUT_VALUE"
             }
             Self::OutcomeBindingNotDependency { .. } => "GRAPH_OUTCOME_BINDING_NOT_DEPENDENCY",
             Self::DuplicateInputField { .. } => "GRAPH_DUPLICATE_INPUT_FIELD",
@@ -888,14 +917,35 @@ impl GraphValidationProblem {
     }
 }
 
-/// Validates a built [`GraphBlueprint`] against all 0.9.0 structural, typing,
-/// join, dataflow, timer, and end-rule invariants.
-/// A node's end hook list: 0 to `HOOKS_PER_SUBJECT_MAXIMUM` hooks, each task
-/// target with a deadline that can be stored.
-fn validate_node_end_hooks(declared: &[HookTargetSpec]) -> Result<(), String> {
-    check_end_hook_declaration(declared).map_err(|cause| cause.to_string())
+/// The problem of a quorum of `min_met` over `member_count` members, or none
+/// when it is from 1 to the member count. Pure.
+fn quorum_problem(
+    context: String,
+    min_met: u16,
+    member_count: usize,
+) -> Option<GraphValidationProblem> {
+    match (min_met, usize::from(min_met) > member_count) {
+        (0, _) => Some(GraphValidationProblem::QuorumNotAboveZero {
+            context,
+            member_count,
+        }),
+        (_, true) => Some(GraphValidationProblem::QuorumAboveMemberCount {
+            context,
+            min_met,
+            member_count,
+        }),
+        (_, false) => None,
+    }
 }
 
+/// A node's end hook list: 0 to `HOOKS_PER_SUBJECT_MAXIMUM` hooks, each task
+/// target with a deadline that can be stored.
+fn validate_node_end_hooks(declared: &[HookTargetSpec]) -> Result<(), EndHookDeclarationRefusal> {
+    check_end_hook_declaration(declared)
+}
+
+/// Validates a built [`GraphBlueprint`] against all 0.9.0 structural, typing,
+/// join, dataflow, timer, and end-rule invariants.
 pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphValidationProblem>> {
     let mut problems = Vec::new();
 
@@ -950,10 +1000,10 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     }
 
     for node in &bp.nodes {
-        if let Err(reason) = validate_node_end_hooks(node.kind.end_hooks()) {
+        if let Err(refusal) = validate_node_end_hooks(node.kind.end_hooks()) {
             problems.push(GraphValidationProblem::InvalidEndHooks {
                 step_seq: node.step_seq,
-                reason,
+                refusal,
             });
         }
         // Validate per-kind settings.
@@ -1051,12 +1101,12 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
         }
 
         if let GraphJoinRule::QuorumOf { min_met } = node.join_rule {
-            if min_met == 0 || usize::from(min_met) > node.dependencies.len() {
-                problems.push(GraphValidationProblem::QuorumOutOfBounds {
-                    context: format!("node {}", node.node_id),
-                    min_met,
-                    member_count: node.dependencies.len(),
-                });
+            if let Some(problem) = quorum_problem(
+                format!("node {}", node.node_id),
+                min_met,
+                node.dependencies.len(),
+            ) {
+                problems.push(problem);
             }
         } else if node.join_rule == GraphJoinRule::AnyOf && node.dependencies.is_empty() {
             problems.push(GraphValidationProblem::EmptyJoin {
@@ -1142,15 +1192,33 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         let produces = node_by_seq
                             .get(&src)
                             .is_some_and(|n| n.kind.produces_value());
-                        if !produces || !guaranteed_succeeded.contains(&src) {
-                            problems.push(
-                                GraphValidationProblem::ValueBindingNotGuaranteedSucceeded {
+                        let is_dependency =
+                            direct_deps.contains(&src) || expanded_join_deps.contains(&src);
+                        let problem = match (produces, is_dependency) {
+                            (false, _) => {
+                                Some(GraphValidationProblem::ValueBindingOfNodeWithoutValue {
                                     step_seq: node.step_seq,
                                     field: field.to_owned(),
                                     source_step_seq: src,
-                                },
-                            );
-                        }
+                                })
+                            }
+                            (true, false) => {
+                                Some(GraphValidationProblem::ValueBindingNotDependency {
+                                    step_seq: node.step_seq,
+                                    field: field.to_owned(),
+                                    source_step_seq: src,
+                                })
+                            }
+                            (true, true) if !guaranteed_succeeded.contains(&src) => {
+                                Some(GraphValidationProblem::ValueBindingNotGuaranteedSucceeded {
+                                    step_seq: node.step_seq,
+                                    field: field.to_owned(),
+                                    source_step_seq: src,
+                                })
+                            }
+                            (true, true) => None,
+                        };
+                        problems.extend(problem);
                     } else {
                         let allowed = match binding {
                             NodeInputBinding::JoinOutcomesOf { .. } => {
@@ -1189,12 +1257,12 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             }
         }
         if let GraphJoinRule::QuorumOf { min_met } = bp.end.completes_when_rule {
-            if min_met == 0 || usize::from(min_met) > bp.end.completes_when_members.len() {
-                problems.push(GraphValidationProblem::QuorumOutOfBounds {
-                    context: "g.end(completes_when)".to_owned(),
-                    min_met,
-                    member_count: bp.end.completes_when_members.len(),
-                });
+            if let Some(problem) = quorum_problem(
+                "g.end(completes_when)".to_owned(),
+                min_met,
+                bp.end.completes_when_members.len(),
+            ) {
+                problems.push(problem);
             }
         }
 

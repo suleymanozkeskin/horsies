@@ -98,8 +98,6 @@ impl ManifestValue for ManifestVersion {
 pub struct DatabaseManifest {
     pub database_url: DatabaseUrl,
     pub session_database: SessionDatabase,
-    /// The main URL points at a PgBouncer transaction-pool endpoint.
-    pub pgbouncer_transaction_mode: bool,
     /// Ping a pooled connection before use (only after it
     /// waited in the pool for more than 1 s).
     pub pool_pre_ping: bool,
@@ -316,7 +314,6 @@ impl DatabaseManifest {
         PostgresConfig {
             database_url: self.database_url.expose().to_owned(),
             session_database,
-            pgbouncer_transaction_mode: self.pgbouncer_transaction_mode,
             pool_pre_ping: self.pool_pre_ping,
             worker_pool_pre_ping: self.pool_pre_ping,
             pool_size: self.pool_size.get(),
@@ -392,7 +389,6 @@ mod tests {
                 "database": {{
                     "database_url": "postgresql://user:secret@localhost:5432/db",
                     "session_database": {session},
-                    "pgbouncer_transaction_mode": false,
                     "pool_pre_ping": true,
                     "pool_size": 30,
                     "max_overflow": 30,

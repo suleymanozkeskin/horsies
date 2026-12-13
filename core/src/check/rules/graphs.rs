@@ -12,15 +12,18 @@
 )]
 
 use super::found::Found;
+use super::references::NodeHookRules;
+use super::values::{length_code, usable_stored_value_limit};
 use crate::broker::registries::{
     WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionDeclaration,
 };
 use crate::check::{BuiltBlueprint, CheckProblemCode};
 use crate::worker::from_manifest::AppDefinitions;
 use crate::workflow_engine::graph_runtime::{
-    validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphTimerTarget,
+    validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
     GraphValidationProblem,
 };
+use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
 
 /// What a structural problem of a blueprint means to the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,12 +44,18 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         }
         GraphValidationProblem::InvalidNodeId { .. } => Code(CheckProblemCode::NodeIdInvalid),
         GraphValidationProblem::DuplicateNodeId { .. } => Code(CheckProblemCode::NodeIdRepeated),
-        GraphValidationProblem::QuorumOutOfBounds { .. } => {
+        GraphValidationProblem::QuorumNotAboveZero { .. } => {
+            Code(CheckProblemCode::QuorumNotAboveZero)
+        }
+        GraphValidationProblem::QuorumAboveMemberCount { .. } => {
             Code(CheckProblemCode::QuorumAboveDependencyCount)
         }
-        GraphValidationProblem::ValueBindingNotGuaranteedSucceeded { .. }
+        GraphValidationProblem::ValueBindingNotDependency { .. }
         | GraphValidationProblem::OutcomeBindingNotDependency { .. } => {
             Code(CheckProblemCode::NodeInputNotADependency)
+        }
+        GraphValidationProblem::ValueBindingNotGuaranteedSucceeded { .. } => {
+            Code(CheckProblemCode::NodeValueNotRequiredByWaitsFor)
         }
         GraphValidationProblem::InvalidMaxAttempts { .. }
         | GraphValidationProblem::InvalidPriority { .. } => Code(CheckProblemCode::ValueOutOfBound),
@@ -68,9 +77,7 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         GraphValidationProblem::NodeDefinitionNotInDefinitions { .. } => {
             Code(CheckProblemCode::NodeDefinitionNotInDefinitions)
         }
-        GraphValidationProblem::InvalidEndHooks { .. } => {
-            Code(CheckProblemCode::EndHookCountAboveMaximum)
-        }
+        GraphValidationProblem::InvalidEndHooks { refusal, .. } => end_hook_route(refusal),
         GraphValidationProblem::CheckInputsEmpty
         | GraphValidationProblem::GraphEmpty
         | GraphValidationProblem::InvalidStepSeq { .. }
@@ -81,9 +88,29 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         | GraphValidationProblem::DuplicateInputField { .. }
         | GraphValidationProblem::EndJoinMemberInvalid { .. }
         | GraphValidationProblem::OutputNodeInvalid { .. }
+        | GraphValidationProblem::ValueBindingOfNodeWithoutValue { .. }
         | GraphValidationProblem::SignalWaitNameEmpty { .. }
         | GraphValidationProblem::InvalidStaticInput { .. }
         | GraphValidationProblem::BuilderRaised { .. } => ClientDefect,
+    }
+}
+
+/// The route of a refusal of the end hooks of a node. The count and a
+/// deadline have codes; the other refusals come from the registration of the
+/// targets, which the validation of a blueprint does not run. Pure.
+fn end_hook_route(refusal: &EndHookDeclarationRefusal) -> BlueprintProblemRoute {
+    match refusal {
+        EndHookDeclarationRefusal::TooManyHooks { .. } => {
+            BlueprintProblemRoute::Code(CheckProblemCode::EndHookCountAboveMaximum)
+        }
+        EndHookDeclarationRefusal::InvalidDeadline { cause, .. } => {
+            BlueprintProblemRoute::Code(length_code(*cause))
+        }
+        EndHookDeclarationRefusal::TargetNotRegistered { .. }
+        | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
+        | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => {
+            BlueprintProblemRoute::ClientDefect
+        }
     }
 }
 
@@ -100,6 +127,7 @@ pub(crate) fn blueprint_problems(
     blueprints: &[BuiltBlueprint],
     found: &mut Found,
 ) {
+    let hook_rules = NodeHookRules::of(defs);
     for built in blueprints {
         let owner = format!("workflow {} version {}", built.workflow_name, built.version);
         if let Err(problems) = validate_graph_blueprint(&built.blueprint) {
@@ -117,7 +145,14 @@ pub(crate) fn blueprint_problems(
         }
         match version_of(defs, built) {
             Some((workflow, version)) => {
-                node_problems(&built.blueprint, (workflow, version), defs, &owner, found);
+                let facts = NodeFacts {
+                    workflow,
+                    version,
+                    defs,
+                    hook_rules: &hook_rules,
+                };
+                node_problems(&built.blueprint, &facts, &owner, found);
+                self_nesting_problems(defs, built, &owner, found);
             }
             None => found.add(
                 CheckProblemCode::DefinitionReferencedNotListed,
@@ -145,12 +180,16 @@ fn version_of<'a>(
 /// The names that the nodes of one blueprint use, against the definitions.
 fn node_problems(
     blueprint: &GraphBlueprint,
-    (workflow, version): (&WorkflowDeclaration, &WorkflowVersionDeclaration),
-    defs: &AppDefinitions,
+    facts: &NodeFacts<'_>,
     owner: &str,
     found: &mut Found,
 ) {
-    let stored_value_limit = usize::try_from(defs.cluster_settings.stored_value_limit).unwrap_or(0);
+    let NodeFacts {
+        workflow,
+        version,
+        hook_rules,
+        ..
+    } = facts;
     for node in &blueprint.nodes {
         let node_owner = format!("{owner} node {}", node.node_id);
         match &node.kind {
@@ -203,14 +242,74 @@ fn node_problems(
                 );
             }
         }
-        if let Some(input) = node.kind.static_input() {
-            if input.len() > stored_value_limit {
-                found.add(
-                    CheckProblemCode::NodeInputTooLarge,
-                    &node_owner,
-                    &format!("the static input has {} bytes; the cluster stored value limit is {stored_value_limit}", input.len()),
-                );
-            }
+        input_size_problem(found, &node_owner, node, facts);
+        for hook in node.kind.end_hooks() {
+            hook_rules.check(found, &node_owner, hook);
+        }
+    }
+}
+
+/// `NODE_INPUT_TOO_LARGE` for the static input of `node`.
+fn input_size_problem(found: &mut Found, owner: &str, node: &GraphNodeSpec, facts: &NodeFacts<'_>) {
+    let limit = usable_stored_value_limit(facts.defs);
+    let Some(input) = node.kind.static_input() else {
+        return;
+    };
+    if limit.is_some_and(|limit| input.len() > limit) {
+        found.add(
+            CheckProblemCode::NodeInputTooLarge,
+            owner,
+            &format!(
+                "the static input has {} bytes; the cluster stored value limit is {}",
+                input.len(),
+                facts.defs.cluster_settings.stored_value_limit
+            ),
+        );
+    }
+}
+
+/// What the rules about the names of the nodes of one blueprint read.
+struct NodeFacts<'a> {
+    workflow: &'a WorkflowDeclaration,
+    version: &'a WorkflowVersionDeclaration,
+    defs: &'a AppDefinitions,
+    hook_rules: &'a NodeHookRules<'a>,
+}
+
+/// `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a node starts the graph that holds
+/// it, with the same input, with no `waits_for` and no input from another node.
+/// The builder is deterministic, so that child builds the same node, and the
+/// nesting never ends. A node that waits, or that takes an input from another
+/// node, or that gives another input, can end, so it is not reported. Pure.
+fn self_nesting_problems(
+    defs: &AppDefinitions,
+    built: &BuiltBlueprint,
+    owner: &str,
+    found: &mut Found,
+) {
+    let newest = defs
+        .workflow_versions
+        .iter()
+        .filter(|candidate| candidate.workflow_name == built.workflow_name)
+        .map(|candidate| candidate.version)
+        .max();
+    for node in &built.blueprint.nodes {
+        let GraphNodeKind::ChildWorkflow(spec) = &node.kind else {
+            continue;
+        };
+        let same_version = match spec.version {
+            Some(version) => version == built.version,
+            None => newest == Some(built.version),
+        };
+        let starts_itself = spec.workflow_name == built.workflow_name && same_version;
+        let starts_with_its_parent = node.dependencies.is_empty() && spec.input_bindings.is_empty();
+        let same_input = spec.static_input.as_deref() == Some(built.check_input.as_slice());
+        if starts_itself && starts_with_its_parent && same_input {
+            found.add(
+                CheckProblemCode::GraphNestsItselfWithoutWaitsFor,
+                &format!("{owner} node {}", node.node_id),
+                "the node starts this graph again with the same input and waits for nothing",
+            );
         }
     }
 }

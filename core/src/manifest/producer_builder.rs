@@ -140,7 +140,6 @@ fn database_manifest(
             Ok(DatabaseManifest {
                 database_url: core_database_url(&config.database_url),
                 session_database: session_database_manifest(config),
-                pgbouncer_transaction_mode: config.pgbouncer_transaction_mode,
                 pool_pre_ping: config.pool_pre_ping,
                 pool_size,
                 max_overflow,
@@ -189,7 +188,6 @@ mod tests {
             session_database: ConfigSessionDatabase::Separate {
                 url: "postgres://app@session.example/horsies".to_owned(),
             },
-            pgbouncer_transaction_mode: true,
             pool_size: 7,
             max_overflow: 0,
             pool_timeout_seconds: 0,
@@ -212,7 +210,6 @@ mod tests {
                 url: core_database_url("postgresql://app@session.example/horsies")
             }
         );
-        assert!(database.pgbouncer_transaction_mode);
         assert_eq!(database.pool_size.get(), 7);
         assert_eq!(database.max_overflow.get(), 0);
         assert_eq!(database.pool_timeout_seconds.get(), 0);

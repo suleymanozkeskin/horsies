@@ -621,7 +621,7 @@ pub(crate) fn main_pool_plan(
 /// The statement protocol of the main URL: unnamed statements only behind
 /// PgBouncer transaction pooling.
 fn runtime_protocol(config: &PostgresConfig) -> StatementProtocol {
-    match config.pgbouncer_transaction_mode {
+    match config.pgbouncer_transaction_mode() {
         true => StatementProtocol::UnnamedOnly,
         false => StatementProtocol::PreparedPerConnection,
     }
@@ -1170,7 +1170,9 @@ mod tests {
             runtime_protocol(&config),
             StatementProtocol::PreparedPerConnection
         );
-        config.pgbouncer_transaction_mode = true;
+        config.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "postgresql://user@session.example/db".to_owned(),
+        };
         assert_eq!(runtime_protocol(&config), StatementProtocol::UnnamedOnly);
     }
 
@@ -1592,7 +1594,6 @@ mod kept_session_tests {
         config.session_database = crate::core::config::SessionDatabase::Separate {
             url: format!("{url}{separator}application_name=horsies_session"),
         };
-        config.pgbouncer_transaction_mode = true;
         let pools = open_test_pools(&config);
         let SessionPool::Separate { pool: session, .. } = &pools.session else {
             panic!("a distinct session URL gets a pool of its own");

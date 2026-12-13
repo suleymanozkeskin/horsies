@@ -14,12 +14,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::found::Found;
+use super::scans::body_kind_mismatch;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
     ExecutionMode, HookTargetSpec, RunLimitBinding, RunLimitScope, ScheduleTargetSpec, TaskKind,
     WaitTarget, WorkflowForm, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
 };
-use crate::check::CheckProblemCode;
+use crate::check::{BodyKind, CheckProblemCode};
 use crate::core::task::fn_trait::RegisteredTask;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, WorkflowCodeKey};
@@ -159,7 +160,8 @@ fn hook_listed(found: &mut Found, owner: &str, hook: &HookTargetSpec, listed: &L
     }
 }
 
-/// `SIGNAL_NAME_RESERVED`, `SIGNAL_REPLY_ON_GRAPH` and `SIGNAL_NOT_DECLARED`.
+/// `SIGNAL_NAME_RESERVED` and `SIGNAL_NOT_DECLARED`. The reserved end request
+/// name is refused on a workflow of both forms.
 pub(crate) fn signal_problems(defs: &AppDefinitions, found: &mut Found) {
     let forms: HashMap<&str, WorkflowForm> = defs
         .workflows
@@ -172,18 +174,12 @@ pub(crate) fn signal_problems(defs: &AppDefinitions, found: &mut Found) {
             .signals
             .iter()
             .any(|signal| signal.name == RESERVED_END_REQUEST_SIGNAL);
-        match (reserved, workflow.form) {
-            (false, _) => {}
-            (true, WorkflowForm::DurableFunction) => found.add(
+        if reserved {
+            found.add(
                 CheckProblemCode::SignalNameReserved,
                 &owner,
                 &format!("`{RESERVED_END_REQUEST_SIGNAL}` is the built-in end request signal"),
-            ),
-            (true, WorkflowForm::Graph) => found.add(
-                CheckProblemCode::SignalReplyOnGraph,
-                &owner,
-                &format!("a graph has no `{RESERVED_END_REQUEST_SIGNAL}` signal"),
-            ),
+            );
         }
     }
     for version in &defs.workflow_versions {
@@ -273,40 +269,88 @@ fn hook_target_limit_problems(
     scopes: &HashMap<&str, RunLimitScope>,
     found: &mut Found,
 ) {
-    let keyed = |binding: &Option<RunLimitBinding>| {
-        binding
-            .as_ref()
-            .and_then(|binding| scopes.get(binding.limit_name.as_str()))
-            .is_some_and(|scope| *scope == RunLimitScope::InputField)
-    };
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
             version.workflow_name, version.version
         );
         for hook in &version.run_hooks {
-            let target_keyed = match hook {
-                HookTargetSpec::Task { task_name, .. } => defs
-                    .tasks
-                    .iter()
-                    .any(|task| &task.name == task_name && keyed(&task.run_limit)),
-                HookTargetSpec::WorkflowVersion {
-                    workflow_name,
-                    version,
-                } => defs.workflow_versions.iter().any(|candidate| {
-                    &candidate.workflow_name == workflow_name
-                        && candidate.version == *version
-                        && keyed(&candidate.run_limit)
-                }),
-            };
-            if target_keyed {
-                found.add(
-                    CheckProblemCode::RunLimitKeyOnEndHookTarget,
-                    &owner,
-                    &format!("the hook target {hook:?} has a run limit keyed by an input field"),
-                );
-            }
+            keyed_target_problem(
+                found,
+                &owner,
+                hook,
+                hook_target_is_keyed(defs, scopes, hook),
+            );
         }
+    }
+}
+
+fn keyed_target_problem(found: &mut Found, owner: &str, hook: &HookTargetSpec, keyed: bool) {
+    if keyed {
+        found.add(
+            CheckProblemCode::RunLimitKeyOnEndHookTarget,
+            owner,
+            &format!("the hook target {hook:?} has a run limit keyed by an input field"),
+        );
+    }
+}
+
+/// Whether the run limit of the target of `hook` is keyed by a field of the
+/// input of its run. Pure.
+fn hook_target_is_keyed(
+    defs: &AppDefinitions,
+    scopes: &HashMap<&str, RunLimitScope>,
+    hook: &HookTargetSpec,
+) -> bool {
+    let keyed = |binding: &Option<RunLimitBinding>| {
+        binding
+            .as_ref()
+            .and_then(|binding| scopes.get(binding.limit_name.as_str()))
+            .is_some_and(|scope| *scope == RunLimitScope::InputField)
+    };
+    match hook {
+        HookTargetSpec::Task { task_name, .. } => defs
+            .tasks
+            .iter()
+            .any(|task| &task.name == task_name && keyed(&task.run_limit)),
+        HookTargetSpec::WorkflowVersion {
+            workflow_name,
+            version,
+        } => defs.workflow_versions.iter().any(|candidate| {
+            &candidate.workflow_name == workflow_name
+                && candidate.version == *version
+                && keyed(&candidate.run_limit)
+        }),
+    }
+}
+
+/// The rules that apply to each end hook of a step or a node: its target is
+/// listed, and its target has no run limit keyed by an input field.
+pub(super) struct NodeHookRules<'a> {
+    defs: &'a AppDefinitions,
+    listed: Listed<'a>,
+    scopes: HashMap<&'a str, RunLimitScope>,
+}
+
+impl<'a> NodeHookRules<'a> {
+    pub(super) fn of(defs: &'a AppDefinitions) -> Self {
+        Self {
+            defs,
+            listed: Listed::of(defs),
+            scopes: defs
+                .run_limits
+                .iter()
+                .map(|limit| (limit.name.as_str(), limit.scope))
+                .collect(),
+        }
+    }
+
+    /// Adds `DEFINITION_REFERENCED_NOT_LISTED` and
+    /// `RUN_LIMIT_KEY_ON_END_HOOK_TARGET` for `hook`.
+    pub(super) fn check(&self, found: &mut Found, owner: &str, hook: &HookTargetSpec) {
+        hook_listed(found, owner, hook, &self.listed);
+        let keyed = hook_target_is_keyed(self.defs, &self.scopes, hook);
+        keyed_target_problem(found, owner, hook, keyed);
     }
 }
 
@@ -485,18 +529,11 @@ pub(crate) fn execution_mode_problems(
 }
 
 fn body_kind_problem(found: &mut Found, owner: &str, mode: ExecutionMode, body: &RegisteredTask) {
-    let mismatch = match (mode, body) {
-        (ExecutionMode::SharedAsync, RegisteredTask::Blocking { .. }) => {
-            Some("a shared async task needs an async body")
-        }
-        (ExecutionMode::SharedThread, RegisteredTask::Async { .. }) => {
-            Some("a shared thread task needs a blocking body")
-        }
-        (ExecutionMode::Isolated, _)
-        | (ExecutionMode::SharedAsync, RegisteredTask::Async { .. })
-        | (ExecutionMode::SharedThread, RegisteredTask::Blocking { .. }) => None,
+    let kind = match body {
+        RegisteredTask::Async { .. } => BodyKind::Async,
+        RegisteredTask::Blocking { .. } => BodyKind::Blocking,
     };
-    if let Some(detail) = mismatch {
+    if let Some(detail) = body_kind_mismatch(mode, kind) {
         found.add(
             CheckProblemCode::ExecutionModeBodyKindMismatch,
             owner,

@@ -531,8 +531,6 @@ pub struct WorkerDatabaseManifest {
     /// The URL of the worker process and of each child.
     pub database_url: DatabaseUrl,
     pub session_database: SessionDatabase,
-    /// The main URL points at a PgBouncer transaction-pool endpoint.
-    pub pgbouncer_transaction_mode: bool,
     /// Ping a pooled connection before use in every pool but the pool of the
     /// worker process, for example the pool that task code in a child sends
     /// through (`PostgresConfig.pool_pre_ping`).
@@ -1104,7 +1102,6 @@ impl WorkerManifest {
         PostgresConfig {
             database_url: database.database_url.expose().to_owned(),
             session_database,
-            pgbouncer_transaction_mode: database.pgbouncer_transaction_mode,
             pool_pre_ping: database.pool_pre_ping,
             worker_pool_pre_ping: database.worker_pool_pre_ping,
             // `worker_process_config` replaces both with the worker pool.
