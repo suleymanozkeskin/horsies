@@ -13,6 +13,7 @@
     clippy::unused_result_ok
 )]
 
+pub mod check_live;
 mod convert;
 pub mod replay_test;
 
