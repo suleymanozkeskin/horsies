@@ -91,6 +91,14 @@ pub trait TestFaultHooks: sealed::Sealed + Send + Sync {
 
     /// Recovers the runtime as a new worker would, after a crash at `point`.
     fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_>;
+
+    /// The crash point that follows the commit of `call`, when the crash plan
+    /// arms it. Takes the point: it fires once. A call that no point follows
+    /// answers [`None`], which is the default.
+    fn crash_after_commit(&self, call: CallName) -> Option<CrashPoint> {
+        let _ = call;
+        None
+    }
 }
 
 /// The seam of a client.

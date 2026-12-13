@@ -1,0 +1,491 @@
+//! The app of a test runtime: the families of the install, the lost reply of
+//! the calls of an attempt, the rules of D8 for a lost reply, and the
+//! refusals of the test runtime operations and of `create`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::{json, Value};
+
+use super::tests::{
+    app_call, definitions, end_outcome, idle, runtime_on, runtime_with, send_echo, ECHO,
+    PUBLISHED_VALUE, SLEEP_LENGTH,
+};
+use super::*;
+use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
+use crate::catalog::CodeEnum;
+use crate::client::AttemptHandle;
+use crate::operations::wire::families::attempts::run_attempt_wire;
+use crate::operations::wire::test_support::{answered, refused};
+use crate::operations::wire::{WireCall, WireReply};
+use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject, RefusalCode};
+use crate::test_support::TestDatabase;
+use crate::testing::refusal::CreateRefusal;
+use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
+
+/// A runtime of `family` on a fresh database, and the family that the database
+/// stores.
+async fn installed_family(family: ClientFamily) -> String {
+    let database = TestDatabase::create_empty().await;
+    let mut inputs = definitions();
+    inputs.family = family;
+    let runtime = runtime_with(inputs, &database).await;
+    let (answer, _) = answered(app_call(&runtime, "read_database_time", json!({}), &[]).await);
+    assert!(
+        answer.is_i64() || answer.is_object(),
+        "the app of {family:?} answers: {answer}"
+    );
+    let stored: String = database
+        .client()
+        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+        .await
+        .expect("read the family")
+        .get(0);
+    runtime.close().await.expect("close");
+    stored
+}
+
+/// A runtime installs the schema of the family of its client, and its app
+/// connects to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_installs_the_schema_of_the_family_of_its_client() {
+    for family in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(installed_family(family).await, family.as_str());
+    }
+}
+
+/// What the stand-in of an attempt saw of its calls.
+type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
+fn note(seen: &Seen, op: &str, reply: &WireReply) {
+    let class = match reply {
+        WireReply::Answered { .. } => "answered".to_owned(),
+        WireReply::Refused { meta } => {
+            let record: Value = serde_json::from_slice(meta).expect("a record");
+            format!(
+                "{}:{}",
+                record["class"].as_str().unwrap_or(""),
+                record["code"].as_str().unwrap_or("")
+            )
+        }
+    };
+    seen.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((op.to_owned(), class));
+}
+
+/// A stand-in that writes two chunks, publishes a value and reads it back;
+/// after the answer `OutcomeUnknownCallAgain` of a write or a publish it calls
+/// again with the same number and value.
+fn writing_stand_in(seen: &Seen) -> AsyncStandIn {
+    let seen = Arc::clone(seen);
+    Arc::new(move |handle: AttemptHandle, view: AttemptView| {
+        let seen = Arc::clone(&seen);
+        Box::pin(async move {
+            let run = json!({"id": view.task_run_id.to_string(), "retention_class": 1});
+            for (seq, chunk) in [(1, b"ab".as_slice()), (2, b"cd".as_slice())] {
+                let args = json!({"run": run, "seq": seq, "chunk": {"offset": 0, "length": 2}});
+                call_until_known(&handle, &seen, "write_output", args, chunk).await;
+            }
+            let value = br#"{"pct":40}"#;
+            let args = json!({"run": run, "name": PUBLISHED_VALUE,
+                              "value": {"offset": 0, "length": value.len()}});
+            call_until_known(&handle, &seen, "publish_from_attempt", args, value).await;
+            let args = json!({"run": run, "name": PUBLISHED_VALUE});
+            call_until_known(&handle, &seen, "read_published_from_attempt", args, b"").await;
+            StandInResult::Completed(view.input)
+        })
+    })
+}
+
+/// Calls `op` as the attempt of `handle` until the answer is no lost reply that
+/// a repeat of the same call repairs.
+async fn call_until_known(
+    handle: &AttemptHandle,
+    seen: &Seen,
+    op: &str,
+    args: Value,
+    values: &[u8],
+) {
+    for _ in 0..2 {
+        let call = WireCall {
+            meta: serde_json::to_vec(&json!({"op": op, "args": args})).expect("meta"),
+            values: values.to_vec(),
+        };
+        let reply = run_attempt_wire(call, handle, ClientFamily::Rust).await;
+        note(seen, op, &reply);
+        if matches!(reply, WireReply::Answered { .. }) {
+            return;
+        }
+    }
+}
+
+fn seen_of(seen: &Seen) -> Vec<(String, String)> {
+    seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// A stand-in that writes output numbers its own chunks, repeats a number
+/// after `OutcomeUnknownCallAgain`, and the chunks are stored once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stand_in_writes_output_and_a_lost_write_is_called_again_with_its_number() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let seen = Seen::default();
+    runtime
+        .with_body(ECHO, writing_stand_in(&seen))
+        .expect("declared");
+    let run = send_echo(&runtime, b"{}").await;
+    runtime.lose_next_reply(CallName::WriteOutput);
+    idle(&runtime).await;
+    assert_eq!(end_outcome(&database, run).await, Some(1));
+    let seen = seen_of(&seen);
+    assert_eq!(
+        seen[0],
+        (
+            "write_output".to_owned(),
+            "OutcomeUnknownCallAgain:OUTCOME_UNKNOWN_CALL_AGAIN".to_owned()
+        ),
+        "{seen:?}"
+    );
+    assert!(
+        seen[1..].iter().all(|(_, class)| class == "answered"),
+        "{seen:?}"
+    );
+    let class = *runtime
+        .registered_ids()
+        .await
+        .retention_classes
+        .values()
+        .min()
+        .expect("a class");
+    let request = crate::broker::output_chunks::ReadOutputChunksRequest::new(run, class, 1, 0);
+    let pools = runtime.control_pools().expect("pools");
+    let read = read_output_chunks(pools.pools().main(), StatementLog::Off, &request, None)
+        .await
+        .expect("read the chunks");
+    let ReadOutputOutcome::Chunks { chunks, .. } = read else {
+        panic!("the leaf of the run exists");
+    };
+    let stored: Vec<(i32, Vec<u8>)> = chunks
+        .into_iter()
+        .filter_map(|row| match row.data {
+            OutputChunkData::Decoded(bytes) => Some((row.seq, bytes)),
+            OutputChunkData::EndMarker | OutputChunkData::Erased(_) => None,
+        })
+        .collect();
+    assert_eq!(stored, vec![(1, b"ab".to_vec()), (2, b"cd".to_vec())]);
+    runtime.close().await.expect("close");
+}
+
+/// A lost publish answers `OutcomeUnknownCallAgain` and a lost read of a
+/// published value answers the lost connection of a read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_publish_is_called_again_and_a_lost_read_answers_the_lost_connection() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let seen = Seen::default();
+    runtime
+        .with_body(ECHO, writing_stand_in(&seen))
+        .expect("declared");
+    let _first = send_echo(&runtime, b"{}").await;
+    runtime.lose_next_reply(CallName::Publish);
+    idle(&runtime).await;
+    let published: Vec<_> = seen_of(&seen)
+        .into_iter()
+        .filter(|(op, _)| op == "publish_from_attempt")
+        .collect();
+    assert_eq!(
+        published[0].1,
+        "OutcomeUnknownCallAgain:OUTCOME_UNKNOWN_CALL_AGAIN"
+    );
+    assert_eq!(published[1].1, "answered");
+    let seen = Seen::default();
+    runtime
+        .with_body(ECHO, writing_stand_in(&seen))
+        .expect("declared");
+    let _second = send_echo(&runtime, b"{}").await;
+    runtime.lose_next_reply(CallName::ReadPublished);
+    idle(&runtime).await;
+    let read: Vec<_> = seen_of(&seen)
+        .into_iter()
+        .filter(|(op, _)| op == "read_published_from_attempt")
+        .collect();
+    assert_eq!(read[0].1, "Transient:DATABASE_CONNECTION_LOST", "{read:?}");
+    assert_eq!(read[1].1, "answered");
+    runtime.close().await.expect("close");
+}
+
+/// The text of the defect that `body` raises, when it raises one.
+fn defect_cause_of(body: impl FnOnce() + std::panic::UnwindSafe) -> Option<DefectCause> {
+    let payload = std::panic::catch_unwind(body).err()?;
+    Some(
+        defect_of_panic(
+            payload,
+            DefectSubject::Component(CoreComponent::TestRuntime),
+        )
+        .cause,
+    )
+}
+
+/// D8: arming `PARSE`, `TEST_RUNTIME` or `SERVE` is the defect
+/// `LostReplyNotArmable`, and nothing is armed. Every other call arms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_reply_of_parse_test_runtime_or_serve_is_the_defect_not_armable() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = Arc::new(runtime_on(&database).await);
+    for call in [CallName::Parse, CallName::TestRuntime, CallName::Serve] {
+        let target = Arc::clone(&runtime);
+        let cause = defect_cause_of(std::panic::AssertUnwindSafe(move || {
+            target.lose_next_reply(call);
+        }));
+        assert_eq!(cause, Some(DefectCause::LostReplyNotArmable), "{call:?}");
+        assert_eq!(runtime.lost_reply_armed(), None, "{call:?} armed nothing");
+    }
+    for call in CallName::ALL {
+        if super::faults::LOST_REPLY_NOT_ARMABLE.contains(&call) {
+            continue;
+        }
+        runtime.lose_next_reply(call);
+        assert_eq!(runtime.lost_reply_armed(), Some(call));
+    }
+    let owned = Arc::try_unwrap(runtime).unwrap_or_else(|_| panic!("one owner"));
+    owned.close().await.expect("close");
+}
+
+/// A call of a read answers the lost connection of a read: the lost reply of
+/// `read_database_time` (D8).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_reply_of_a_read_answers_the_lost_connection_and_the_next_read_answers() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    runtime.lose_next_reply(CallName::DatabaseTime);
+    let record = refused(app_call(&runtime, "read_database_time", json!({}), &[]).await);
+    assert_eq!(record["class"], "Transient", "{record}");
+    assert_eq!(record["code"], "DATABASE_CONNECTION_LOST", "{record}");
+    let _read = answered(app_call(&runtime, "read_database_time", json!({}), &[]).await);
+    runtime.close().await.expect("close");
+}
+
+fn wire(op: &str, args: &Value) -> WireCall {
+    WireCall {
+        meta: serde_json::to_vec(&json!({"op": op, "args": args})).expect("meta"),
+        values: Vec::new(),
+    }
+}
+
+async fn test_call(runtime: &TestRuntime, op: &str, args: Value) -> WireReply {
+    runtime.run_wire(wire(op, &args)).await
+}
+
+/// The widest legal call of the test runtime wire fits its bound, and every
+/// operation has its own name.
+#[test]
+fn the_widest_test_runtime_call_fits_the_wire_bound_and_the_names_are_distinct() {
+    let longest_call = CallName::ALL
+        .iter()
+        .map(|call| call.wire_value().len())
+        .max()
+        .expect("a call");
+    let widest = serde_json::to_vec(&json!({
+        "op": "lose_next_reply", "args": {"call": "X".repeat(longest_call)}
+    }))
+    .expect("meta")
+    .len();
+    assert!(widest <= TEST_WIRE_META_MAXIMUM, "{widest}");
+    let names: std::collections::BTreeSet<_> = TestOperation::ALL
+        .iter()
+        .map(|operation| operation.name())
+        .collect();
+    assert_eq!(names.len(), TestOperation::ALL.len());
+    for operation in TestOperation::ALL {
+        assert_eq!(TestOperation::of_name(operation.name()), Some(operation));
+    }
+}
+
+/// The test runtime operations on the wire answer as v9 states.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_test_runtime_operations_answer_their_v9_forms_and_refusals() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let (now, _) = answered(test_call(&runtime, "clock_now", json!({})).await);
+    let before = now.as_i64().expect("micros");
+    let by = i64::try_from(SLEEP_LENGTH.as_micros()).expect("fits");
+    let (moved, _) = answered(test_call(&runtime, "clock_advance", json!({"by": by})).await);
+    assert!(moved.as_i64().expect("micros") >= before + by);
+    let zero = refused(test_call(&runtime, "clock_advance", json!({"by": 0})).await);
+    assert_eq!(zero["class"], "InvalidCall", "{zero}");
+    assert_eq!(zero["code"], "DURATION_OUT_OF_RANGE", "{zero}");
+    assert_eq!(zero["field"], "by", "{zero}");
+    assert_eq!(zero["subject"]["call"], "TEST_RUNTIME", "{zero}");
+    let (ran, _) = answered(test_call(&runtime, "step", json!({})).await);
+    assert_eq!(ran, json!(false));
+    let _first = send_echo(&runtime, b"1").await;
+    let _second = send_echo(&runtime, b"2").await;
+    let limit = refused(test_call(&runtime, "run_until_idle", json!({"max_steps": 1})).await);
+    assert_eq!(limit["class"], "StepLimitReached", "{limit}");
+    assert_eq!(limit["subject"]["call"], "TEST_RUNTIME", "{limit}");
+    let (steps, _) =
+        answered(test_call(&runtime, "run_until_idle", json!({"max_steps": 100})).await);
+    assert!(steps.as_u64().expect("a count") >= 1);
+    let old = runtime.registered_ids().await.worker_id;
+    let (lost, _) = answered(test_call(&runtime, "lose_worker", json!({})).await);
+    assert_eq!(lost, Value::Null);
+    assert_ne!(runtime.registered_ids().await.worker_id, old);
+    let (armed, _) =
+        answered(test_call(&runtime, "crash_at", json!({"point": "AFTER_CLAIM_COMMIT"})).await);
+    assert_eq!(armed, Value::Null);
+    assert_eq!(runtime.crash_armed(), Some(CrashPoint::AfterClaimCommit));
+    let (lose, _) = answered(test_call(&runtime, "lose_next_reply", json!({"call": "SEND"})).await);
+    assert_eq!(lose, Value::Null);
+    assert_eq!(runtime.lost_reply_armed(), Some(CallName::Send));
+    runtime.close().await.expect("close");
+}
+
+/// A request outside its type, an unknown name and an unarmable call are
+/// defects of the client library, never refusals.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_test_runtime_call_is_a_defect_of_the_client_library() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = Arc::new(runtime_on(&database).await);
+    let cases = [
+        wire("run_until_idle", &json!({"max_steps": 0})),
+        wire("run_until_idle", &json!({"max_steps": 1_000_001})),
+        wire("crash_at", &json!({"point": "NOT_A_POINT"})),
+        wire("lose_next_reply", &json!({"call": "NOT_A_CALL"})),
+        wire("clock_advance", &json!({"by": -1})),
+        wire("step", &json!({"extra": 1})),
+        wire("no_such_operation", &json!({})),
+    ];
+    for call in cases {
+        let target = Arc::clone(&runtime);
+        let outcome = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async move {
+            target.run_wire(call).await
+        }))
+        .await;
+        let payload = outcome.expect_err("a shape error is a defect");
+        let defect = defect_of_panic(
+            payload,
+            DefectSubject::Component(CoreComponent::TestRuntime),
+        );
+        assert!(
+            matches!(defect.cause, DefectCause::CallShapeRefused { .. }),
+            "{:?}",
+            defect.cause
+        );
+    }
+    let unarmable = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe({
+        let target = Arc::clone(&runtime);
+        async move {
+            target
+                .run_wire(wire("lose_next_reply", &json!({"call": "SERVE"})))
+                .await
+        }
+    }))
+    .await
+    .expect_err("an unarmable call is a defect");
+    let defect = defect_of_panic(
+        unarmable,
+        DefectSubject::Component(CoreComponent::TestRuntime),
+    );
+    assert_eq!(defect.cause, DefectCause::LostReplyNotArmable);
+    let owned = Arc::try_unwrap(runtime).unwrap_or_else(|_| panic!("one owner"));
+    owned.close().await.expect("close");
+}
+
+/// `create` refuses a production database and a database in use as
+/// `InvalidCall` on the `url`, a bad definition as `InvalidConfig` and a
+/// crash limit outside its bound as `InvalidCall`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_answers_its_v9_refusals() {
+    let production = TestDatabase::create().await;
+    let Err(error) = TestRuntime::create(definitions(), production.url()).await else {
+        panic!("a production schema is refused");
+    };
+    let CreateRefusal::Refused(refusal) = error.into_refusal() else {
+        panic!("a production database is a refusal");
+    };
+    assert_eq!(refusal.code(), RefusalCode::TestDatabaseIsProduction);
+
+    let database = TestDatabase::create_empty().await;
+    let first = runtime_on(&database).await;
+    let Err(error) = TestRuntime::create(definitions(), database.url()).await else {
+        panic!("a second runtime is refused");
+    };
+    let CreateRefusal::Refused(refusal) = error.into_refusal() else {
+        panic!("a database in use is a refusal");
+    };
+    assert_eq!(refusal.code(), RefusalCode::TestDatabaseInUse);
+    first.close().await.expect("close");
+
+    let Err(error) = TestRuntime::create(definitions(), database.url())
+        .wake_up_crash_limit(0)
+        .await
+    else {
+        panic!("a crash limit of 0 is refused");
+    };
+    let CreateRefusal::Refused(refusal) = error.into_refusal() else {
+        panic!("a crash limit outside its bound is a refusal");
+    };
+    assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
+
+    let mut invalid = definitions();
+    invalid.definitions.error_codes = vec!["not a code".to_owned()];
+    let Err(error) = TestRuntime::create(invalid, database.url()).await else {
+        panic!("a definition that fails the check is refused");
+    };
+    let CreateRefusal::InvalidConfig(invalid) = error.into_refusal() else {
+        panic!("a failed check is InvalidConfig");
+    };
+    assert!(!invalid.problems.problems().is_empty());
+}
+
+/// A step failure that the database may clear is a transient refusal; one that
+/// no database condition clears is a defect.
+#[test]
+fn a_step_failure_is_a_transient_refusal_or_a_defect() {
+    use crate::catalog::TransientCode;
+    use crate::refusal::RefusalKind;
+    use crate::testing::refusal::{lose_worker_refusal, step_refusal};
+    let retryable = StepError::Engine {
+        stage: "a stage",
+        cause: "a connection".to_owned(),
+        retryable: true,
+    };
+    let refusal = lose_worker_refusal(retryable);
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+    let hard = StepFailure::Engine(StepError::NoWorkflowCode {
+        name: "wf".to_owned(),
+        version: 1,
+    });
+    let payload = std::panic::catch_unwind(|| step_refusal(hard)).expect_err("a defect");
+    let defect = defect_of_panic(
+        payload,
+        DefectSubject::Component(CoreComponent::TestRuntime),
+    );
+    assert!(matches!(defect.cause, DefectCause::ContractBroken { .. }));
+    let recovery = StepFailure::RecoveryFailed {
+        point: CrashPoint::AfterSendCommit,
+        cause: "a cause".to_owned(),
+    };
+    let payload = std::panic::catch_unwind(|| step_refusal(recovery)).expect_err("a defect");
+    let defect = defect_of_panic(
+        payload,
+        DefectSubject::Component(CoreComponent::TestRuntime),
+    );
+    assert_eq!(defect.cause, DefectCause::TestRuntimeRecoveryFailed);
+}

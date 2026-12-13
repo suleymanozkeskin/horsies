@@ -78,7 +78,10 @@ async fn apply_under_seam<O: CoreOperation>(
             let erased = Box::pin(async move { op.apply(on, mode).await.map(AnyAnswer::new) });
             match hooks.guard_crash(erased).await {
                 Ok(CrashOr::Completed(erased)) => match erased.downcast::<O::Answer>() {
-                    Ok(answer) => Applied::Answered(answer),
+                    Ok(answer) => match hooks.crash_after_commit(O::CALL) {
+                        Some(point) => Applied::Crashed(point),
+                        None => Applied::Answered(answer),
+                    },
                     Err(_) => dispatch_defect(DefectCause::ContractBroken {
                         what: ContractDefect::FaultSeamChangedAnswer,
                     }),

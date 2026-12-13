@@ -15,13 +15,14 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::replay_test::{read_only_url, ReplayReport, ReplayTestError, REPLAY_RUNS_MAXIMUM};
 use super::tests::{
     code_with, idle, runtime_on, start_flow, workflow_state, ReplayVariant, REPLAY_FLOW,
     REPLAY_FLOW_TWO, SLEEP_LENGTH,
 };
 use super::*;
-use crate::catalog::{QuarantineReason, WorkflowRunState};
+use crate::catalog::{InvalidCallCode, WorkflowRunState};
+use crate::operations::ops::replay_test::{ReplayReport, REPLAY_RUNS_MAXIMUM};
+use crate::refusal::{CallField, RefusalKind};
 use crate::test_support::TestDatabase;
 
 /// A hash of every row of the tables that a replay must not touch.
@@ -69,7 +70,7 @@ fn sampled(report: &ReplayReport) -> BTreeSet<Uuid> {
 async fn replay(runtime: &TestRuntime, max_runs: u32) -> ReplayReport {
     match runtime.replay_test(max_runs).await {
         Ok(report) => report,
-        Err(error) => panic!("the replay test failed: {error}"),
+        Err(error) => panic!("the replay test failed: {error:?}"),
     }
 }
 
@@ -116,7 +117,10 @@ async fn replay_test_zero_side_effects_and_grouped_diff() {
     let group = &report.groups[0];
     assert_eq!(group.workflow_name, REPLAY_FLOW);
     assert_eq!(group.workflow_version, 1);
-    assert_eq!(group.reason, QuarantineReason::JournalMismatch);
+    assert!(
+        !group.first_difference.is_empty(),
+        "the group names its first difference"
+    );
     assert_eq!(group.total, 3);
     let expected: BTreeSet<Uuid> = runs
         .iter()
@@ -126,23 +130,6 @@ async fn replay_test_zero_side_effects_and_grouped_diff() {
     assert_eq!(sampled(&report), expected);
     assert!(!report.clean());
     runtime.close().await.expect("close");
-}
-
-/// Every session of the replay pool refuses a write: the URL of the pool
-/// carries the read only option.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_of_the_replay_pool_refuses_a_write() {
-    let database = TestDatabase::create_empty().await;
-    let client = crate::test_support::connect(&read_only_url(database.url())).await;
-    let refused = client
-        .batch_execute("CREATE TABLE public.horsies_replay_write_probe (x integer)")
-        .await
-        .expect_err("a write on a read only session");
-    assert_eq!(
-        refused.code(),
-        Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION),
-        "{refused}"
-    );
 }
 
 /// A changed step input and a journal mismatch are two groups.
@@ -156,31 +143,29 @@ async fn replay_test_separates_input_change_vs_mismatch() {
         ReplayVariant::InputChanged,
     ));
     let report = replay(&runtime, 100).await;
-    let reasons: BTreeSet<_> = report
+    let names: BTreeSet<_> = report
         .groups
         .iter()
-        .map(|group| (group.workflow_name.clone(), group.reason.to_db_code()))
+        .map(|group| group.workflow_name.clone())
         .collect();
-    let expected: BTreeSet<_> = [
-        (
-            REPLAY_FLOW.to_owned(),
-            QuarantineReason::JournalMismatch.to_db_code(),
-        ),
-        (
-            REPLAY_FLOW_TWO.to_owned(),
-            QuarantineReason::StepInputChanged.to_db_code(),
-        ),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(reasons, expected);
+    let expected: BTreeSet<_> = [REPLAY_FLOW.to_owned(), REPLAY_FLOW_TWO.to_owned()]
+        .into_iter()
+        .collect();
+    assert_eq!(names, expected);
+    let texts: BTreeSet<_> = report
+        .groups
+        .iter()
+        .map(|group| group.first_difference.clone())
+        .collect();
+    assert_eq!(
+        texts.len(),
+        2,
+        "a reorder and a changed input differ in their text"
+    );
     runtime.deploy(code_with(ReplayVariant::Raises, ReplayVariant::Recorded));
     let raising = replay(&runtime, 100).await;
     assert_eq!(raising.groups.len(), 1);
-    assert_eq!(
-        raising.groups[0].reason,
-        QuarantineReason::WorkflowCodeRaised
-    );
+    assert_eq!(raising.groups[0].workflow_name, REPLAY_FLOW);
     runtime.close().await.expect("close");
 }
 
@@ -225,10 +210,17 @@ async fn replay_test_bounded_sample_and_all() {
     let all = replay(&runtime, 6).await;
     assert_eq!((all.tested, all.not_tested), (6, 0));
     assert!(all.clean());
-    for refused in [0, REPLAY_RUNS_MAXIMUM + 1] {
+    for max_runs in [0, REPLAY_RUNS_MAXIMUM + 1] {
+        let refusal = runtime
+            .replay_test(max_runs)
+            .await
+            .expect_err("a count outside its bounds is refused");
         assert!(matches!(
-            runtime.replay_test(refused).await,
-            Err(ReplayTestError::MaxRunsOutOfRange { .. })
+            refusal.kind,
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::CountOutOfRange,
+                field: CallField::MaxRuns
+            }
         ));
     }
     runtime.close().await.expect("close");

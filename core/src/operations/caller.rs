@@ -83,7 +83,10 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
             let erased = Box::pin(async move { op.apply(on, caller).await.map(AnyAnswer::new) });
             match hooks.guard_crash(erased).await {
                 Ok(CrashOr::Completed(erased)) => match erased.downcast::<O::Answer>() {
-                    Ok(answer) => Applied::Answered(answer),
+                    Ok(answer) => match hooks.crash_after_commit(O::CALL) {
+                        Some(point) => Applied::Crashed(point),
+                        None => Applied::Answered(answer),
+                    },
                     Err(_) => HorsiesDefect {
                         subject: DefectSubject::Component(CoreComponent::Dispatch),
                         cause: DefectCause::ContractBroken {

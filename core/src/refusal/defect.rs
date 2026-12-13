@@ -191,6 +191,9 @@ pub enum ContractDefect {
     ReadAnsweredOutcomeUnknown,
     /// The fault seam of a test runtime changed the type of the answer of an operation.
     FaultSeamChangedAnswer,
+    /// A step of the in-process worker of a test runtime failed with a cause
+    /// that no database condition clears: no v9 call lists it.
+    TestRuntimeStepFailed,
     /// An attempt call ran with the app as its origin: no attempt makes it.
     AttemptCallOutsideAttempt,
     /// An attempt call names a task run other than the run of its attempt.

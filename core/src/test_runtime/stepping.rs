@@ -24,26 +24,35 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::bodies::{
-    AttemptView, RuntimeEnvironment, StandInFailure, StandInResult, StandIns, TaskStandIn,
-    WorkflowCode,
-};
+use super::bodies::{AttemptView, StandInFailure, StandInResult, StandIns, TaskStandIn};
 use super::crash::{crash_pending, crash_site};
+use super::faults::{AttemptFaults, RuntimeShared};
 use super::{CrashPoint, Worker};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{ExecutionMode, SegmentLimit, WorkflowForm};
-use crate::catalog::SeatEndCode;
+use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::catalog::{CodeEnum, SeatEndCode};
+use crate::client::connected::ConnectedScope;
+use crate::client::{AttemptHandle, Connected, FaultSeam};
+use crate::core::lifecycle::AttemptFence;
+use crate::core::task::{RawTaskResult, RegisteredTask};
 use crate::core::value_codec::NoValueCodec;
+use crate::core::OperationalCode;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
+use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
+use crate::operations::CallOrigin;
+use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::dispatch::RetryPlacement;
 use crate::worker::executor::slots::outcome::{compute_retry_delay, ReadEnd};
 use crate::worker::executor::slots::{ClaimedTask, Settlement};
 use crate::worker::from_manifest::claimed::claimed_task_of;
-use crate::worker::from_manifest::AppDefinitions;
 use crate::worker::probation::{ChildExitTrigger, ChildOccupantFacts};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, WorkerCoordinatorError};
-use crate::workflow_engine::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
+use crate::workflow_engine::durable::{
+    database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
+};
+use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
 use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
@@ -79,9 +88,17 @@ pub enum StepError {
         cause: String,
         retryable: bool,
     },
-    /// A task was begun and has no stand-in body.
-    #[error("the begun task `{task_name}` has no stand-in body in this runtime")]
-    NoStandIn { task_name: String },
+    /// A task was begun and the app registers no body for it.
+    #[error(
+        "the begun task `{task_name}` has no body: the app registers none and no stand-in is set"
+    )]
+    NoTaskBody { task_name: String },
+    /// The fence of a begun attempt is not valid.
+    #[error("the fence of the begun attempt of task run {task_run_id} is not valid: {cause}")]
+    AttemptFence {
+        task_run_id: Uuid,
+        cause: crate::core::lifecycle::AttemptFenceError,
+    },
     /// A wake-up is of a durable function version that has no body.
     #[error("the durable function `{name}` version {version} has no body in this runtime")]
     NoWorkflowCode { name: String, version: i16 },
@@ -106,7 +123,8 @@ impl StepError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Engine { retryable, .. } => *retryable,
-            Self::NoStandIn { .. }
+            Self::NoTaskBody { .. }
+            | Self::AttemptFence { .. }
             | Self::NoWorkflowCode { .. }
             | Self::EndNotWritten { .. }
             | Self::WakeUpOverranTimeLimit { .. } => false,
@@ -134,9 +152,9 @@ fn broker_error(stage: &'static str, error: &crate::broker::error::BrokerError) 
 pub(crate) struct Stepper<'a> {
     pub(crate) worker: &'a Worker,
     pub(crate) stand_ins: &'a StandIns,
-    pub(crate) code: &'a WorkflowCode,
-    pub(crate) environment: &'a RuntimeEnvironment,
-    pub(crate) definitions: &'a AppDefinitions,
+    /// The code of the app that the runtime runs now.
+    pub(crate) code: &'a Arc<AppCode>,
+    pub(crate) shared: &'a Arc<RuntimeShared>,
 }
 
 impl Stepper<'_> {
@@ -241,13 +259,14 @@ impl Stepper<'_> {
             hook_targets: Arc::new(HookTargetCache::new()),
             ..GraphWakeUpOptions::default()
         };
+        let graphs = graph_registry_of(self.code);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot for it.
         let outcome = Box::pin(execute_graph_wake_up(
             &self.worker.pool,
             crate::broker::core_rows::StatementLog::Off,
             Some(&NoValueCodec),
             begun,
-            self.code.graphs(),
+            &graphs,
             options,
             Some(&self.worker.pools),
         ))
@@ -267,17 +286,23 @@ impl Stepper<'_> {
     ) -> Result<(), StepError> {
         let name = wake_up.workflow_name.clone();
         let version = wake_up.workflow_version;
-        let Some(body) = self.code.durable_body(&name, version) else {
+        let Some(durable) =
+            code_key_of(&name, version).and_then(|key| self.code.workflows().durable_code(&key))
+        else {
             return Err(StepError::NoWorkflowCode { name, version });
         };
-        let options = self.durable_options(&name, version);
-        let environment = self.environment.clone();
-        let report = run_durable_wake_up(
+        let options = self.durable_options(durable.max_steps_per_segment.as_engine_limit());
+        let hosted = HostedCode {
+            code: Arc::clone(self.code),
+            database_app: database_step_app_database(),
+        };
+        let report = run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
             crate::broker::core_rows::StatementLog::Off,
             begun,
             &options,
-            move |ctx| body(ctx, environment),
+            hosted,
+            durable.body.as_ref(),
         )
         .await
         .map_err(|error| broker_error("durable wake-up", &error))?;
@@ -290,9 +315,9 @@ impl Stepper<'_> {
         Ok(())
     }
 
-    fn durable_options(&self, name: &str, version: i16) -> DurableRunOptions {
+    fn durable_options(&self, max_steps_per_segment: i32) -> DurableRunOptions {
         DurableRunOptions {
-            max_steps_per_segment: segment_limit_of(self.definitions, name, version),
+            max_steps_per_segment,
             codec: Arc::new(NoValueCodec),
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
             phase: crate::worker::executor::wake_up_host::WakeUpPhaseTracker::default(),
@@ -348,13 +373,12 @@ impl Stepper<'_> {
         if crash_pending(CrashPoint::ChildProcessDiesInBody) {
             return self.settle_dead_child(&attempt, &task).await;
         }
-        let Some(stand_in) = self.stand_ins.task(&attempt.task_name) else {
-            return Err(StepError::NoStandIn {
-                task_name: attempt.task_name.clone(),
-            });
-        };
+        let handle = self.attempt_handle(&attempt)?;
         let view = view_of(&attempt);
-        let result = run_stand_in(stand_in, view).await;
+        let result = match self.stand_ins.task(&attempt.task_name) {
+            Some(stand_in) => run_stand_in(stand_in, handle, view).await,
+            None => self.run_registered_body(handle, &view).await?,
+        };
         let read = read_end_of(&task, result);
         crash_site(CrashPoint::BeforeEndCommit);
         let settlement = self.worker.writer.write_end(&task, read).await;
@@ -366,6 +390,54 @@ impl Stepper<'_> {
         }
         crash_site(CrashPoint::AfterEndCommit);
         Ok(())
+    }
+
+    /// The handle of the body of `attempt`: its fence, a direct path on the
+    /// pools of the in-process worker, and the lost reply of the runtime.
+    fn attempt_handle(&self, attempt: &PreparedBegunAttempt) -> Result<AttemptHandle, StepError> {
+        let fence = AttemptFence::new(
+            attempt.task_run_id,
+            attempt.claim_generation,
+            attempt.worker_id,
+            attempt.attempt,
+        )
+        .map_err(|cause| StepError::AttemptFence {
+            task_run_id: attempt.task_run_id,
+            cause,
+        })?;
+        let connected = Arc::new(Connected::new(
+            ConnectedScope::WakeUpChild {
+                pools: Arc::clone(&self.worker.pools),
+                log: StatementLog::Off,
+            },
+            Arc::new(NoValueCodec),
+            0,
+        ));
+        let faults = FaultSeam::TestRuntime(Arc::new(AttemptFaults {
+            shared: Arc::clone(self.shared),
+        }));
+        Ok(AttemptHandle::direct(
+            CallOrigin::Attempt(fence),
+            connected,
+            faults,
+        ))
+    }
+
+    /// Runs the body that the app registers for the task of `view`, with
+    /// `handle` in the scope of the body.
+    ///
+    /// Errors: [`StepError::NoTaskBody`] when the app registers no body.
+    async fn run_registered_body(
+        &self,
+        handle: AttemptHandle,
+        view: &AttemptView,
+    ) -> Result<StandInResult, StepError> {
+        let Ok(task) = self.code.tasks().get(&view.task_name) else {
+            return Err(StepError::NoTaskBody {
+                task_name: view.task_name.clone(),
+            });
+        };
+        Ok(run_registered_task(task.clone(), handle, view).await)
     }
 
     /// Settles the exit of the child that died in the body of `attempt`, by
@@ -464,16 +536,97 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
 
 /// Runs the stand-in body: an async body on this task, a blocking body on a
 /// thread of the blocking pool.
-async fn run_stand_in(stand_in: TaskStandIn, view: AttemptView) -> StandInResult {
+async fn run_stand_in(
+    stand_in: TaskStandIn,
+    handle: AttemptHandle,
+    view: AttemptView,
+) -> StandInResult {
     match stand_in {
-        TaskStandIn::Async(body) => body(view).await,
+        TaskStandIn::Async(body) => body(handle, view).await,
         TaskStandIn::Blocking(body) => {
-            match tokio::task::spawn_blocking(move || body(view)).await {
+            match tokio::task::spawn_blocking(move || body(handle, view)).await {
                 Ok(result) => result,
                 Err(joined) => std::panic::resume_unwind(joined.into_panic()),
             }
         }
     }
+}
+
+/// Runs the registered body of a task as the child host runs it: the body
+/// gets the attempt in its scope, and a panic of the body is an unhandled
+/// exception of the attempt.
+async fn run_registered_task(
+    task: RegisteredTask,
+    handle: AttemptHandle,
+    view: &AttemptView,
+) -> StandInResult {
+    let input = view.input.clone();
+    let raw = match task {
+        RegisteredTask::Async { task, .. } => {
+            let run = with_async_attempt(handle, async move { task.execute(&input).await });
+            crate::caught_future::caught(run).await
+        }
+        RegisteredTask::Blocking { task, .. } => {
+            let joined = tokio::task::spawn_blocking(move || {
+                with_blocking_attempt(handle, || task.execute(&input))
+            })
+            .await;
+            joined.map_err(|failed| crate::caught_future::Panicked(failed.to_string()))
+        }
+    };
+    match raw {
+        Ok(result) => stand_in_result_of(result),
+        Err(panicked) => StandInResult::Failed(StandInFailure {
+            error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
+            error_message: Some(panicked.0),
+            error_data: None,
+        }),
+    }
+}
+
+/// The result of a body in the terms of a stand-in result. Pure.
+fn stand_in_result_of(result: RawTaskResult) -> StandInResult {
+    match result {
+        RawTaskResult::Ok(blocks) => StandInResult::Completed(blocks.into_vec()),
+        RawTaskResult::OverBound(_over) => StandInResult::Failed(StandInFailure {
+            error_code: OperationalCode::WorkerSerializationError
+                .wire_value()
+                .to_owned(),
+            error_message: Some(crate::core::task::result_blocks::result_over_bound_message()),
+            error_data: None,
+        }),
+        RawTaskResult::Err(error) => StandInResult::Failed(StandInFailure {
+            error_code: error.error_code.to_string(),
+            error_message: error.message.clone(),
+            error_data: error
+                .data
+                .as_ref()
+                .map(|data| data.get().as_bytes().to_vec()),
+        }),
+    }
+}
+
+/// The key of a workflow version in the code registry, when its name and
+/// version are valid. Pure.
+fn code_key_of(name: &str, version: i16) -> Option<WorkflowCodeKey> {
+    Some(WorkflowCodeKey {
+        name: RegisteredName::new(name.to_owned()).ok()?,
+        version: crate::core::workflow::WorkflowVersionNumber::new(version).ok()?,
+    })
+}
+
+/// The registry of the graph builders that `code` registers. Pure.
+fn graph_registry_of(code: &AppCode) -> GraphBuilderRegistry {
+    let mut registry = GraphBuilderRegistry::new();
+    for (name, version) in code.workflows().registered_versions() {
+        let Some(key) = code_key_of(name, version) else {
+            continue;
+        };
+        if let Some(builder) = code.workflows().graph_builder(&key) {
+            registry.register(name, version, builder);
+        }
+    }
+    registry
 }
 
 /// The end that the production end path writes for a stand-in result,
@@ -496,19 +649,4 @@ fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
             retry_placement: RetryPlacement::SameClass,
         },
     }
-}
-
-/// The step limit of one segment of the durable function version: the
-/// declared limit, or the engine default for a version that declares none.
-/// Pure.
-pub(crate) fn segment_limit_of(definitions: &AppDefinitions, name: &str, version: i16) -> i32 {
-    definitions
-        .workflow_versions
-        .iter()
-        .find(|declared| declared.workflow_name == name && declared.version == version)
-        .and_then(|declared| match declared.segment_limit {
-            SegmentLimit::Steps(limit) => Some(limit.as_engine_limit()),
-            SegmentLimit::NoSegments => None,
-        })
-        .unwrap_or(crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT as i32)
 }
