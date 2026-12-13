@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::error::BrokerError;
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, MoveDifference,
@@ -47,8 +48,8 @@ pub enum HostBodyEnd {
 /// raises, or stays pending afterwards does not change it. The first such
 /// failure of a wake-up is kept in the seal.
 ///
-/// `Broker` failures are not here: a [`BrokerError`](crate::broker::BrokerError)
-/// has no copy to keep, and its end is the engine's retry of the wake-up.
+/// A [`BrokerError`] has no copy, so the seal keeps the two facts that the
+/// engine reads of it ([`BrokerEnd`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndingFailure {
     /// The wake-up claim fence was lost.
@@ -66,6 +67,43 @@ pub enum EndingFailure {
     VersionMoveRefused(MoveDifference),
     /// Another version move committed during the replay.
     VersionMoveSuperseded,
+    /// A database call failed: the engine retries the wake-up when the
+    /// failure can clear, and ends in a defect when it cannot.
+    Broker(BrokerEnd),
+}
+
+/// What the seal keeps of a [`BrokerError`] that ended a call: whether the
+/// failure can clear (the one fact that the engine branches on) and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrokerEnd {
+    /// The failure can clear: the engine retries the wake-up.
+    Retryable { detail: BoundedText },
+    /// The same call meets the failure again: the engine ends the wake-up
+    /// with it as a defect.
+    NotRetryable { detail: BoundedText },
+}
+
+impl BrokerEnd {
+    /// The seal form of `error`. Pure.
+    pub fn of_error(error: &BrokerError) -> Self {
+        let detail = BoundedText::new(&error.to_string());
+        match error.is_retryable() {
+            true => Self::Retryable { detail },
+            false => Self::NotRetryable { detail },
+        }
+    }
+
+    /// A broker error that the engine reads as `self` does: it retries for
+    /// [`BrokerEnd::Retryable`] and is a defect for [`BrokerEnd::NotRetryable`].
+    /// It carries the text of the failure that ended the call. Pure.
+    pub fn into_error(self) -> BrokerError {
+        match self {
+            Self::Retryable { detail } => BrokerError::ConnectionFailed(detail.as_str().to_owned()),
+            Self::NotRetryable { detail } => {
+                BrokerError::HistoryReadContract(detail.as_str().to_owned())
+            }
+        }
+    }
 }
 
 impl EndingFailure {
@@ -88,12 +126,12 @@ impl EndingFailure {
                 Some(Self::VersionMoveRefused(*difference))
             }
             DurableBodyError::VersionMoveSuperseded => Some(Self::VersionMoveSuperseded),
+            DurableBodyError::Broker(error) => Some(Self::Broker(BrokerEnd::of_error(error))),
             DurableBodyError::Suspend(_)
             | DurableBodyError::NewSegment(_)
             | DurableBodyError::WorkflowFailed { .. }
             | DurableBodyError::InvalidCall(_)
-            | DurableBodyError::WakeUpTimeLimit { .. }
-            | DurableBodyError::Broker(_) => None,
+            | DurableBodyError::WakeUpTimeLimit { .. } => None,
         }
     }
 
@@ -110,6 +148,7 @@ impl EndingFailure {
                 DurableBodyError::VersionMoveRefused(difference)
             }
             Self::VersionMoveSuperseded => DurableBodyError::VersionMoveSuperseded,
+            Self::Broker(end) => DurableBodyError::Broker(end.into_error()),
         }
     }
 }
