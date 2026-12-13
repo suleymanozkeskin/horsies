@@ -13,6 +13,7 @@ pub use detail::{
     TaskAbsenceReason, TaskAttemptEntryStatus, TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail,
     TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
+pub use detail::{RunKeyText, RunQueue};
 pub use pages::{
     validate_page_size, PageRequestError, TaskListCursor, TaskListEntry, TaskListPage,
     TaskListPageRequest,

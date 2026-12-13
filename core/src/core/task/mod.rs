@@ -30,7 +30,7 @@ pub use execution::{
 pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{
-    InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts, TaskInfo,
+    AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts, TaskInfo,
     TaskRunOrigin,
 };
 pub use options::{
