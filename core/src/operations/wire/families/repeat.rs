@@ -91,82 +91,82 @@ wire_answer!(RepeatAnswer {
 
 wire_union!(RepeatedAnswer, "call", {
     RepeatedAnswer::TaskSend(answer) => "send_task" {
-        answer: <SendTask as CoreOperation>::Answer = answer.clone(),
+        answer: <SendTask as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::TaskSendBatch(answer) => "send_task_batch" {
-        answer: <SendTaskBatch as CoreOperation>::Answer = answer.clone(),
+        answer: <SendTaskBatch as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::WorkflowStart(answer) => "start_workflow" {
-        answer: <StartWorkflow as CoreOperation>::Answer = answer.clone(),
+        answer: <StartWorkflow as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::WorkflowStartBatch(answer) => "start_workflow_batch" {
-        answer: <StartWorkflowBatch as CoreOperation>::Answer = answer.clone(),
+        answer: <StartWorkflowBatch as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::Signal(answer) => "signal_workflow" {
-        answer: <SignalWorkflow as CoreOperation>::Answer = answer.clone(),
+        answer: <SignalWorkflow as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::SignalOrStart(answer) => "signal_or_start_workflow" {
-        answer: <SignalOrStartWorkflow as CoreOperation>::Answer = answer.clone(),
+        answer: <SignalOrStartWorkflow as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::TaskRerun(answer) => "rerun_task_run" {
-        answer: <RerunTaskRun as CoreOperation>::Answer = answer.clone(),
+        answer: <RerunTaskRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::WorkflowRerun(answer) => "rerun_workflow_run" {
-        answer: <RerunWorkflowRun as CoreOperation>::Answer = answer.clone(),
+        answer: <RerunWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::CancelTaskRun(answer) => "cancel_task_run" {
-        answer: <CancelTaskRun as CoreOperation>::Answer = answer.clone(),
+        answer: <CancelTaskRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::CancelWorkflowRun(answer) => "cancel_workflow_run" {
-        answer: <CancelWorkflowRun as CoreOperation>::Answer = answer.clone(),
+        answer: <CancelWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::PauseWorkflowRun(answer) => "pause_workflow_run" {
-        answer: <PauseWorkflowRun as CoreOperation>::Answer = answer.clone(),
+        answer: <PauseWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::ResumeWorkflowRun(answer) => "resume_workflow_run" {
-        answer: <ResumeWorkflowRun as CoreOperation>::Answer = answer.clone(),
+        answer: <ResumeWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::UnblockWorkflowRun(answer) => "unblock_workflow_run" {
-        answer: <UnblockWorkflowRun as CoreOperation>::Answer = answer.clone(),
+        answer: <UnblockWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::FailWorkflowRun(answer) => "fail_workflow_run" {
-        answer: <FailWorkflowRun as CoreOperation>::Answer = answer.clone(),
+        answer: <FailWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::RequestWorkflowEnd(answer) => "request_workflow_end" {
-        answer: <RequestWorkflowEnd as CoreOperation>::Answer = answer.clone(),
+        answer: <RequestWorkflowEnd as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::MoveWorkflowToVersion(answer) => "move_workflow_to_version" {
-        answer: <MoveWorkflowToVersion as CoreOperation>::Answer = answer.clone(),
+        answer: <MoveWorkflowToVersion as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::CreateSchedule(answer) => "create_schedule" {
-        answer: <CreateSchedule as CoreOperation>::Answer = answer.clone(),
+        answer: <CreateSchedule as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::ChangeSchedule(answer) => "change_schedule" {
-        answer: <ChangeSchedule as CoreOperation>::Answer = answer.clone(),
+        answer: <ChangeSchedule as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::RemoveSchedule(answer) => "remove_schedule" {
-        answer: <RemoveSchedule as CoreOperation>::Answer = answer.clone(),
+        answer: <RemoveSchedule as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::PauseSchedule(answer) => "pause_schedule" {
-        answer: <PauseSchedule as CoreOperation>::Answer = answer.clone(),
+        answer: <PauseSchedule as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::ResumeSchedule(answer) => "resume_schedule" {
-        answer: <ResumeSchedule as CoreOperation>::Answer = answer.clone(),
+        answer: <ResumeSchedule as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::FireSchedule(answer) => "fire_schedule" {
-        answer: <FireSchedule as CoreOperation>::Answer = answer.clone(),
+        answer: <FireSchedule as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::PauseQueue(answer) => "pause_queue" {
-        answer: <PauseQueue as CoreOperation>::Answer = answer.clone(),
+        answer: <PauseQueue as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::ResumeQueue(answer) => "resume_queue" {
-        answer: <ResumeQueue as CoreOperation>::Answer = answer.clone(),
+        answer: <ResumeQueue as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::SetMaxOpen(answer) => "set_max_open" {
-        answer: <SetMaxOpen as CoreOperation>::Answer = answer.clone(),
+        answer: <SetMaxOpen as CoreOperation>::Answer = Clone::clone(answer),
     },
     RepeatedAnswer::DrainWorker(answer) => "drain_worker" {
-        answer: <DrainWorker as CoreOperation>::Answer = answer.clone(),
+        answer: <DrainWorker as CoreOperation>::Answer = Clone::clone(answer),
     },
 });
 

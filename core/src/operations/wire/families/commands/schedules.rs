@@ -49,7 +49,8 @@ use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, W
 use crate::operations::CoreOperation;
 use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RefusalOf, RegisteredName, RunId};
 use crate::worker::scheduler::calculator::{
-    canonical_pattern_text, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES, SCHEDULE_TIMEZONE_MAX_BYTES,
+    canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
+    SCHEDULE_TIMEZONE_MAX_BYTES,
 };
 use crate::{wire_answer, wire_choice, wire_request};
 
@@ -174,7 +175,9 @@ impl ReadWire for RetentionArgs {
 }
 
 /// The pattern of a schedule: its JSON document (`{"kind": "interval",
-/// "every": "PT30S"}`), checked and bounded as its stored text is.
+/// "every": "PT30S"}`), or a JSON text of the five-field crontab form
+/// (`"0 * * * *"`, v9 `SchedulePattern.cron`). Both are checked and bounded as
+/// the stored text is.
 pub struct PatternDocument(SchedulePattern);
 
 impl WireShape for PatternDocument {
@@ -186,8 +189,13 @@ impl WireShape for PatternDocument {
 
 impl ReadWire for PatternDocument {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let pattern = serde_json::from_value::<SchedulePattern>(from.json().clone())
-            .map_err(|error| from.refuse(InvalidCallCode::TextFormMalformed, error.to_string()))?;
+        let pattern = match from.json() {
+            serde_json::Value::String(text) => parse_schedule_pattern(text)
+                .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))?,
+            document => serde_json::from_value::<SchedulePattern>(document.clone()).map_err(
+                |error| from.refuse(InvalidCallCode::TextFormMalformed, error.to_string()),
+            )?,
+        };
         canonical_pattern_text(&pattern)
             .map(|_| Self(pattern))
             .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))

@@ -250,3 +250,16 @@ async fn a_fire_list_refuses_a_page_size_of_zero_and_a_cursor_that_does_not_pars
     let record = refused(fixture.call("list_schedule_fires", list, &[]).await);
     assert_eq!(invalid_call_of(&record).1, "after");
 }
+
+#[tokio::test]
+async fn a_pattern_given_as_five_field_crontab_text_creates_the_schedule() {
+    let fixture = WireFixture::new().await;
+    let mut args = definition("wire.crontab");
+    args["pattern"] = json!("0 * * * *");
+    let (created, _) = answered(fixture.call("create_schedule", args, INPUT).await);
+    assert_eq!(created["effect"], "APPLIED");
+    let mut bad = definition("wire.crontab_bad");
+    bad["pattern"] = json!("0 * * *");
+    let record = refused(fixture.call("create_schedule", bad, INPUT).await);
+    assert_eq!(invalid_call_of(&record), ("TEXT_FORM_MALFORMED", "pattern"));
+}

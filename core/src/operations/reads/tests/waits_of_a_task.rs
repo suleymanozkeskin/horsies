@@ -246,7 +246,7 @@ async fn a_published_wait_refuses_a_token_of_another_run_another_kind_or_another
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        after: after,
+        after,
         max_wait: Duration::from_millis(300),
     };
     assert_eq!(

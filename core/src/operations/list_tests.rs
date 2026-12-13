@@ -109,7 +109,19 @@ fn a_record_of_a_schema_names_each_member_once() {
                         assert!(unique(variant.fields), "{}", schema.name);
                     }
                 }
-                _ => {}
+                WireType::Bool
+                | WireType::Text { .. }
+                | WireType::Integer { .. }
+                | WireType::DecimalText { .. }
+                | WireType::Uuid
+                | WireType::EpochMicros
+                | WireType::Micros { .. }
+                | WireType::Slot { .. }
+                | WireType::List { .. }
+                | WireType::Map { .. }
+                | WireType::Optional(_)
+                | WireType::Choice(_)
+                | WireType::Document { .. } => {}
             });
         }
     }

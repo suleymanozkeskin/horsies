@@ -23,7 +23,6 @@ mod tests;
 
 use std::sync::Arc;
 
-use self::health::sequencer_watch_of;
 use self::kit::NoArguments;
 use self::ops::{
     mint_command_id, DrainWorkerRequest, RegisteredWorkflowRequest, ReplayTestRequest,
@@ -115,7 +114,7 @@ impl WireOperation for ReadHealth {
     /// database for the life of the process.
     fn build<'a>(_request: NoArguments, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(ReadHealth {
-            sequencer_watch: sequencer_watch_of(context.connected),
+            sequencer_watch: Arc::clone(context.connected.sequencer_watch()),
         })
     }
 }

@@ -370,7 +370,7 @@ fn not_built(failure: Failure) -> LostCallUnreadable {
     }
 }
 
-fn not_built_by(refusal: crate::refusal::Refusal) -> LostCallUnreadable {
+fn not_built_by(refusal: &crate::refusal::Refusal) -> LostCallUnreadable {
     LostCallUnreadable::RequestNotBuilt {
         detail: refusal.detail.as_str().to_owned(),
     }
@@ -392,44 +392,44 @@ impl RepeatedCall {
         match subtag {
             LostCallSubtag::TaskSend => {
                 let lost = OutcomeUnknownTaskSend::parse(text)?;
-                let call = SendTask::of_prepared(lost.send).map_err(not_built_by)?;
+                let call = SendTask::of_prepared(lost.send).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskSend(Box::new(call)))
             }
             LostCallSubtag::TaskSendBatch => {
                 let lost = OutcomeUnknownTaskSendBatch::parse(text)?;
-                let call = SendTaskBatch::of_prepared(lost.batch).map_err(not_built_by)?;
+                let call = SendTaskBatch::of_prepared(lost.batch).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskSendBatch(Box::new(call)))
             }
             LostCallSubtag::WorkflowStart => {
                 let lost = OutcomeUnknownWorkflowStart::parse(text)?;
-                let call = StartWorkflow::of_prepared(lost.start).map_err(not_built_by)?;
+                let call = StartWorkflow::of_prepared(lost.start).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStart(Box::new(call)))
             }
             LostCallSubtag::WorkflowStartBatch => {
                 let lost = OutcomeUnknownWorkflowStartBatch::parse(text)?;
-                let call = StartWorkflowBatch::of_prepared(lost.batch).map_err(not_built_by)?;
+                let call = StartWorkflowBatch::of_prepared(lost.batch).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStartBatch(Box::new(call)))
             }
             LostCallSubtag::Signal => {
                 let lost = OutcomeUnknownSignal::parse(text)?;
-                let call = SignalWorkflow::of_prepared(lost.signal).map_err(not_built_by)?;
+                let call = SignalWorkflow::of_prepared(lost.signal).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::Signal(Box::new(call)))
             }
             LostCallSubtag::SignalOrStart => {
                 let lost = OutcomeUnknownSignalOrStart::parse(text)?;
                 let prepared = prepare_held_signal_or_start(lost.start, lost.signal)
                     .map_err(|error| not_built(error.failure(&decode_site())))?;
-                let call = SignalOrStartWorkflow::of_prepared(prepared).map_err(not_built_by)?;
+                let call = SignalOrStartWorkflow::of_prepared(prepared).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::SignalOrStart(Box::new(call)))
             }
             LostCallSubtag::TaskRerun => {
                 let lost = OutcomeUnknownTaskRerun::parse(text)?;
-                let call = RerunTaskRun::prepare(lost.request).map_err(not_built_by)?;
+                let call = RerunTaskRun::prepare(lost.request).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskRerun(Box::new(call)))
             }
             LostCallSubtag::WorkflowRerun => {
                 let lost = LostWorkflowRerun::parse(text)?;
-                let call = RerunWorkflowRun::new(lost.request).map_err(not_built_by)?;
+                let call = RerunWorkflowRun::new(lost.request).map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowRerun(Box::new(call)))
             }
         }

@@ -167,6 +167,10 @@ fn apply_cause_json(cause: &ApplyRefusedCause) -> Value {
 }
 
 /// The payload members of `kind`: the data of its class.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive match with one arm for each refusal kind; a split would need a wildcard arm"
+)]
 fn payload(kind: &RefusalKind) -> Map<String, Value> {
     let members: Vec<(&str, Value)> = match kind {
         RefusalKind::Transient(_)

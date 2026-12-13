@@ -59,39 +59,6 @@ const OCCUPANTS_MAXIMUM: i64 = MAX_CHILD_OCCUPANTS as i64;
 /// The largest byte count of a memory reading on the wire.
 const MEMORY_BYTES_MAXIMUM: i64 = i64::MAX;
 
-/// The most databases whose sequencer memory one process keeps. A process
-/// that reads the health of more databases forgets the database it read
-/// first.
-const SEQUENCER_WATCH_DATABASES_MAXIMUM: usize = 64;
-
-/// The sequencer memory of each database that this process read the health
-/// of, oldest first. The memory belongs to the database: two clients of one
-/// database see one pending group, so they share it.
-static SEQUENCER_WATCHES: Mutex<Vec<(InstallationId, Arc<FeedSequencerWatch>)>> =
-    Mutex::new(Vec::new());
-
-/// The sequencer memory of the database of `connected`, kept for the life of
-/// the process. A scope with no installation (the pools of a wake-up child)
-/// gets a memory for this call only.
-pub fn sequencer_watch_of(connected: &Connected) -> Arc<FeedSequencerWatch> {
-    let installation = match connected.scope() {
-        ConnectedScope::Client(connection) => connection.installation(),
-        ConnectedScope::WakeUpChild { .. } => return Arc::new(FeedSequencerWatch::new()),
-    };
-    let mut watches = SEQUENCER_WATCHES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, watch)) = watches.iter().find(|(id, _)| *id == installation) {
-        return Arc::clone(watch);
-    }
-    if watches.len() >= SEQUENCER_WATCH_DATABASES_MAXIMUM {
-        let _forgotten = watches.remove(0);
-    }
-    let watch = Arc::new(FeedSequencerWatch::new());
-    watches.push((installation, Arc::clone(&watch)));
-    watch
-}
-
 impl WireShape for WorkerIdText {
     const SHAPE: WireType = WireType::Text {
         max_bytes: TEXT_FORM_MAX_WORKER_ID,
