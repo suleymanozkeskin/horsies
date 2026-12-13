@@ -24,6 +24,8 @@ mod body_panic;
 mod claim_fence_tests;
 pub mod database_step;
 #[cfg(test)]
+mod context_wire_tests;
+#[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]
 mod exactly_once_tests;
