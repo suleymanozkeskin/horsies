@@ -1,0 +1,254 @@
+//! The operation `SignalOrStartWorkflowInCaller`: v9 `signal_or_start` in the
+//! caller's transaction (`app.transaction(conn).signal_or_start` and
+//! `app.transaction(conn, database=...).signal_or_start`).
+//!
+//! The call is always deferred: one row (caller command kind 5) holds the
+//! keyed start and its signal, on the horsies database or in the outbox of a
+//! separate app database. The relay applies it after the caller commits, and
+//! `call_answer` reads its answer. The call never commits and never rolls back
+//! the caller's transaction.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::outbox::{
+    encode_held_values, encode_signal_or_start_payload, hold_starts_in_caller, run_entries_of,
+    write_outbox_row_in_caller, AppOutbox, CallerCommandKind, DeferredCallRecord,
+    DeferredCallStorage, HeldPayloadTooLarge, HeldSignalCallError, HeldWrite, HeldWriteError,
+    PayloadBound,
+};
+use crate::client::Connected;
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::rerun::CallerTransaction;
+use crate::core::value_codec::ValueCodec;
+use crate::operations::caller::runner::{CallerRun, CallerTxError};
+use crate::operations::caller::signals::held::{read_clock_and_limit, SignalCallerError};
+use crate::operations::caller::workflow_start::answer::{
+    held_failure, transaction_site, HeldCallAnswer,
+};
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::signals::SignalOrStartWorkflow;
+use crate::operations::{sealed, CallName, CallSite, CallerOperation, OperationFuture};
+use crate::refusal::{
+    Failure, Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
+};
+use crate::refusal_set;
+use crate::workflow_engine::signals::{PreparedSignalOrStart, SignalOrStartRequest};
+
+/// Where the call is written.
+#[derive(Debug, Clone)]
+enum Storage {
+    /// Held in `horsies_caller_commands`; `app_database` names the app in the
+    /// deferred call that `call_answer` reads.
+    Horsies { app_database: AppDatabaseName },
+    /// Outboxed on the separate app database.
+    Outbox(AppOutbox),
+}
+
+/// Why the held write of a signal-or-start did not complete.
+#[derive(Debug, thiserror::Error)]
+pub enum SignalOrStartHeldError {
+    /// The signal side: its values, its bounds, or a read of the write.
+    #[error(transparent)]
+    Signal(#[from] SignalCallerError),
+    /// The start side or the row: the start's bounds, the id, the statement.
+    #[error(transparent)]
+    Write(#[from] HeldWriteError),
+}
+
+impl From<HeldSignalCallError> for SignalOrStartHeldError {
+    fn from(error: HeldSignalCallError) -> Self {
+        Self::Signal(SignalCallerError::Held(error))
+    }
+}
+
+impl From<HeldPayloadTooLarge> for SignalOrStartHeldError {
+    fn from(error: HeldPayloadTooLarge) -> Self {
+        Self::Signal(SignalCallerError::PayloadTooLarge(error))
+    }
+}
+
+impl From<CallerTxError> for SignalOrStartHeldError {
+    fn from(error: CallerTxError) -> Self {
+        Self::Write(HeldWriteError::Statement(error))
+    }
+}
+
+impl SignalOrStartHeldError {
+    /// The failure of this error at `site`, the site of the statements on the
+    /// caller's transaction.
+    fn into_failure(self, site: &CallSite) -> Failure {
+        match self {
+            Self::Signal(error) => error.failure(site),
+            Self::Write(error) => held_failure(error, site),
+        }
+    }
+}
+
+/// One signal-or-start in the caller's transaction.
+#[derive(Debug, Clone)]
+pub struct SignalOrStartWorkflowInCaller {
+    prepared: PreparedSignalOrStart,
+    storage: Storage,
+}
+
+impl SignalOrStartWorkflowInCaller {
+    /// The call of `request`, held on the horsies database of the caller's
+    /// connection. Pure.
+    ///
+    /// Errors: the [`Refusal`] of a request that its bounds refuse.
+    pub fn on_horsies(
+        request: SignalOrStartRequest,
+        app_database: AppDatabaseName,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
+            storage: Storage::Horsies { app_database },
+        })
+    }
+
+    /// The call of `request`, outboxed on the separate app database of
+    /// `outbox`. Pure.
+    ///
+    /// Errors: the [`Refusal`] of a request that its bounds refuse.
+    pub fn on_outbox(request: SignalOrStartRequest, outbox: AppOutbox) -> Result<Self, Refusal> {
+        Ok(Self {
+            prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
+            storage: Storage::Outbox(outbox),
+        })
+    }
+}
+
+/// Holds `prepared` in the caller's open transaction on the horsies database
+/// (caller command kind 5; the command id is the new run's id, which is also
+/// the signal's request id). The start is checked as a held start is, and the
+/// signal's values are encoded against the registered stored value limit.
+///
+/// Reads the clock and the limit, writes one row. Never commits and never rolls
+/// back. Errors: [`SignalOrStartHeldError`].
+pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    app_database: AppDatabaseName,
+) -> Result<HeldCallAnswer, SignalOrStartHeldError> {
+    let start = &prepared.start;
+    let command_id = start.workflow_run_id;
+    let (_, limit_bytes) = read_clock_and_limit(run).await?;
+    let bound = PayloadBound::Registered { limit_bytes };
+    let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
+    let payload = encode_signal_or_start_payload(start, &values)?;
+    let held = HeldWrite {
+        command_id,
+        kind: CallerCommandKind::SignalOrStart,
+        payload: &payload,
+    };
+    let items = std::slice::from_ref(start);
+    let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
+    Ok(HeldCallAnswer::SameDatabase {
+        call: DeferredCallRecord {
+            app_database,
+            storage: DeferredCallStorage::SameDbHeld,
+            kind: CallerCommandKind::SignalOrStart,
+            command_id,
+            run_entries: run_entries_of(items),
+        },
+        caller_transaction_xid: caller_transaction.as_i64(),
+    })
+}
+
+/// Writes `prepared` as an outbox row of kind 5 in the caller's open
+/// transaction on the separate app database of `outbox`, under the shared call
+/// lock. The payload is bounded by the stored value maximum; the relay checks
+/// the registered limit when it applies the row.
+///
+/// Never commits and never rolls back. Errors: [`SignalOrStartHeldError`].
+pub(crate) async fn hold_signal_or_start_in_outbox<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    outbox: &AppOutbox,
+) -> Result<HeldCallAnswer, SignalOrStartHeldError> {
+    let start = &prepared.start;
+    let command_id = start.workflow_run_id;
+    let values = encode_held_values(
+        codec,
+        &prepared.signal,
+        command_id,
+        PayloadBound::StoredMaximum,
+    )?;
+    let payload = encode_signal_or_start_payload(start, &values)?;
+    let held = HeldWrite {
+        command_id,
+        kind: CallerCommandKind::SignalOrStart,
+        payload: &payload,
+    };
+    let call = write_outbox_row_in_caller(
+        run,
+        outbox,
+        &held,
+        run_entries_of(std::slice::from_ref(start)),
+    )
+    .await?;
+    Ok(HeldCallAnswer::AppOutbox { call })
+}
+
+impl sealed::Sealed for SignalOrStartWorkflowInCaller {}
+
+impl CallerOperation for SignalOrStartWorkflowInCaller {
+    const CALL: CallName = CallName::SignalOrStart;
+
+    /// The v9 caller transaction union (`CallerTransactionFailed`,
+    /// `InvalidCall`, `DeployError`) and `TransientError` (the lazy connect
+    /// failed before the caller's statements ran).
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[RefusalCode::CallerTransactionFailed],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+
+    type Answer = HeldCallAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            self.prepared.new_run_id(),
+        )))
+    }
+
+    fn apply<'a, T: CallerTransaction>(
+        self,
+        on: &'a Connected,
+        caller: &'a mut T,
+    ) -> OperationFuture<'a, HeldCallAnswer> {
+        Box::pin(async move {
+            let site = transaction_site(CallName::SignalOrStart);
+            let codec = Some(on.codec().as_ref());
+            let mut run = CallerRun::new(caller);
+            match &self.storage {
+                Storage::Horsies { app_database } => {
+                    hold_signal_or_start_on_horsies(
+                        &mut run,
+                        codec,
+                        &self.prepared,
+                        app_database.clone(),
+                    )
+                    .await
+                }
+                Storage::Outbox(outbox) => {
+                    hold_signal_or_start_in_outbox(&mut run, codec, &self.prepared, outbox).await
+                }
+            }
+            .map_err(|error| error.into_failure(&site))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

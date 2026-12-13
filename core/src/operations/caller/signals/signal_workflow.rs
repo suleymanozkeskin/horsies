@@ -1,0 +1,139 @@
+//! The operation `SignalWorkflowInCaller`: v9 `signal` in the caller's
+//! transaction (`app.transaction(conn).signal` and
+//! `app.transaction(conn, database=...).signal`).
+//!
+//! The call is always deferred: its row is held (horsies database) or
+//! outboxed (separate app database), and `call_answer` reads its answer after
+//! the caller commits.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::outbox::{AppOutbox, DeferredCallRecord};
+use crate::client::Connected;
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::rerun::CallerTransaction;
+use crate::operations::caller::runner::CallerRun;
+use crate::operations::caller::signals::held::{
+    hold_signal_in_outbox, hold_signal_on_horsies, HeldSignal,
+};
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::signals::SignalWorkflow;
+use crate::operations::{
+    sealed, CallName, CallSite, CallerOperation, LostReplyRepair, OperationFuture, StatementAccess,
+};
+use crate::refusal::{Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal_set;
+use crate::workflow_engine::signals::{PreparedSignal, SignalSendRequest};
+
+/// Where the signal is written.
+#[derive(Debug, Clone)]
+enum Storage {
+    /// Held in `horsies_caller_commands`; `app_database` names the app in the
+    /// deferred call that `call_answer` reads.
+    Horsies { app_database: AppDatabaseName },
+    /// Outboxed on the separate app database.
+    Outbox(AppOutbox),
+}
+
+/// One signal in the caller's transaction.
+#[derive(Debug, Clone)]
+pub struct SignalWorkflowInCaller {
+    prepared: PreparedSignal,
+    storage: Storage,
+}
+
+/// What a signal in the caller's transaction wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalInCallerAnswer {
+    /// Held on the horsies database, with the id of the caller's transaction.
+    Held(HeldSignal),
+    /// Outboxed on the separate app database.
+    Outboxed { call: DeferredCallRecord },
+}
+
+impl SignalWorkflowInCaller {
+    /// The signal of `request`, held on the horsies database of the caller's
+    /// connection. Pure.
+    ///
+    /// Errors: the [`Refusal`] of a request that its bounds refuse.
+    pub fn on_horsies(
+        request: SignalSendRequest,
+        app_database: AppDatabaseName,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            prepared: SignalWorkflow::prepare(request)?.into_prepared(),
+            storage: Storage::Horsies { app_database },
+        })
+    }
+
+    /// The signal of `request`, outboxed on the separate app database of
+    /// `outbox`. Pure.
+    ///
+    /// Errors: the [`Refusal`] of a request that its bounds refuse.
+    pub fn on_outbox(request: SignalSendRequest, outbox: AppOutbox) -> Result<Self, Refusal> {
+        Ok(Self {
+            prepared: SignalWorkflow::prepare(request)?.into_prepared(),
+            storage: Storage::Outbox(outbox),
+        })
+    }
+}
+
+impl sealed::Sealed for SignalWorkflowInCaller {}
+
+impl CallerOperation for SignalWorkflowInCaller {
+    const CALL: CallName = CallName::Signal;
+
+    /// The v9 caller transaction union (`CallerTransactionFailed`,
+    /// `InvalidCall`, `DeployError`) and `TransientError` (the lazy connect
+    /// failed before the caller's statements ran).
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[RefusalCode::CallerTransactionFailed],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+
+    type Answer = SignalInCallerAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            self.prepared.target().workflow_run_id,
+        )))
+    }
+
+    fn apply<'a, T: CallerTransaction>(
+        self,
+        on: &'a Connected,
+        caller: &'a mut T,
+    ) -> OperationFuture<'a, SignalInCallerAnswer> {
+        Box::pin(async move {
+            let site = CallSite {
+                call: CallName::Signal,
+                access: StatementAccess::CallerTransaction,
+                lost_reply: LostReplyRepair::ReadOnly,
+            };
+            let codec = Some(on.codec().as_ref());
+            let mut run = CallerRun::new(caller);
+            match &self.storage {
+                Storage::Horsies { app_database } => {
+                    hold_signal_on_horsies(&mut run, codec, &self.prepared, app_database.clone())
+                        .await
+                        .map(SignalInCallerAnswer::Held)
+                }
+                Storage::Outbox(outbox) => {
+                    hold_signal_in_outbox(&mut run, codec, &self.prepared, outbox)
+                        .await
+                        .map(|call| SignalInCallerAnswer::Outboxed { call })
+                }
+            }
+            .map_err(|error| error.failure(&site))
+        })
+    }
+}

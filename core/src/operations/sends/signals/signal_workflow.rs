@@ -1,0 +1,219 @@
+//! The operation `SignalWorkflow`: v9 `signal` on the client's own pool.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::repeat_signal::repeat_signal;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::InvalidCallCode;
+use crate::client::Connected;
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::signals::convert::SignalWorkflowError;
+use crate::operations::sends::signals::refused_run::read_refused_run_facts;
+use crate::operations::{
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
+    LostReplyRepair, OperationFuture, StatementAccess,
+};
+use crate::refusal::{
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf,
+    RegisteredName, RunId, SubjectTarget, WorkflowRunId,
+};
+use crate::refusal_set;
+use crate::text_forms::signal::OutcomeUnknownSignal;
+use crate::workflow_engine::signals::{
+    prepare_signal, PreparedSignal, SignalRefusal, SignalSendAnswer, SignalSendError,
+    SignalSendRequest, SignalSender,
+};
+
+/// One signal to one workflow run (v9 `signal`; Python `app.signal`,
+/// TypeScript `app.signal`, Rust `Client::signal`).
+///
+/// The value holds the prepared signal (validated, with its digests and its
+/// pre-assigned request id) and the record that repairs a lost reply.
+#[derive(Debug, Clone)]
+pub struct SignalWorkflow {
+    prepared: PreparedSignal,
+    lost_call: LostCallRecord,
+}
+
+impl SignalWorkflow {
+    /// Validates `request` and builds the operation. Pure: no database, no
+    /// codec.
+    ///
+    /// Errors: the [`Refusal`] of a request that its bounds refuse
+    /// (`InvalidCall`), or whose text form does not fit its cap.
+    pub fn prepare(request: SignalSendRequest) -> Result<Self, Refusal> {
+        let target = WorkflowRunLocation {
+            workflow_run_id: request.target.workflow_run_id,
+            retention_class_id: request.target.retention_class_id,
+        };
+        let prepared = prepare_signal(request, SignalSender::Caller).map_err(|error| {
+            let site = prepare_site();
+            refusal_at_prepare(
+                CallName::Signal,
+                run_target(target),
+                error.failure(&site),
+                Self::REFUSALS,
+            )
+        })?;
+        let lost_call = lost_call_of(&prepared).map_err(|failure| {
+            refusal_at_prepare(
+                CallName::Signal,
+                run_target(target),
+                failure,
+                Self::REFUSALS,
+            )
+        })?;
+        Ok(Self {
+            prepared,
+            lost_call,
+        })
+    }
+
+    /// The prepared signal.
+    pub fn prepared(&self) -> &PreparedSignal {
+        &self.prepared
+    }
+
+    /// The prepared signal, by value.
+    pub(crate) fn into_prepared(self) -> PreparedSignal {
+        self.prepared
+    }
+}
+
+fn prepare_site() -> CallSite {
+    CallSite {
+        call: CallName::Signal,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+fn run_target(location: WorkflowRunLocation) -> SubjectTarget {
+    SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+        location.workflow_run_id,
+    )))
+}
+
+/// The record that repairs a lost reply of `prepared`: the call, no new run,
+/// and the text form of the request.
+pub(crate) fn lost_call_of(prepared: &PreparedSignal) -> Result<LostCallRecord, Failure> {
+    let too_large = |detail: &str| {
+        Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::TextSizeOutOfRange,
+                field: CallField::Payload,
+            },
+            detail,
+        )
+    };
+    let text = OutcomeUnknownSignal {
+        signal: prepared.clone(),
+    }
+    .to_text()
+    .map_err(|error| too_large(&error.to_string()))?;
+    let text = LostCallText::new(text).map_err(|error| too_large(&error.to_string()))?;
+    let no_new_runs =
+        BoundedRunIds::new(Vec::new()).map_err(|error| too_large(&error.to_string()))?;
+    Ok(LostCallRecord::new(CallName::Signal, no_new_runs, text))
+}
+
+impl sealed::Sealed for SignalWorkflow {}
+
+impl CoreOperation for SignalWorkflow {
+    const CALL: CallName = CallName::Signal;
+
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[
+            RefusalCode::RunNotFound,
+            RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunNotFoundMayStillCommit,
+            RefusalCode::RunOfAnotherDefinition,
+            RefusalCode::SignalRefusedWorkflowRunEnding,
+            RefusalCode::SignalRefusedWorkflowRunEnded,
+            RefusalCode::SignalBufferFull,
+            RefusalCode::SignalDedupKeyConflict,
+            RefusalCode::OutcomeUnknown,
+        ],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+
+    type Answer = SignalSendAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        run_target(self.prepared.target())
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(self.lost_call.clone())
+    }
+
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SignalSendAnswer> {
+        Box::pin(async move {
+            let site = CallSite {
+                call: CallName::Signal,
+                access: StatementAccess::Writes,
+                lost_reply: self.lost_reply(),
+            };
+            send(&self.prepared, on, mode.copy)
+                .await
+                .map_err(|error| error.failure(&site))
+        })
+    }
+}
+
+/// Sends the signal (a repeat finds its first copy), and reads the facts that
+/// a refusal of the receiving run names.
+async fn send(
+    prepared: &PreparedSignal,
+    on: &Connected,
+    copy: CallCopy,
+) -> Result<SignalSendAnswer, SignalWorkflowError> {
+    let pools = on.open_pools().map_err(SignalWorkflowError::Pools)?;
+    let log = on.statement_log();
+    let codec = Some(on.codec().as_ref());
+    let sent = match copy {
+        CallCopy::First => {
+            crate::workflow_engine::signals::send_signal(
+                pools.main(),
+                log,
+                Some(&pools),
+                codec,
+                prepared,
+            )
+            .await
+        }
+        CallCopy::Repeat => repeat_signal(pools.main(), log, Some(&pools), codec, prepared)
+            .await
+            .map(|repaired| repaired.answer),
+    };
+    match sent {
+        Ok(answer) => Ok(answer),
+        Err(SignalSendError::Refused(SignalRefusal::RunEnded)) => {
+            let facts = read_refused_run_facts(pools.main(), log, codec, prepared.target())
+                .await
+                .map_err(SignalWorkflowError::RefusedRunUnread)?;
+            Err(SignalWorkflowError::RunEnded {
+                run_key: facts.run_key,
+            })
+        }
+        Err(SignalSendError::Refused(SignalRefusal::RunOfAnotherDefinition)) => {
+            let facts = read_refused_run_facts(pools.main(), log, codec, prepared.target())
+                .await
+                .map_err(SignalWorkflowError::RefusedRunUnread)?;
+            let found = RegisteredName::new(facts.workflow_name)
+                .map_err(|_| SignalWorkflowError::RunOfAnotherDefinitionNameInvalid)?;
+            Err(SignalWorkflowError::RunOfAnotherDefinition { found })
+        }
+        Err(other) => Err(SignalWorkflowError::Send(other)),
+    }
+}
