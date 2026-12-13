@@ -23,6 +23,7 @@ use tokio::sync::Mutex;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, RowDecodeError, StatementLog,
 };
+use crate::broker::migrations::chain::{chain_position, ChainPosition};
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::{CoreHandle, PoolSettingsError};
 use crate::broker::BrokerError;
@@ -98,15 +99,14 @@ impl SchemaStatus {
 }
 
 /// The state of a ledger whose highest version is `version`, against the
-/// version `expected`. Pure.
+/// version `expected`: the position rule of the migration chain
+/// ([`chain_position`]). Pure.
 pub(crate) fn state_of_version(version: Option<i64>, expected: i64) -> SchemaState {
-    match version {
-        None => SchemaState::LedgerEmpty,
-        Some(found) => match found.cmp(&expected) {
-            std::cmp::Ordering::Equal => SchemaState::Match,
-            std::cmp::Ordering::Greater => SchemaState::Newer,
-            std::cmp::Ordering::Less => SchemaState::Older,
-        },
+    match chain_position(version, expected) {
+        ChainPosition::NoVersion => SchemaState::LedgerEmpty,
+        ChainPosition::Same => SchemaState::Match,
+        ChainPosition::Above => SchemaState::Newer,
+        ChainPosition::Below => SchemaState::Older,
     }
 }
 

@@ -144,6 +144,7 @@ use crate::broker::registries::{
     RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
     WorkflowVersionDeclaration,
 };
+use crate::client::ConnectInputsRefused;
 use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::core::history::errors::HistoryError;
 use crate::core::value_codec::ValueCodec;
@@ -298,6 +299,10 @@ pub enum WorkerStartRefused {
     /// The connection settings that the children take are refused.
     #[error("the connection settings of the children are refused: {0}")]
     ChildConnectionSettings(PostgresConfigError),
+    /// The connection settings of the worker process are refused: a pool
+    /// field, a pooler setting, a socket setting, a URL or a pool size.
+    #[error("the connection settings of the worker are refused: {0}")]
+    ConnectionSettings(ConnectInputsRefused),
     /// The recovery settings give no valid liveness timing.
     #[error("the liveness timing of the recovery settings is refused: {0}")]
     LivenessTiming(LivenessTimingError),

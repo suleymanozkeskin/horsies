@@ -19,6 +19,12 @@ use crate::worker::connection_fit::{worker_connection_need_for_workload, BootLog
 /// The start of every record of the profile `default`.
 const PROFILE_RECORD: &str = "Worker profile 'default': ";
 
+/// The settings of `config`, parsed for the pools of a worker parent.
+fn worker_inputs(config: &PostgresConfig) -> crate::client::ConnectInputs {
+    crate::client::ConnectInputs::parse(config.clone(), crate::broker::PoolProfile::Worker)
+        .expect("the settings parse")
+}
+
 fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
     BoundedU32::try_from(value).expect("a test value inside its bounds")
 }
@@ -94,7 +100,7 @@ async fn after_a_worker_connect_the_connection_fit_counts_its_workload_and_warns
     config.pool_size = 4;
     config.max_overflow = 0;
     let connection = connect_process(
-        &config,
+        &worker_inputs(&config),
         ClientFamily::Rust,
         ConnectingProcess::Worker {
             loops: LoopWork::WorkerParent {

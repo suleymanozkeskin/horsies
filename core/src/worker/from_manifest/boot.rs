@@ -50,7 +50,9 @@ use crate::broker::registries::{
     register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::broker::PoolProfile;
 use crate::catalog::engine_written_error_codes;
+use crate::client::ConnectInputs;
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
@@ -116,6 +118,9 @@ pub(super) struct BootPlan {
     pub(super) served: ServedQueues,
     /// The broker config of the worker process.
     pub(super) process_config: PostgresConfig,
+    /// The settings of the worker process, parsed once for the pools of a
+    /// worker parent.
+    pub(super) connect: ConnectInputs,
     pub(super) launch: ChildLaunch,
     pub(super) timing: WorkerLivenessTiming,
     pub(super) recovery: RecoveryConfig,
@@ -139,6 +144,7 @@ pub(super) struct BootPlan {
 /// Errors: [`WorkerStartRefused::Profile`],
 /// [`WorkerStartRefused::ServedQueues`],
 /// [`WorkerStartRefused::ChildConnectionSettings`],
+/// [`WorkerStartRefused::ConnectionSettings`],
 /// [`WorkerStartRefused::LivenessTiming`],
 /// [`WorkerStartRefused::WakeUpPolicy`],
 /// [`WorkerStartRefused::StoredValueLimit`].
@@ -153,6 +159,9 @@ pub(super) fn plan_of(
         .map_err(WorkerStartRefused::ServedQueues)?;
     let connection = ChildConnection::of_config(&manifest.app_broker_config(&selected))
         .map_err(WorkerStartRefused::ChildConnectionSettings)?;
+    let process_config = manifest.worker_process_config(&selected);
+    let connect = ConnectInputs::parse(process_config.clone(), PoolProfile::Worker)
+        .map_err(WorkerStartRefused::ConnectionSettings)?;
     let recovery = manifest.recovery.to_config();
     let timing = WorkerLivenessTiming::from_recovery_config(&recovery)
         .map_err(WorkerStartRefused::LivenessTiming)?;
@@ -167,7 +176,8 @@ pub(super) fn plan_of(
         wake_up_policy,
         scheduler: scheduler_plan_of(manifest.scheduler),
         app_databases: manifest.app_databases.app_databases(),
-        process_config: manifest.worker_process_config(&selected),
+        process_config,
+        connect,
         launch: launch_of(manifest, connection),
         claim_lease: claim_lease_of(manifest.claim.claim_lease, &recovery),
         max_claim_renew_age: Duration::from_millis(u64::from(
@@ -687,7 +697,7 @@ pub(super) async fn boot_worker(
         beat_interval: plan.timing.beat_interval,
     };
     let process = ConnectingProcess::Worker { loops };
-    let connected = start_database(&plan.process_config, start.family, process, schedule, stop)
+    let connected = start_database(&plan.connect, start.family, process, schedule, stop)
         .await
         .map_err(WorkerStartRefused::DatabaseStart)?;
     let connection = match connected {

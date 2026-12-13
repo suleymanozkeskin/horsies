@@ -1,0 +1,130 @@
+//! The chain rule: the position of a stored version, and one test for each
+//! state of a stored chain against a shipped chain.
+
+use super::*;
+
+fn stored(version: i64, checksum: u8) -> StoredMigration {
+    StoredMigration {
+        version,
+        checksum: vec![checksum],
+    }
+}
+
+fn shipped(version: i64, checksum: u8) -> ShippedMigration {
+    ShippedMigration {
+        version,
+        checksum: vec![checksum],
+    }
+}
+
+/// A build that ships versions 1 and 2.
+fn two_versions() -> ShippedChain {
+    ShippedChain::single(shipped(1, 10)).then(shipped(2, 20))
+}
+
+#[test]
+fn a_stored_version_is_placed_against_the_newest_shipped_version() {
+    assert_eq!(chain_position(None, 2), ChainPosition::NoVersion);
+    assert_eq!(chain_position(Some(2), 2), ChainPosition::Same);
+    assert_eq!(chain_position(Some(3), 2), ChainPosition::Above);
+    assert_eq!(chain_position(Some(1), 2), ChainPosition::Below);
+}
+
+#[test]
+fn a_stored_chain_that_equals_the_shipped_chain_is_current() {
+    let state = classify_chain(&[stored(1, 10), stored(2, 20)], &two_versions());
+    assert_eq!(state, ChainState::Current);
+}
+
+#[test]
+fn a_stored_prefix_of_the_shipped_chain_is_older() {
+    let state = classify_chain(&[stored(1, 10)], &two_versions());
+    assert_eq!(
+        state,
+        ChainState::Refused(ChainRefusal::Older { stored: 1, own: 2 })
+    );
+}
+
+#[test]
+fn a_stored_version_above_the_newest_shipped_version_is_newer() {
+    let state = classify_chain(
+        &[stored(1, 10), stored(2, 20), stored(3, 30)],
+        &two_versions(),
+    );
+    assert_eq!(
+        state,
+        ChainState::Refused(ChainRefusal::Newer { stored: 3, own: 2 })
+    );
+}
+
+#[test]
+fn a_stored_checksum_that_differs_is_edited_and_names_the_lowest_edited_version() {
+    let state = classify_chain(&[stored(1, 11), stored(2, 21)], &two_versions());
+    assert_eq!(
+        state,
+        ChainState::Refused(ChainRefusal::Edited {
+            version: 1,
+            stored_checksum: vec![11],
+            own_checksum: vec![10],
+        })
+    );
+}
+
+#[test]
+fn an_edited_row_is_edited_also_when_the_chain_is_older() {
+    let state = classify_chain(&[stored(1, 11)], &two_versions());
+    assert!(matches!(
+        state,
+        ChainState::Refused(ChainRefusal::Edited { version: 1, .. })
+    ));
+}
+
+#[test]
+fn no_stored_row_is_not_the_chain_of_the_build() {
+    let state = classify_chain(&[], &two_versions());
+    assert_eq!(
+        state,
+        ChainState::Refused(ChainRefusal::NotOwnChain {
+            content: SchemaContent::OtherVersions {
+                versions: Vec::new()
+            }
+        })
+    );
+}
+
+#[test]
+fn stored_versions_with_a_gap_are_not_the_chain_of_the_build() {
+    let chain = ShippedChain::single(shipped(1, 10))
+        .then(shipped(2, 20))
+        .then(shipped(3, 30));
+    let state = classify_chain(&[stored(1, 10), stored(3, 30)], &chain);
+    assert_eq!(
+        state,
+        ChainState::Refused(ChainRefusal::NotOwnChain {
+            content: SchemaContent::OtherVersions {
+                versions: vec![1, 3]
+            }
+        })
+    );
+}
+
+#[test]
+fn a_stored_version_that_the_build_does_not_ship_is_not_the_chain_of_the_build() {
+    let state = classify_chain(&[stored(0, 10)], &two_versions());
+    assert!(matches!(
+        state,
+        ChainState::Refused(ChainRefusal::NotOwnChain { .. })
+    ));
+}
+
+#[test]
+fn the_newest_shipped_migration_is_the_last_of_the_chain() {
+    assert_eq!(two_versions().newest().version, 2);
+    assert_eq!(ShippedChain::single(shipped(1, 10)).newest().version, 1);
+}
+
+#[test]
+#[should_panic(expected = "ascending versions")]
+fn a_shipped_chain_refuses_a_version_that_is_not_above_the_last() {
+    let _chain = ShippedChain::single(shipped(2, 10)).then(shipped(2, 20));
+}

@@ -1,0 +1,288 @@
+//! The handle of one client: [`ClientCore`].
+//!
+//! It owns the process connection of the client and connects lazily, on the
+//! first call, on a task of its own ([`crate::client::connect_stage`]). It
+//! never installs the schema. Every call passes the guards, the check of
+//! turned-off sends and starts, the lazy connect, and then the one
+//! [`dispatch`](crate::operations::dispatch).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::broker::client_family::ClientFamily;
+use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
+use crate::catalog::{DeployCode, TransientCode};
+use crate::check::CheckedClient;
+use crate::client::connect_stage::{
+    connected_for, ClientShared, ClientStage, ConnectWait, NotConnected, StageCell,
+};
+use crate::client::connected::OwnPoolsClosed;
+use crate::client::creating::{run_creation_of, RunCreation};
+use crate::client::guards::{check_call_guards, GuardFacts};
+use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts, WorkerChoice};
+use crate::core::history::rerun::CallerTransaction;
+use crate::operations::dispatch::refusal_of_failure;
+use crate::operations::{
+    dispatch, dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation,
+};
+use crate::refusal::{
+    BoundedText, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
+    RefusalDetail, RefusalKind, RefusalSubject,
+};
+use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
+
+/// The notice handlers of a client with a worker.
+pub(crate) enum NoticeRegistration {
+    /// `serve` has not started: a registration adds a handler.
+    Open(EventHandlerSet),
+    /// `serve` took the handler names into the manifest of its worker. A later
+    /// registration is a defect.
+    Taken,
+}
+
+/// The core part of one client.
+pub struct ClientCore {
+    shared: Arc<ClientShared>,
+    notices: Mutex<NoticeRegistration>,
+    faults: FaultSeam,
+    ids: IdClock,
+}
+
+impl ClientCore {
+    /// A client in the stage `NotConnected`, with no fault seam and run ids
+    /// from the wall clock. Does no I/O and no check: the type of `checked`
+    /// proves that the check ran. Cannot fail.
+    pub fn create(checked: CheckedClient) -> ClientCore {
+        ClientCore::create_with(checked, FaultSeam::Production, IdClock::Wall)
+    }
+
+    /// A client under the fault seam `faults` and the id clock `ids`: the
+    /// form of a test runtime.
+    pub(crate) fn create_with(
+        checked: CheckedClient,
+        faults: FaultSeam,
+        ids: IdClock,
+    ) -> ClientCore {
+        ClientCore {
+            shared: Arc::new(ClientShared {
+                checked,
+                stage: StageCell::new(),
+            }),
+            notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
+            faults,
+            ids,
+        }
+    }
+
+    /// The client family of this client.
+    pub fn family(&self) -> ClientFamily {
+        self.shared.checked.family()
+    }
+
+    /// Whether `close` ran on this client.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shared.stage.is_closed()
+    }
+
+    /// Where the run ids of this client come from.
+    pub fn id_clock(&self) -> IdClock {
+        self.ids
+    }
+
+    /// The fault seam of this client.
+    pub(crate) fn faults(&self) -> &FaultSeam {
+        &self.faults
+    }
+
+    /// The checked inputs of this client.
+    pub(crate) fn checked(&self) -> &CheckedClient {
+        &self.shared.checked
+    }
+
+    /// Runs `op` as a call of the app. Steps, in order: the guards; the
+    /// refusal of a creating call on a client that turned off sends and
+    /// starts; the lazy connect; [`dispatch`]. A refusal is a value. A defect
+    /// panics with a [`HorsiesDefect`] payload.
+    pub async fn run<O: CoreOperation>(&self, op: O, form: CallForm) -> Result<O::Answer, Refusal> {
+        self.run_waiting(op, form, ConnectWait::ForConnectBound)
+            .await
+    }
+
+    /// [`ClientCore::run`] for a call with a bound of its own: the call waits
+    /// for a connect that runs at most as `wait` says.
+    pub async fn run_waiting<O: CoreOperation>(
+        &self,
+        op: O,
+        form: CallForm,
+        wait: ConnectWait,
+    ) -> Result<O::Answer, Refusal> {
+        let subject = self.guarded_subject(O::CALL, op.target(), form)?;
+        let connected = self.connected(O::CALL, &subject, O::REFUSALS, wait).await?;
+        dispatch(&connected, op, CallMode::FIRST_FROM_APP, &self.faults).await
+    }
+
+    /// Runs `op` in the transaction of the caller, with the steps of
+    /// [`ClientCore::run`]. A transient failure of the lazy connect is a
+    /// refusal that the caller's transaction did not meet.
+    pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
+        &self,
+        op: O,
+        caller: &mut T,
+        form: CallForm,
+    ) -> Result<O::Answer, Refusal> {
+        let subject = self.guarded_subject(O::CALL, op.target(), form)?;
+        let connected = self
+            .connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
+            .await?;
+        dispatch_caller(&connected, op, caller, &self.faults).await
+    }
+
+    /// The subject of the call, after the guards and the check of turned-off
+    /// sends and starts.
+    ///
+    /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
+    fn guarded_subject(
+        &self,
+        call: CallName,
+        target: crate::refusal::SubjectTarget,
+        form: CallForm,
+    ) -> Result<RefusalSubject, Refusal> {
+        if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
+            raise_defect(DefectSubject::Call(call), cause);
+        }
+        if self.shared.stage.is_closed() {
+            raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
+        }
+        let subject = RefusalSubject { call, target };
+        let creates = run_creation_of(call);
+        match (self.shared.checked.config().sends_and_starts(), creates) {
+            (SendsAndStarts::TurnedOff, RunCreation::CreatesRuns) => Err(Refusal::new(
+                RefusalKind::Deploy(DeployCode::SendsAndStartsTurnedOff),
+                subject,
+                RefusalDetail::new("this client turned off sends and starts"),
+            )),
+            (SendsAndStarts::Allowed, _)
+            | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => Ok(subject),
+        }
+    }
+
+    /// The connected client for the call `call`.
+    ///
+    /// Errors: the refusal of the connect for the subject `subject`, when the
+    /// call may answer it (`allowed`), or when the bound of the call passed.
+    /// A connect that `close` ended is a defect.
+    async fn connected(
+        &self,
+        call: CallName,
+        subject: &RefusalSubject,
+        allowed: &[crate::refusal::RefusalCode],
+        wait: ConnectWait,
+    ) -> Result<Arc<crate::client::Connected>, Refusal> {
+        match connected_for(&self.shared, call, wait).await {
+            Ok(connected) => Ok(connected),
+            Err(NotConnected::AttemptFailed(failure)) => {
+                Err(refusal_of_failure(failure, subject.clone(), allowed))
+            }
+            Err(NotConnected::BoundPassed) => Err(refusal_of_failure(
+                Failure::refused(
+                    RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),
+                    "the call's own bound passed while the client connected",
+                ),
+                subject.clone(),
+                allowed,
+            )),
+            Err(NotConnected::Closed) => raise_defect(
+                DefectSubject::Call(call),
+                DefectCause::ClientClosedDuringCall,
+            ),
+            Err(NotConnected::AttemptLost) => raise_defect(
+                DefectSubject::Component(CoreComponent::ClientHandle),
+                DefectCause::CorePanicked {
+                    message: BoundedText::new(
+                        "the connect task of the client ended with no result",
+                    ),
+                },
+            ),
+        }
+    }
+
+    /// Registers an event handler for the notices of the worker: `register`
+    /// adds it to the set of this client.
+    ///
+    /// Errors: [`EventHandlerRefused`]; nothing is registered.
+    ///
+    /// A client with no worker, or a client whose `serve` took the handlers,
+    /// is a defect ([`DefectCause::NoticeHandlerWithoutWorker`],
+    /// [`DefectCause::NoticeHandlerAfterServeStarted`]).
+    pub fn register_notice_handler(
+        &self,
+        register: impl FnOnce(&mut EventHandlerSet) -> Result<(), EventHandlerRefused>,
+    ) -> Result<(), EventHandlerRefused> {
+        let subject = DefectSubject::Component(CoreComponent::ClientHandle);
+        let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+        match (&mut *notices, self.shared.checked.config().worker()) {
+            (_, WorkerChoice::NoWorker) => {
+                raise_defect(subject, DefectCause::NoticeHandlerWithoutWorker)
+            }
+            (NoticeRegistration::Taken, WorkerChoice::Worker(_)) => {
+                raise_defect(subject, DefectCause::NoticeHandlerAfterServeStarted)
+            }
+            (NoticeRegistration::Open(set), WorkerChoice::Worker(_)) => register(set),
+        }
+    }
+
+    /// Takes the notice handlers for `serve`: `Open` becomes `Taken`.
+    ///
+    /// Returns the set, or `None` when `serve` took it already.
+    pub(crate) fn take_notice_handlers(&self) -> Option<EventHandlerSet> {
+        let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::replace(&mut *notices, NoticeRegistration::Taken) {
+            NoticeRegistration::Open(set) => Some(set),
+            NoticeRegistration::Taken => None,
+        }
+    }
+
+    /// Closes the client. Steps, in order: the stage becomes `Closed`, so a
+    /// later call is a defect; a connect that runs is stopped, and what it
+    /// built is closed; a connected client cancels the waits in flight, ends
+    /// its writes (bound `CLOSE_WRITE_BOUND`), drains the owed notices
+    /// (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its pools.
+    pub async fn close(&self) -> CloseOutcome {
+        match self.shared.stage.take_for_close() {
+            ClientStage::NotConnected => CloseOutcome::NeverConnected,
+            ClientStage::Closed => CloseOutcome::AlreadyClosed,
+            ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
+                crate::client::connect_stage::AttemptEnd::NothingLeftOpen => {
+                    CloseOutcome::NeverConnected
+                }
+                crate::client::connect_stage::AttemptEnd::ClosedByClose(pools) => {
+                    CloseOutcome::Closed { pools }
+                }
+            },
+            ClientStage::Connected(connected) => {
+                connected.calls().cancel();
+                let pools = match connected.close_own_pools().await {
+                    OwnPoolsClosed::Closed(outcome) => outcome,
+                    OwnPoolsClosed::NoneOwned => PoolsCloseOutcome::AlreadyIdle,
+                };
+                CloseOutcome::Closed { pools }
+            }
+        }
+    }
+}
+
+/// Raises the defect `cause` at `subject`.
+pub(crate) fn raise_defect(subject: DefectSubject, cause: DefectCause) -> ! {
+    HorsiesDefect { subject, cause }.raise()
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

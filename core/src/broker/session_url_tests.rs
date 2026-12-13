@@ -13,10 +13,11 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::broker::connect::{connect_process, ConnectingProcess, ProcessConnectError};
+use crate::broker::PoolProfile;
 use crate::broker::SessionCheckFailure;
+use crate::client::ConnectInputs;
 use crate::core::config::PostgresConfig;
 use crate::db::LoopWork;
-use crate::manifest::SchemaMode;
 use crate::test_support::TestDatabase;
 use crate::ClientFamily;
 
@@ -33,12 +34,12 @@ fn with_application_name(url: &str, application_name: &str) -> String {
 
 /// A PgBouncer transaction mode config (the main URL behind the pooler, the
 /// session URL direct) with small pools: four connections, two of them kept
-/// for the reserved work of a worker profile pool.
-fn split_config(database_url: String, session_url: String) -> PostgresConfig {
+/// for the reserved work of a worker profile pool, parsed for that profile.
+fn split_config(database_url: String, session_url: String) -> ConnectInputs {
     let mut config = PostgresConfig::from_pgbouncer_urls(database_url, session_url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    config
+    ConnectInputs::parse(config, PoolProfile::Worker).expect("the split settings are parsed")
 }
 
 /// Whether the database of `database` holds the migration bookkeeping table.
@@ -140,8 +141,8 @@ async fn a_split_config_installs_the_schema_through_the_session_url() {
     let refused = connect_process(
         &split_config(main.url().to_owned(), session.url().to_owned()),
         ClientFamily::Rust,
-        ConnectingProcess::App {
-            schema: SchemaMode::MigrateAndValidate,
+        ConnectingProcess::Worker {
+            loops: WORKER_LOOPS,
         },
     )
     .await

@@ -3,8 +3,9 @@
 //!
 //! [`connect_process`] runs, in order, and stops at the first failure:
 //!
-//! 1. the config check and the core pools ([`CoreHandle`]): no connection
-//!    opens;
+//! 1. the core pools ([`CoreHandle`]) of the settings that the caller parsed
+//!    ([`ConnectInputs`]): no connection opens; the password, the TLS files
+//!    and `~/.pgpass` are read here;
 //! 2. the schema step ([`SchemaStep`] of the process): the install of the
 //!    chain on the session-work pool ([`install_schema_on`]), which records
 //!    the client family in a new database and refuses a database of another
@@ -12,8 +13,10 @@
 //! 3. the family admission of a process that does not install, on the main
 //!    pool ([`admit_family_on`]): a wait for the install lock in share mode
 //!    (a concurrent install is waited out), the catalog read of the schema
-//!    `horsies` (no schema, or an empty one, was never installed), and one
-//!    read of the family row; an install has admitted the family in step 2;
+//!    `horsies` (no schema, or an empty one, was never installed), one read
+//!    of the family row and one read of the migration chain, which must be
+//!    the chain of this build ([`shipped_chain`]); an install has admitted
+//!    the family in step 2;
 //! 4. the installation id: one read on the main pool;
 //! 5. the session check of a worker ([`check_worker_session`]): `SELECT 1`
 //!    on a separate session pool, then the LISTEN probe of the session URL
@@ -33,6 +36,8 @@
     clippy::unused_result_ok
 )]
 
+use tokio_util::sync::CancellationToken;
+
 use crate::broker::client_family::{
     admit_family_on, ClientFamily, FamilyCheckError, FamilyCheckFailure, FamilyMismatch,
 };
@@ -41,9 +46,11 @@ use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
     READ_INSTALLATION,
 };
+use crate::broker::migrations::chain::{ChainRefusal, ShippedChain};
 use crate::broker::migrations::{
     install_schema_on, InstallLockPlan, InstallRan, SchemaInstallError,
 };
+use crate::broker::migrations::{shipped_chain, SchemaContent};
 use crate::broker::pools::{
     CloseOutcome, CoreHandle, OpenPools, PoolProfile, PoolSettingsError, SessionPool,
 };
@@ -51,10 +58,12 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
-use crate::catalog::DeployCode;
-use crate::core::{PostgresConfig, PostgresConfigError};
-use crate::db::{CheckoutClass, LoopWork, Transience, TypedStatement};
-use crate::manifest::SchemaMode;
+use crate::client::ConnectInputs;
+use crate::core::PostgresConfig;
+use crate::db::{
+    CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
+    TypedStatement,
+};
 
 #[cfg(test)]
 mod tests;
@@ -71,10 +80,9 @@ pub(crate) enum ConnectingProcess {
     /// the install of the schema, a listener on the session URL and the
     /// session check.
     Worker { loops: LoopWork },
-    /// An app handle of schema mode `schema`: producer pools, the install
-    /// only in `MigrateAndValidate`, a listener on the session URL except in
-    /// `AssumeInitialized`, and no session check.
-    App { schema: SchemaMode },
+    /// An app handle: producer pools, no install of the schema, a listener on
+    /// the session URL and no session check.
+    App,
 }
 
 /// The schema step of a connecting process.
@@ -96,8 +104,6 @@ enum SessionUse {
     /// A listener on the session URL, not checked at the connect (an app
     /// handle: its waits subscribe on it).
     Listener,
-    /// No listener (`AssumeInitialized`): every subscription is refused.
-    NoListener,
 }
 
 /// What the kind of a connecting process decides. Only
@@ -120,31 +126,13 @@ impl ProcessPlan {
                 schema: SchemaStep::Install,
                 session: SessionUse::CheckedListener,
             },
-            ConnectingProcess::App { schema } => ProcessPlan {
+            ConnectingProcess::App => ProcessPlan {
                 profile: PoolProfile::Producer,
                 loops: LoopWork::NoLoops,
-                schema: schema_step_of(schema),
-                session: session_use_of(schema),
+                schema: SchemaStep::NoInstall,
+                session: SessionUse::Listener,
             },
         }
-    }
-}
-
-/// The schema step of an app handle of schema mode `mode`: only
-/// `MigrateAndValidate` installs. Pure.
-pub(crate) const fn schema_step_of(mode: SchemaMode) -> SchemaStep {
-    match mode {
-        SchemaMode::MigrateAndValidate => SchemaStep::Install,
-        SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized => SchemaStep::NoInstall,
-    }
-}
-
-/// The listener of an app handle of schema mode `mode`: none in
-/// `AssumeInitialized`. Pure.
-const fn session_use_of(mode: SchemaMode) -> SessionUse {
-    match mode {
-        SchemaMode::MigrateAndValidate | SchemaMode::ObserveOnly => SessionUse::Listener,
-        SchemaMode::AssumeInitialized => SessionUse::NoListener,
     }
 }
 
@@ -205,18 +193,36 @@ impl ProcessConnection {
     }
 }
 
+/// What the connect could not read when it built the pools.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectionSettingsSource {
+    /// `PGPASSWORD` or another variable of the connection environment could
+    /// not be read.
+    #[error("reading the connection environment failed: {0}")]
+    Environment(EnvironmentError),
+    /// A TLS file, `~/.pgpass` or the process user name of the pool `role`
+    /// could not be read.
+    #[error("the connection plan of the {role} pool could not be loaded: {cause}")]
+    Plan {
+        role: PoolRole,
+        cause: ConnectPlanError,
+    },
+}
+
 /// Why a process did not connect: one variant per step and cause. The pools
 /// that the connect built are closed. Nothing was written, except by an
 /// install that committed before a later step failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessConnectError {
-    /// The config was refused before any pool was built. Not retryable.
-    #[error("the connection settings are refused: {0}")]
-    SettingsRefused(PostgresConfigError),
-    /// The core pools could not be built (the connection environment, a
-    /// URL, a TLS file, `~/.pgpass`, a pool size). Not retryable.
-    #[error("the core pools could not be built: {0}")]
-    PoolSettings(PoolSettingsError),
+    /// A file or a variable that the settings name could not be read when the
+    /// pools were built. The check of the settings reads no file, so only
+    /// the connect finds this. Not retryable: the same files are read again.
+    #[error("the connection settings are unreadable: {source}")]
+    ConnectionSettingsUnreadable { source: ConnectionSettingsSource },
+    /// The pools were refused for a URL or a size that the check of the
+    /// settings passed. A defect of the check, not a refusal of the caller.
+    #[error("the check passed settings that the pools refuse: {0}")]
+    SettingsRefusedAfterCheck(PoolSettingsError),
     /// The install of the schema failed: the database or its family refused
     /// it, or a statement failed. Retry rule:
     /// [`SchemaInstallError::is_retryable`].
@@ -243,14 +249,33 @@ pub enum ProcessConnectError {
     )]
     NoClientFamily,
     /// A process that does not install met a database with no schema
-    /// `horsies`, or an empty one, once no install ran: the database was
-    /// never installed (`DATABASE_SCHEMA_OBJECT_MISSING`). Not retryable: an
-    /// installing process must connect first.
+    /// `horsies`, or an empty one: the database was never installed
+    /// (`DATABASE_SCHEMA_OBJECT_MISSING`). Not retryable: a worker must
+    /// connect first.
     #[error(
         "the database holds no schema horsies, or an empty one: it was never installed; a \
-         worker or a handle in schema mode MigrateAndValidate installs it"
+         worker installs it"
     )]
     SchemaMissing,
+    /// The chain of the database is a prefix of this build's chain
+    /// (`DATABASE_SCHEMA_OLDER_THAN_CLIENT`). Not retryable: an app never
+    /// migrates; a worker of this build does.
+    #[error("the database schema version {stored} is older than this build requires ({own})")]
+    SchemaOlder { stored: i64, own: i64 },
+    /// The chain of the database holds a version above this build's newest
+    /// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`). Not retryable.
+    #[error("the database schema version {stored} is newer than this build supports ({own})")]
+    SchemaNewer { stored: i64, own: i64 },
+    /// A stored migration row has another checksum than the text of this build
+    /// (`DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`). Not retryable.
+    #[error("schema migration {version} was applied from another text than this build ships")]
+    SchemaEdited { version: i64 },
+    /// The schema holds versions that are not a prefix of this build's chain,
+    /// or no chain table (`DATABASE_SCHEMA_NOT_OWN_CHAIN`). Not retryable.
+    #[error(
+        "the schema horsies exists and does not hold the migration chain of this build: {content}"
+    )]
+    SchemaNotOwnChain { content: SchemaContent },
     /// A process that does not install waited for the install lock in share
     /// mode for all of `waited`: an install held it. Retryable: the install
     /// ends.
@@ -259,7 +284,7 @@ pub enum ProcessConnectError {
         waited.as_millis()
     )]
     InstallLockWaitExpired { waited: std::time::Duration },
-    /// The read of the family row failed. Retryable by its cause.
+    /// The read of the family row or the chain failed. Retryable by its cause.
     #[error("{0}")]
     FamilyReadFailed(FamilyCheckFailure),
     /// The read of the installation id failed. Retryable by its cause.
@@ -290,11 +315,15 @@ impl ProcessConnectError {
     /// Whether a later connect with the same build and settings can pass.
     pub(crate) fn is_retryable(&self) -> bool {
         match self {
-            Self::SettingsRefused(_)
-            | Self::PoolSettings(_)
+            Self::ConnectionSettingsUnreadable { .. }
+            | Self::SettingsRefusedAfterCheck(_)
             | Self::FamilyRefused(_)
             | Self::NoClientFamily
             | Self::SchemaMissing
+            | Self::SchemaOlder { .. }
+            | Self::SchemaNewer { .. }
+            | Self::SchemaEdited { .. }
+            | Self::SchemaNotOwnChain { .. }
             | Self::InstallationNotRecorded
             | Self::NoInstallationTable => false,
             Self::InstallLockWaitExpired { .. } => true,
@@ -302,30 +331,6 @@ impl ProcessConnectError {
             Self::FamilyReadFailed(failure) => is_transient(failure.transience()),
             Self::InstallationReadFailed(failure) => is_transient(failure.transience()),
             Self::SessionCheck(failure) => failure.is_retryable(),
-        }
-    }
-
-    /// The API deploy code of the refusal: `DATABASE_SCHEMA_OBJECT_MISSING`
-    /// for a database with no schema `horsies` or an empty one,
-    /// `DATABASE_SCHEMA_NOT_OWN_CHAIN` for a schema that records no client
-    /// family, `DATABASE_OF_OTHER_CLIENT_FAMILY` for a database that records
-    /// another client family, and the code of a refused install
-    /// ([`SchemaInstallError::deploy_code`]). `None` for every other cause.
-    /// Pure.
-    pub(crate) fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::SchemaMissing => Some(DeployCode::DatabaseSchemaObjectMissing),
-            Self::NoClientFamily => Some(DeployCode::DatabaseSchemaNotOwnChain),
-            Self::SchemaInstall(error) => error.deploy_code(),
-            Self::FamilyRefused(_) => Some(DeployCode::DatabaseOfOtherClientFamily),
-            Self::SettingsRefused(_)
-            | Self::PoolSettings(_)
-            | Self::InstallLockWaitExpired { .. }
-            | Self::FamilyReadFailed(_)
-            | Self::InstallationReadFailed(_)
-            | Self::InstallationNotRecorded
-            | Self::NoInstallationTable
-            | Self::SessionCheck(_) => None,
         }
     }
 }
@@ -338,9 +343,41 @@ const fn is_transient(transience: Transience) -> bool {
     }
 }
 
+/// The connect error of a pool settings refusal. A refusal of a URL or a size
+/// is a defect of the check; an unreadable file or variable is the refusal of
+/// the caller's environment. Pure.
+fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
+    match error {
+        PoolSettingsError::Environment(cause) => {
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::Environment(cause),
+            }
+        }
+        PoolSettingsError::Plan { role, cause } => {
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::Plan { role, cause },
+            }
+        }
+        refused @ (PoolSettingsError::Url { .. } | PoolSettingsError::Sizing { .. }) => {
+            ProcessConnectError::SettingsRefusedAfterCheck(refused)
+        }
+    }
+}
+
+/// The connect error of a chain that is not this build's. Pure.
+fn chain_error(refusal: ChainRefusal) -> ProcessConnectError {
+    match refusal {
+        ChainRefusal::Older { stored, own } => ProcessConnectError::SchemaOlder { stored, own },
+        ChainRefusal::Newer { stored, own } => ProcessConnectError::SchemaNewer { stored, own },
+        ChainRefusal::Edited { version, .. } => ProcessConnectError::SchemaEdited { version },
+        ChainRefusal::NotOwnChain { content } => ProcessConnectError::SchemaNotOwnChain { content },
+    }
+}
+
 /// The connect error of a failed family admission. Pure.
 fn family_error(error: FamilyCheckError) -> ProcessConnectError {
     match error {
+        FamilyCheckError::ChainRefused(refusal) => chain_error(refusal),
         FamilyCheckError::Mismatch(mismatch) => ProcessConnectError::FamilyRefused(mismatch),
         FamilyCheckError::NoClientFamily => ProcessConnectError::NoClientFamily,
         FamilyCheckError::SchemaMissing => ProcessConnectError::SchemaMissing,
@@ -351,12 +388,12 @@ fn family_error(error: FamilyCheckError) -> ProcessConnectError {
     }
 }
 
-/// Connects the process `process` of client family `family` with `config`:
-/// the five steps of the module, in order. Writes only through the install
-/// of an installing process (the baseline, its bookkeeping and the family
-/// row, under the install lock), and the probe's one NOTIFY. Bounded: each
-/// statement by the caller work bound of its pool (`pool_timeout_seconds`),
-/// the install lock wait of an install by
+/// Connects the process `process` of client family `family` with the parsed
+/// settings `inputs`: the five steps of the module, in order. Writes only
+/// through the install of an installing process (the baseline, its
+/// bookkeeping and the family row, under the install lock), and the probe's
+/// one NOTIFY. Bounded: each statement by the caller work bound of its pool
+/// (`pool_timeout_seconds`), the install lock wait of an install by
 /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the shared install lock
 /// wait of a process that does not install by one caller work bound, the
 /// probe by [`SESSION_CAPABILITY_TIMEOUT`].
@@ -369,31 +406,76 @@ fn family_error(error: FamilyCheckError) -> ProcessConnectError {
 ///
 /// # Panics
 ///
-/// When the family row holds a value that its table CHECK refuses: a
-/// defect of the stored data, not a refusal
+/// When `inputs` were parsed for another pool profile than the process
+/// uses, or when the family row holds a value that its table CHECK
+/// refuses: defects, not refusals
 /// ([`crate::broker::client_family::recorded_family_from`]).
 pub(crate) async fn connect_process(
-    config: &PostgresConfig,
+    inputs: &ConnectInputs,
     family: ClientFamily,
     process: ConnectingProcess,
 ) -> Result<ProcessConnection, ProcessConnectError> {
+    let never_stopped = CancellationToken::new();
+    match connect_until_stopped(inputs, family, process, &never_stopped).await? {
+        ConnectEnd::Connected(connection) => Ok(*connection),
+        ConnectEnd::Stopped { .. } => unreachable!("a token that nobody holds is never cancelled"),
+    }
+}
+
+/// How a connect that a stop token can end ended.
+pub(crate) enum ConnectEnd {
+    /// The connect ran to its end.
+    Connected(Box<ProcessConnection>),
+    /// The stop token fired during the connect. The pools that the connect
+    /// built are closed (`pools` is what their close found); nothing else
+    /// was kept.
+    Stopped { pools: CloseOutcome },
+}
+
+/// [`connect_process`] that `stop` can end between two statements. A stop
+/// closes the pools that the connect built, as a failure does.
+///
+/// Errors: as [`connect_process`].
+///
+/// # Panics
+///
+/// As [`connect_process`].
+pub(crate) async fn connect_until_stopped(
+    inputs: &ConnectInputs,
+    family: ClientFamily,
+    process: ConnectingProcess,
+    stop: &CancellationToken,
+) -> Result<ConnectEnd, ProcessConnectError> {
     let plan = ProcessPlan::of(process);
-    config
-        .validate()
-        .map_err(ProcessConnectError::SettingsRefused)?;
-    let core = CoreHandle::open(config, plan.profile, plan.loops)
-        .map_err(ProcessConnectError::PoolSettings)?;
+    assert_eq!(
+        inputs.profile(),
+        plan.profile,
+        "the settings were parsed for another pool profile than the process connects with"
+    );
+    let config = inputs.config();
+    let core = CoreHandle::open(config, plan.profile, plan.loops).map_err(settings_error)?;
     let log = StatementLog::from_echo(config.echo);
     let listener = listener_of(config, plan);
-    match run_connect_steps(&core, &listener, family, plan, log).await {
-        Ok((installation, schema)) => Ok(ProcessConnection {
-            core,
-            listener,
-            installation,
-            schema,
-            log,
+    let steps = run_connect_steps(&core, &listener, family, plan, log);
+    let ended = tokio::select! {
+        biased;
+        () = stop.cancelled() => None,
+        steps_ended = steps => Some(steps_ended),
+    };
+    match ended {
+        None => Ok(ConnectEnd::Stopped {
+            pools: core.close().await,
         }),
-        Err(error) => {
+        Some(Ok((installation, schema))) => {
+            Ok(ConnectEnd::Connected(Box::new(ProcessConnection {
+                core,
+                listener,
+                installation,
+                schema,
+                log,
+            })))
+        }
+        Some(Err(error)) => {
             let _closed: CloseOutcome = core.close().await;
             Err(error)
         }
@@ -402,7 +484,7 @@ pub(crate) async fn connect_process(
 
 /// The listener of a process of `plan` with `config`: on the session URL,
 /// with the socket settings of the config and the connect purpose of the
-/// pools, or none. Connects to nothing. Pure.
+/// pools. Connects to nothing. Pure.
 fn listener_of(config: &PostgresConfig, plan: ProcessPlan) -> ProcessListener {
     match plan.session {
         SessionUse::CheckedListener | SessionUse::Listener => ProcessListener::on_session_url(
@@ -410,7 +492,6 @@ fn listener_of(config: &PostgresConfig, plan: ProcessPlan) -> ProcessListener {
             config.socket_settings(),
             plan.profile.connect_purpose(),
         ),
-        SessionUse::NoListener => ProcessListener::without_session_url(),
     }
 }
 
@@ -424,26 +505,30 @@ async fn run_connect_steps(
     plan: ProcessPlan,
     log: StatementLog,
 ) -> Result<(InstallationId, SchemaStepOutcome), ProcessConnectError> {
-    let open = core.pools().map_err(ProcessConnectError::PoolSettings)?;
+    let open = core.pools().map_err(settings_error)?;
     let schema = run_schema_step(&open, family, plan, log).await?;
     let installation = read_installation(&open, log).await?;
     match plan.session {
         SessionUse::CheckedListener => check_worker_session(&open, listener, log)
             .await
             .map_err(ProcessConnectError::SessionCheck)?,
-        SessionUse::Listener | SessionUse::NoListener => {}
+        SessionUse::Listener => {}
     }
     Ok((installation, schema))
 }
 
 /// Steps 2 and 3: the install of a process that installs, on the
 /// session-work pool under the fleet install lock (it admits the family);
-/// the family admission of any other, on the main pool.
+/// the family and chain admission of any other, on the main pool.
 ///
 /// Errors: [`ProcessConnectError::SchemaInstall`];
 /// [`ProcessConnectError::FamilyRefused`],
 /// [`ProcessConnectError::NoClientFamily`],
 /// [`ProcessConnectError::SchemaMissing`],
+/// [`ProcessConnectError::SchemaOlder`],
+/// [`ProcessConnectError::SchemaNewer`],
+/// [`ProcessConnectError::SchemaEdited`],
+/// [`ProcessConnectError::SchemaNotOwnChain`],
 /// [`ProcessConnectError::InstallLockWaitExpired`],
 /// [`ProcessConnectError::FamilyReadFailed`].
 async fn run_schema_step(
@@ -468,7 +553,8 @@ async fn run_schema_step(
             })
         }
         SchemaStep::NoInstall => {
-            admit_family_on(open.main(), family, log)
+            let shipped: ShippedChain = shipped_chain();
+            admit_family_on(open.main(), family, &shipped, log)
                 .await
                 .map_err(family_error)?;
             Ok(SchemaStepOutcome::NotRun)

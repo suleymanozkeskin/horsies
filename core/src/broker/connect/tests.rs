@@ -10,7 +10,8 @@ use crate::broker::migrations::{
     install_lock_key, SchemaContent, SchemaRefusal, BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
-use crate::db::PayloadFilter;
+use crate::catalog::DeployCode;
+use crate::db::{PayloadFilter, PoolSizingError};
 use crate::test_support::TestDatabase;
 
 /// The loops of a worker parent, as the worker builder passes them.
@@ -27,9 +28,43 @@ fn small_config(url: &str) -> PostgresConfig {
     config
 }
 
+/// The settings of `config`, parsed for the pools of `profile`.
+fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
+    ConnectInputs::parse(config, profile).expect("the settings of the test parse")
+}
+
+/// The deploy code that an error answers on the path of an app, through the
+/// conversion of the core. `None` for an error that is not a deploy refusal.
+fn deploy_code_of(error: ProcessConnectError) -> Option<DeployCode> {
+    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+    use crate::refusal::convert::{Failure, RefusalOf};
+    use crate::refusal::RefusalKind;
+    let site = CallSite {
+        call: CallName::Send,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    };
+    match error.failure(&site) {
+        Failure::Refused {
+            kind: RefusalKind::Deploy(code),
+            ..
+        } => Some(code),
+        Failure::Refused { .. } | Failure::Defect(_) => None,
+    }
+}
+
+/// The deploy code of the install refusal inside `error`: the installing
+/// connect is a worker connect, so the app conversion does not apply to it.
+fn install_deploy_code_of(error: &ProcessConnectError) -> Option<DeployCode> {
+    let ProcessConnectError::SchemaInstall(install) = error else {
+        panic!("not an install refusal: {error:?}");
+    };
+    install.deploy_code()
+}
+
 async fn connect_worker(url: &str) -> Result<ProcessConnection, ProcessConnectError> {
     connect_process(
-        &small_config(url),
+        &inputs_of(small_config(url), PoolProfile::Worker),
         ClientFamily::Rust,
         ConnectingProcess::Worker {
             loops: WORKER_LOOPS,
@@ -38,14 +73,11 @@ async fn connect_worker(url: &str) -> Result<ProcessConnection, ProcessConnectEr
     .await
 }
 
-async fn connect_app(
-    url: &str,
-    schema: SchemaMode,
-) -> Result<ProcessConnection, ProcessConnectError> {
+async fn connect_app(url: &str) -> Result<ProcessConnection, ProcessConnectError> {
     connect_process(
-        &small_config(url),
+        &inputs_of(small_config(url), PoolProfile::Producer),
         ClientFamily::Rust,
-        ConnectingProcess::App { schema },
+        ConnectingProcess::App,
     )
     .await
 }
@@ -133,8 +165,8 @@ async fn wait_for_install_lock_state(database: &TestDatabase, mode: &str, grante
 // ---------------------------------------------------------------------------
 
 /// A worker gets the worker pools with its loops, the install and a checked
-/// listener; an app handle gets producer pools with no loops, and the
-/// install and the listener of its schema mode.
+/// listener; an app handle gets producer pools with no loops, no install and
+/// a listener that the connect does not check.
 #[test]
 fn each_process_kind_plans_its_pools_schema_step_and_listener() {
     assert_eq!(
@@ -148,33 +180,35 @@ fn each_process_kind_plans_its_pools_schema_step_and_listener() {
             session: SessionUse::CheckedListener,
         }
     );
-    for (mode, schema, session) in [
-        (
-            SchemaMode::MigrateAndValidate,
-            SchemaStep::Install,
-            SessionUse::Listener,
-        ),
-        (
-            SchemaMode::ObserveOnly,
-            SchemaStep::NoInstall,
-            SessionUse::Listener,
-        ),
-        (
-            SchemaMode::AssumeInitialized,
-            SchemaStep::NoInstall,
-            SessionUse::NoListener,
-        ),
-    ] {
-        assert_eq!(
-            ProcessPlan::of(ConnectingProcess::App { schema: mode }),
-            ProcessPlan {
-                profile: PoolProfile::Producer,
-                loops: LoopWork::NoLoops,
-                schema,
-                session,
-            },
-            "{mode:?}"
-        );
+    assert_eq!(
+        ProcessPlan::of(ConnectingProcess::App),
+        ProcessPlan {
+            profile: PoolProfile::Producer,
+            loops: LoopWork::NoLoops,
+            schema: SchemaStep::NoInstall,
+            session: SessionUse::Listener,
+        }
+    );
+}
+
+/// The settings and the chain refusals of an app never clear.
+#[test]
+fn an_unreadable_setting_and_each_chain_refusal_of_an_app_are_not_retryable() {
+    let cases = [
+        ProcessConnectError::ConnectionSettingsUnreadable {
+            source: ConnectionSettingsSource::Environment(EnvironmentError::NotUnicode {
+                name: "PGPASSWORD",
+            }),
+        },
+        ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
+        ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+        ProcessConnectError::SchemaEdited { version: 1 },
+        ProcessConnectError::SchemaNotOwnChain {
+            content: SchemaContent::NoChainTable,
+        },
+    ];
+    for error in cases {
+        assert!(!error.is_retryable(), "{error}");
     }
 }
 
@@ -185,12 +219,6 @@ fn each_process_kind_plans_its_pools_schema_step_and_listener() {
 #[test]
 fn each_step_error_keeps_the_retry_rule_of_its_cause() {
     let cases = [
-        (
-            ProcessConnectError::SettingsRefused(PostgresConfigError::InvalidUrlScheme(
-                "mysql".to_owned(),
-            )),
-            false,
-        ),
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
                 SchemaRefusal::SchemaNewer {
@@ -249,58 +277,94 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
 /// at the install, and a schema that records no client family at the family
 /// read, are `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a database that records
 /// another client family is `DATABASE_OF_OTHER_CLIENT_FAMILY`, at the
-/// install and at the family read; a wait that expired has no deploy code.
+/// install and at the family read; each chain refusal of an app has its own
+/// code; a wait that expired has no deploy code.
 #[test]
 fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
-    assert_eq!(
-        ProcessConnectError::SchemaMissing.deploy_code(),
-        Some(DeployCode::DatabaseSchemaObjectMissing)
-    );
-    assert_eq!(
-        ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
-            SchemaRefusal::NotOwnChain {
+    let cases = [
+        (
+            ProcessConnectError::SchemaMissing,
+            Some(DeployCode::DatabaseSchemaObjectMissing),
+        ),
+        (
+            ProcessConnectError::FamilyRefused(FamilyMismatch {
+                stored: ClientFamily::TypeScript,
+                own: ClientFamily::Rust,
+            }),
+            Some(DeployCode::DatabaseOfOtherClientFamily),
+        ),
+        (
+            ProcessConnectError::NoClientFamily,
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
+            Some(DeployCode::DatabaseSchemaOlderThanClient),
+        ),
+        (
+            ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+            Some(DeployCode::DatabaseSchemaNewerThanClient),
+        ),
+        (
+            ProcessConnectError::SchemaEdited { version: 1 },
+            Some(DeployCode::DatabaseSchemaVersionDiffersFromClient),
+        ),
+        (
+            ProcessConnectError::SchemaNotOwnChain {
                 content: SchemaContent::NoChainTable,
-            }
-        ))
-        .deploy_code(),
-        Some(DeployCode::DatabaseSchemaNotOwnChain)
-    );
-    assert_eq!(
-        ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
-            stored: ClientFamily::Python,
-            own: ClientFamily::Rust,
-        })
-        .deploy_code(),
-        Some(DeployCode::DatabaseOfOtherClientFamily)
-    );
-    assert_eq!(
-        ProcessConnectError::FamilyRefused(FamilyMismatch {
-            stored: ClientFamily::TypeScript,
-            own: ClientFamily::Rust,
-        })
-        .deploy_code(),
-        Some(DeployCode::DatabaseOfOtherClientFamily)
-    );
-    assert_eq!(
-        ProcessConnectError::NoClientFamily.deploy_code(),
-        Some(DeployCode::DatabaseSchemaNotOwnChain)
-    );
-    assert_eq!(
-        ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
-            SchemaRefusal::NotOwnChain {
-                content: SchemaContent::NoClientFamily,
-            }
-        ))
-        .deploy_code(),
-        Some(DeployCode::DatabaseSchemaNotOwnChain)
-    );
-    assert_eq!(
-        ProcessConnectError::InstallLockWaitExpired {
-            waited: Duration::from_secs(1)
-        }
-        .deploy_code(),
-        None
-    );
+            },
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::Environment(EnvironmentError::NotUnicode {
+                    name: "PGPASSWORD",
+                }),
+            },
+            Some(DeployCode::DatabaseConnectionSettingsUnreadable),
+        ),
+        (
+            ProcessConnectError::InstallLockWaitExpired {
+                waited: Duration::from_secs(1),
+            },
+            None,
+        ),
+    ];
+    for (error, code) in cases {
+        let text = error.to_string();
+        assert_eq!(deploy_code_of(error), code, "{text}");
+    }
+}
+
+/// The refusals of the install of a worker connect have their deploy codes.
+#[test]
+fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
+    let installs = [
+        (
+            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+                SchemaRefusal::NotOwnChain {
+                    content: SchemaContent::NoChainTable,
+                },
+            )),
+            DeployCode::DatabaseSchemaNotOwnChain,
+        ),
+        (
+            ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
+                stored: ClientFamily::Python,
+                own: ClientFamily::Rust,
+            }),
+            DeployCode::DatabaseOfOtherClientFamily,
+        ),
+        (
+            ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
+                SchemaRefusal::SchemaOlder { stored: 1, own: 2 },
+            )),
+            DeployCode::DatabaseSchemaOlderThanClient,
+        ),
+    ];
+    for (error, code) in installs {
+        assert_eq!(install_deploy_code_of(&error), Some(code), "{error}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -416,7 +480,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
         .await
         .err()
         .expect("another family refuses the install");
-    let reading = connect_app(database.url(), SchemaMode::ObserveOnly)
+    let reading = connect_app(database.url())
         .await
         .err()
         .expect("another family refuses the family read");
@@ -442,13 +506,14 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
         "{reading:?}"
     );
     assert!(!installing.is_retryable() && !reading.is_retryable());
-    for refused in [&installing, &reading] {
-        assert_eq!(
-            refused.deploy_code(),
-            Some(DeployCode::DatabaseOfOtherClientFamily),
-            "{refused:?}"
-        );
-    }
+    assert_eq!(
+        install_deploy_code_of(&installing),
+        Some(DeployCode::DatabaseOfOtherClientFamily)
+    );
+    assert_eq!(
+        deploy_code_of(reading),
+        Some(DeployCode::DatabaseOfOtherClientFamily)
+    );
     let family: String = database
         .client()
         .query_one("SELECT family FROM horsies.horsies_client_family", &[])
@@ -466,7 +531,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
 async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_installed() {
     let database = TestDatabase::create_empty().await;
 
-    let refused = connect_app(database.url(), SchemaMode::ObserveOnly)
+    let refused = connect_app(database.url())
         .await
         .err()
         .expect("a database that was never installed admits no reader");
@@ -475,11 +540,11 @@ async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_in
         matches!(&refused, ProcessConnectError::SchemaMissing),
         "{refused:?}"
     );
+    assert!(!refused.is_retryable());
     assert_eq!(
-        refused.deploy_code(),
+        deploy_code_of(refused),
         Some(DeployCode::DatabaseSchemaObjectMissing)
     );
-    assert!(!refused.is_retryable());
     assert!(!holds_the_schema(&database).await);
     database.drop().await;
 }
@@ -497,7 +562,7 @@ async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_horsies_as_a
         .await
         .expect("create the empty schema");
 
-    let refused = connect_app(database.url(), SchemaMode::ObserveOnly)
+    let refused = connect_app(database.url())
         .await
         .err()
         .expect("an empty schema admits no reader");
@@ -506,11 +571,11 @@ async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_horsies_as_a
         matches!(&refused, ProcessConnectError::SchemaMissing),
         "{refused:?}"
     );
+    assert!(!refused.is_retryable());
     assert_eq!(
-        refused.deploy_code(),
+        deploy_code_of(refused),
         Some(DeployCode::DatabaseSchemaObjectMissing)
     );
-    assert!(!refused.is_retryable());
     assert_eq!(schema_objects(&database).await, Some(0));
     database.drop().await;
 }
@@ -564,7 +629,7 @@ async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str)
         .await
         .err()
         .expect("a chain with no family row refuses the install");
-    let reading = connect_app(database.url(), SchemaMode::ObserveOnly)
+    let reading = connect_app(database.url())
         .await
         .err()
         .expect("a chain with no family row refuses the family read");
@@ -583,14 +648,21 @@ async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str)
         matches!(&reading, ProcessConnectError::NoClientFamily),
         "{state}: {reading:?}"
     );
-    for refused in [&installing, &reading] {
-        assert!(!refused.is_retryable(), "{state}: {refused:?}");
-        assert_eq!(
-            refused.deploy_code(),
-            Some(DeployCode::DatabaseSchemaNotOwnChain),
-            "{state}: {refused:?}"
-        );
-    }
+    assert!(
+        !installing.is_retryable() && !reading.is_retryable(),
+        "{state}"
+    );
+    assert_eq!(
+        install_deploy_code_of(&installing),
+        Some(DeployCode::DatabaseSchemaNotOwnChain),
+        "{state}: {installing:?}"
+    );
+    let text = format!("{reading:?}");
+    assert_eq!(
+        deploy_code_of(reading),
+        Some(DeployCode::DatabaseSchemaNotOwnChain),
+        "{state}: {text}"
+    );
 }
 
 /// The install writes the family row with the chain, so a chain whose
@@ -639,12 +711,7 @@ async fn a_stored_family_that_its_check_refuses_fails_each_connect_loud() {
         async move { connect_worker(&url).await.map(|_connected| ()) }
     })
     .await;
-    let reading = tokio::spawn(async move {
-        connect_app(&url, SchemaMode::ObserveOnly)
-            .await
-            .map(|_connected| ())
-    })
-    .await;
+    let reading = tokio::spawn(async move { connect_app(&url).await.map(|_connected| ()) }).await;
     for (connect, joined) in [("installing", installing), ("reading", reading)] {
         match joined {
             Err(failure) if failure.is_panic() => {}
@@ -672,7 +739,7 @@ async fn an_app_that_does_not_install_waits_for_a_concurrent_install_and_then_co
     wait_for_install_lock_state(&database, "ExclusiveLock", true).await;
 
     let url = database.url().to_owned();
-    let app = tokio::spawn(async move { connect_app(&url, SchemaMode::ObserveOnly).await });
+    let app = tokio::spawn(async move { connect_app(&url).await });
     wait_for_install_lock_state(&database, "ShareLock", false).await;
     blocker
         .batch_execute("ROLLBACK")
@@ -712,11 +779,9 @@ async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_p
     config.pool_timeout_seconds = 1;
 
     let refused = connect_process(
-        &config,
+        &inputs_of(config, PoolProfile::Producer),
         ClientFamily::Rust,
-        ConnectingProcess::App {
-            schema: SchemaMode::ObserveOnly,
-        },
+        ConnectingProcess::App,
     )
     .await
     .err()
@@ -735,16 +800,15 @@ async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_p
     database.drop().await;
 }
 
-/// An app handle in `AssumeInitialized` on an installed database runs no
-/// schema statement, reads the installation id, and has no listener.
+/// An app handle on an installed database runs no schema statement: the
+/// bookkeeping is as the install wrote it, and the app reads the
+/// installation id and holds a listener.
 #[tokio::test]
-async fn an_app_that_assumes_the_schema_reads_the_installation_and_has_no_listener() {
+async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_listener() {
     let database = TestDatabase::create().await;
     let before = baseline_rows(&database).await;
 
-    let connection = connect_app(database.url(), SchemaMode::AssumeInitialized)
-        .await
-        .expect("the app connects");
+    let connection = connect_app(database.url()).await.expect("the app connects");
 
     assert_eq!(connection.schema(), SchemaStepOutcome::NotRun);
     assert_eq!(
@@ -752,16 +816,239 @@ async fn an_app_that_assumes_the_schema_reads_the_installation_and_has_no_listen
         stored_installation(&database).await
     );
     assert_eq!(baseline_rows(&database).await, before);
-    let refused = connection
+    let subscription = connection
         .listener()
         .subscribe_wake(
             fixed_channel("horsies_connect_test"),
             PayloadFilter::AnyPayload,
         )
-        .await
-        .err()
-        .expect("an app that assumes the schema has no listener");
-    assert!(matches!(refused, ListenError::NoSessionUrl), "{refused}");
+        .await;
+    assert!(subscription.is_ok(), "an app has a listener");
+    drop(subscription);
     let _closed = connection.close().await;
     database.drop().await;
+}
+
+/// Every statement that an app connect runs is logged (the statement log
+/// of the config), and none of them writes: the app runs reads and the lock
+/// wait of its admission only.
+#[tokio::test]
+async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
+    let database = TestDatabase::create().await;
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let mut config = small_config(database.url());
+    config.echo = true;
+
+    let connection = connect_process(
+        &inputs_of(config, PoolProfile::Producer),
+        ClientFamily::Rust,
+        ConnectingProcess::App,
+    )
+    .await
+    .expect("the app connects");
+
+    let statements: Vec<String> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .map(|event| event.message)
+        .collect();
+    assert!(!statements.is_empty(), "the statement log is on");
+    for sql in &statements {
+        let words = sql.to_ascii_uppercase();
+        for writing in [
+            "CREATE ", "INSERT ", "UPDATE ", "DELETE ", "ALTER ", "DROP ",
+        ] {
+            assert!(!words.contains(writing), "{sql}");
+        }
+    }
+    let _closed = connection.close().await;
+    database.drop().await;
+}
+
+/// An app handle on a database whose chain holds a version above this
+/// build's newest is refused as newer, not retryable, and writes nothing.
+#[tokio::test]
+async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
+    let database = TestDatabase::create().await;
+    let newer = BASELINE_MIGRATION_VERSION + 1;
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0)",
+            &[&newer],
+        )
+        .await
+        .expect("record a later version of the chain");
+    let before = baseline_rows(&database).await;
+
+    let refused = connect_app(database.url())
+        .await
+        .err()
+        .expect("a newer chain refuses the app");
+
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SchemaNewer { stored, own }
+                if *stored == newer && *own == BASELINE_MIGRATION_VERSION
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(
+        deploy_code_of(refused),
+        Some(DeployCode::DatabaseSchemaNewerThanClient)
+    );
+    assert_eq!(baseline_rows(&database).await, before);
+    database.drop().await;
+}
+
+/// An app handle on a database whose baseline row has another checksum is
+/// refused as edited, not retryable.
+#[tokio::test]
+async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea",
+            &[],
+        )
+        .await
+        .expect("edit the checksum of the baseline row");
+
+    let refused = connect_app(database.url())
+        .await
+        .err()
+        .expect("an edited chain refuses the app");
+
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SchemaEdited { version } if *version == BASELINE_MIGRATION_VERSION
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(
+        deploy_code_of(refused),
+        Some(DeployCode::DatabaseSchemaVersionDiffersFromClient)
+    );
+    database.drop().await;
+}
+
+/// An app handle on a database whose bookkeeping holds a version that this
+/// build does not ship (a gap before its newest version) is refused as not
+/// this build's chain.
+#[tokio::test]
+async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_migrations SET version = 0 WHERE version = 1",
+            &[],
+        )
+        .await
+        .expect("record a version below the baseline");
+
+    let refused = connect_app(database.url())
+        .await
+        .err()
+        .expect("another chain refuses the app");
+
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SchemaNotOwnChain {
+                content: SchemaContent::OtherVersions { versions }
+            } if versions == &[0]
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        deploy_code_of(refused),
+        Some(DeployCode::DatabaseSchemaNotOwnChain)
+    );
+    database.drop().await;
+}
+
+/// The admission of an app against a test chain of two versions, on a
+/// database that holds only the first: the chain is older, so the connect
+/// error is `DATABASE_SCHEMA_OLDER_THAN_CLIENT`. This build ships one
+/// version, so only a test chain reaches the state.
+#[tokio::test]
+async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_older() {
+    use crate::broker::migrations::chain::{ShippedChain, ShippedMigration};
+    let database = TestDatabase::create().await;
+    let stored: Vec<u8> = database
+        .client()
+        .query_one("SELECT checksum FROM horsies.horsies_migrations", &[])
+        .await
+        .expect("read the checksum of the baseline row")
+        .get(0);
+    let shipped = ShippedChain::single(ShippedMigration {
+        version: BASELINE_MIGRATION_VERSION,
+        checksum: stored,
+    })
+    .then(ShippedMigration {
+        version: BASELINE_MIGRATION_VERSION + 1,
+        checksum: vec![2],
+    });
+    let connection = connect_app(database.url())
+        .await
+        .expect("the app connects to the chain of this build");
+    let open = connection.core().pools().expect("the pools are open");
+
+    let refused = admit_family_on(open.main(), ClientFamily::Rust, &shipped, StatementLog::Off)
+        .await
+        .map_err(family_error)
+        .expect_err("the database lacks the second version");
+
+    assert!(
+        matches!(
+            &refused,
+            ProcessConnectError::SchemaOlder { stored, own }
+                if *stored == BASELINE_MIGRATION_VERSION && *own == BASELINE_MIGRATION_VERSION + 1
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(
+        deploy_code_of(refused),
+        Some(DeployCode::DatabaseSchemaOlderThanClient)
+    );
+    let _closed = connection.close().await;
+    database.drop().await;
+}
+
+/// Pool settings whose password variable or TLS file cannot be read are the
+/// refusal of the caller's environment; a refused URL or size is a defect of
+/// the check.
+#[test]
+fn a_pool_settings_error_is_unreadable_settings_or_a_defect_of_the_check() {
+    let unreadable = settings_error(PoolSettingsError::Environment(
+        EnvironmentError::NotUnicode { name: "PGPASSWORD" },
+    ));
+    assert!(
+        matches!(
+            unreadable,
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::Environment(_)
+            }
+        ),
+        "{unreadable:?}"
+    );
+    let refused = settings_error(PoolSettingsError::Sizing {
+        role: PoolRole::Main,
+        cause: PoolSizingError::SizeZero,
+    });
+    assert!(
+        matches!(refused, ProcessConnectError::SettingsRefusedAfterCheck(_)),
+        "{refused:?}"
+    );
 }

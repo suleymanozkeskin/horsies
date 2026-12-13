@@ -36,7 +36,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{
     connect_process, ConnectingProcess, ProcessConnectError, ProcessConnection,
 };
-use crate::core::PostgresConfig;
+use crate::client::ConnectInputs;
 use crate::worker::reconnect_flush::JitterFraction;
 
 #[cfg(test)]
@@ -157,8 +157,8 @@ pub enum DatabaseStartFailed {
     },
 }
 
-/// Connects the worker process `process` of family `family` with `config`
-/// ([`connect_process`]) and tries again by `schedule` after each failure
+/// Connects the worker process `process` of family `family` with the parsed
+/// settings `inputs` ([`connect_process`]) and tries again by `schedule` after each failure
 /// that can clear. A failure that cannot clear ends the start at once.
 /// `stop` ends a wait between two attempts. Writes only through the
 /// connects (the install of the schema, the session check's NOTIFY).
@@ -168,14 +168,14 @@ pub enum DatabaseStartFailed {
 ///
 /// Errors: [`DatabaseStartFailed`]; no connection is open.
 pub(crate) async fn start_database(
-    config: &PostgresConfig,
+    inputs: &ConnectInputs,
     family: ClientFamily,
     process: ConnectingProcess,
     schedule: &StartRetrySchedule,
     stop: &CancellationToken,
 ) -> Result<DatabaseStart<ProcessConnection>, DatabaseStartFailed> {
     run_with_retries(schedule, stop, JitterFraction::random, || {
-        connect_process(config, family, process)
+        connect_process(inputs, family, process)
     })
     .await
 }

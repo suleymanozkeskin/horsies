@@ -11,23 +11,31 @@
 )]
 
 pub mod attempt;
+pub mod client_core;
 pub mod config;
+pub mod connect_stage;
 pub mod connected;
+pub mod creating;
 pub mod defaults;
 pub mod faults;
+pub mod guards;
+pub mod serve;
 
 pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowBound, RowShape, SqlStateCode, SqlStateOf, StatementValue,
 };
 pub use attempt::{AttemptHandle, AttemptTransport};
+pub use client_core::ClientCore;
 pub use config::{
     ClientConfig, ClientConfigData, ConnectInputs, ConnectInputsRefused, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, TelemetrySettings,
     WorkerChoice, OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
+pub use connect_stage::ConnectWait;
 pub use connected::{Connected, RegisteredNameCache, RegistryId, Remembered};
 pub(crate) use connected::{ConnectedScope, ListenerAccess};
+pub use creating::{run_creation_of, RunCreation};
 pub use defaults::{
     ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults, WorkerDefaults,
     WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
@@ -36,6 +44,8 @@ pub use faults::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
     TestFaultHooks,
 };
+pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
+pub use serve::ServeRefused;
 
 /// Whether the host event loop runs on the thread of a blocking call. The
 /// host gives this one fact; the core decides what it means.

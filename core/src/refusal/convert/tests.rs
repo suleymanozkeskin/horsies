@@ -20,11 +20,11 @@ use super::*;
 use crate::broker::client_family::{
     ClientFamily, FamilyCheckFailure, FamilyMismatch, RecordedFamily,
 };
-use crate::broker::connect::ProcessConnectError;
+use crate::broker::connect::{ConnectionSettingsSource, ProcessConnectError};
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::installation::InstallationQueryFailure;
-use crate::broker::migrations::SchemaInstallError;
+use crate::broker::migrations::{SchemaContent, SchemaInstallError};
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::SessionCheckFailure;
 use crate::broker::{BrokerError, EnqueueRefusal};
@@ -668,15 +668,18 @@ fn connect_cases_of_the_settings_and_the_steps() -> Vec<ConnectCase> {
     let not_a_step = || defect_of(ContractDefect::ConnectStepNotOfAnApp);
     vec![
         (
-            ProcessConnectError::SettingsRefused(PostgresConfigError::InvalidUrlScheme(
-                "http".to_owned(),
-            )),
+            ProcessConnectError::SettingsRefusedAfterCheck(PoolSettingsError::Sizing {
+                role: PoolRole::Main,
+                cause: PoolSizingError::SizeZero,
+            }),
             defect_of(ContractDefect::SettingsRefusedAfterCheck),
         ),
         (
-            ProcessConnectError::PoolSettings(PoolSettingsError::Environment(
-                EnvironmentError::NotUnicode { name: "PGPASSWORD" },
-            )),
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::Environment(EnvironmentError::NotUnicode {
+                    name: "PGPASSWORD",
+                }),
+            },
             deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
         ),
         (
@@ -710,6 +713,24 @@ fn connect_cases_of_the_database() -> Vec<ConnectCase> {
         (
             ProcessConnectError::SchemaMissing,
             deploy(DeployCode::DatabaseSchemaObjectMissing),
+        ),
+        (
+            ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
+            deploy(DeployCode::DatabaseSchemaOlderThanClient),
+        ),
+        (
+            ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+            deploy(DeployCode::DatabaseSchemaNewerThanClient),
+        ),
+        (
+            ProcessConnectError::SchemaEdited { version: 1 },
+            deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient),
+        ),
+        (
+            ProcessConnectError::SchemaNotOwnChain {
+                content: SchemaContent::NoChainTable,
+            },
+            deploy(DeployCode::DatabaseSchemaNotOwnChain),
         ),
         (
             ProcessConnectError::InstallLockWaitExpired {
@@ -749,7 +770,7 @@ fn every_process_connect_error_variant_has_its_failure() {
     .into_iter()
     .flatten()
     .collect();
-    assert_eq!(cases.len(), 12);
+    assert_eq!(cases.len(), 16);
     for (error, expected) in cases {
         let text = error.to_string();
         let answer = error.failure(&write_site());
