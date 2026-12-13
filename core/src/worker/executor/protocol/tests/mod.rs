@@ -822,6 +822,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 begun_at: claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7008),
                 origin: 1,
                 work: IsolatedWork::Run,
                 trace: crate::events::RunTrace::NoCarrier,
@@ -834,7 +835,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00.123456Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+                r#""begun_at":"2026-11-16T09:30:00.123456Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007008","origin":1,"#,
                 r#""work":{"kind":"run"},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -858,6 +859,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(
                     RefusalReason::new("timeout_ms is below 1000".to_owned()).unwrap(),
@@ -872,7 +874,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
                 r#""work":{"kind":"refusal","#,
                 r#""refusal":{"kind":"value_invalid","reason":"timeout_ms is below 1000"}},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
@@ -897,6 +899,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
             begun_at: whole_second_claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work,
             trace: crate::events::RunTrace::NoCarrier,
@@ -911,7 +914,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"work":{},"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"work":{},"#,
                 r#""trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#,
             ),
             work
@@ -1231,6 +1234,7 @@ fn the_begun_at_timestamp_round_trips_exactly() {
             begun_at,
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: IsolatedWork::Run,
             trace: crate::events::RunTrace::NoCarrier,
@@ -1253,7 +1257,7 @@ fn a_begun_at_with_an_offset_is_read() {
             r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
             r#""task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"#,
             r#""worker_id":1,"claim_generation":7,"#,
-            r#""begun_at":"2026-11-16T09:30:00.123456+00:00","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+            r#""begun_at":"2026-11-16T09:30:00.123456+00:00","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
             r#""work":{"kind":"run"},"#,
             r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
         ),
@@ -1369,7 +1373,7 @@ fn a_body_on_a_frame_without_one_is_refused() {
 #[test]
 fn input_that_is_not_utf8_is_refused() {
     let meta = format!(
-        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, &[0x7b, 0xff])),
@@ -1445,7 +1449,7 @@ fn a_stuck_report_names_live_work() {
 #[test]
 fn seat_work_outside_its_bounds_is_refused() {
     let meta = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, b"{}")),
@@ -1841,4 +1845,39 @@ fn the_reader_knows_a_partial_frame() {
     reader.arrived(5);
     assert_eq!(reader.next_frame(), Ok(None));
     assert!(reader.has_partial_frame());
+}
+
+/// The body of a rerun gets the operation key of its chain root: the frame
+/// carries the root that the claim read, and the facts of the body give it.
+#[test]
+fn a_run_frame_gives_the_body_the_operation_key_of_the_chain_root_of_its_claim() {
+    let root = uuid::Uuid::from_u128(0x7008);
+    let frame = RunFrame {
+        task_id: task_id(T5),
+        task_name: "app.tasks.add".to_owned(),
+        queue_name: default_queue(),
+        attempt: AttemptNumber::SMALLEST,
+        max_retries: crate::events::MaxRetries::SMALLEST,
+        worker_id: 1,
+        claim_generation: 7,
+        begun_at: claim_time(),
+        retention_class_id: 1,
+        tree_root: uuid::Uuid::from_u128(0x7007),
+        operation_chain_root: root,
+        origin: 1,
+        work: IsolatedWork::Run,
+        trace: crate::events::RunTrace::NoCarrier,
+        input: TaskInputText::new("{}".to_owned()),
+    };
+    let encoded = encode_parent_frame(&ParentFrame::Run {
+        run: frame,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+    })
+    .expect("a run frame encodes")
+    .to_bytes();
+    let Ok(ParentFrame::Run { run, .. }) = decode_parent_bytes(&encoded) else {
+        panic!("a run frame decodes");
+    };
+    assert_eq!(run.task_attempt().operation_key(), root.to_string());
+    assert_ne!(run.task_attempt().operation_key(), run.task_id.to_string());
 }

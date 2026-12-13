@@ -312,6 +312,7 @@ fn third_attempt() -> AttemptNumber {
 fn facts(task_id: Uuid) -> RunFacts {
     RunFacts {
         task_id,
+        operation_chain_root: task_id,
         task_name: "app.tasks.scoped".to_owned(),
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
@@ -689,7 +690,12 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         "app.tasks.scoped",
         TaskModule::default(),
         &span,
-        TaskAttempt::new(task_id, AttemptNumber::SMALLEST, MaxRetries::SMALLEST),
+        TaskAttempt::new(
+            task_id,
+            task_id,
+            AttemptNumber::SMALLEST,
+            MaxRetries::SMALLEST,
+        ),
         RunCancelSignal::new(),
         BlockingLatch::Signal,
         no_relay_attempt(),
@@ -724,6 +730,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         begun_at,
         retention_class_id: 1,
         tree_root: uuid::Uuid::from_u128(0x7007),
+        operation_chain_root: uuid::Uuid::from_u128(0x7007),
         origin: 1,
         work: IsolatedWork::Run,
         trace: carrier_trace(),

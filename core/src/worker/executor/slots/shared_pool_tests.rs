@@ -129,6 +129,7 @@ fn claimed(execution: ExecutionClass) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
         tree_root: Uuid::parse_str(TASK).unwrap(),
+        operation_chain_root: Uuid::parse_str(TASK).unwrap(),
         task_name: "app.tasks.shared".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -262,6 +263,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             begun_at: task.begun_at,
             retention_class_id: task.retention_class_id,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: task.origin,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),

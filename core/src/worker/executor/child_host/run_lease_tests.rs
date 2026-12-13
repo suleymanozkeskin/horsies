@@ -218,6 +218,7 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             begun_at: Utc.with_ymd_and_hms(2026, 12, 1, 9, 30, 0).unwrap(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,

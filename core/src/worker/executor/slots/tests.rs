@@ -32,6 +32,7 @@ fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
         tree_root: Uuid::parse_str(TASK).unwrap(),
+        operation_chain_root: Uuid::parse_str(TASK).unwrap(),
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -587,6 +588,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             begun_at: claimed.begun_at,
             retention_class_id: claimed.retention_class_id,
             tree_root: claimed.tree_root,
+            operation_chain_root: claimed.tree_root,
             origin: claimed.origin,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),

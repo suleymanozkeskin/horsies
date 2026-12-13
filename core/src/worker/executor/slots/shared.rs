@@ -730,6 +730,7 @@ impl SharedPool {
                         begun_at: task.begun_at,
                         retention_class_id: task.retention_class_id,
                         tree_root: task.tree_root,
+                        operation_chain_root: task.operation_chain_root,
                         origin: task.origin,
                         work,
                         trace: task.trace.clone(),

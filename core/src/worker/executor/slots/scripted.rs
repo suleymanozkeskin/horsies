@@ -80,6 +80,7 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::from_u128(number),
         tree_root: Uuid::from_u128(number),
+        operation_chain_root: Uuid::from_u128(number),
         task_name: "app.tasks.scripted".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: claimed_at(),
@@ -208,6 +209,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             begun_at: task.begun_at,
             retention_class_id: task.retention_class_id,
             tree_root: task.tree_root,
+            operation_chain_root: task.operation_chain_root,
             origin: task.origin,
             work: IsolatedWork::Run,
             input: input(),

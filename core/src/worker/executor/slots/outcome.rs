@@ -616,6 +616,7 @@ mod unit_tests {
         ClaimedTask {
             task_id: Uuid::new_v4(),
             tree_root: Uuid::new_v4(),
+            operation_chain_root: Uuid::new_v4(),
             task_name: "demo.task".to_owned(),
             queue_name: "default".to_owned(),
             claimed_at: Utc::now(),

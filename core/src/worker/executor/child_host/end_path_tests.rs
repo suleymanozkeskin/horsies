@@ -49,7 +49,12 @@ fn test_run() -> RunRef {
 }
 
 fn test_attempt(run: RunRef) -> TaskAttempt {
-    TaskAttempt::new(run.task_id, AttemptNumber::SMALLEST, MaxRetries::SMALLEST)
+    TaskAttempt::new(
+        run.task_id,
+        run.task_id,
+        AttemptNumber::SMALLEST,
+        MaxRetries::SMALLEST,
+    )
 }
 
 /// The run of one body in a poll watch: the watch, and the scope that times

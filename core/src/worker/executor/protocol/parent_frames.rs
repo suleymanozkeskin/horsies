@@ -353,6 +353,10 @@ pub struct RunFrame {
     /// value that an attempt call of the run writes. The child gives it to
     /// no call: the parent holds it for the run.
     pub tree_root: Uuid,
+    /// The first task run of the operation chain of the run
+    /// ([`crate::core::task::fencing::operation_chain_root`]): the id that the
+    /// body gives as its operation key.
+    pub operation_chain_root: Uuid,
     /// Task run origin (`1..=7`).
     pub origin: i16,
     pub work: IsolatedWork,
@@ -365,7 +369,12 @@ impl RunFrame {
     /// The attempt facts of the run: its task id, attempt number and retry
     /// budget.
     pub(crate) fn task_attempt(&self) -> TaskAttempt {
-        TaskAttempt::new(self.task_id, self.attempt, self.max_retries)
+        TaskAttempt::new(
+            self.task_id,
+            self.operation_chain_root,
+            self.attempt,
+            self.max_retries,
+        )
     }
 }
 
@@ -394,6 +403,8 @@ pub struct SharedRunFrame {
     pub retention_class_id: i16,
     /// As [`RunFrame::tree_root`].
     pub tree_root: Uuid,
+    /// As [`RunFrame::operation_chain_root`].
+    pub operation_chain_root: Uuid,
     /// As [`RunFrame::origin`].
     pub origin: i16,
     pub work: SharedWork,
@@ -651,6 +662,7 @@ enum ParentWire<'a> {
         begun_at: String,
         retention_class_id: i16,
         tree_root: Uuid,
+        operation_chain_root: Uuid,
         origin: i16,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
@@ -668,6 +680,7 @@ enum ParentWire<'a> {
         begun_at: String,
         retention_class_id: i16,
         tree_root: Uuid,
+        operation_chain_root: Uuid,
         origin: i16,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
@@ -1120,6 +1133,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 begun_at: time_text(&run.begun_at),
                 retention_class_id: run.retention_class_id,
                 tree_root: run.tree_root,
+                operation_chain_root: run.operation_chain_root,
                 origin: run.origin,
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
@@ -1140,6 +1154,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 begun_at: time_text(&run.begun_at),
                 retention_class_id: run.retention_class_id,
                 tree_root: run.tree_root,
+                operation_chain_root: run.operation_chain_root,
                 origin: run.origin,
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
@@ -1864,6 +1879,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "begun_at",
         "retention_class_id",
         "tree_root",
+        "operation_chain_root",
         "origin",
         "work",
         "trace",
@@ -1880,6 +1896,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         begun_at: fields.time("begun_at")?,
         retention_class_id: fields.positive_i16("retention_class_id")?,
         tree_root: fields.task_id("tree_root")?,
+        operation_chain_root: fields.task_id("operation_chain_root")?,
         origin: decode_origin(fields)?,
         work: decode_isolated_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
@@ -1901,6 +1918,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "begun_at",
         "retention_class_id",
         "tree_root",
+        "operation_chain_root",
         "origin",
         "work",
         "trace",
@@ -1918,6 +1936,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         begun_at: fields.time("begun_at")?,
         retention_class_id: fields.positive_i16("retention_class_id")?,
         tree_root: fields.task_id("tree_root")?,
+        operation_chain_root: fields.task_id("operation_chain_root")?,
         origin: decode_origin(fields)?,
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,

@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::boot::{capabilities_of, plan_of};
-use super::claimed::{child_run_of, ChildRun, QueueNames};
+use super::claimed::{child_run_of, claimed_task_of, ChildRun, QueueNames};
 use super::*;
 use crate::broker::claims::ReplacedAttempt;
 use crate::broker::core_rows::StatementLog;
@@ -463,6 +463,25 @@ fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
         child_run_of(&attempt, &[0xff, 0xfe], &queues),
         ChildRun::InputNotText
     );
+}
+
+/// The claim carries the first task run of the operation chain to the body:
+/// the run itself for a first run, and the root of the rerun chain for a
+/// rerun. The body gives it as its operation key, as a read of the run does.
+#[test]
+fn a_claimed_task_carries_the_chain_root_of_its_row_as_its_operation_key() {
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+    let first = begun_attempt();
+    assert_eq!(
+        claimed_task_of(&first, &queues).operation_chain_root,
+        first.task_run_id
+    );
+    let root = Uuid::from_u128(7);
+    let rerun = PreparedBegunAttempt {
+        rerun_root_task_run_id: Some(root),
+        ..begun_attempt()
+    };
+    assert_eq!(claimed_task_of(&rerun, &queues).operation_chain_root, root);
 }
 
 /// Options that are not UTF-8 read as unreadable, so the child refuses the

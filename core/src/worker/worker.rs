@@ -1501,6 +1501,7 @@ mod tests {
                 let task = ClaimedTask {
                     task_id: attempt.task_run_id,
                     tree_root: attempt.task_run_id,
+                    operation_chain_root: attempt.task_run_id,
                     task_name: attempt.task_name.clone(),
                     queue_name: "default".to_owned(),
                     claimed_at: attempt.claimed_at,

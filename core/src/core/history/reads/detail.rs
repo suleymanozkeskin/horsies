@@ -208,10 +208,10 @@ impl TaskRunRecord {
     /// Operation chain root ID: `rerun_root_task_run_id` if this run is a rerun,
     /// otherwise its own `task_run_id`.
     pub const fn chain_root_id(&self) -> Uuid {
-        match self.rerun_root_task_run_id {
-            Some(root) => root,
-            None => self.task_run_id,
-        }
+        crate::core::task::fencing::operation_chain_root(
+            self.rerun_root_task_run_id,
+            self.task_run_id,
+        )
     }
 
     /// The operation key of the run: the id of the first task run of its

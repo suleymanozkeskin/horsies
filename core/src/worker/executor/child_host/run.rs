@@ -65,6 +65,8 @@ pub(super) struct HostContext {
 #[derive(Debug, Clone)]
 pub(super) struct RunFacts {
     pub(super) task_id: Uuid,
+    /// The first task run of the operation chain of the run.
+    pub(super) operation_chain_root: Uuid,
     pub(super) task_name: String,
     pub(super) queue_name: QueueName,
     pub(super) attempt: AttemptNumber,
@@ -78,7 +80,12 @@ impl RunFacts {
     /// The attempt facts of the run: the task id, the attempt number and the
     /// retry budget. Its fencing token is the task id and the attempt number.
     pub(super) fn task_attempt(&self) -> TaskAttempt {
-        TaskAttempt::new(self.task_id, self.attempt, self.max_retries)
+        TaskAttempt::new(
+            self.task_id,
+            self.operation_chain_root,
+            self.attempt,
+            self.max_retries,
+        )
     }
 }
 
