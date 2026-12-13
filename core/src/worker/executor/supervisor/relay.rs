@@ -279,7 +279,7 @@ impl<L: ReplyLine> ChannelRelay<L> {
             return Accepted::Violation(RelayViolation::NotServed);
         };
         let Some(admitted) = self.admissions.find(call.occupant) else {
-            self.answer_not_admitted(call);
+            self.answer_not_admitted(&call);
             return Accepted::NotAdmitted;
         };
         let waiting = admitted.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -298,7 +298,7 @@ impl<L: ReplyLine> ChannelRelay<L> {
     }
 
     /// Answers a call of a run that is not admitted with `parent_defect`.
-    fn answer_not_admitted(&self, call: AttemptCallFrame) {
+    fn answer_not_admitted(&self, call: &AttemptCallFrame) {
         tracing::warn!(
             pid = self.pid,
             task_id = %call.occupant.task_id(),

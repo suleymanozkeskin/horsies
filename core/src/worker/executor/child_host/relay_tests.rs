@@ -66,16 +66,14 @@ fn relay() -> (ChildRelay, QueuedFrames) {
 
 /// The next call frame in the lanes, and its call number.
 async fn next_call(queued: &mut QueuedFrames) -> (AttemptCallId, String) {
-    match tokio::time::timeout(WAIT, queued.take())
+    let taken = tokio::time::timeout(WAIT, queued.take())
         .await
-        .expect("a call frame is queued")
-    {
-        ChildFrame::AttemptCall(call) => {
-            let tag = String::from_utf8_lossy(call.call_meta()).into_owned();
-            (call.call_id, tag)
-        }
-        other => panic!("expected a call frame, got {other:?}"),
-    }
+        .expect("a call frame is queued");
+    let ChildFrame::AttemptCall(call) = taken else {
+        panic!("the lanes hold a call frame");
+    };
+    let tag = String::from_utf8_lossy(call.call_meta()).into_owned();
+    (call.call_id, tag)
 }
 
 fn spawn_call(handle: &AttemptHandle, tag: &str) -> tokio::task::JoinHandle<WireReply> {

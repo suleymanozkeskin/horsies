@@ -202,9 +202,17 @@ async fn lock_waiters(client: &tokio_postgres::Client) -> i64 {
         .get(0)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_needs() {
-    let load = load_fixture().await;
+/// The relay of a worker whose 200 seats are admitted for the attempt of
+/// `load`.
+struct Flood {
+    pools: Arc<OpenPools>,
+    runner: Arc<WorkerAttemptCalls>,
+    relay: ChannelRelay<CountingLine>,
+    line: CountingLine,
+    _held: Vec<super::relay::Admission>,
+}
+
+fn flood_of(load: &LoadFixture) -> Flood {
     let pools = worker_pools(load.fixture.pool.url(), POOL_CONNECTIONS);
     let connected = Arc::new(Connected::new(
         ConnectedScope::WorkerParent {
@@ -227,9 +235,28 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
         line.clone(),
         4242,
     );
-    let _held: Vec<_> = (1..=SEATS)
+    let held: Vec<_> = (1..=SEATS)
         .map(|index| admissions.admit(seat(index), load.attempt))
         .collect();
+    Flood {
+        pools,
+        runner,
+        relay,
+        line,
+        _held: held,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_needs() {
+    let load = load_fixture().await;
+    let Flood {
+        pools,
+        runner,
+        relay,
+        line,
+        _held,
+    } = flood_of(&load);
 
     // The value names are locked: each call that starts waits for the lock
     // on its connection, so the calls that run hold connections.
@@ -388,8 +415,8 @@ async fn the_measurement_of_the_relay_constants() {
     }
 }
 
-#[test]
-fn the_constants_of_the_relay_are_a_whole_occupant_share_of_the_worker_places() {
-    assert!(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT >= 1);
-    assert!(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT <= ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER);
-}
+const _: () = assert!(
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT >= 1
+        && ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT <= ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+    "one occupant never holds more places than the worker has"
+);

@@ -100,14 +100,12 @@ fn an_attempt_call_with_metadata_over_the_bound_or_not_json_is_refused_before_it
     );
 }
 
-#[test]
-fn the_bound_of_the_call_metadata_is_the_bound_of_the_frame_metadata() {
-    assert_eq!(ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES as usize);
-    assert!(
-        crate::operations::wire::families::attempts::ATTEMPT_META_MAXIMUM
-            <= ATTEMPT_CALL_META_MAXIMUM
-    );
-}
+const _: () = assert!(
+    ATTEMPT_CALL_META_MAXIMUM == MAX_META_BYTES as usize
+        && crate::operations::wire::families::attempts::ATTEMPT_META_MAXIMUM
+            <= ATTEMPT_CALL_META_MAXIMUM,
+    "the bound of the call metadata is the bound of the frame metadata, and every attempt call fits it"
+);
 
 #[test]
 fn a_call_number_starts_at_one_and_counts_up() {
