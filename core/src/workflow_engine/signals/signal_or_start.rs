@@ -44,8 +44,8 @@ use crate::workflow_engine::signals::target_run::{
 };
 use crate::workflow_engine::signals::{
     classify_found_signal, commit_signal_tx, poke_notices, prepare_signal, PreparedSignal,
-    SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
-    SignalSendRequest, SignalSender, SignalValidationError,
+    SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer,
+    SignalSendError, SignalSendRequest, SignalSender, SignalValidationError,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::{
@@ -98,6 +98,9 @@ pub enum SignalOrStartAnswer {
         delivery: SignalDelivery,
         buffered: u32,
         limit: StartLimitDisposition,
+        /// The signal as a reply wait names it: the new run with its
+        /// retention class, and the identity of the signal in it.
+        sent: SentSignalRef,
     },
     /// The key's open run took the signal by the send path.
     SignaledOpenRun {
@@ -464,6 +467,7 @@ fn open_run_try(
                 signal_seq: written.signal_seq,
                 delivery: written.delivery,
                 buffered: written.buffered,
+                sent: signal.sent_ref(),
             }))
         }
         SignalApplyOutcome::DedupRowFound {
@@ -554,6 +558,7 @@ async fn start_with_signal(
                 delivery: written.delivery,
                 buffered: written.buffered,
                 limit,
+                sent: prepared.signal.sent_ref(),
             },
         )),
         // The new run is unknown to every other transaction, so its first

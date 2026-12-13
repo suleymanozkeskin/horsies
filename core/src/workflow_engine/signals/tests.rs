@@ -191,6 +191,7 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
         signal_seq,
         delivery,
         buffered,
+        sent,
     } = first
     else {
         panic!("expected Accepted, got {first:?}");
@@ -201,9 +202,12 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
         repeat,
         SignalSendAnswer::AlreadyApplied {
             signal_seq,
-            delivery: SignalDelivery::Buffered
+            delivery: SignalDelivery::Buffered,
+            sent,
         }
     );
+    assert_eq!(sent.receiver.workflow_run_id, run);
+    assert_ne!(sent.dedup_digest, uuid::Uuid::nil());
     let items = count(
         &h,
         "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
@@ -236,12 +240,15 @@ async fn a_dedup_key_answers_duplicate_for_the_same_payload_and_a_dedup_key_conf
         ..request(&h, run, "dur.sig", "approval", payload)
     };
     let first = send(&h, keyed(b"1")).await.expect("accepted");
-    let SignalSendAnswer::Accepted { signal_seq, .. } = first else {
+    let SignalSendAnswer::Accepted {
+        signal_seq, sent, ..
+    } = first
+    else {
         panic!("expected Accepted, got {first:?}");
     };
     assert_eq!(
         send(&h, keyed(b"1")).await.expect("duplicate"),
-        SignalSendAnswer::Duplicate { signal_seq }
+        SignalSendAnswer::Duplicate { signal_seq, sent }
     );
     let conflict = send(&h, keyed(b"2")).await;
     assert!(matches!(

@@ -379,6 +379,7 @@ impl From<SignalSendAnswer> for SignalAnswerWire {
                 signal_seq,
                 delivery,
                 buffered,
+                ..
             } => Self::Accepted {
                 signal_seq: Decimal(signal_seq),
                 delivery: delivery.into(),
@@ -387,11 +388,12 @@ impl From<SignalSendAnswer> for SignalAnswerWire {
             SignalSendAnswer::AlreadyApplied {
                 signal_seq,
                 delivery,
+                ..
             } => Self::AlreadyApplied {
                 signal_seq: Decimal(signal_seq),
                 delivery: delivery.into(),
             },
-            SignalSendAnswer::Duplicate { signal_seq } => Self::Duplicate {
+            SignalSendAnswer::Duplicate { signal_seq, .. } => Self::Duplicate {
                 signal_seq: Decimal(signal_seq),
             },
         }

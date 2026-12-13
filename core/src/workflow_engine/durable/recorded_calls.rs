@@ -583,6 +583,7 @@ fn recorded_signal_of(
                 signal_seq: written.signal_seq,
                 delivery: written.delivery,
                 buffered: written.buffered,
+                sent,
             },
             sent,
         },

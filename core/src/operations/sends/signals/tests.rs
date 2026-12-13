@@ -111,6 +111,7 @@ async fn a_signal_is_accepted_and_its_repeat_finds_the_first_copy() {
     let Ok(SignalSendAnswer::Accepted {
         signal_seq,
         delivery,
+        sent,
         ..
     }) = first
     else {
@@ -122,7 +123,8 @@ async fn a_signal_is_accepted_and_its_repeat_finds_the_first_copy() {
         repeat,
         Ok(SignalSendAnswer::AlreadyApplied {
             signal_seq,
-            delivery
+            delivery,
+            sent,
         })
     );
     h.teardown().await;

@@ -295,6 +295,7 @@ async fn apply_signal(
                 signal_seq: written.signal_seq,
                 delivery: written.delivery,
                 buffered: written.buffered,
+                sent: prepared.sent_ref(),
             };
             Ok(answered(
                 encode_signal_sent_answer(receiver, &answer)?,
@@ -446,13 +447,20 @@ fn signal_or_start_answer(
             signal_seq,
             delivery,
             buffered,
+            sent,
             ..
         } => {
             let run = WorkflowRunLocation {
                 workflow_run_id: *workflow_run_id,
                 retention_class_id: prepared.start.retention_class_id,
             };
-            encode_run_started_with_signal_answer(run, *signal_seq, *delivery, *buffered)?
+            encode_run_started_with_signal_answer(
+                run,
+                *signal_seq,
+                *delivery,
+                *buffered,
+                sent.dedup_digest,
+            )?
         }
         SignalOrStartAnswer::SignaledOpenRun {
             workflow_run_id,

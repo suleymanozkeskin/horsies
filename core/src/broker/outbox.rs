@@ -536,6 +536,9 @@ pub enum AppliedCommandOutcome {
         signal_seq: i64,
         delivery: SignalDelivery,
         buffered: u32,
+        /// The dedup digest of the signal: with `run`, the signal as a reply
+        /// wait names it.
+        dedup_digest: Uuid,
     },
     /// Held signal-or-start (kind 5): the key's open run took the signal.
     SignaledOpenRun {
