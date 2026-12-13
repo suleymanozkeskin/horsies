@@ -118,10 +118,13 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
 ];
 
 /// The refusals of a read or a wait of one run by its ref: the run is absent,
-/// it is a run of another definition, or the database could not serve the call.
-pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 15 + 72] = join_codes(&[
+/// it is a run of another definition, the name of the expected definition is
+/// no name (`NAME_INVALID`, the one `InvalidCall` code of the request), or the
+/// database could not serve the call.
+pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 1 + 15 + 72] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
+    &[RefusalCode::NameInvalid] as &[RefusalCode],
     &TRANSIENT_CODES as &[RefusalCode],
     &DEPLOY_CODES as &[RefusalCode],
 ]);

@@ -137,9 +137,6 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "ReadRunEndHooks",
         &[
-            "StepNotRecordedYet",
-            "StepNotInGraph",
-            "GraphNotBuiltYet",
             "RunNotFound",
             "RunDroppedByRetention",
             "RunNotFoundMayStillCommit",
@@ -205,7 +202,6 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "WaitChange",
         &[
-            "TokenOfAnotherRun",
             "RunNotFound",
             "RunDroppedByRetention",
             "RunNotFoundMayStillCommit",

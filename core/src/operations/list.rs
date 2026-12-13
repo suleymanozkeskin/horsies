@@ -29,18 +29,18 @@ pub(crate) enum ClientOperation {
     Reads(reads::Name),
     Commands(commands::Name),
     FeedOps(feed_ops::Name),
-    Attempts(attempts::Name),
     Repeat(repeat::Name),
 }
 
-/// The client operation of the wire name `text`.
+/// The client operation of the wire name `text`. The attempt operations are
+/// not in it: they run as the attempt of a relay frame, never as a call of the
+/// app (`families::attempts::run_attempt_wire`).
 pub(crate) fn client_operation_of(text: &str) -> Option<ClientOperation> {
     sends::Name::of_text(text)
         .map(ClientOperation::Sends)
         .or_else(|| reads::Name::of_text(text).map(ClientOperation::Reads))
         .or_else(|| commands::Name::of_text(text).map(ClientOperation::Commands))
         .or_else(|| feed_ops::Name::of_text(text).map(ClientOperation::FeedOps))
-        .or_else(|| attempts::Name::of_text(text).map(ClientOperation::Attempts))
         .or_else(|| repeat::Name::of_text(text).map(ClientOperation::Repeat))
 }
 
@@ -52,7 +52,6 @@ impl ClientOperation {
             Self::Reads(name) => reads::run(name, request).await,
             Self::Commands(name) => commands::run(name, request).await,
             Self::FeedOps(name) => feed_ops::run(name, request).await,
-            Self::Attempts(name) => attempts::run(name, request).await,
             Self::Repeat(name) => repeat::run(name, request).await,
         }
     }

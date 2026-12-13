@@ -36,17 +36,37 @@ pub(crate) mod test_support;
 pub mod context;
 pub mod families;
 
+use crate::operations::list::OPERATION_SCHEMAS;
 pub use operation::{BuildContext, ReachedFrom, WireAnswer, WireCallerOperation, WireOperation};
 pub use read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
 pub use schema::{OperationSchema, WireEntry};
 pub use shape::{ValueSlot, WireField, WireShape, WireType};
 pub use write::{WireOut, WriteWire};
 
-/// The most bytes of the metadata of a legal call. See the test
-/// `wire_meta_maximum_is_the_widest_legal_call` for the derivation: the
-/// widest legal call of the operation list, with every text escaped at its
-/// worst.
-pub const WIRE_META_MAXIMUM: usize = 8 * 1024 * 1024;
+/// The most bytes of the metadata of a legal call of the operation list.
+///
+/// It is the widest call of [`OPERATION_SCHEMAS`](crate::operations::list::OPERATION_SCHEMAS):
+/// the maximum over the operations of
+/// `{"op":"<name>","args":<request>}` = 17 bytes of frame + the bytes of the
+/// name + the bytes of the request at its widest, with every text escaped at
+/// its worst (6 bytes for each text byte) and every list at its count bound.
+/// The test `wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list`
+/// states the operation and the sum of the current widest call.
+pub const WIRE_META_MAXIMUM: usize = widest_meta_bytes(OPERATION_SCHEMAS);
+
+/// The most bytes of the metadata of one call of `schemas`. Pure.
+const fn widest_meta_bytes(schemas: &[OperationSchema]) -> usize {
+    let mut widest = 0;
+    let mut index = 0;
+    while index < schemas.len() {
+        let bytes = schemas[index].max_meta_bytes();
+        if bytes > widest {
+            widest = bytes;
+        }
+        index += 1;
+    }
+    widest
+}
 
 /// One call in its wire form.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -220,3 +220,11 @@ fn the_refusal_set_of_every_operation_equals_its_v9_union() {
         assert_eq!(held, expected, "{}", schema.rust_type);
     }
 }
+
+#[test]
+fn zz_widest() {
+    let mut all: Vec<_> = OPERATION_SCHEMAS.iter().map(|s| (s.max_meta_bytes(), s.name, s.request.max_json_bytes())).collect();
+    all.sort();
+    all.reverse();
+    for row in all.iter().take(5) { println!("WIDE {row:?}"); }
+}

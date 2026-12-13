@@ -23,7 +23,7 @@ use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
-    OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+    FaultSeam, IdClock, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -37,6 +37,15 @@ use crate::worker_manifest::SchedulerChoice;
 /// A client of the family Rust on the database `url`, with the app databases
 /// `app_databases`, no worker and plain values.
 pub(crate) fn client_with(url: &str, app_databases: AppDatabasesManifest) -> ClientCore {
+    client_with_faults(url, app_databases, FaultSeam::Production)
+}
+
+/// The client of [`client_with`] under the fault seam `faults`.
+pub(crate) fn client_with_faults(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    faults: FaultSeam,
+) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
         database: config.clone(),
@@ -53,12 +62,26 @@ pub(crate) fn client_with(url: &str, app_databases: AppDatabasesManifest) -> Cli
     };
     let connect = ConnectInputs::parse(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
-    ClientCore::create(CheckedClient::for_test(
-        ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
-        empty_definitions(),
-        app_code(),
-    ))
+    ClientCore::create_with(
+        CheckedClient::for_test(
+            ClientFamily::Rust,
+            ClientConfig::of_checked(data, connect),
+            empty_definitions(),
+            app_code(),
+        ),
+        faults,
+        IdClock::Wall,
+    )
+}
+
+/// A client on the database `url` under the fault seam `faults`, with no app
+/// database.
+pub(crate) fn client_under(url: &str, faults: FaultSeam) -> ClientCore {
+    client_with_faults(
+        url,
+        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set"),
+        faults,
+    )
 }
 
 /// A client on the database `url` that declares no app database.

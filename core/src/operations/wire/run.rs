@@ -27,6 +27,7 @@
 
 use serde_json::Value;
 
+use crate::broker::client_family::ClientFamily;
 use crate::client::{CallForm, CallerTransaction, ClientCore};
 use crate::operations::list::{caller_operation_of, client_operation_of};
 use crate::operations::wire::families::caller;
@@ -54,7 +55,7 @@ pub struct WireRequest<'a> {
 }
 
 /// Raises the defect of metadata that has not the shape of its operation.
-fn raise_shape(call: Option<CallName>, shape: &ShapeRefused) -> ! {
+pub(crate) fn raise_shape(call: Option<CallName>, shape: &ShapeRefused) -> ! {
     let subject = match call {
         Some(call) => DefectSubject::Call(call),
         None => DefectSubject::Component(CoreComponent::Dispatch),
@@ -72,12 +73,13 @@ fn raise_shape(call: Option<CallName>, shape: &ShapeRefused) -> ! {
 ///
 /// Errors: `InvalidCall` for a value outside its bound, when the call may
 /// answer it. A shape failure raises the defect.
-fn read_request<R: ReadWire>(
+pub(crate) fn read_request<R: ReadWire>(
     call: CallName,
-    request: &WireRequest<'_>,
+    args: &Value,
+    area: ValueArea<'_>,
     allowed: &[crate::refusal::RefusalCode],
 ) -> Result<R, Refusal> {
-    let reader = Reader::root(request.args, request.area);
+    let reader = Reader::root(args, area);
     match R::read(&reader) {
         Ok(read) => Ok(read),
         Err(ReadFailure::Shape(shape)) => raise_shape(Some(call), &shape),
@@ -136,7 +138,7 @@ pub(crate) fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
 /// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
 /// payload.
 pub(crate) async fn run_one<O: WireOperation>(call: WireRequest<'_>) -> Result<WireAnswer, Refusal> {
-    let request: O::Request = read_request(O::CALL, &call, O::REFUSALS)?;
+    let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let wait = O::connect_wait(&request);
     let connected = call
         .core
@@ -163,7 +165,7 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
     call: WireRequest<'_>,
     caller: &mut T,
 ) -> Result<WireAnswer, Refusal> {
-    let request: O::Request = read_request(O::CALL, &call, O::REFUSALS)?;
+    let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let connected = call
         .core
         .connected_for_wire(
@@ -187,17 +189,19 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
 }
 
 /// The members of the metadata of a call.
-struct Meta {
+pub(crate) struct Meta {
     document: Value,
 }
 
-/// Parses the metadata of a call: `{"op": text, "args": object}`.
-fn parse_meta(meta: &[u8]) -> Meta {
+/// Parses the metadata of a call: `{"op": text, "args": object}`, at most
+/// `maximum` bytes. A text above the bound or a text that is not JSON raises
+/// the defect `CallShapeRefused`.
+pub(crate) fn parse_meta(meta: &[u8], maximum: usize) -> Meta {
     let whole = ShapeRefused {
         path: "meta".to_owned(),
         cause: ShapeCause::NotJson,
     };
-    if meta.len() > WIRE_META_MAXIMUM {
+    if meta.len() > maximum {
         raise_shape(None, &ShapeRefused { path: "meta".to_owned(), cause: ShapeCause::CountAboveShape });
     }
     match serde_json::from_slice::<Value>(meta) {
@@ -207,7 +211,9 @@ fn parse_meta(meta: &[u8]) -> Meta {
 }
 
 impl Meta {
-    fn op_and_args(&self) -> (&str, &Value) {
+    /// The members `op` and `args`. A metadata of another shape raises the
+    /// defect `CallShapeRefused`.
+    pub(crate) fn op_and_args(&self) -> (&str, &Value) {
         let area = ValueArea::new(&[]);
         let root = Reader::root(&self.document, area);
         let op_args = (|| -> Result<(&str, &Value), ReadFailure> {
@@ -230,8 +236,9 @@ impl Meta {
     }
 }
 
-/// The reply of a call: the answer, or the refusal record.
-fn reply_of(core: &ClientCore, result: Result<WireAnswer, Refusal>) -> WireReply {
+/// The reply of a call: the answer, or the refusal record in the argument
+/// texts of the client family `family`.
+pub(crate) fn reply_of(result: Result<WireAnswer, Refusal>, family: ClientFamily) -> WireReply {
     match result {
         Ok(answer) => WireReply::Answered {
             meta: serde_json::to_vec(&serde_json::json!({ "answer": answer.json }))
@@ -239,13 +246,13 @@ fn reply_of(core: &ClientCore, result: Result<WireAnswer, Refusal>) -> WireReply
             values: answer.values,
         },
         Err(refusal) => WireReply::Refused {
-            meta: serde_json::to_vec(&refusal_record(&refusal, core.family()))
+            meta: serde_json::to_vec(&refusal_record(&refusal, family))
                 .unwrap_or_else(|_| raise_unwritable()),
         },
     }
 }
 
-fn raise_unwritable() -> ! {
+pub(crate) fn raise_unwritable() -> ! {
     HorsiesDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
@@ -260,7 +267,7 @@ impl ClientCore {
     /// value bytes. A refusal is a [`WireReply::Refused`]. A defect panics
     /// with a [`HorsiesDefect`] payload.
     pub async fn run_wire(&self, call: WireCall, form: CallForm) -> WireReply {
-        let meta = parse_meta(&call.meta);
+        let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
         let (op, args) = meta.op_and_args();
         let request = WireRequest {
             core: self,
@@ -275,7 +282,7 @@ impl ClientCore {
                 &ShapeRefused { path: "meta.op".to_owned(), cause: ShapeCause::VariantUnknown },
             ),
         };
-        reply_of(self, result)
+        reply_of(result, self.family())
     }
 
     /// Runs one call inside the caller's transaction `caller` from its wire
@@ -287,7 +294,7 @@ impl ClientCore {
         caller: &mut T,
         form: CallForm,
     ) -> WireReply {
-        let meta = parse_meta(&call.meta);
+        let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
         let (op, args) = meta.op_and_args();
         let request = WireRequest {
             core: self,
@@ -302,6 +309,6 @@ impl ClientCore {
                 &ShapeRefused { path: "meta.op".to_owned(), cause: ShapeCause::VariantUnknown },
             ),
         };
-        reply_of(self, result)
+        reply_of(result, self.family())
     }
 }

@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::{CallForm, ClientCore, SendsAndStarts, WorkerChoice};
+use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts, WorkerChoice};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::TaskRunId;
@@ -30,12 +30,22 @@ pub(crate) struct WireFixture {
 impl WireFixture {
     /// A fresh database and a client with no worker.
     pub(crate) async fn new() -> Self {
+        Self::under(FaultSeam::Production).await
+    }
+
+    /// A fresh database and a client with no worker under the fault seam
+    /// `faults`.
+    pub(crate) async fn under(faults: FaultSeam) -> Self {
         let fx = TaskSendFixture::new().await;
-        let client = ClientCore::create(checked_on(
-            small_config(fx.pool.url()),
-            SendsAndStarts::Allowed,
-            WorkerChoice::NoWorker,
-        ));
+        let client = ClientCore::create_with(
+            checked_on(
+                small_config(fx.pool.url()),
+                SendsAndStarts::Allowed,
+                WorkerChoice::NoWorker,
+            ),
+            faults,
+            IdClock::Wall,
+        );
         Self { fx, client }
     }
 

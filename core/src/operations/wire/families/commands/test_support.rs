@@ -51,6 +51,17 @@ pub(crate) fn client_on(url: &str, ids: IdClock) -> ClientCore {
     ClientCore::create_with(checked, FaultSeam::Production, ids)
 }
 
+/// A client of the app on the database at `url` under the fault seam
+/// `faults`, with the wall clock for ids.
+pub(crate) fn client_under(url: &str, faults: FaultSeam) -> ClientCore {
+    let checked = checked_on(
+        small_config(url),
+        SendsAndStarts::Allowed,
+        WorkerChoice::NoWorker,
+    );
+    ClientCore::create_with(checked, faults, IdClock::Wall)
+}
+
 /// The reply of the call `op` with `args` and the value bytes `values`.
 pub(crate) async fn call(client: &ClientCore, op: &str, args: Value, values: &[u8]) -> WireReply {
     let meta = serde_json::to_vec(&json!({ "op": op, "args": args })).expect("the metadata writes");

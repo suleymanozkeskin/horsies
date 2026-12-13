@@ -167,3 +167,8 @@ wire_union!(RepeatedAnswer, "call", {
         answer: <DrainWorker as CoreOperation>::Answer = answer.clone(),
     },
 });
+
+#[cfg(test)]
+mod command_tests;
+#[cfg(test)]
+mod tests;

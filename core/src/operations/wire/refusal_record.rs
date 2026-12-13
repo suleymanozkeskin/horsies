@@ -22,10 +22,11 @@ use serde_json::{json, Map, Value};
 
 use crate::broker::client_family::ClientFamily;
 use crate::catalog::CodeEnum;
+use crate::operations::wire::run::raise_unwritable;
 use crate::operations::wire::scalars::*;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, Refusal,
+    ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, NameKind, Refusal,
     RefusalKind, RunKey, RunStateCode, RunsToReconcile, SubjectTarget,
 };
 
@@ -110,8 +111,19 @@ fn instant_json(at: &chrono::DateTime<chrono::Utc>) -> Value {
     json!(at.timestamp_micros())
 }
 
+/// The v9 text of the kind of a registered name.
+const fn name_kind_text(kind: NameKind) -> &'static str {
+    match kind {
+        NameKind::Task => "TASK",
+        NameKind::Workflow => "WORKFLOW",
+        NameKind::Schedule => "SCHEDULE",
+        NameKind::Queue => "QUEUE",
+        NameKind::RunLimit => "RUN_LIMIT",
+    }
+}
+
 fn named_json(target: &crate::refusal::NamedTarget) -> Value {
-    json!({"name_kind": format!("{:?}", target.kind).to_uppercase(), "name": target.name.as_str()})
+    json!({"name_kind": name_kind_text(target.kind), "name": target.name.as_str()})
 }
 
 fn state_json(state: &RunStateCode) -> Value {
@@ -257,7 +269,10 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         RefusalKind::FeedGap { lowest_position } => vec![(
             "lowest_position",
             json!({
-                "text": lowest_position.to_text().unwrap_or_default(),
+                "text": match lowest_position.to_text() {
+                    Ok(text) => text,
+                    Err(_) => raise_unwritable(),
+                },
             }),
         )],
         RefusalKind::WorkerAlreadyDeclaredDead { dead_at } => {
