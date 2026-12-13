@@ -118,7 +118,6 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 1,
@@ -550,6 +549,68 @@ async fn check_live_bounded_decode_and_codec_check() {
     );
     assert!(DecodeSample::new(0).is_err());
     assert!(DecodeSample::new(DECODE_SAMPLE_MAXIMUM + 1).is_err());
+}
+
+/// A codec that decodes a value only with one root of its context.
+struct RootCodec(uuid::Uuid);
+
+impl ValueCodec for RootCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        match context.root == self.0 {
+            true => Some(data.to_vec()),
+            false => None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
+    let fixture = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let sent = send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
+        panic!("expected Sent")
+    };
+    fixture
+        .end_task_run_completed(task_run_id, fixture.period_14d_class)
+        .await;
+    let chain_root = uuid::Uuid::from_u128(77);
+    let connection = crate::test_support::connect(fixture.pool.url()).await;
+    let marked = connection
+        .execute(
+            "UPDATE horsies.horsies_task_runs \
+             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1 \
+             WHERE id = $2",
+            &[&chain_root, &task_run_id],
+        )
+        .await
+        .expect("mark the task run as a rerun");
+    assert_eq!(marked, 1);
+    let own_root = RootCodec(chain_root);
+    assert_eq!(
+        codec_findings_of(&fixture, Some(&own_root), 10).await,
+        0,
+        "the result of a rerun decodes with the root of its chain"
+    );
+    let other_root = RootCodec(task_run_id);
+    assert_eq!(
+        codec_findings_of(&fixture, Some(&other_root), 10).await,
+        1,
+        "a codec that needs another root cannot decode it"
+    );
 }
 
 fn separate_connection(name: &str, url: &str, wake: RelayWake) -> SeparateAppDatabaseConnection {
@@ -1636,14 +1697,14 @@ fn the_server_settings_that_bound_a_frozen_holder_and_an_unreadable_app_database
 }
 
 #[test]
-fn a_value_codec_that_cannot_decode_a_sample_is_a_finding_that_does_not_block() {
+fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     use super::live_problems_of;
     use crate::check::CheckSeverity;
     let finding = LiveFinding::ValueCodecCannotDecode {
         task_run_id: uuid::Uuid::from_u128(1),
         cause: crate::core::value_codec::ValueCodecError::MalformedHeader { header: None },
     };
-    assert_eq!(live_problems_of(&finding).severity, CheckSeverity::Finding);
+    assert_eq!(live_problems_of(&finding).severity, CheckSeverity::Problem);
 }
 
 #[test]

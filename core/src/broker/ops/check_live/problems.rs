@@ -147,7 +147,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
         ),
         LiveFinding::ValueCodecCannotDecode {
             task_run_id, cause, ..
-        } => advice(
+        } => problem(
             CheckProblemCode::ValueCodecCannotDecode,
             &format!("task run {task_run_id}"),
             &cause.to_string(),
