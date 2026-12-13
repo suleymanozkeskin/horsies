@@ -1,0 +1,202 @@
+//! The answers of `run_for_key` and `call_answer` on the wire, and the
+//! deferred call record that the calls in a caller's transaction answer.
+//!
+//! v9 reads them as `KeyedRun` and `NoKeyRow`; `CallNotCommittedYet`,
+//! `CallNotYetApplied`, `CallNotCommitted` and the applied answer of the
+//! call; and `DeferredCall` (its text form and the facts it holds).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::history_reads::KeyedTaskRunRead;
+use crate::broker::outbox::{
+    AppliedCommandOutcome, BatchAppliedItem, CallerCommandKind, DeferredCallRecord,
+    DeferredCallStorage, WorkflowBatchAppliedItem,
+};
+use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowRunLocation};
+use crate::catalog::RunEndKind;
+use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
+use crate::core::defaults::{BATCH_ITEM_MAXIMUM, TEXT_FORM_MAX_DEFERRED_CALL};
+use crate::operations::sends::keyed::CallAnswerState;
+use crate::operations::wire::families::sends::answers::{
+    raise_unwritable, stored_end, unit_union, BatchCount, ClassId, Int8, U32_HIGHEST,
+};
+use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
+use crate::refusal::{TaskRunId, WorkflowRunId};
+use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
+use crate::{wire_answer, wire_union};
+
+wire_union!(KeyedTaskRunRead, "kind", {
+    KeyedTaskRunRead::Found { task_run_id, end_kind, kept_until } => "found" {
+        run: TaskRunId = TaskRunId::new(*task_run_id),
+        end: Option<RunEndKind> = *end_kind,
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+    KeyedTaskRunRead::NoKeyRow => "no_key_row" {},
+});
+
+wire_union!(KeyedWorkflowRunRead, "kind", {
+    KeyedWorkflowRunRead::Found { workflow_run_id, end_kind, kept_until, is_forever } => "found" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        end: Option<RunEndKind> = *end_kind,
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+        is_forever: bool = *is_forever,
+    },
+    KeyedWorkflowRunRead::NoKeyRow => "no_key_row" {},
+});
+
+unit_union!(DeferredCallStorage, {
+    DeferredCallStorage::SameDbInline => "same_database_inline",
+    DeferredCallStorage::SameDbHeld => "same_database_held",
+    DeferredCallStorage::SeparateAppOutbox => "separate_app_outbox",
+});
+
+unit_union!(CallerCommandKind, {
+    CallerCommandKind::WorkflowStart => "workflow_start",
+    CallerCommandKind::Signal => "signal",
+    CallerCommandKind::TaskSend => "task_send",
+    CallerCommandKind::TaskRerun => "task_rerun",
+    CallerCommandKind::SignalOrStart => "signal_or_start",
+    CallerCommandKind::WorkflowStartBatch => "workflow_start_batch",
+    CallerCommandKind::TaskSendBatch => "task_send_batch",
+    CallerCommandKind::WorkflowRerun => "workflow_rerun",
+});
+
+/// One pre-assigned run of a deferred call: its id and its retention class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunEntry {
+    pub run: Uuid,
+    pub retention_class_id: i16,
+}
+
+wire_answer!(RunEntry {
+    run: Uuid = |entry| entry.run,
+    retention_class_id: ClassId = |entry| Int(i64::from(entry.retention_class_id)),
+});
+
+/// The text form of a deferred call record. A record that an operation
+/// answers always holds 1 to `BATCH_ITEM_MAXIMUM` runs, so its text form
+/// writes.
+fn deferred_text(call: &DeferredCallRecord) -> Text<TEXT_FORM_MAX_DEFERRED_CALL> {
+    match call.to_text() {
+        Ok(text) => Text(text),
+        Err(_) => raise_unwritable(),
+    }
+}
+
+wire_answer!(DeferredCallRecord {
+    text: Text<TEXT_FORM_MAX_DEFERRED_CALL> = |call| deferred_text(call),
+    app_database: Text<APP_DATABASE_NAME_MAX_BYTES> =
+        |call| Text(call.app_database.as_str().to_owned()),
+    storage: DeferredCallStorage = |call| call.storage,
+    kind: CallerCommandKind = |call| call.kind,
+    command_id: Uuid = |call| call.command_id,
+    runs: Items<RunEntry, BATCH_ITEM_MAXIMUM> = |call| Items(
+        call.run_entries
+            .iter()
+            .map(|(run, retention_class_id)| RunEntry {
+                run: *run,
+                retention_class_id: *retention_class_id,
+            })
+            .collect(),
+    ),
+});
+
+wire_answer!(WorkflowRunLocation {
+    run: WorkflowRunId = |location| WorkflowRunId::new(location.workflow_run_id),
+    retention_class_id: ClassId = |location| Int(i64::from(location.retention_class_id)),
+});
+
+wire_answer!(BatchAppliedItem {
+    run: TaskRunId = |item| TaskRunId::new(item.task_run_id),
+    replayed: bool = |item| item.replayed,
+});
+
+wire_answer!(WorkflowBatchAppliedItem {
+    run: WorkflowRunId = |item| WorkflowRunId::new(item.workflow_run_id),
+    replayed: bool = |item| item.replayed,
+});
+
+wire_union!(AppliedCommandOutcome, "kind", {
+    AppliedCommandOutcome::TaskSent { task_run_id } => "task_sent" {
+        run: TaskRunId = TaskRunId::new(*task_run_id),
+    },
+    AppliedCommandOutcome::TaskRerunApplied {
+        new_task_run_id, source_task_run_id, rerun_root_task_run_id,
+    } => "task_rerun_applied" {
+        run: TaskRunId = TaskRunId::new(*new_task_run_id),
+        source: TaskRunId = TaskRunId::new(*source_task_run_id),
+        rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
+    },
+    AppliedCommandOutcome::TaskKeyReplayed { task_run_id, end_kind, kept_until } =>
+        "task_key_replayed" {
+        run: TaskRunId = TaskRunId::new(*task_run_id),
+        end: Option<RunEndKind> = stored_end(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+    AppliedCommandOutcome::TaskBatchApplied { item_count, sent_count, replayed_count, items } =>
+        "task_batch_applied" {
+        item_count: BatchCount = Int(i64::from(*item_count)),
+        sent_count: BatchCount = Int(i64::from(*sent_count)),
+        replayed_count: BatchCount = Int(i64::from(*replayed_count)),
+        items: Option<Items<BatchAppliedItem, BATCH_ITEM_MAXIMUM>> = items.clone().map(Items),
+    },
+    AppliedCommandOutcome::WorkflowStarted { workflow_run_id } => "workflow_started" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+    },
+    AppliedCommandOutcome::WorkflowKeyReplayed { workflow_run_id, end_kind, kept_until } =>
+        "workflow_key_replayed" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        end: Option<RunEndKind> = stored_end(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+    AppliedCommandOutcome::WorkflowRerunApplied {
+        workflow_run_id, rerun_of_workflow_run_id, rerun_root_workflow_run_id,
+    } => "workflow_rerun_applied" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        source: WorkflowRunId = WorkflowRunId::new(*rerun_of_workflow_run_id),
+        rerun_root: WorkflowRunId = WorkflowRunId::new(*rerun_root_workflow_run_id),
+    },
+    AppliedCommandOutcome::WorkflowBatchApplied {
+        item_count, started_count, replayed_count, items,
+    } => "workflow_batch_applied" {
+        item_count: BatchCount = Int(i64::from(*item_count)),
+        started_count: BatchCount = Int(i64::from(*started_count)),
+        replayed_count: BatchCount = Int(i64::from(*replayed_count)),
+        items: Option<Items<WorkflowBatchAppliedItem, BATCH_ITEM_MAXIMUM>> =
+            items.clone().map(Items),
+    },
+    AppliedCommandOutcome::SignalSent { receiver, answer } => "signal_sent" {
+        receiver: WorkflowRunLocation = *receiver,
+        answer: SignalSendAnswer = *answer,
+    },
+    AppliedCommandOutcome::RunStartedWithSignal { run, signal_seq, delivery, buffered } =>
+        "run_started_with_signal" {
+        run: WorkflowRunLocation = *run,
+        signal_seq: Int8 = Decimal(*signal_seq),
+        delivery: SignalDelivery = *delivery,
+        buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
+    },
+    AppliedCommandOutcome::SignaledOpenRun { run, answer } => "signaled_open_run" {
+        run: WorkflowRunLocation = *run,
+        answer: SignalSendAnswer = *answer,
+    },
+});
+
+wire_union!(CallAnswerState, "kind", {
+    CallAnswerState::Applied(outcome) => "applied" {
+        outcome: AppliedCommandOutcome = outcome.clone(),
+    },
+    CallAnswerState::NotYetApplied => "not_yet_applied" {},
+    CallAnswerState::NotCommittedYet => "not_committed_yet" {},
+    CallAnswerState::NotCommitted => "not_committed" {},
+});
