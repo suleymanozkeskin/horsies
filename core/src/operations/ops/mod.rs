@@ -15,6 +15,7 @@
 
 pub mod check_live;
 mod convert;
+pub mod public_runs;
 pub mod replay_test;
 
 #[cfg(test)]
