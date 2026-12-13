@@ -21,6 +21,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+use super::channel::{frame_that_fits, ReplyBound};
 use super::relay::{
     Accepted, Admissions, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay,
     RelayViolation, ReplyLine, ReplyNotSent,
@@ -31,7 +32,7 @@ use crate::operations::QueuedAttempt;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    DispatchNumber, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+    DispatchNumber, ParentFrame, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
 
 /// The reply that the fake runner gives.
@@ -378,4 +379,60 @@ async fn the_admission_of_a_run_ends_with_its_guard_and_a_later_admission_of_the
     );
     drop(second);
     assert_eq!(admissions.count(), 0);
+}
+
+/// The reply of a call with `values` bytes of value area.
+fn reply_with_values(values: usize) -> AttemptReplyFrame {
+    AttemptReplyFrame::new(
+        AttemptCallId::new(1).expect("a call number"),
+        &AttemptReply::Reply(WireReply::Answered {
+            meta: br#"{"answer":{}}"#.to_vec(),
+            values: vec![b'x'; values],
+        }),
+    )
+}
+
+/// The reply that a parent writes: the reply of the frame inside it.
+fn reply_written(frame: ParentFrame) -> AttemptReply {
+    let ParentFrame::AttemptReply(reply) = frame else {
+        panic!("the parent wrote a frame that is no reply: {frame:?}");
+    };
+    reply.into_reply()
+}
+
+/// A reply that does not fit a frame is not written: the child gets the
+/// reply `parent_defect`, so its call does not wait for ever. The bound is
+/// small so that the test needs no reply of a megabyte.
+#[test]
+fn a_reply_that_does_not_fit_a_frame_is_answered_with_parent_defect() {
+    let small = ReplyBound {
+        meta_bytes: ReplyBound::PROTOCOL.meta_bytes,
+        body_bytes: 64,
+    };
+    let written = reply_written(frame_that_fits(reply_with_values(200), small));
+    assert_eq!(written, AttemptReply::ParentDefect);
+}
+
+/// A reply that fits the bound is written as it is, whatever its size is
+/// against a smaller bound.
+#[test]
+fn a_reply_that_fits_a_frame_is_written_as_it_is() {
+    let small = ReplyBound {
+        meta_bytes: ReplyBound::PROTOCOL.meta_bytes,
+        body_bytes: 64,
+    };
+    let fitting = reply_with_values(20);
+    let written = reply_written(frame_that_fits(fitting.clone(), small));
+    assert_eq!(written, fitting.into_reply());
+}
+
+/// The bound of the metadata of a frame holds too.
+#[test]
+fn a_reply_whose_frame_metadata_is_over_its_bound_is_answered_with_parent_defect() {
+    let small = ReplyBound {
+        meta_bytes: 8,
+        body_bytes: ReplyBound::PROTOCOL.body_bytes,
+    };
+    let written = reply_written(frame_that_fits(reply_with_values(0), small));
+    assert_eq!(written, AttemptReply::ParentDefect);
 }
