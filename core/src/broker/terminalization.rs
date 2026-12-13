@@ -1514,8 +1514,12 @@ mod tests {
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::task::{DeadlineScope, SendOnce};
     use crate::core::value_codec::decode_stored_bytes;
+    use crate::db::IsolationLevel;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    /// Rounds of a free race between two ends of one attempt.
+    const RACE_ROUNDS: u32 = 10;
 
     struct XorCodec(u8);
 
@@ -1555,9 +1559,19 @@ mod tests {
         deadline: Option<DateTime<Utc>>,
         once: Option<SendOnce>,
     ) -> AttemptFence {
+        send_and_begin_in_class(fx, fx.period_14d_class, tag, max_attempts, deadline, once).await
+    }
+
+    async fn send_and_begin_in_class(
+        fx: &TaskSendFixture,
+        retention_class_id: i16,
+        tag: &str,
+        max_attempts: i16,
+        deadline: Option<DateTime<Utc>>,
+        once: Option<SendOnce>,
+    ) -> AttemptFence {
         let cfg = PrepareSendConfig::default();
-        let mut item =
-            TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+        let mut item = TaskSendItem::new("plain_task", retention_class_id, tag.as_bytes().to_vec());
         item.max_attempts = max_attempts;
         item.deadline = deadline.map(|instant| TaskSendDeadline::At {
             instant,
@@ -1947,6 +1961,668 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Drops every leaf of the end table that belongs to retention class
+    /// `retention_class_id`, so an end of that class finds no leaf.
+    async fn drop_end_leaves_of_class(fx: &TaskSendFixture, retention_class_id: i16) {
+        let pattern = format!("horsies\\_task\\_run\\_ends\\_c{retention_class_id}\\_%");
+        let leaves: Vec<String> = sql::query_scalar(
+            "SELECT c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'horsies' AND c.relkind = 'r' AND c.relname LIKE $1",
+        )
+        .bind(pattern)
+        .fetch_all(&fx.pool)
+        .await
+        .unwrap();
+        assert!(!leaves.is_empty(), "class {retention_class_id} has leaves");
+        for leaf in leaves {
+            sql::raw_sql(&format!("DROP TABLE horsies.{leaf}"))
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn live_state_of(fx: &TaskSendFixture, task_run_id: Uuid) -> Option<i16> {
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+            .bind(task_run_id)
+            .fetch_optional(&fx.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+        sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+    }
+
+    /// An item whose retention leaf is missing answers `MissingLeaf` alone:
+    /// the siblings of its batch commit, and its own live entry stays
+    /// untouched (still begun, no end row, no attempt moved), so the end
+    /// can be sent again once the leaf exists.
+    #[tokio::test]
+    async fn an_item_with_a_missing_retention_leaf_answers_missing_leaf_while_its_siblings_commit()
+    {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let good_a = send_and_begin(&fx, "good-a", 1, None, None).await;
+        let bad = send_and_begin_in_class(&fx, fx.period_30d_class, "bad", 1, None, None).await;
+        let good_b = send_and_begin(&fx, "good-b", 1, None, None).await;
+        drop_end_leaves_of_class(&fx, fx.period_30d_class).await;
+        let items = [
+            EndTaskRunItem::worker_completed(good_a, fx.period_14d_class, None),
+            EndTaskRunItem::worker_completed(bad, fx.period_30d_class, None),
+            EndTaskRunItem::worker_completed(good_b, fx.period_14d_class, None),
+        ];
+
+        let batch = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &items,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("the batch commits what it can");
+
+        let outcomes: Vec<&EndTaskRunItemOutcome> =
+            batch.results.iter().map(|(_, outcome)| outcome).collect();
+        assert!(
+            matches!(outcomes[0], EndTaskRunItemOutcome::Applied { .. }),
+            "{:?}",
+            outcomes[0]
+        );
+        assert!(
+            matches!(
+                outcomes[1],
+                EndTaskRunItemOutcome::MissingLeaf { leaf_name }
+                    if leaf_name.starts_with("horsies_task_run_ends_c")
+            ),
+            "{:?}",
+            outcomes[1]
+        );
+        assert!(
+            matches!(outcomes[2], EndTaskRunItemOutcome::Applied { .. }),
+            "{:?}",
+            outcomes[2]
+        );
+        assert_eq!(live_state_of(&fx, bad.task_run_id).await, Some(3));
+        assert_eq!(end_rows_of(&fx, bad.task_run_id).await, 0);
+        assert_eq!(live_state_of(&fx, good_a.task_run_id).await, None);
+        assert_eq!(live_state_of(&fx, good_b.task_run_id).await, None);
+        assert_eq!(end_rows_of(&fx, good_a.task_run_id).await, 1);
+        assert_eq!(end_rows_of(&fx, good_b.task_run_id).await, 1);
+    }
+
+    /// Whether some backend of this database waits for a lock.
+    async fn a_backend_waits_for_a_lock(client: &tokio_postgres::Client) -> bool {
+        for _ in 0..400 {
+            let waiting: bool = client
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    /// Whether the row of `task_run_id` is free: a `FOR UPDATE NOWAIT` of it
+    /// on `client` is not refused by a lock.
+    async fn the_row_is_free(client: &tokio_postgres::Client, task_run_id: Uuid) -> bool {
+        client.batch_execute("BEGIN").await.unwrap();
+        let taken = client
+            .query(
+                "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 \
+                 FOR UPDATE NOWAIT",
+                &[&task_run_id],
+            )
+            .await;
+        client.batch_execute("ROLLBACK").await.unwrap();
+        match taken {
+            Ok(_) => true,
+            Err(error) => {
+                assert_eq!(
+                    error.code(),
+                    Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE),
+                    "{error}"
+                );
+                false
+            }
+        }
+    }
+
+    /// A batch locks its rows in ascending task run id order, whatever its
+    /// input order: given high, middle, low, with the middle row held
+    /// elsewhere, the statement holds the low row, waits for the middle one
+    /// and has not reached the high one. Once the lock is free every row
+    /// ends, answered in input order.
+    #[tokio::test]
+    async fn an_end_batch_locks_its_rows_in_ascending_task_run_id_order() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let mut fences = Vec::new();
+        for tag in ["a", "b", "c"] {
+            fences.push(send_and_begin(&fx, tag, 1, None, None).await);
+        }
+        fences.sort_by_key(|fence| fence.task_run_id);
+        let (low, middle, high) = (fences[0], fences[1], fences[2]);
+        let holder = crate::test_support::connect(fx.pool.url()).await;
+        let observer = crate::test_support::connect(fx.pool.url()).await;
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .query(
+                "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+                &[&middle.task_run_id],
+            )
+            .await
+            .unwrap();
+        let items: Vec<EndTaskRunItem> = [high, middle, low]
+            .into_iter()
+            .map(|fence| EndTaskRunItem::worker_completed(fence, fx.period_14d_class, None))
+            .collect();
+
+        let ending = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &items,
+            EndBatchOptions::default(),
+            None,
+        );
+        let watching = async {
+            assert!(
+                a_backend_waits_for_a_lock(&observer).await,
+                "the batch waits for the held row"
+            );
+            let low_is_free = the_row_is_free(&observer, low.task_run_id).await;
+            let high_is_free = the_row_is_free(&observer, high.task_run_id).await;
+            holder.batch_execute("COMMIT").await.unwrap();
+            (low_is_free, high_is_free)
+        };
+        let (ended, (low_is_free, high_is_free)) = tokio::join!(ending, watching);
+
+        assert!(
+            !low_is_free,
+            "the batch holds the lowest row while it waits"
+        );
+        assert!(high_is_free, "the batch has not reached the highest row");
+        let ended = ended.expect("the batch ends once the lock is free");
+        let ids: Vec<Uuid> = ended.results.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [high.task_run_id, middle.task_run_id, low.task_run_id]);
+        assert!(ended
+            .results
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, EndTaskRunItemOutcome::Applied { .. })));
+    }
+
+    /// A fault on any relation that an end writes rolls the whole end back:
+    /// the attempt stays begun, no end row, no owed notice and no feed
+    /// event of it exists, and the same end applies once the fault clears.
+    #[tokio::test]
+    async fn a_fault_on_any_relation_of_an_end_rolls_the_whole_end_back() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let fence = send_and_begin(&fx, "faulted", 1, None, None).await;
+        sql::raw_sql(
+            "CREATE FUNCTION public.fault_probe() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected fault' USING ERRCODE = 'XX999'; END $$",
+        )
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let item = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, None);
+        let rows_written = |table: &'static str| {
+            let pool = &fx.pool;
+            async move {
+                let count: i64 =
+                    sql::query_scalar(&format!("SELECT count(*) FROM horsies.{table}"))
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                count
+            }
+        };
+        let outbox_before = rows_written("horsies_notice_outbox").await;
+        let feed_before = rows_written("horsies_feed_pending").await;
+
+        for relation in [
+            "horsies_attempt_queue",
+            "horsies_task_run_ends",
+            "horsies_feed_pending",
+            "horsies_notice_outbox",
+        ] {
+            sql::raw_sql(&format!(
+                "CREATE TRIGGER fault_probe BEFORE INSERT OR DELETE ON horsies.{relation} \
+                 FOR EACH ROW EXECUTE FUNCTION public.fault_probe()"
+            ))
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+
+            let failed = end_task_run(
+                &fx.core,
+                StatementLog::Off,
+                None,
+                &item,
+                EndBatchOptions::default(),
+                None,
+            )
+            .await;
+
+            assert!(failed.is_err(), "a fault on {relation} fails the end");
+            assert_eq!(
+                live_state_of(&fx, fence.task_run_id).await,
+                Some(3),
+                "{relation}"
+            );
+            assert_eq!(end_rows_of(&fx, fence.task_run_id).await, 0, "{relation}");
+            assert_eq!(
+                rows_written("horsies_notice_outbox").await,
+                outbox_before,
+                "{relation}"
+            );
+            assert_eq!(
+                rows_written("horsies_feed_pending").await,
+                feed_before,
+                "{relation}"
+            );
+            sql::raw_sql(&format!("DROP TRIGGER fault_probe ON horsies.{relation}"))
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+        }
+
+        let applied = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &item,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("the end applies once no fault is left");
+        assert!(matches!(applied, EndTaskRunItemOutcome::Applied { .. }));
+    }
+
+    /// The end row keeps the evidence of the last claim: its worker, its
+    /// claim generation and the times of its claim and begin.
+    #[tokio::test]
+    async fn an_end_row_keeps_the_worker_the_generation_and_the_claim_and_begin_times() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let fence = send_and_begin(&fx, "evidence", 1, None, None).await;
+        let (claimed_at, begun_at): (DateTime<Utc>, DateTime<Utc>) = sql::query_as(
+            "SELECT claimed_at, begun_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(fence.task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+
+        let applied = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &EndTaskRunItem::worker_completed(fence, fx.period_14d_class, None),
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end");
+        assert!(matches!(applied, EndTaskRunItemOutcome::Applied { .. }));
+
+        let kept: (i32, i64, DateTime<Utc>, DateTime<Utc>) = sql::query_as(
+            "SELECT worker_id, claim_generation, claimed_at, began_at \
+             FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        )
+        .bind(fence.task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            (
+                fence.worker_id,
+                fence.claim_generation,
+                claimed_at,
+                begun_at
+            )
+        );
+    }
+
+    /// The end time of a terminal failure is the database clock at the
+    /// write, never a clock of the caller.
+    #[tokio::test]
+    async fn a_failed_end_takes_its_end_time_from_the_database_clock() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let fence = send_and_begin(&fx, "clock", 1, None, None).await;
+        fx.advance_clock(Duration::from_secs(3_600)).await;
+        let before = fx.db_now().await;
+
+        let applied = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &EndTaskRunItem::worker_failed(
+                fence,
+                fx.period_14d_class,
+                SeatEndCode::BodyEnded,
+                None,
+                "CUSTOM_TRANSIENT",
+                None,
+                None,
+                None,
+            ),
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end");
+        let after = fx.db_now().await;
+
+        let EndTaskRunItemOutcome::Applied { ended_at, .. } = applied else {
+            panic!("expected Applied, got {applied:?}");
+        };
+        let stored: DateTime<Utc> = sql::query_scalar(
+            "SELECT ended_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        )
+        .bind(fence.task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, ended_at);
+        assert!(
+            before <= ended_at && ended_at <= after,
+            "{before} <= {ended_at} <= {after}: the clock of the database, one hour ahead of the caller's"
+        );
+    }
+
+    /// A worker end and a recovery end of the same attempt, started together
+    /// for many rounds, never deadlock: each round one of them applies and
+    /// the other is answered, not failed.
+    #[tokio::test]
+    async fn a_free_race_of_a_worker_end_and_a_recovery_end_never_deadlocks() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        for round in 0..RACE_ROUNDS {
+            let fence = send_and_begin(&fx, &format!("race-{round}"), 1, None, None).await;
+            let worker = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, None);
+            let recovery = EndTaskRunItem::recovery_worker_lost(fence, fx.period_14d_class, None);
+
+            let (worker_end, recovery_end) = tokio::join!(
+                end_task_run(
+                    &fx.core,
+                    StatementLog::Off,
+                    None,
+                    &worker,
+                    EndBatchOptions::default(),
+                    None
+                ),
+                end_task_run(
+                    &fx.core,
+                    StatementLog::Off,
+                    None,
+                    &recovery,
+                    EndBatchOptions::default(),
+                    None
+                ),
+            );
+
+            let worker_end = worker_end.expect("the worker end is answered, not failed");
+            let recovery_end = recovery_end.expect("the recovery end is answered, not failed");
+            let applied = [&worker_end, &recovery_end]
+                .iter()
+                .filter(|outcome| matches!(outcome, EndTaskRunItemOutcome::Applied { .. }))
+                .count();
+            assert_eq!(
+                applied, 1,
+                "round {round}: {worker_end:?} / {recovery_end:?}"
+            );
+            assert_eq!(
+                end_rows_of(&fx, fence.task_run_id).await,
+                1,
+                "round {round}"
+            );
+        }
+    }
+
+    /// A worker end that meets a recovery end of the same attempt holding
+    /// its row waits for it, then answers what the recovery left: its own
+    /// end did not apply.
+    #[tokio::test]
+    async fn a_worker_end_waits_for_a_recovery_end_that_holds_its_row_and_then_does_not_apply() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let fence = send_and_begin(&fx, "waits", 1, None, None).await;
+        let observer = crate::test_support::connect(fx.pool.url()).await;
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(EndBatchOptions::default().checkout_class, deadline)
+            .await
+            .expect("checkout");
+        let mut recovery_tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let recovered = end_task_run_batch_in_tx(
+            &mut recovery_tx,
+            StatementLog::Off,
+            None,
+            &[EndTaskRunItem::recovery_worker_lost(
+                fence,
+                fx.period_14d_class,
+                None,
+            )],
+            EndBatchOptions::default(),
+            deadline,
+        )
+        .await
+        .expect("the recovery end writes in its open transaction");
+        assert!(matches!(
+            recovered.results[0].1,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+
+        let worker_item = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, None);
+        let worker_end = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &worker_item,
+            EndBatchOptions::default(),
+            None,
+        );
+        let recovering = async {
+            assert!(
+                a_backend_waits_for_a_lock(&observer).await,
+                "the worker end waits for the row of the recovery"
+            );
+            recovery_tx
+                .commit(deadline)
+                .await
+                .expect("commit the recovery");
+        };
+        let (answered, ()) = tokio::join!(worker_end, recovering);
+
+        let answered = answered.expect("the worker end is answered after the wait");
+        assert!(
+            !answered.is_applied_or_already(),
+            "the recovery ended the attempt first: {answered:?}"
+        );
+        assert_eq!(end_rows_of(&fx, fence.task_run_id).await, 1);
+    }
+
+    /// An end batch holds one pooled connection while its statement runs,
+    /// also while that statement waits for a row, and none between batches.
+    #[tokio::test]
+    async fn an_end_batch_holds_one_connection_only_while_its_statement_runs() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let fence = send_and_begin(&fx, "held", 1, None, None).await;
+        let holder = crate::test_support::connect(fx.pool.url()).await;
+        let observer = crate::test_support::connect(fx.pool.url()).await;
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .query(
+                "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+                &[&fence.task_run_id],
+            )
+            .await
+            .unwrap();
+        let idle_before = fx.core.status();
+        assert_eq!(
+            idle_before.open, idle_before.idle,
+            "no connection is held before the batch"
+        );
+
+        let item = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, None);
+        let ending = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &item,
+            EndBatchOptions::default(),
+            None,
+        );
+        let watching = async {
+            assert!(a_backend_waits_for_a_lock(&observer).await);
+            let status = fx.core.status();
+            holder.batch_execute("COMMIT").await.unwrap();
+            status.open - status.idle
+        };
+        let (ended, in_use_while_it_waits) = tokio::join!(ending, watching);
+
+        assert_eq!(in_use_while_it_waits, 1);
+        ended.expect("the end is answered");
+        let after = fx.core.status();
+        assert_eq!(
+            after.open, after.idle,
+            "after its statement the batch holds no connection"
+        );
+    }
+
+    /// The same wait for a step task of a workflow run: the end of a step
+    /// takes the shared advisory lock of its workflow run, then its row. A
+    /// worker end that meets a recovery end holding the row waits, and then
+    /// answers that its own end did not apply; the recovery's end stays.
+    #[tokio::test]
+    async fn a_step_end_waits_for_a_recovery_end_that_holds_its_row_and_then_does_not_apply() {
+        use crate::workflow_engine::graph_runtime::{
+            GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+        };
+        use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+
+        let mut h = GraphTestHarness::default_harness().await;
+        h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+        h.register_builder("wf.main", 1, |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    0,
+                    "only",
+                    GraphTaskNodeSpec::new("t.slow"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            })
+        });
+        for code in BuiltInCode::ALL {
+            h.db.client()
+                .execute(
+                    "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                     SELECT coalesce(max(error_code_id), 0) + 1, $1 \
+                     FROM horsies.horsies_error_codes \
+                     ON CONFLICT (code) DO NOTHING",
+                    &[&code.as_str()],
+                )
+                .await
+                .unwrap();
+        }
+        let _run = h.start_graph("wf.main", 1, br#"{}"#).await;
+        let report = h.drive_until_quiescent(None, 30).await;
+        let running = &report.running_attempts[0];
+        let fence = AttemptFence::new(
+            running.claimed.task_run_id,
+            running.claimed.claim_generation,
+            h.ids.worker_id,
+            running.claimed.attempt,
+        )
+        .unwrap();
+        let class = running.claimed.retention_class_id;
+        let observer = h.db.connect().await;
+        let deadline = h.pool.worker_parent_work_deadline();
+        let mut conn = h
+            .pool
+            .checkout_before(EndBatchOptions::default().checkout_class, deadline)
+            .await
+            .expect("checkout");
+        let mut recovery_tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let recovered = end_task_run_batch_in_tx(
+            &mut recovery_tx,
+            StatementLog::Off,
+            None,
+            &[EndTaskRunItem::recovery_worker_lost(fence, class, None)],
+            EndBatchOptions::default(),
+            deadline,
+        )
+        .await
+        .expect("the recovery end writes in its open transaction");
+        assert!(matches!(
+            recovered.results[0].1,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+
+        let worker_end = h.finish_running_attempt(
+            running,
+            TaskHandlerOutcome::ok_json(&serde_json::json!("late")),
+            None,
+        );
+        let recovering = async {
+            assert!(
+                a_backend_waits_for_a_lock(&observer).await,
+                "the step end waits for the row of the recovery"
+            );
+            recovery_tx
+                .commit(deadline)
+                .await
+                .expect("commit the recovery");
+        };
+        let ((), ()) = tokio::join!(worker_end, recovering);
+
+        let ended_by: Vec<i16> = observer
+            .query(
+                "SELECT ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                &[&fence.task_run_id],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(ended_by, [AttemptEndedBy::Recovery.to_db_code()]);
+        drop(observer);
+        h.teardown().await;
     }
 
     #[test]

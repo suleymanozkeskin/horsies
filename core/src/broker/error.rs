@@ -469,4 +469,55 @@ mod tests {
         );
         assert!(!error.is_retryable());
     }
+
+    /// The refusal of a send keeps the text of the rule that refused it, and
+    /// which kind of rule it was: a rule of the idempotency key (an empty
+    /// key, a key of 256 bytes) or a rule of the version-1 command (priority
+    /// 0). The part is the input in each case.
+    #[test]
+    fn a_key_rule_and_a_command_rule_keep_the_rule_text() {
+        use crate::core::history::enqueue::prepare_enqueue_facts;
+
+        let over = "k".repeat(256);
+        let prepare = |priority: i32, key: Option<&str>| {
+            prepare_enqueue_facts(
+                "task",
+                "default",
+                priority,
+                "{}",
+                None,
+                None,
+                None,
+                Some("forever"),
+                false,
+                key,
+            )
+            .expect_err("the rule refuses the send")
+        };
+        for (case, error, expected) in [
+            (
+                "empty key",
+                prepare(50, Some("")),
+                EnqueueRefusalCause::KeyRuleRefused("idempotency key must be non-empty".to_owned()),
+            ),
+            (
+                "key over the bound",
+                prepare(50, Some(&over)),
+                EnqueueRefusalCause::KeyRuleRefused(
+                    "idempotency key must be at most 255 UTF-8 bytes".to_owned(),
+                ),
+            ),
+            (
+                "priority 0",
+                prepare(0, None),
+                EnqueueRefusalCause::CommandRuleRefused(
+                    "priority must be between 1 and 100".to_owned(),
+                ),
+            ),
+        ] {
+            let refusal = EnqueueRefusal::from(error);
+            assert_eq!(refusal.part, SendPart::Input, "{case}");
+            assert_eq!(refusal.cause, expected, "{case}");
+        }
+    }
 }

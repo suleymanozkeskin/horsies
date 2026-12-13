@@ -1376,3 +1376,600 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         database.drop().await;
     }
 }
+
+// ---------------------------------------------------------------------------
+// The retry rule, the install lock and the failed install
+// ---------------------------------------------------------------------------
+
+/// Makes the DDL commands of `database` that `tag_filter` selects (every
+/// command when it is empty) fail with `sqlstate` for the first `failing`
+/// commands, through an event trigger. A sequence counts the commands:
+/// `nextval` is not rolled back with the failed transaction.
+async fn inject_ddl_failures(
+    database: &TestDatabase,
+    sqlstate: &str,
+    failing: i64,
+    tag_filter: &str,
+) {
+    database
+        .client()
+        .batch_execute(&format!(
+            "CREATE SEQUENCE public.install_fault_probe; \
+             CREATE FUNCTION public.install_fault_probe() RETURNS event_trigger \
+             LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF nextval('public.install_fault_probe') <= {failing} THEN \
+                     RAISE EXCEPTION 'injected fault' USING ERRCODE = '{sqlstate}'; \
+                 END IF; \
+             END $$; \
+             CREATE EVENT TRIGGER install_fault_probe ON ddl_command_start {tag_filter} \
+             EXECUTE FUNCTION public.install_fault_probe()"
+        ))
+        .await
+        .expect("inject the DDL failures");
+}
+
+/// The DDL commands that the injected failures met.
+async fn injected_commands_met(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one("SELECT last_value FROM public.install_fault_probe", &[])
+        .await
+        .expect("read the probe count")
+        .get(0)
+}
+
+async fn install_fleet(pool: &CorePool) -> Result<InstallRan, SchemaInstallError> {
+    install_schema_on(
+        pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+}
+
+/// A deadlock runs the whole install again: the first two runs meet one, the
+/// third installs.
+#[tokio::test]
+async fn a_deadlock_runs_the_install_again() {
+    let database = TestDatabase::create_empty().await;
+    inject_ddl_failures(&database, "40P01", 2, "").await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_fleet(&pool).await.expect("the third run installs");
+
+    assert_eq!(ran, InstallRan::Migrations);
+    assert!(
+        injected_commands_met(&database).await >= 3,
+        "two runs met the fault and a third ran the baseline"
+    );
+    pool.close();
+    database.drop().await;
+}
+
+/// A deadlock on every run ends after [`INSTALL_MAX_ATTEMPTS`] runs with the
+/// deadlock, and nothing is installed.
+#[tokio::test]
+async fn a_deadlock_on_every_run_stops_after_the_last_attempt() {
+    let database = TestDatabase::create_empty().await;
+    inject_ddl_failures(&database, "40P01", i64::MAX, "").await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let failed = install_fleet(&pool).await;
+
+    match failed {
+        Err(error @ SchemaInstallError::InMigration { .. }) => {
+            assert!(error.is_deadlock(), "{error:?}");
+        }
+        other => panic!("expected the deadlock, got {other:?}"),
+    }
+    assert_eq!(
+        injected_commands_met(&database).await,
+        i64::from(INSTALL_MAX_ATTEMPTS)
+    );
+    let installed: bool = database
+        .client()
+        .query_one(
+            "SELECT to_regclass('horsies.horsies_migrations') IS NOT NULL",
+            &[],
+        )
+        .await
+        .expect("read the catalog")
+        .get(0);
+    assert!(!installed);
+    pool.close();
+    database.drop().await;
+}
+
+/// A failure that is no deadlock ends the install at once: one run only.
+#[tokio::test]
+async fn a_failure_that_is_no_deadlock_does_not_run_the_install_again() {
+    for sqlstate in ["40001", "42P07", "XX999"] {
+        let database = TestDatabase::create_empty().await;
+        inject_ddl_failures(&database, sqlstate, i64::MAX, "").await;
+        let pool = core_pool_for_test_url(database.url());
+
+        let failed = install_fleet(&pool).await;
+
+        assert!(
+            matches!(&failed, Err(error @ SchemaInstallError::InMigration { .. }) if !error.is_deadlock()),
+            "{sqlstate}: {failed:?}"
+        );
+        assert_eq!(injected_commands_met(&database).await, 1, "{sqlstate}");
+        pool.close();
+        database.drop().await;
+    }
+}
+
+/// Only a deadlock (`40P01`) qualifies for a second run, whichever way the
+/// statement of the install was refused; a statement that was not sent, a
+/// lost lock and a refusal of the database do not.
+#[tokio::test]
+async fn only_a_deadlock_runs_the_install_again() {
+    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+
+    let refusal = |code: &'static str| async move {
+        StatementFailure::StatementRefused {
+            statement: "install_statement",
+            cause: RefusalCause::Server(Box::new(
+                crate::test_support::raised_server_error(code, "test refusal").await,
+            )),
+        }
+    };
+    for (code, expected) in [
+        ("40P01", true),
+        ("40001", false),
+        ("55P03", false),
+        ("42P07", false),
+    ] {
+        assert_eq!(
+            SchemaInstallError::Statement(refusal(code).await).is_deadlock(),
+            expected,
+            "{code} outside the migration"
+        );
+        assert_eq!(
+            SchemaInstallError::InMigration {
+                version: 1,
+                failure: refusal(code).await
+            }
+            .is_deadlock(),
+            expected,
+            "{code} in the migration"
+        );
+    }
+    let not_sent = StatementFailure::NotSent {
+        statement: "install_statement",
+        cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed {
+            role: PoolRole::Main,
+        }),
+    };
+    assert!(!SchemaInstallError::Statement(not_sent).is_deadlock());
+    assert!(!SchemaInstallError::Lock(InstallLockFailure::OwnershipLost).is_deadlock());
+    assert!(
+        !SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored: 2, own: 1 })
+            .is_deadlock()
+    );
+}
+
+/// The pause between two runs of an install after a deadlock is at least 50
+/// ms and at most 50 ms plus 200 ms doubled for each earlier attempt.
+#[test]
+fn a_deadlock_pause_stays_within_its_bounds() {
+    for attempt in 1..INSTALL_MAX_ATTEMPTS {
+        let longest = Duration::from_millis(50 + 200 * (1_u64 << (attempt - 1)));
+        for _ in 0..64 {
+            let pause = retry_backoff(attempt);
+            assert!(
+                pause >= Duration::from_millis(50) && pause <= longest,
+                "attempt {attempt}: {pause:?}"
+            );
+        }
+    }
+}
+
+/// A statement of the baseline fails: its transaction rolls back with the
+/// schema, the bookkeeping row and the family row, and the install lock is
+/// released.
+#[tokio::test]
+async fn a_failed_migration_rolls_back_and_releases_the_lock() {
+    let database = TestDatabase::create_empty().await;
+    inject_ddl_failures(
+        &database,
+        "XX999",
+        i64::MAX,
+        "WHEN TAG IN ('CREATE FUNCTION')",
+    )
+    .await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let failed = install_fleet(&pool).await;
+
+    assert!(
+        matches!(failed, Err(SchemaInstallError::InMigration { .. })),
+        "{failed:?}"
+    );
+    let (schema_left, bookkeeping_left): (bool, bool) = {
+        let row = database
+            .client()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'horsies'), \
+                        to_regclass('horsies.horsies_migrations') IS NOT NULL",
+                &[],
+            )
+            .await
+            .expect("read the catalog");
+        (row.get(0), row.get(1))
+    };
+    assert!(
+        !schema_left,
+        "the schema of the failed install is rolled back"
+    );
+    assert!(!bookkeeping_left);
+    let lock_is_free: bool = database
+        .connect()
+        .await
+        .query_one(
+            "SELECT pg_try_advisory_lock($1)",
+            &[&InstallLockPlan::fleet().key],
+        )
+        .await
+        .expect("try the install lock from another session")
+        .get(0);
+    assert!(lock_is_free, "the failed install released its lock");
+    pool.close();
+    database.drop().await;
+}
+
+fn random_lock_plan() -> InstallLockPlan {
+    InstallLockPlan {
+        key: rand::rng().random_range(1..i64::MAX),
+        wait: Duration::from_secs(60),
+    }
+}
+
+/// A release that frees no lock is reported as lost ownership.
+#[tokio::test]
+async fn a_release_that_frees_no_lock_is_ownership_lost() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let deadline = pool.caller_work_deadline();
+    let connection = pool
+        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .await
+        .expect("check out a connection");
+    let session = LockSession {
+        attempt: LockAttempt {
+            connection,
+            hold: LockHold::MayHold,
+        },
+        held: InstallLockHeld::acquired(pool.caller_work_bound()),
+    };
+
+    let released = session
+        .release(random_lock_plan().key, StatementLog::Off)
+        .await;
+
+    assert!(
+        matches!(
+            released,
+            Err(SchemaInstallError::Lock(InstallLockFailure::OwnershipLost))
+        ),
+        "{released:?}"
+    );
+    pool.close();
+    database.drop().await;
+}
+
+/// A lock session dropped while it may hold the lock (an install whose
+/// caller left) discards its connection. The server ends that session and
+/// its lock, so another session takes the lock.
+#[tokio::test]
+async fn a_dropped_lock_session_frees_the_lock_with_its_session() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let lock = random_lock_plan();
+    let session = LockSession::acquire(&pool, lock, StatementLog::Off)
+        .await
+        .expect("a free lock is taken");
+    let observer = database.connect().await;
+    let taken_by_another_session = || async {
+        observer
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&lock.key])
+            .await
+            .expect("try the lock from another session")
+            .get::<_, bool>(0)
+    };
+    assert!(
+        !taken_by_another_session().await,
+        "the lock session holds the lock"
+    );
+
+    drop(session);
+
+    let mut freed = false;
+    for _ in 0..250 {
+        if taken_by_another_session().await {
+            freed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(freed, "the lock is free once the dropped session ends");
+    pool.close();
+    drop(observer);
+    database.drop().await;
+}
+
+/// The longest an index build of the next test may take.
+const INDEX_BUILD_STATEMENT_TIMEOUT: &str = "10s";
+/// Polls of the wait for the installer's first lock try.
+const LOCK_TRY_POLLS: u32 = 200;
+const LOCK_TRY_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Whether a backend other than `observer` and `holder_pid` ran the lock try
+/// of the install ([`TRY_INSTALL_LOCK`]) within [`LOCK_TRY_POLLS`] polls.
+async fn wait_for_a_lock_try(observer: &tokio_postgres::Client, holder_pid: i32) -> bool {
+    for _ in 0..LOCK_TRY_POLLS {
+        let seen: bool = observer
+            .query_one(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() \
+                       AND pid NOT IN (pg_backend_pid(), $1) \
+                       AND query LIKE '%' || $2 || '%')",
+                &[&holder_pid, &TRY_INSTALL_LOCK.sql()],
+            )
+            .await
+            .expect("read the backends of the database")
+            .get(0);
+        match seen {
+            true => return true,
+            false => tokio::time::sleep(LOCK_TRY_POLL_INTERVAL).await,
+        }
+    }
+    false
+}
+
+/// An installer that waits for the install lock holds no snapshot while it
+/// waits: it tries the lock in one statement every [`INSTALL_LOCK_POLL`] and
+/// holds no transaction between the tries. An index build that waits for
+/// every older snapshot (`CREATE INDEX CONCURRENTLY`) ends within its
+/// statement timeout while the installer waits, and the installer installs
+/// once the lock is released.
+#[tokio::test]
+async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_build() {
+    let database = TestDatabase::create_empty().await;
+    let lock = random_lock_plan();
+    let holder = database.connect().await;
+    let holder_locked: bool = holder
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&lock.key])
+        .await
+        .expect("take the lock")
+        .get(0);
+    assert!(holder_locked);
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the pid of the lock holder")
+        .get(0);
+    database
+        .client()
+        .batch_execute("CREATE TABLE public.lock_wait_probe (name text)")
+        .await
+        .expect("create the probe table");
+    let builder = database.connect().await;
+    builder
+        .batch_execute(&format!(
+            "SET statement_timeout = '{INDEX_BUILD_STATEMENT_TIMEOUT}'"
+        ))
+        .await
+        .expect("bound the index build");
+    let pool = core_pool_for_test_url(database.url());
+    let build_during_the_wait = async {
+        assert!(
+            wait_for_a_lock_try(database.client(), holder_pid).await,
+            "the installer tries the lock"
+        );
+        builder
+            .batch_execute(
+                "CREATE INDEX CONCURRENTLY lock_wait_probe_name ON public.lock_wait_probe (name)",
+            )
+            .await
+            .expect("the index build ends while the installer waits");
+        let released: bool = holder
+            .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
+            .await
+            .expect("release the lock")
+            .get(0);
+        assert!(released);
+    };
+
+    let (installed, ()) = tokio::join!(
+        install_schema_on(&pool, ClientFamily::Rust, lock, StatementLog::Off),
+        build_during_the_wait
+    );
+
+    assert_eq!(
+        installed.expect("the installer installs after the release"),
+        InstallRan::Migrations
+    );
+    pool.close();
+    drop(builder);
+    drop(holder);
+    database.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// What the refusals say, what the baseline holds
+// ---------------------------------------------------------------------------
+
+/// Each refusal names what the database holds: the versions it holds, the
+/// version this build ships, the family it misses, or the checksums.
+#[test]
+fn each_refusal_names_what_the_database_holds() {
+    let cases = [
+        (
+            SchemaRefusal::SchemaNewer { stored: 7, own: 1 },
+            "database schema version 7 is newer than this build supports (1)".to_owned(),
+        ),
+        (
+            SchemaRefusal::SchemaOlder { stored: 1, own: 3 },
+            "database schema version 1 is older than this build requires (3)".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable,
+            },
+            "it holds no horsies_migrations table".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: vec![2, 5],
+                },
+            },
+            "horsies_migrations holds the versions 2, 5; this build ships 1".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: Vec::new(),
+                },
+            },
+            "horsies_migrations holds the versions none; this build ships 1".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            },
+            "it records no client family (no horsies_client_family row)".to_owned(),
+        ),
+        (
+            SchemaRefusal::MigrationEdited {
+                version: 1,
+                stored_checksum: vec![0, 255],
+                own_checksum: vec![1],
+            },
+            "stored checksum 00ff, this build 01".to_owned(),
+        ),
+    ];
+    for (refusal, expected) in cases {
+        let text = refusal.to_string();
+        assert!(text.contains(&expected), "{text:?} lacks {expected:?}");
+    }
+}
+
+/// The families that the chain admits are the families of
+/// [`ClientFamily`]: the installed CHECK of `horsies_client_family` names
+/// each of them and no other.
+#[tokio::test]
+async fn the_admitted_families_of_the_chain_are_the_family_check() {
+    fn every_family() -> [ClientFamily; 3] {
+        let all = [
+            ClientFamily::Python,
+            ClientFamily::Rust,
+            ClientFamily::TypeScript,
+        ];
+        for family in all {
+            match family {
+                ClientFamily::Python | ClientFamily::Rust | ClientFamily::TypeScript => {}
+            }
+        }
+        all
+    }
+    let database = TestDatabase::create().await;
+
+    let definition: String = database
+        .client()
+        .query_one(
+            "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+             JOIN pg_namespace n ON n.oid = c.connamespace \
+             WHERE n.nspname = 'horsies' AND c.conname = 'horsies_client_family_family_known'",
+            &[],
+        )
+        .await
+        .expect("read the family CHECK")
+        .get(0);
+
+    for family in every_family() {
+        assert!(
+            definition.contains(&format!("'{}'", family.as_str())),
+            "{family:?} missing from {definition}"
+        );
+    }
+    assert_eq!(
+        definition.matches('\'').count(),
+        2 * every_family().len(),
+        "{definition} names a family that ClientFamily does not"
+    );
+    database.drop().await;
+}
+
+/// The baseline text names no schema that the install does not set and
+/// holds no transaction control. The install runs the text inside its own
+/// transaction with the bookkeeping row, so a COMMIT in the text would
+/// split the two; it names its objects with no schema, so a qualifier on a
+/// table, index or function would put the object elsewhere.
+#[test]
+fn the_baseline_text_names_no_schema_on_its_objects_and_holds_no_transaction_control() {
+    for (name, text) in BASELINE_SQL_FILE_TEXTS {
+        assert!(!text.contains("public."), "{name} names the public schema");
+        for line in text.lines() {
+            let statement = line.trim().to_uppercase();
+            assert!(
+                !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"]
+                    .contains(&statement.as_str()),
+                "{name} holds transaction control: {line}"
+            );
+            for creation in [
+                "CREATE TABLE",
+                "CREATE INDEX",
+                "CREATE UNIQUE INDEX",
+                "CREATE FUNCTION",
+            ] {
+                assert!(
+                    !statement.starts_with(&format!("{creation} HORSIES.")),
+                    "{name} qualifies the object it creates: {line}"
+                );
+            }
+        }
+    }
+}
+
+/// No partitioned table of the schema, and no class tree under it, has a
+/// DEFAULT partition: a row of a retention class or a position with no
+/// leaf is refused, and never lands in a catch-all. The check reads the
+/// trees after the coverage pass has built the leaves of the fixture.
+#[tokio::test]
+async fn no_partitioned_tree_of_the_schema_has_a_default_partition() {
+    let fx = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+
+    let rows = client
+        .query(
+            "SELECT c.relname::text, p.partdefid <> 0 \
+             FROM pg_partitioned_table p \
+             JOIN pg_class c ON c.oid = p.partrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'horsies' ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the partitioned tables");
+
+    let trees: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    assert!(
+        trees.len() >= 14,
+        "the fact trees and their class trees are partitioned: {trees:?}"
+    );
+    let with_default: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.get::<_, bool>(1))
+        .map(|row| row.get::<_, &str>(0))
+        .collect();
+    assert!(
+        with_default.is_empty(),
+        "default partitions on {with_default:?}"
+    );
+}

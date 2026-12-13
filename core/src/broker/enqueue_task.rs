@@ -3044,4 +3044,61 @@ mod tests {
             } if existing_task_run_id == forever_id
         ));
     }
+
+    /// A send stores its `sent_at` in whole microseconds, as PostgreSQL does,
+    /// and the repeat of the same send after an unknown outcome compares
+    /// by that precision: it recognises the first call as committed.
+    #[tokio::test]
+    async fn sent_at_is_stored_in_whole_microseconds_and_a_repeat_of_the_send_matches_it() {
+        use chrono::Timelike;
+
+        let fx = TaskSendFixture::new().await;
+        let sent_at = DateTime::parse_from_rfc3339("2026-12-13T12:00:00.123456789Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        item.sent_at = Some(sent_at);
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+
+        let first = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("the send commits");
+        let repeat = crate::broker::repeat::repeat_task_send(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+        )
+        .await
+        .expect("the repeat of the send is answered");
+
+        let SendItemOutcome::Sent { task_run_id, .. } = first.item else {
+            panic!("expected Sent, got {:?}", first.item);
+        };
+        let stored: DateTime<Utc> =
+            sql::query_scalar("SELECT sent_at FROM horsies.horsies_task_runs WHERE id = $1")
+                .bind(task_run_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.nanosecond(), 123_456_000);
+        assert_eq!(stored, sent_at.with_nanosecond(123_456_000).unwrap());
+        assert!(
+            matches!(
+                repeat,
+                crate::broker::repeat::RepeatOutcome::Repaired {
+                    first_call_committed: true,
+                    ..
+                }
+            ),
+            "the first call is recognised as committed: {repeat:?}"
+        );
+    }
 }

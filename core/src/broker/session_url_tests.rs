@@ -159,3 +159,34 @@ async fn a_split_config_installs_the_schema_through_the_session_url() {
     main.drop().await;
     session.drop().await;
 }
+
+/// A session URL that nothing listens on refuses the connect. The install
+/// runs on the session URL, so the refusal is the install's: its statement
+/// was not sent, and the refusal may clear.
+#[tokio::test]
+async fn an_unreachable_session_url_refuses_the_connect_and_the_refusal_may_clear() {
+    const UNREACHABLE_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies";
+    let main = TestDatabase::create_empty().await;
+
+    let refused = connect_process(
+        &split_config(main.url().to_owned(), UNREACHABLE_URL.to_owned()),
+        ClientFamily::Rust,
+        ConnectingProcess::Worker {
+            loops: WORKER_LOOPS,
+        },
+    )
+    .await
+    .err()
+    .expect("nothing listens on the session URL's port");
+
+    assert!(
+        matches!(&refused, ProcessConnectError::SchemaInstall(_)),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable(), "{refused}");
+    assert!(
+        !holds_the_bookkeeping(&main).await,
+        "nothing was installed through the main URL"
+    );
+    main.drop().await;
+}
