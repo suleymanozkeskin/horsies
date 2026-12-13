@@ -32,8 +32,8 @@ pub use callback_bound::{
 pub use callback_mark::{in_host_callback, with_host_callback_mark};
 pub use code::{
     AppCode, AppCodeParts, CodeRegistrationRefused, DatabaseStepBody, DatabaseStepFuture,
-    DurableBody, DurableBodyFuture, StoredValueOwner, StoredValueTypeCheck, TypeMismatch,
-    WorkflowCode, WorkflowCodeKey,
+    DurableBody, DurableBodyFuture, DurableCode, StoredValueOwner, StoredValueTypeCheck,
+    TypeMismatch, WorkflowCode, WorkflowCodeKey,
 };
 pub use context_calls::{ContextAnswer, ContextCall, ContextReply};
 pub use context_handle::{
