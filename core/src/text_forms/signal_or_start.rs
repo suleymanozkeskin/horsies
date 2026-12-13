@@ -1,0 +1,65 @@
+//! The text form of a lost signal-or-start: subtag
+//! [`LostCallSubtag::SignalOrStart`].
+//!
+//! The payload holds the prepared workflow start (with its key) and the
+//! prepared signal, aimed at the new run; a call that meets the key's open run
+//! re-aims the signal.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::repeat::{
+    decode_text_form, encode_text_form, read_prepared_workflow_start,
+    write_prepared_workflow_start, BinaryReader, TextFormError, TextFormKind,
+};
+use crate::text_forms::signal::{read_prepared_signal, write_prepared_signal};
+use crate::text_forms::LostCallSubtag;
+use crate::workflow_engine::signals::PreparedSignal;
+use crate::workflow_engine::start::PreparedWorkflowStart;
+
+/// The text form of a lost signal-or-start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeUnknownSignalOrStart {
+    pub start: PreparedWorkflowStart,
+    pub signal: PreparedSignal,
+}
+
+impl OutcomeUnknownSignalOrStart {
+    /// The `ou_` text of the lost call.
+    ///
+    /// Errors: [`TextFormError::TooLarge`] above the cap of the text form kind;
+    /// [`TextFormError::Malformed`] for an end request signal.
+    pub fn to_text(&self) -> Result<String, TextFormError> {
+        let mut buf = vec![LostCallSubtag::SignalOrStart.byte()];
+        write_prepared_workflow_start(&mut buf, &self.start)?;
+        write_prepared_signal(&mut buf, &self.signal)?;
+        encode_text_form(TextFormKind::OutcomeUnknown, &buf)
+    }
+
+    /// Reads the text of a lost signal-or-start.
+    ///
+    /// Errors: [`TextFormError`] as for [`crate::text_forms::signal::OutcomeUnknownSignal::parse`].
+    pub fn parse(text: &str) -> Result<Self, TextFormError> {
+        let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
+        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        if reader.read_u8()? != LostCallSubtag::SignalOrStart.byte() {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::OutcomeUnknown,
+                reason: "unexpected OutcomeUnknown operation tag",
+            });
+        }
+        let start = read_prepared_workflow_start(&mut reader)?;
+        let signal = read_prepared_signal(&mut reader)?;
+        reader.finish()?;
+        Ok(Self { start, signal })
+    }
+}
+
+#[cfg(test)]
+mod tests;

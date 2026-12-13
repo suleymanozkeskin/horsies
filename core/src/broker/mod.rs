@@ -34,6 +34,7 @@ pub mod published_values;
 pub mod queue_pauses;
 pub mod registries;
 pub mod repeat;
+pub mod repeat_signal;
 pub mod result_types;
 pub mod row;
 pub mod run_limits;

@@ -1,0 +1,623 @@
+//! Tests of the workflow start, start batch and rerun in the caller's
+//! transaction: each operation through a driver adapter on a connection of its
+//! own and through the core's own transaction, with the same rows; the held
+//! start; the outbox; the refusals; a statement that conflicts; and a prelude
+//! that cannot reach the database.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use crate::broker::outbox::{
+    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, AppOutbox,
+    AppliedCommandOutcome, CallAnswerOutcome,
+};
+use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
+use crate::catalog::TransientCode;
+use crate::client::{Connected, ConnectedScope, FaultSeam};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::rerun::caller::OwnTransaction;
+use crate::core::history::rerun::{
+    CallerResult, CallerStatement, CallerTransaction, CallerWorkflowRerunOutcome, RerunKey,
+    SqlStateCode, SqlStateOf,
+};
+use crate::core::value_codec::NoValueCodec;
+use crate::db::{IsolationLevel, TypedStatement};
+use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::test_adapter::TestCallerTransaction;
+use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
+use crate::operations::sends::workflow_start::fixture::{
+    connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
+    rerun_request, row_count,
+};
+use crate::operations::{dispatch_caller, CallerOperation};
+use crate::refusal::{CallerStatementCause, Refusal, RefusalCode, RefusalKind};
+use crate::test_support::TestDatabase;
+use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::start::{
+    prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
+    WorkflowStartBatch, WorkflowStartItem,
+};
+
+static CHECKOUT: TypedStatement =
+    TypedStatement::new("workflow_start_in_caller_test_checkout", "SELECT 1", &[]);
+
+fn main_database() -> AppDatabaseName {
+    AppDatabaseName::parse("main").expect("a database name")
+}
+
+/// Runs `op` on a driver adapter with its own connection, then commits or
+/// rolls back as the caller does.
+async fn run_driver<O: CallerOperation>(
+    h: &GraphTestHarness,
+    on: &Connected,
+    op: O,
+    commit: bool,
+) -> Result<O::Answer, Refusal> {
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let answer = dispatch_caller(on, op, &mut caller, &FaultSeam::Production).await;
+    match commit {
+        true => caller.commit().await,
+        false => caller.rollback().await,
+    }
+    answer
+}
+
+/// Runs `op` on the core's own transaction, then commits or rolls back.
+async fn run_own<O: CallerOperation>(
+    h: &GraphTestHarness,
+    on: &Connected,
+    op: O,
+    commit: bool,
+) -> Result<O::Answer, Refusal> {
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, &CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let answer = {
+        let mut own = OwnTransaction::new(&mut tx, deadline);
+        dispatch_caller(on, op, &mut own, &FaultSeam::Production).await
+    };
+    match commit {
+        true => tx.commit(deadline).await.expect("commit"),
+        false => roll_back(tx, deadline).await.expect("roll back"),
+    }
+    answer
+}
+
+fn call_of(outcome: &CallerWorkflowRerunOutcome) -> &crate::broker::outbox::DeferredCallRecord {
+    match outcome {
+        CallerWorkflowRerunOutcome::Written { call, .. }
+        | CallerWorkflowRerunOutcome::Held { call, .. }
+        | CallerWorkflowRerunOutcome::Deferred { call } => call,
+    }
+}
+
+fn rerun_op(h: &GraphTestHarness, source: Uuid, key: RerunKey) -> (RerunWorkflowRunInCaller, Uuid) {
+    let request = rerun_request(h, source, key);
+    let run = request.command_id;
+    (
+        RerunWorkflowRunInCaller::new(request, CallerDatabase::Horsies, main_database()),
+        run,
+    )
+}
+
+/// The facts of the new run and its wake-up entry, with no id.
+async fn rows_of_run(h: &GraphTestHarness, run: Uuid) -> Option<(i16, i16, i16)> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_opt(
+            "SELECT w.origin, w.form, q.state \
+             FROM horsies.horsies_workflow_runs w \
+             JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+             WHERE w.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the run rows")
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+}
+
+#[tokio::test]
+async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_the_caller() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let (rolled_op, rolled_run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let rolled = run_driver(&h, &on, rolled_op, false)
+        .await
+        .expect("written");
+    assert!(matches!(
+        rolled,
+        CallerWorkflowRerunOutcome::Written { workflow_run_id, .. } if workflow_run_id == rolled_run
+    ));
+    assert_eq!(lineage(&h, rolled_run).await, None);
+    let answer = call_answer_horsies(
+        &h.pool,
+        StatementLog::Off,
+        &main_database(),
+        call_of(&rolled),
+    )
+    .await
+    .expect("answer");
+    assert_eq!(answer, CallAnswerOutcome::NotCommittedYet);
+
+    let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let committed = run_driver(&h, &on, op, true).await.expect("written");
+    assert_eq!(
+        lineage(&h, run).await,
+        Some((4, Some(source), Some(source)))
+    );
+    let answer = call_answer_horsies(
+        &h.pool,
+        StatementLog::Off,
+        &main_database(),
+        call_of(&committed),
+    )
+    .await
+    .expect("answer");
+    assert_eq!(
+        answer,
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowRerunApplied {
+            workflow_run_id: run,
+            rerun_of_workflow_run_id: source,
+            rerun_root_workflow_run_id: source,
+        })
+    );
+    assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
+    assert_eq!(row_count(&h, "horsies_operator_commands").await, 0);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_driver_adapter_and_the_core_transaction_write_the_same_rows_for_a_rerun() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let (driver_op, driver_run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    run_driver(&h, &on, driver_op, true).await.expect("driver");
+    let (own_op, own_run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    run_own(&h, &on, own_op, true).await.expect("own");
+    let driver_rows = rows_of_run(&h, driver_run).await;
+    assert!(driver_rows.is_some());
+    assert_eq!(driver_rows, rows_of_run(&h, own_run).await);
+    assert_eq!(lineage(&h, driver_run).await, lineage(&h, own_run).await);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_keyed_rerun_is_held_and_the_relay_applies_it_once_under_its_key() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let (first_op, run) = rerun_op(&h, source, rerun_key());
+    let first = run_driver(&h, &on, first_op, true).await.expect("held");
+    assert!(matches!(first, CallerWorkflowRerunOutcome::Held { .. }));
+    assert_eq!(lineage(&h, run).await, None, "held, not written");
+    let answer = call_answer_horsies(
+        &h.pool,
+        StatementLog::Off,
+        &main_database(),
+        call_of(&first),
+    )
+    .await
+    .expect("answer");
+    assert_eq!(answer, CallAnswerOutcome::NotYetApplied);
+
+    let (second_op, _second_run) = rerun_op(&h, source, rerun_key());
+    let second = run_own(&h, &on, second_op, true).await.expect("held");
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+        .await
+        .expect("relay");
+    assert_eq!((report.applied, report.replayed, report.refused), (1, 1, 0));
+    assert_eq!(
+        lineage(&h, run).await,
+        Some((4, Some(source), Some(source)))
+    );
+    let second_answer = call_answer_horsies(
+        &h.pool,
+        StatementLog::Off,
+        &main_database(),
+        call_of(&second),
+    )
+    .await
+    .expect("answer");
+    assert!(matches!(
+        second_answer,
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowKeyReplayed { workflow_run_id, .. })
+            if workflow_run_id == run
+    ));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_rerun_on_a_separate_app_database_is_deferred_relayed_and_answered() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let app_db = TestDatabase::create_empty().await;
+    let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
+    let outbox = AppOutbox::in_public_schema_without_notice(
+        AppDatabaseName::parse("orders_app").expect("a name"),
+    );
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let request = rerun_request(&h, source, RerunKey::Unkeyed);
+    let run = request.command_id;
+    let op = RerunWorkflowRunInCaller::new(
+        request,
+        CallerDatabase::App(outbox.clone()),
+        main_database(),
+    );
+    let mut caller = TestCallerTransaction::begin(app_db.url()).await;
+    let outcome = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
+        .await
+        .expect("deferred");
+    caller.commit().await;
+    let CallerWorkflowRerunOutcome::Deferred { call } = outcome else {
+        panic!("an app database defers its calls");
+    };
+    let answer = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &outbox, &call)
+        .await
+        .expect("answer");
+    assert_eq!(answer, CallAnswerOutcome::NotYetApplied);
+    let report = relay_app_outbox(
+        &h.pool,
+        &app_pool,
+        &outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("relay");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!(
+        lineage(&h, run).await,
+        Some((4, Some(source), Some(source)))
+    );
+    app_pool.close();
+    app_db.drop().await;
+    h.teardown().await;
+}
+
+/// A driver adapter that fails the statement named `failing` with the
+/// SQLSTATE `40001` before it sends it, and runs every other statement.
+struct ConflictingDriver {
+    inner: TestCallerTransaction,
+    failing: &'static str,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("injected serialization failure")]
+struct Conflict;
+
+#[derive(Debug, thiserror::Error)]
+enum ConflictError {
+    #[error(transparent)]
+    Injected(#[from] Conflict),
+    #[error("{0}")]
+    Inner(String),
+}
+
+impl CallerTransaction for ConflictingDriver {
+    type Error = ConflictError;
+
+    async fn run(&mut self, statement: &CallerStatement) -> Result<CallerResult, ConflictError> {
+        if statement.name() == self.failing {
+            return Err(Conflict.into());
+        }
+        self.inner
+            .run(statement)
+            .await
+            .map_err(|error| ConflictError::Inner(error.to_string()))
+    }
+
+    fn sql_state(error: &ConflictError) -> SqlStateOf {
+        match error {
+            ConflictError::Injected(_) => {
+                SqlStateOf::Database(SqlStateCode::parse("40001").expect("a SQLSTATE"))
+            }
+            ConflictError::Inner(_) => SqlStateOf::NotADatabaseError,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core_does_not_end_the_transaction(
+) {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let mut driver = ConflictingDriver {
+        inner: TestCallerTransaction::begin(h.db.url()).await,
+        failing: "wf_start_insert_wake_up_queue",
+    };
+    let refusal = dispatch_caller(&on, op, &mut driver, &FaultSeam::Production)
+        .await
+        .expect_err("the wake-up insert conflicts");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(TransientCode::DatabaseTransactionConflict)
+        }
+    );
+    let inside: i64 = driver
+        .inner
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the transaction is still open")
+        .get(0);
+    assert_eq!(
+        inside, 1,
+        "the core did not roll back the caller's transaction"
+    );
+    assert_eq!(lineage(&h, run).await, None, "the core did not commit it");
+    driver.inner.rollback().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_prelude_that_cannot_reach_the_database_answers_transient_and_leaves_the_transaction_alone(
+) {
+    let h = harness().await;
+    let source = failed_run(&h).await;
+    let unreachable = Connected::new(
+        ConnectedScope::WakeUpChild {
+            pools: open_pools_for_test_url(
+                "postgresql://postgres@127.0.0.1:1/horsies_p4_c2a_unused",
+            ),
+            log: StatementLog::Off,
+        },
+        Arc::new(NoValueCodec),
+        4,
+    );
+    let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let refusal = run_driver(&h, &unreachable, op, true)
+        .await
+        .expect_err("the own pool is not reachable");
+    assert!(
+        matches!(refusal.kind, RefusalKind::Transient(_)),
+        "{refusal:?}"
+    );
+    assert_eq!(lineage(&h, run).await, None);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let prepared = prepared_start(&h, "{\"held\":1}");
+    let run = prepared.workflow_run_id;
+    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let answer = run_driver(&h, &on, op, true).await.expect("held");
+    let HeldCallAnswer::SameDatabase { call, .. } = answer else {
+        panic!("the horsies database holds the row");
+    };
+    assert_eq!(lineage(&h, run).await, None);
+    assert_eq!(row_count(&h, "horsies_caller_commands").await, 1);
+    let state = call_answer_horsies(&h.pool, StatementLog::Off, &main_database(), &call)
+        .await
+        .expect("answer");
+    assert_eq!(state, CallAnswerOutcome::NotYetApplied);
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+        .await
+        .expect("relay");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!(lineage(&h, run).await.map(|facts| facts.0), Some(1));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_writes_the_same_row_through_the_adapter_and_through_the_core_transaction() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    for (commit_through, input) in [(true, "{\"x\":1}"), (false, "{\"x\":2}")] {
+        let op = StartWorkflowInCaller::new(
+            prepared_keyed_start(&h, input, if commit_through { "k-driver" } else { "k-own" }),
+            CallerDatabase::Horsies,
+            main_database(),
+        );
+        let answer = match commit_through {
+            true => run_driver(&h, &on, op, true).await,
+            false => run_own(&h, &on, op, true).await,
+        };
+        assert!(matches!(answer, Ok(HeldCallAnswer::SameDatabase { .. })));
+    }
+    assert_eq!(row_count(&h, "horsies_caller_commands").await, 2);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_batch_of_a_thousand_starts_is_held_as_one_row_and_the_relay_starts_every_run() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let items: Vec<WorkflowStartItem> = (0..1000)
+        .map(|n| {
+            WorkflowStartItem::new(
+                super::super::super::sends::workflow_start::fixture::GRAPH,
+                Some(1),
+                h.workflow_class_id,
+                format!("{{\"n\":{n}}}").into_bytes(),
+            )
+        })
+        .collect();
+    let prepared: PreparedWorkflowStartBatch = prepare_workflow_start_batch(
+        &WorkflowStartBatch::new(items),
+        &PrepareWorkflowStartConfig::default(),
+    )
+    .expect("a batch of 1,000");
+    let op = StartWorkflowBatchInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let answer = run_driver(&h, &on, op, true).await.expect("held");
+    assert!(matches!(answer, HeldCallAnswer::SameDatabase { .. }));
+    assert_eq!(row_count(&h, "horsies_caller_commands").await, 1);
+    let before = row_count(&h, "horsies_workflow_runs").await;
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+        .await
+        .expect("relay");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!(row_count(&h, "horsies_workflow_runs").await - before, 1000);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let app_db = TestDatabase::create_empty().await;
+    let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
+    let outbox = AppOutbox::in_public_schema_without_notice(
+        AppDatabaseName::parse("orders_app").expect("a name"),
+    );
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let prepared = prepared_start(&h, "{\"outbox\":1}");
+    let run = prepared.workflow_run_id;
+    let op = StartWorkflowInCaller::new(
+        prepared,
+        CallerDatabase::App(outbox.clone()),
+        main_database(),
+    );
+    let mut caller = TestCallerTransaction::begin(app_db.url()).await;
+    let answer = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
+        .await
+        .expect("deferred");
+    caller.commit().await;
+    let HeldCallAnswer::AppOutbox { call } = answer else {
+        panic!("an app database defers its calls");
+    };
+    let state = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &outbox, &call)
+        .await
+        .expect("answer");
+    assert_eq!(state, CallAnswerOutcome::NotYetApplied);
+    let report = relay_app_outbox(
+        &h.pool,
+        &app_pool,
+        &outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("relay");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    assert!(lineage(&h, run).await.is_some());
+    app_pool.close();
+    app_db.drop().await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_nothing() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let mut prepared = prepared_start(&h, "{\"skew\":1}");
+    let long_ago = chrono::Utc::now() - chrono::TimeDelta::hours(2);
+    let mut generator = crate::core::history::identity::uuid7::MonotonicUuid7Generator::new(
+        move || long_ago.timestamp_millis(),
+        || 42,
+    );
+    prepared.workflow_run_id = generator.mint().expect("an old id");
+    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let refusal = run_driver(&h, &on, op, true).await.expect_err("too old");
+    assert_eq!(refusal.code(), RefusalCode::ClientClockSkewTooLarge);
+    assert_eq!(refusal.subject.call, crate::operations::CallName::Start);
+    assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_start_of_a_class_that_is_not_a_workflow_class_is_refused() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let mut prepared = prepared_start(&h, "{\"class\":1}");
+    prepared.retention_class_id = h.task_class_id;
+    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let refusal = run_driver(&h, &on, op, true)
+        .await
+        .expect_err("a task class");
+    assert_eq!(refusal.code(), RefusalCode::RetentionClassNotRegistered);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_run_that_is_not_over_is_refused_before_the_callers_statements() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let open = h
+        .start_graph(
+            crate::operations::sends::workflow_start::fixture::GRAPH,
+            1,
+            b"{}",
+        )
+        .await;
+    let (op, _run) = rerun_op(&h, open, RerunKey::Unkeyed);
+    let refusal = run_driver(&h, &on, op, true).await.expect_err("not ended");
+    assert_eq!(refusal.code(), RefusalCode::RerunRefusedSourceNotEnded);
+    h.teardown().await;
+}
+
+#[test]
+fn the_refusal_sets_are_the_v9_caller_unions_with_the_transient_class() {
+    let sets: [(&[RefusalCode], &[RefusalCode]); 3] = [
+        (
+            StartWorkflowInCaller::REFUSALS,
+            &[RefusalCode::CallerTransactionFailed],
+        ),
+        (
+            StartWorkflowBatchInCaller::REFUSALS,
+            &[
+                RefusalCode::CallerTransactionFailed,
+                RefusalCode::BatchItemRefused,
+            ],
+        ),
+        (
+            RerunWorkflowRunInCaller::REFUSALS,
+            &[
+                RefusalCode::CallerTransactionFailed,
+                RefusalCode::RerunRefusedSourceCompleted,
+                RefusalCode::RerunRefusedSourceNotEnded,
+                RefusalCode::RerunSourceIsChild,
+                RefusalCode::RunNotFound,
+            ],
+        ),
+    ];
+    for (refusals, required) in sets {
+        for code in required {
+            assert!(refusals.contains(code), "{code:?}");
+        }
+        assert!(refusals.contains(&RefusalCode::DatabaseUnreachable));
+        assert!(refusals.contains(&RefusalCode::DatabasePoolWaitTimedOut));
+        assert!(refusals.contains(&RefusalCode::SendsAndStartsTurnedOff));
+        assert!(!refusals.contains(&RefusalCode::OutcomeUnknown));
+        assert!(!refusals.contains(&RefusalCode::KeyConflict));
+        assert!(!refusals.contains(&RefusalCode::RunLimitFull));
+    }
+}

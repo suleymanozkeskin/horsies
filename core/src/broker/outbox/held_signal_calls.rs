@@ -37,7 +37,7 @@ use super::held_workflow_calls::{
 };
 use super::{
     AppOutbox, CallerCommandKind, DeferredCallRecord, DeferredCallStorage, HeldWorkflowCall,
-    OutboxError, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
+    HeldWriteError, OutboxError, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::repeat::{
@@ -49,10 +49,18 @@ use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{MATCH_KEY_STORED_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::rerun::caller::CallerTransactionId;
+use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM,
 };
 use crate::db::{Transaction, WorkDeadline};
+use crate::operations::caller::runner::CallerRun;
+use crate::operations::caller::signals::held::{hold_signal_in_outbox, hold_signal_on_horsies};
+use crate::operations::caller::signals::signal_or_start::{
+    hold_signal_or_start_in_outbox, hold_signal_or_start_on_horsies, SignalOrStartHeldError,
+};
+use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
 use crate::workflow_engine::signals::{
     validate_signal_name, PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalNameKind,
 };
@@ -153,6 +161,9 @@ pub enum HeldSignalCallError {
     },
     #[error("cluster settings are not registered in horsies_cluster_settings")]
     ClusterSettingsNotRegistered,
+    /// The call id is not a UUIDv7: its time cannot be read.
+    #[error("call id {command_id} is not a client UUIDv7")]
+    CallIdNotUuid7 { command_id: Uuid },
     /// The receiving run's retention class is not a registered workflow class.
     #[error("retention class {retention_class_id} is not a registered workflow class")]
     RetentionClassNotRegistered { retention_class_id: i16 },
@@ -177,13 +188,16 @@ impl HeldSignalCallError {
             Self::RetentionClassNotRegistered { .. } => {
                 Some(DeployCode::RetentionClassNotRegistered)
             }
-            Self::PayloadOverStoredMaximum { .. } | Self::IdRangeNotOpen { .. } => None,
+            Self::PayloadOverStoredMaximum { .. }
+            | Self::CallIdNotUuid7 { .. }
+            | Self::IdRangeNotOpen { .. } => None,
         }
     }
 
     pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
         match self {
             Self::PayloadOverStoredMaximum { .. } => Some(InvalidCallCode::ValueTooLarge),
+            Self::CallIdNotUuid7 { .. } => Some(InvalidCallCode::TextFormMalformed),
             Self::ValueNotEncodable { .. }
             | Self::PayloadOverRegisteredLimit { .. }
             | Self::ClientClockSkewTooLarge { .. }
@@ -199,6 +213,7 @@ impl HeldSignalCallError {
             Self::ValueNotEncodable { .. }
             | Self::PayloadOverRegisteredLimit { .. }
             | Self::PayloadOverStoredMaximum { .. }
+            | Self::CallIdNotUuid7 { .. }
             | Self::ClientClockSkewTooLarge { .. }
             | Self::ClusterSettingsNotRegistered
             | Self::RetentionClassNotRegistered { .. } => None,
@@ -212,7 +227,7 @@ impl HeldSignalCallError {
 
 /// The bound of the stored payload at the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PayloadBound {
+pub(crate) enum PayloadBound {
     /// The registered stored value limit (a held row on the horsies database).
     Registered { limit_bytes: usize },
     /// The stored value maximum (an outbox row: the app database has no limit row).
@@ -222,7 +237,7 @@ enum PayloadBound {
 /// The declared name and the expected workflow name of a caller's signal.
 /// Every caller's prepared signal has both; the end request is never a held
 /// call, so another form is a defect of the caller.
-fn declared_signal_of(prepared: &PreparedSignal) -> (&str, &str) {
+pub(crate) fn declared_signal_of(prepared: &PreparedSignal) -> (&str, &str) {
     match (&prepared.name, &prepared.expected_workflow_name) {
         (SignalNameKind::Declared(name), Some(expected)) => (name.as_str(), expected.as_str()),
         (SignalNameKind::Declared(_), None) | (SignalNameKind::EndRequest { .. }, _) => panic!(
@@ -235,7 +250,7 @@ fn declared_signal_of(prepared: &PreparedSignal) -> (&str, &str) {
 
 /// Encodes the payload and the match key text of `prepared` with the call id
 /// as their codec root. Pure (the codec runs).
-fn encode_held_values(
+pub(crate) fn encode_held_values(
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignal,
     command_id: Uuid,
@@ -313,9 +328,12 @@ fn payload_refusal(cause: ValueCodecError, bound: PayloadBound) -> HeldSignalCal
 
 /// The call id's time within the clock skew bound of the database clock: the
 /// sweep mark test of `call_answer` reads that bound.
-fn check_call_id_skew(command_id: Uuid, db_now: DateTime<Utc>) -> Result<(), OutboxError> {
+pub(crate) fn check_call_id_skew(
+    command_id: Uuid,
+    db_now: DateTime<Utc>,
+) -> Result<(), HeldSignalCallError> {
     let Some(id_time) = uuid7_birth_at(command_id) else {
-        return Err(OutboxError::InvalidCommandId { command_id });
+        return Err(HeldSignalCallError::CallIdNotUuid7 { command_id });
     };
     let skew = ChronoDuration::seconds(i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300));
     if (id_time - db_now).abs() > skew {
@@ -323,8 +341,7 @@ fn check_call_id_skew(command_id: Uuid, db_now: DateTime<Utc>) -> Result<(), Out
             command_id,
             id_time,
             db_now,
-        }
-        .into());
+        });
     }
     Ok(())
 }
@@ -340,8 +357,25 @@ fn payload_header(kind: HeldSignalKind) -> [u8; 2] {
     [COMMAND_PAYLOAD_VERSION, kind_byte]
 }
 
-fn payload_over(bytes: usize) -> OutboxError {
-    OutboxError::PayloadOverMaximum {
+/// A held payload over `CALLER_COMMAND_PAYLOAD_MAXIMUM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("held payload of {actual_bytes} bytes exceeds the maximum of {limit_bytes} bytes")]
+pub struct HeldPayloadTooLarge {
+    pub actual_bytes: usize,
+    pub limit_bytes: usize,
+}
+
+impl From<HeldPayloadTooLarge> for OutboxError {
+    fn from(error: HeldPayloadTooLarge) -> Self {
+        OutboxError::PayloadOverMaximum {
+            actual_bytes: error.actual_bytes,
+            limit_bytes: error.limit_bytes,
+        }
+    }
+}
+
+fn payload_over(bytes: usize) -> HeldPayloadTooLarge {
+    HeldPayloadTooLarge {
         actual_bytes: bytes,
         limit_bytes: CALLER_COMMAND_PAYLOAD_MAXIMUM,
     }
@@ -351,11 +385,11 @@ fn malformed(reason: &'static str) -> OutboxError {
     OutboxError::MalformedPayload { reason }
 }
 
-fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) -> Result<(), OutboxError> {
+fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) -> Result<(), HeldPayloadTooLarge> {
     write_len_prefixed(buf, bytes).map_err(|_| payload_over(bytes.len()))
 }
 
-fn write_values(buf: &mut Vec<u8>, values: &HeldSignalValues) -> Result<(), OutboxError> {
+fn write_values(buf: &mut Vec<u8>, values: &HeldSignalValues) -> Result<(), HeldPayloadTooLarge> {
     write_bytes(buf, values.signal_name.as_bytes())?;
     buf.extend_from_slice(values.dedup_digest.as_bytes());
     write_bytes(buf, &values.stored_payload)?;
@@ -369,7 +403,7 @@ fn write_values(buf: &mut Vec<u8>, values: &HeldSignalValues) -> Result<(), Outb
     Ok(())
 }
 
-fn bounded_payload(buf: Vec<u8>) -> Result<Vec<u8>, OutboxError> {
+fn bounded_payload(buf: Vec<u8>) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     if buf.len() > CALLER_COMMAND_PAYLOAD_MAXIMUM {
         return Err(payload_over(buf.len()));
     }
@@ -377,11 +411,11 @@ fn bounded_payload(buf: Vec<u8>) -> Result<Vec<u8>, OutboxError> {
 }
 
 /// The payload of a held signal (kind 2).
-fn encode_signal_payload(
+pub(crate) fn encode_signal_payload(
     target: WorkflowRunLocation,
     expected_workflow_name: &str,
     values: &HeldSignalValues,
-) -> Result<Vec<u8>, OutboxError> {
+) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let mut buf = payload_header(HeldSignalKind::Signal).to_vec();
     buf.extend_from_slice(target.workflow_run_id.as_bytes());
     buf.extend_from_slice(&target.retention_class_id.to_be_bytes());
@@ -391,10 +425,10 @@ fn encode_signal_payload(
 }
 
 /// The payload of a held signal-or-start (kind 5).
-fn encode_signal_or_start_payload(
+pub(crate) fn encode_signal_or_start_payload(
     start: &PreparedWorkflowStart,
     values: &HeldSignalValues,
-) -> Result<Vec<u8>, OutboxError> {
+) -> Result<Vec<u8>, HeldPayloadTooLarge> {
     let mut buf = payload_header(HeldSignalKind::SignalOrStart).to_vec();
     write_prepared_workflow_start(&mut buf, start)
         .map_err(|_| payload_over(start.stored_bytes()))?;
@@ -483,124 +517,73 @@ fn read_values(reader: &mut BinaryReader<'_>) -> Result<HeldSignalValues, Outbox
 // ---------------------------------------------------------------------------
 
 /// Holds one signal in the caller's open transaction on the horsies database
-/// (caller command kind 2; the command id is the signal's request id). The
-/// call admits the id range of its command id in the receiving run's class
-/// (the shared range lock that a close tries and never waits for), so
-/// `call_answer` can tell a call that never committed.
+/// through the core's own transaction: the one implementation of the call is
+/// [`hold_signal_in_caller`](crate::operations::caller::signals::held::hold_signal_in_caller),
+/// which runs on any caller transaction. Commits nothing.
 pub(crate) async fn signal_in_caller_tx(
     tx: &mut Transaction<'_>,
-    log: StatementLog,
+    _log: StatementLog,
     app_database: AppDatabaseName,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignal,
     deadline: WorkDeadline,
 ) -> Result<HeldWorkflowCall, OutboxError> {
-    let command_id = prepared.request_id;
-    if !is_client_uuid7(command_id) {
-        return Err(OutboxError::InvalidCommandId { command_id });
-    }
-    let (db_now, limit) = read_clock_and_limit(tx, log, deadline).await?;
-    let StoredValueLimit::Registered { limit_bytes } = limit else {
-        return Err(HeldSignalCallError::ClusterSettingsNotRegistered.into());
-    };
-    check_call_id_skew(command_id, db_now)?;
-    let bound = PayloadBound::Registered { limit_bytes };
-    let values = encode_held_values(codec, prepared, command_id, bound)?;
-    let (_, expected_workflow_name) = declared_signal_of(prepared);
-    let payload = encode_signal_payload(prepared.target, expected_workflow_name, &values)?;
-    let entry = (command_id, prepared.target.retention_class_id);
-    let held = HeldWrite {
-        command_id,
-        kind: CallerCommandKind::Signal,
-        payload: &payload,
-    };
-    let caller_transaction = admit_and_hold_entry(tx, log, &held, entry, deadline).await?;
+    let mut own = OwnTransaction::new(tx, deadline);
+    let mut run = CallerRun::new(&mut own);
+    let held = hold_signal_on_horsies(&mut run, codec, prepared, app_database)
+        .await
+        .map_err(OutboxError::from)?;
     Ok(HeldWorkflowCall {
-        call: DeferredCallRecord {
-            app_database,
-            storage: DeferredCallStorage::SameDbHeld,
-            kind: CallerCommandKind::Signal,
-            command_id,
-            run_entries: vec![entry],
-        },
-        caller_transaction,
+        call: held.call,
+        caller_transaction: held.caller_transaction,
     })
 }
 
-/// Admits the range of the held signal's call id in the receiving run's class
-/// and inserts the held row with its relay notice.
-async fn admit_and_hold_entry(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    held: &HeldWrite<'_>,
-    entry: (Uuid, i16),
-    deadline: WorkDeadline,
-) -> Result<crate::core::history::rerun::caller::CallerTransactionId, OutboxError> {
-    let (command_id, retention_class_id) = entry;
-    let ranges = match resolve_period_ranges(tx, log, &[entry], deadline).await? {
-        EntryRanges::Resolved(ranges) => ranges,
-        EntryRanges::NoOpenRange { .. } => {
-            return Err(HeldSignalCallError::IdRangeNotOpen {
-                command_id,
-                retention_class_id,
-                range_id: None,
-            }
-            .into())
-        }
-        EntryRanges::NotAWorkflowClass { .. } => {
-            return Err(
-                HeldSignalCallError::RetentionClassNotRegistered { retention_class_id }.into(),
-            )
-        }
-    };
-    match insert_held_row(tx, log, held, &ranges, deadline).await? {
-        HeldInsert::Inserted(caller_transaction) => Ok(caller_transaction),
-        HeldInsert::RangesNotOpen(not_open) => Err(HeldSignalCallError::IdRangeNotOpen {
-            command_id,
-            retention_class_id,
-            range_id: not_open.first().copied(),
-        }
-        .into()),
-    }
-}
-
 /// Holds one signal-or-start in the caller's open transaction on the horsies
-/// database (caller command kind 5; the command id is the new run's id, which
-/// is also the signal's request id). The start is checked as a held start is.
+/// database through the core's own transaction: the one implementation of the
+/// call is
+/// [`hold_signal_or_start_on_horsies`](crate::operations::caller::signals::signal_or_start::hold_signal_or_start_on_horsies),
+/// which runs on any caller transaction. Commits nothing.
 pub(crate) async fn signal_or_start_in_caller_tx(
     tx: &mut Transaction<'_>,
-    log: StatementLog,
+    _log: StatementLog,
     app_database: AppDatabaseName,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
     deadline: WorkDeadline,
 ) -> Result<HeldWorkflowCall, OutboxError> {
-    let start = &prepared.start;
-    let command_id = start.workflow_run_id;
-    if !is_client_uuid7(command_id) {
-        return Err(OutboxError::InvalidCommandId { command_id });
+    let mut own = OwnTransaction::new(tx, deadline);
+    let mut run = CallerRun::new(&mut own);
+    let held = hold_signal_or_start_on_horsies(&mut run, codec, prepared, app_database)
+        .await
+        .map_err(outbox_error_of)?;
+    match held {
+        HeldCallAnswer::SameDatabase {
+            call,
+            caller_transaction_xid,
+        } => Ok(HeldWorkflowCall {
+            call,
+            caller_transaction: CallerTransactionId::from_i64(caller_transaction_xid),
+        }),
+        HeldCallAnswer::AppOutbox { .. } => Err(OutboxError::CallStorageMismatch {
+            expected: DeferredCallStorage::SameDbHeld,
+            actual: DeferredCallStorage::SeparateAppOutbox,
+        }),
     }
-    let items = std::slice::from_ref(start);
-    let limit_bytes = check_items_at_clock(tx, log, items, deadline).await?;
-    let bound = PayloadBound::Registered { limit_bytes };
-    let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
-    let payload = encode_signal_or_start_payload(start, &values)?;
-    let held = HeldWrite {
-        command_id,
-        kind: CallerCommandKind::SignalOrStart,
-        payload: &payload,
-    };
-    let caller_transaction = admit_and_hold_starts(tx, log, &held, items, deadline).await?;
-    Ok(HeldWorkflowCall {
-        call: DeferredCallRecord {
-            app_database,
-            storage: DeferredCallStorage::SameDbHeld,
-            kind: CallerCommandKind::SignalOrStart,
-            command_id,
-            run_entries: run_entries_of(items),
-        },
-        caller_transaction,
-    })
+}
+
+/// The [`OutboxError`] of a failed held write of a signal-or-start.
+fn outbox_error_of(error: SignalOrStartHeldError) -> OutboxError {
+    match error {
+        SignalOrStartHeldError::Signal(error) => OutboxError::from(error),
+        SignalOrStartHeldError::Write(HeldWriteError::Start(error)) => OutboxError::Start(error),
+        SignalOrStartHeldError::Write(HeldWriteError::Command(error)) => error,
+        SignalOrStartHeldError::Write(HeldWriteError::Statement(error)) => {
+            OutboxError::CorruptCommandRecord {
+                reason: error.to_string(),
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -608,52 +591,48 @@ pub(crate) async fn signal_or_start_in_caller_tx(
 // ---------------------------------------------------------------------------
 
 /// Writes one signal as an outbox row of kind 2 in the caller's open
-/// transaction on a separate app database, under the shared call lock. The
-/// payload is bounded by the stored value maximum; the relay checks the
-/// registered limit when it encodes the payload for the receiving run.
+/// transaction on a separate app database, through the core's own
+/// transaction (see [`signal_in_caller_tx`]). The payload is bounded by the
+/// stored value maximum; the relay checks the registered limit when it
+/// encodes the payload for the receiving run.
 pub(crate) async fn outbox_signal_in_tx(
     app_tx: &mut Transaction<'_>,
-    log: StatementLog,
+    _log: StatementLog,
     outbox: &AppOutbox,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignal,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
-    let command_id = prepared.request_id;
-    let values = encode_held_values(codec, prepared, command_id, PayloadBound::StoredMaximum)?;
-    let (_, expected_workflow_name) = declared_signal_of(prepared);
-    let payload = encode_signal_payload(prepared.target, expected_workflow_name, &values)?;
-    let held = HeldWrite {
-        command_id,
-        kind: CallerCommandKind::Signal,
-        payload: &payload,
-    };
-    let entries = vec![(command_id, prepared.target.retention_class_id)];
-    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
+    let mut own = OwnTransaction::new(app_tx, deadline);
+    let mut run = CallerRun::new(&mut own);
+    hold_signal_in_outbox(&mut run, codec, prepared, outbox)
+        .await
+        .map_err(OutboxError::from)
 }
 
 /// Writes one signal-or-start as an outbox row of kind 5 in the caller's open
-/// transaction on a separate app database, under the shared call lock.
+/// transaction on a separate app database, under the shared call lock, through
+/// the core's own transaction (see [`signal_or_start_in_caller_tx`]).
 pub(crate) async fn outbox_signal_or_start_in_tx(
     app_tx: &mut Transaction<'_>,
-    log: StatementLog,
+    _log: StatementLog,
     outbox: &AppOutbox,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
-    let start = &prepared.start;
-    let command_id = start.workflow_run_id;
-    let bound = PayloadBound::StoredMaximum;
-    let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
-    let payload = encode_signal_or_start_payload(start, &values)?;
-    let held = HeldWrite {
-        command_id,
-        kind: CallerCommandKind::SignalOrStart,
-        payload: &payload,
-    };
-    let entries = run_entries_of(std::slice::from_ref(start));
-    write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
+    let mut own = OwnTransaction::new(app_tx, deadline);
+    let mut run = CallerRun::new(&mut own);
+    let held = hold_signal_or_start_in_outbox(&mut run, codec, prepared, outbox)
+        .await
+        .map_err(outbox_error_of)?;
+    match held {
+        HeldCallAnswer::AppOutbox { call } => Ok(call),
+        HeldCallAnswer::SameDatabase { .. } => Err(OutboxError::CallStorageMismatch {
+            expected: DeferredCallStorage::SeparateAppOutbox,
+            actual: DeferredCallStorage::SameDbHeld,
+        }),
+    }
 }
 
 #[cfg(test)]

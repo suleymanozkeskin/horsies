@@ -1,0 +1,561 @@
+//! Tests of the task send operations: the answers, one refusal for each
+//! domain code and for each of the three groups, the lost call text, and the
+//! repeat of a lost call.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer,
+};
+use crate::broker::partition_maintenance::close_eligible_ranges;
+use crate::broker::pools::open_pools_for_test_url;
+use crate::broker::repeat::{OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch};
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::client::{Connected, ConnectedScope, FaultSeam};
+use crate::core::history::commands::CloseOptions;
+use crate::core::history::enqueue::{
+    prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
+use crate::core::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
+use crate::core::value_codec::NoValueCodec;
+use crate::core::SendOnce;
+use crate::operations::{
+    dispatch, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, LostReplyRepair,
+};
+use crate::refusal::Failure;
+use crate::refusal::{Refusal, RefusalCode, RefusalKind, RunId, TaskRunId};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
+
+const REPEAT_MODE: CallMode = CallMode {
+    origin: CallOrigin::App,
+    copy: CallCopy::Repeat,
+};
+
+async fn connected(fixture: &TaskSendFixture) -> Connected {
+    Connected::for_test_url(fixture.pool.url(), 4).await
+}
+
+fn config() -> PrepareSendConfig<'static> {
+    PrepareSendConfig::default()
+}
+
+fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
+    let mut item = TaskSendItem::new(task, fixture.period_14d_class, input.to_vec());
+    item.max_attempts = 2;
+    item
+}
+
+async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count the task runs of an id")
+}
+
+async fn run_send(on: &Connected, op: SendTask) -> Result<SendTaskAnswer, Refusal> {
+    dispatch(on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await
+}
+
+fn refused_kind<T: std::fmt::Debug>(result: Result<T, Refusal>) -> RefusalKind {
+    result.expect_err("the call is refused").kind
+}
+
+#[tokio::test]
+async fn a_send_writes_one_run_and_answers_sent() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("a valid send prepares");
+    let id = op.task_run_id().uuid();
+    let answer = run_send(&on, op).await.expect("the send answers");
+    assert!(matches!(answer.item, SendItemOutcome::Sent { task_run_id, .. } if task_run_id == id));
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_send_that_fails_its_boundary_check_is_refused_invalid_call_before_dispatch() {
+    let fixture = TaskSendFixture::new().await;
+    let mut bad = item(&fixture, "plain_task", b"{}");
+    bad.priority = 0;
+    let refusal = SendTask::prepare(&bad, &config()).expect_err("priority 0 is refused");
+    assert!(matches!(
+        refusal.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CountOutOfRange,
+            ..
+        }
+    ));
+    assert_eq!(refusal.subject.call, CallName::Send);
+}
+
+#[tokio::test]
+async fn a_send_of_an_unregistered_task_is_refused_deploy_task_not_registered() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let op =
+        SendTask::prepare(&item(&fixture, "no_such_task", b"{}"), &config()).expect("prepares");
+    let kind = refused_kind(run_send(&on, op).await);
+    assert_eq!(kind, RefusalKind::Deploy(DeployCode::TaskNotRegistered));
+}
+
+#[tokio::test]
+async fn a_keyed_send_of_another_request_is_refused_key_conflict_with_the_existing_run() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let mut first = item(&fixture, "plain_task", b"{\"a\":1}");
+    first.once = Some(SendOnce::new("k1", 60).expect("a key"));
+    let first = SendTask::prepare(&first, &config()).expect("prepares");
+    let first_id = first.task_run_id();
+    run_send(&on, first).await.expect("the first send answers");
+    let mut second = item(&fixture, "plain_task", b"{\"a\":2}");
+    second.once = Some(SendOnce::new("k1", 60).expect("a key"));
+    let second = SendTask::prepare(&second, &config()).expect("prepares");
+    let kind = refused_kind(run_send(&on, second).await);
+    assert_eq!(
+        kind,
+        RefusalKind::KeyConflict {
+            existing: RunId::Task(first_id)
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_send_over_a_full_refuse_limit_is_refused_run_limit_full_with_its_max_open() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let mut limited = item(&fixture, "refuse_whole_task", b"{}");
+    limited.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    let first = SendTask::prepare(&limited, &config()).expect("prepares");
+    run_send(&on, first)
+        .await
+        .expect("the first run takes the place");
+    let second = SendTask::prepare(&limited, &config()).expect("prepares");
+    let kind = refused_kind(run_send(&on, second).await);
+    let RefusalKind::RunLimitFull { limit, max_open } = kind else {
+        panic!("expected RunLimitFull, got {kind:?}");
+    };
+    assert_eq!(limit.as_str(), "refuse_whole");
+    assert_eq!(max_open, 1);
+}
+
+#[tokio::test]
+async fn a_send_on_an_unreachable_database_is_refused_transient() {
+    let unreachable = Connected::new(
+        ConnectedScope::WakeUpChild {
+            pools: open_pools_for_test_url(
+                "postgresql://postgres@127.0.0.1:1/horsies_p4_c2a_unused",
+            ),
+            log: StatementLog::Off,
+        },
+        Arc::new(NoValueCodec),
+        4,
+    );
+    let op = SendTask::prepare(
+        &TaskSendItem::new("plain_task", 1, b"{}".to_vec()),
+        &config(),
+    )
+    .expect("prepares");
+    let kind = refused_kind(run_send(&unreachable, op).await);
+    assert!(
+        matches!(
+            kind,
+            RefusalKind::Transient(
+                TransientCode::DatabaseUnreachable | TransientCode::DatabasePoolWaitTimedOut
+            )
+        ),
+        "got {kind:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_send_hands_its_text_form_to_a_lost_reply_and_the_text_parses_back() {
+    let fixture = TaskSendFixture::new().await;
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let LostReplyRepair::Repeat(record) = op.lost_reply() else {
+        panic!("a send repairs its lost reply by a repeat");
+    };
+    assert_eq!(record.call(), CallName::Send);
+    assert_eq!(record.new_runs().ids(), &[RunId::Task(op.task_run_id())]);
+    let parsed = OutcomeUnknownTaskSend::parse(record.text().as_str()).expect("the text parses");
+    assert_eq!(&parsed.send, op.prepared());
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_committed_send_finds_the_first_copy() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let id = op.task_run_id().uuid();
+    run_send(&on, op.clone())
+        .await
+        .expect("the first copy commits");
+    let repaired = dispatch(&on, op, REPEAT_MODE, &FaultSeam::Production)
+        .await
+        .expect("the repeat finds the first copy");
+    assert!(matches!(
+        repaired.item,
+        SendItemOutcome::Sent { task_run_id, .. } | SendItemOutcome::Replayed { task_run_id, .. }
+            if task_run_id == id
+    ));
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_send_that_never_committed_writes_it_once() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let id = op.task_run_id().uuid();
+    dispatch(&on, op, REPEAT_MODE, &FaultSeam::Production)
+        .await
+        .expect("the repeat applies the exact request now");
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_repeat_after_the_id_window_closed_is_refused_first_call_not_committed() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    fixture.advance_clock(Duration::from_secs(2 * 86_400)).await;
+    close_eligible_ranges(&fixture.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close the period ranges that ended");
+    let failure = op
+        .clone()
+        .apply(&on, REPEAT_MODE)
+        .await
+        .expect_err("the repeat cannot find the first call");
+    match failure {
+        Failure::Refused { kind, .. } => {
+            assert_eq!(kind, RefusalKind::RepeatRefusedFirstCallNotCommitted);
+        }
+        Failure::Defect(defect) => panic!("expected a refusal, got {defect:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_send_batch_writes_every_item_or_none() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let items: Vec<TaskSendItem> = (0..3)
+        .map(|n| item(&fixture, "plain_task", format!("{{\"n\":{n}}}").as_bytes()))
+        .collect();
+    let op = SendTaskBatch::prepare(&TaskSendBatch::new(items), &config()).expect("prepares");
+    let ids: Vec<Uuid> = op.prepared().items.iter().map(|i| i.task_run_id).collect();
+    let answer = dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("the batch answers");
+    assert_eq!(answer.items.len(), 3);
+    for id in ids {
+        assert_eq!(count_runs(&fixture, id).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_send_batch_with_one_key_conflict_names_the_item_and_writes_nothing() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let mut keyed = item(&fixture, "plain_task", b"{\"a\":1}");
+    keyed.once = Some(SendOnce::new("batch-key", 60).expect("a key"));
+    let first = SendTask::prepare(&keyed, &config()).expect("prepares");
+    run_send(&on, first).await.expect("the first send answers");
+    let mut conflicting = item(&fixture, "plain_task", b"{\"a\":2}");
+    conflicting.once = Some(SendOnce::new("batch-key", 60).expect("a key"));
+    let plain = item(&fixture, "plain_task", b"{\"b\":1}");
+    let op = SendTaskBatch::prepare(&TaskSendBatch::new(vec![plain, conflicting]), &config())
+        .expect("prepares");
+    let first_id = op.prepared().items[0].task_run_id;
+    let kind =
+        refused_kind(dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await);
+    let RefusalKind::BatchItemRefused { item, .. } = kind else {
+        panic!("expected BatchItemRefused, got {kind:?}");
+    };
+    assert_eq!(item.get(), 1);
+    assert_eq!(count_runs(&fixture, first_id).await, 0);
+}
+
+#[tokio::test]
+async fn a_send_batch_over_a_full_refuse_limit_names_the_item() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let mut limited = item(&fixture, "refuse_whole_task", b"{}");
+    limited.declared_run_limit = Some(DeclaredRunLimit::whole("refuse_whole"));
+    let batch = TaskSendBatch::new(vec![
+        item(&fixture, "plain_task", b"{}"),
+        limited.clone(),
+        limited,
+    ]);
+    let op = SendTaskBatch::prepare(&batch, &config()).expect("prepares");
+    let kind =
+        refused_kind(dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await);
+    let RefusalKind::BatchItemRunLimitFull { item, limit } = kind else {
+        panic!("expected BatchItemRunLimitFull, got {kind:?}");
+    };
+    assert_eq!(item.get(), 2);
+    assert_eq!(limit.as_str(), "refuse_whole");
+}
+
+#[tokio::test]
+async fn an_empty_send_batch_is_refused_invalid_call_before_dispatch() {
+    let refusal = SendTaskBatch::prepare(&TaskSendBatch::new(Vec::new()), &config())
+        .expect_err("an empty batch is refused");
+    assert!(matches!(
+        refusal.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CountOutOfRange,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn the_lost_reply_of_a_send_batch_parses_back_with_every_item() {
+    let fixture = TaskSendFixture::new().await;
+    let items: Vec<TaskSendItem> = (0..4)
+        .map(|n| item(&fixture, "plain_task", format!("{{\"n\":{n}}}").as_bytes()))
+        .collect();
+    let op = SendTaskBatch::prepare(&TaskSendBatch::new(items), &config()).expect("prepares");
+    let LostReplyRepair::Repeat(record) = op.lost_reply() else {
+        panic!("a batch repairs its lost reply by a repeat");
+    };
+    assert_eq!(record.new_runs().ids().len(), 4);
+    let parsed =
+        OutcomeUnknownTaskSendBatch::parse(record.text().as_str()).expect("the text parses");
+    assert_eq!(&parsed.batch, op.prepared());
+}
+
+/// Sends and fails a plain task, and gives its run id.
+async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
+    sql::query(
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+         VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
+    )
+    .execute(&fixture.pool)
+    .await
+    .expect("seed an error code");
+    let prepared =
+        prepare_task_send(&item(fixture, "plain_task", b"{\"s\":1}"), &config()).expect("prepares");
+    let id = match send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("the source sends")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let generation: i64 = sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(id)
+    .bind(fixture.ids.worker_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("begin the attempt");
+    let status: String = sql::query_scalar(
+        "SELECT write_status FROM horsies.horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, \
+             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+             p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+             p_ended_how => 19::smallint, p_error_code => 'CUSTOM_FAIL', \
+             p_error_message => 'boom')",
+    )
+    .bind(id)
+    .bind(fixture.period_14d_class)
+    .bind(fixture.ids.worker_id)
+    .bind(generation)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("end the attempt as failed");
+    assert_eq!(status, "APPLIED");
+    id
+}
+
+async fn run_rerun(on: &Connected, request: TaskRerunRequest) -> Result<TaskRerunAnswer, Refusal> {
+    let op = RerunTaskRun::prepare(request).expect("a valid rerun prepares");
+    dispatch(on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_failed_run_creates_a_new_run_and_a_repeat_finds_it() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let source = failed_source(&fixture).await;
+    let request = TaskRerunRequest::new(source, fixture.period_14d_class, "retry");
+    let op = RerunTaskRun::prepare(request).expect("prepares");
+    let new_id = op.new_run().uuid();
+    let answer = dispatch(
+        &on,
+        op.clone(),
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("the rerun answers");
+    assert!(
+        matches!(answer, TaskRerunAnswer::Enqueued { new_task_run_id, .. } if new_task_run_id == new_id)
+    );
+    let repeated = dispatch(&on, op, REPEAT_MODE, &FaultSeam::Production)
+        .await
+        .expect("the repeat finds the first call");
+    assert!(
+        matches!(repeated, TaskRerunAnswer::AlreadyApplied { new_task_run_id, .. } if new_task_run_id == new_id)
+    );
+    assert_eq!(count_runs(&fixture, new_id).await, 1);
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_completed_run_is_refused_source_completed() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let prepared = prepare_task_send(&item(&fixture, "plain_task", b"{}"), &config()).expect("p");
+    send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sends");
+    fixture
+        .end_task_run_completed(prepared.task_run_id, fixture.period_14d_class)
+        .await;
+    let request = TaskRerunRequest::new(prepared.task_run_id, fixture.period_14d_class, "again");
+    let kind = refused_kind(run_rerun(&on, request).await);
+    assert_eq!(kind, RefusalKind::RerunRefusedSourceCompleted);
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_run_that_has_not_ended_is_refused_source_not_ended() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let prepared = prepare_task_send(&item(&fixture, "plain_task", b"{}"), &config()).expect("p");
+    send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sends");
+    let request = TaskRerunRequest::new(prepared.task_run_id, fixture.period_14d_class, "early");
+    let kind = refused_kind(run_rerun(&on, request).await);
+    assert_eq!(kind, RefusalKind::RerunRefusedSourceNotEnded);
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_run_that_does_not_exist_is_refused_run_not_found_or_may_still_commit() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let missing = crate::core::history::identity::uuid7::mint_task_id().expect("an id");
+    let request = TaskRerunRequest::new(missing, fixture.period_14d_class, "missing");
+    let kind = refused_kind(run_rerun(&on, request).await);
+    assert!(
+        matches!(
+            kind,
+            RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit
+        ),
+        "got {kind:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_rerun_with_an_empty_reason_is_refused_invalid_call() {
+    let request = TaskRerunRequest::new(Uuid::from_u128(1), 1, "");
+    let refusal = RerunTaskRun::prepare(request).expect_err("an empty reason is refused");
+    assert!(matches!(
+        refusal.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::TextSizeOutOfRange,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
+    let mut request = TaskRerunRequest::new(Uuid::from_u128(7), 3, "because");
+    request.command_id = Some(Uuid::from_u128(8));
+    request.new_task_run_id = Some(Uuid::from_u128(9));
+    request.input_override = Some(b"{\"x\":1}".to_vec());
+    request.queue_override = Some("secondary".to_owned());
+    request.priority = Some(10);
+    request.once = Some(SendOnce::new("k", 5).expect("a key"));
+    request.due = crate::core::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(3));
+    let text = OutcomeUnknownTaskRerun {
+        request: request.clone(),
+    }
+    .to_text()
+    .expect("the text encodes");
+    let parsed = OutcomeUnknownTaskRerun::parse(&text).expect("the text parses");
+    assert_eq!(parsed.request, request);
+    let send_text = OutcomeUnknownTaskSend {
+        send: prepare_task_send(
+            &TaskSendItem::new("plain_task", 1, b"{}".to_vec()),
+            &config(),
+        )
+        .expect("prepares"),
+    }
+    .to_text()
+    .expect("encodes");
+    assert!(OutcomeUnknownTaskRerun::parse(&send_text).is_err());
+}
+
+#[test]
+fn a_text_over_the_byte_cap_is_refused_before_it_is_decoded() {
+    let cap = crate::broker::repeat::TextFormKind::OutcomeUnknown.max_bytes();
+    let text = format!("ou_{}", "A".repeat(cap));
+    assert!(OutcomeUnknownTaskRerun::parse(&text).is_err());
+}
+
+#[test]
+fn every_refusal_set_of_the_task_sends_holds_the_creating_deploy_code() {
+    for set in [
+        refusals::SEND_REFUSALS,
+        refusals::SEND_BATCH_REFUSALS,
+        refusals::RERUN_TASK_REFUSALS,
+    ] {
+        assert!(set.contains(&RefusalCode::SendsAndStartsTurnedOff));
+        assert!(set.contains(&RefusalCode::OutcomeUnknown));
+    }
+}
+
+#[test]
+fn the_run_id_of_a_task_run_reads_back() {
+    let id = TaskRunId::new(Uuid::from_u128(5));
+    assert_eq!(id.uuid(), Uuid::from_u128(5));
+}

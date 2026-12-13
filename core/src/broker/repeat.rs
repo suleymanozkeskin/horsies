@@ -52,6 +52,7 @@ use crate::db::{
     CorePool, ParameterType, PooledConnection, RefusalCause, StatementFailure, TypedStatement,
     WorkDeadline,
 };
+use crate::text_forms::LostCallSubtag;
 
 /// Current binary envelope version for all 9 opaque text forms.
 pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
@@ -61,10 +62,10 @@ const CHECKSUM_LEN: usize = 4;
 const ENVELOPE_HEADER_LEN: usize = 2; // version_u8 + kind_u8
 const PREFIX_LEN: usize = 3;
 
-const OUTCOME_SUBTAG_TASK_SEND: u8 = 1;
-const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = 2;
-const OUTCOME_SUBTAG_WORKFLOW_START: u8 = 3;
-const OUTCOME_SUBTAG_WORKFLOW_START_BATCH: u8 = 4;
+const OUTCOME_SUBTAG_TASK_SEND: u8 = LostCallSubtag::TaskSend.byte();
+const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = LostCallSubtag::TaskSendBatch.byte();
+const OUTCOME_SUBTAG_WORKFLOW_START: u8 = LostCallSubtag::WorkflowStart.byte();
+const OUTCOME_SUBTAG_WORKFLOW_START_BATCH: u8 = LostCallSubtag::WorkflowStartBatch.byte();
 
 // ---------------------------------------------------------------------------
 // Strict canonical RFC 4648 base64url (no padding)
@@ -1101,32 +1102,8 @@ pub(crate) fn write_prepared_task_send(
     buf.extend_from_slice(item.request_digest.as_bytes());
     write_len_prefixed(buf, &item.encoded_input)?;
     buf.extend_from_slice(&item.sent_at.timestamp_micros().to_be_bytes());
-    match item.due {
-        TaskSendDue::Immediate => buf.push(0),
-        TaskSendDue::At(at) => {
-            buf.push(1);
-            buf.extend_from_slice(&at.timestamp_micros().to_be_bytes());
-        }
-        TaskSendDue::AfterDelay(d) => {
-            buf.push(2);
-            buf.extend_from_slice(&d.as_secs().to_be_bytes());
-            buf.extend_from_slice(&d.subsec_nanos().to_be_bytes());
-        }
-    }
-    match item.deadline {
-        None => buf.push(0),
-        Some(TaskSendDeadline::At { instant, scope }) => {
-            buf.push(1);
-            buf.extend_from_slice(&scope.to_db_code().to_be_bytes());
-            buf.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
-        }
-        Some(TaskSendDeadline::AfterDue { duration, scope }) => {
-            buf.push(2);
-            buf.extend_from_slice(&scope.to_db_code().to_be_bytes());
-            buf.extend_from_slice(&duration.as_secs().to_be_bytes());
-            buf.extend_from_slice(&duration.subsec_nanos().to_be_bytes());
-        }
-    }
+    write_due(buf, item.due);
+    write_deadline(buf, item.deadline);
     match &item.once {
         None => buf.push(0),
         Some(once) => {
@@ -1142,7 +1119,51 @@ pub(crate) fn write_prepared_task_send(
             }
         }
     }
-    match &item.declared_run_limit {
+    write_declared_limit(buf, item.declared_run_limit.as_ref())?;
+    write_trace(buf, item.trace.as_ref())?;
+    Ok(())
+}
+
+/// Writes a due time: a tag byte and its value.
+pub(crate) fn write_due(buf: &mut Vec<u8>, due: TaskSendDue) {
+    match due {
+        TaskSendDue::Immediate => buf.push(0),
+        TaskSendDue::At(at) => {
+            buf.push(1);
+            buf.extend_from_slice(&at.timestamp_micros().to_be_bytes());
+        }
+        TaskSendDue::AfterDelay(d) => {
+            buf.push(2);
+            buf.extend_from_slice(&d.as_secs().to_be_bytes());
+            buf.extend_from_slice(&d.subsec_nanos().to_be_bytes());
+        }
+    }
+}
+
+/// Writes a deadline: a tag byte, its scope and its value.
+pub(crate) fn write_deadline(buf: &mut Vec<u8>, deadline: Option<TaskSendDeadline>) {
+    match deadline {
+        None => buf.push(0),
+        Some(TaskSendDeadline::At { instant, scope }) => {
+            buf.push(1);
+            buf.extend_from_slice(&scope.to_db_code().to_be_bytes());
+            buf.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
+        }
+        Some(TaskSendDeadline::AfterDue { duration, scope }) => {
+            buf.push(2);
+            buf.extend_from_slice(&scope.to_db_code().to_be_bytes());
+            buf.extend_from_slice(&duration.as_secs().to_be_bytes());
+            buf.extend_from_slice(&duration.subsec_nanos().to_be_bytes());
+        }
+    }
+}
+
+/// Writes a declared run limit: a presence byte and its fields.
+pub(crate) fn write_declared_limit(
+    buf: &mut Vec<u8>,
+    declared: Option<&DeclaredRunLimit>,
+) -> Result<(), TextFormError> {
+    match declared {
         None => buf.push(0),
         Some(limit) => {
             buf.push(1);
@@ -1151,7 +1172,15 @@ pub(crate) fn write_prepared_task_send(
             buf.extend_from_slice(limit.limit_key_digest.as_bytes());
         }
     }
-    match &item.trace {
+    Ok(())
+}
+
+/// Writes a producer trace: a presence byte and its fields.
+pub(crate) fn write_trace(
+    buf: &mut Vec<u8>,
+    trace: Option<&TaskSendTrace>,
+) -> Result<(), TextFormError> {
+    match trace {
         None => buf.push(0),
         Some(trace) => {
             buf.push(1);
@@ -1287,6 +1316,91 @@ impl<'a> BinaryReader<'a> {
     }
 }
 
+fn malformed(reason: &'static str) -> TextFormError {
+    TextFormError::Malformed {
+        expected: TextFormKind::OutcomeUnknown,
+        reason,
+    }
+}
+
+/// Reads a due time written by [`write_due`].
+pub(crate) fn read_due(reader: &mut BinaryReader<'_>) -> Result<TaskSendDue, TextFormError> {
+    match reader.read_u8()? {
+        0 => Ok(TaskSendDue::Immediate),
+        1 => Ok(TaskSendDue::At(reader.read_timestamp()?)),
+        2 => Ok(TaskSendDue::AfterDelay(reader.read_duration()?)),
+        _ => Err(malformed("invalid TaskSendDue tag")),
+    }
+}
+
+fn read_deadline_scope(reader: &mut BinaryReader<'_>) -> Result<DeadlineScope, TextFormError> {
+    let scope_code = reader.read_i16()?;
+    DeadlineScope::from_db_code(scope_code).ok_or(malformed("invalid deadline scope code"))
+}
+
+/// Reads a deadline written by [`write_deadline`].
+pub(crate) fn read_deadline(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<TaskSendDeadline>, TextFormError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => {
+            let scope = read_deadline_scope(reader)?;
+            let instant = reader.read_timestamp()?;
+            Ok(Some(TaskSendDeadline::At { instant, scope }))
+        }
+        2 => {
+            let scope = read_deadline_scope(reader)?;
+            let duration = reader.read_duration()?;
+            Ok(Some(TaskSendDeadline::AfterDue { duration, scope }))
+        }
+        _ => Err(malformed("invalid TaskSendDeadline tag")),
+    }
+}
+
+/// Reads a declared run limit written by [`write_declared_limit`].
+pub(crate) fn read_declared_limit(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<DeclaredRunLimit>, TextFormError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => {
+            let limit_name = reader.read_string()?;
+            let scope = match reader.read_i16()? {
+                1 => RunLimitScope::WholeLimit,
+                2 => RunLimitScope::InputField,
+                3 => RunLimitScope::CreatingRun,
+                _ => return Err(malformed("invalid run limit scope code")),
+            };
+            let limit_key_digest = reader.read_uuid()?;
+            Ok(Some(DeclaredRunLimit {
+                limit_name,
+                scope,
+                limit_key_digest,
+            }))
+        }
+        _ => Err(malformed("invalid declared_run_limit tag")),
+    }
+}
+
+/// Reads a producer trace written by [`write_trace`].
+pub(crate) fn read_trace(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<TaskSendTrace>, TextFormError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => {
+            let trace_id = reader.read_uuid()?;
+            let trace_carrier = reader.read_string()?;
+            Ok(Some(TaskSendTrace {
+                trace_id,
+                trace_carrier,
+            }))
+        }
+        _ => Err(malformed("invalid trace tag")),
+    }
+}
+
 pub(crate) fn read_prepared_task_send(
     reader: &mut BinaryReader<'_>,
 ) -> Result<PreparedTaskSend, TextFormError> {
@@ -1308,46 +1422,8 @@ pub(crate) fn read_prepared_task_send(
     let request_digest = reader.read_uuid()?;
     let encoded_input = reader.read_bytes()?;
     let sent_at = reader.read_timestamp()?;
-    let due = match reader.read_u8()? {
-        0 => TaskSendDue::Immediate,
-        1 => TaskSendDue::At(reader.read_timestamp()?),
-        2 => TaskSendDue::AfterDelay(reader.read_duration()?),
-        _ => {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "invalid TaskSendDue tag",
-            });
-        }
-    };
-    let deadline = match reader.read_u8()? {
-        0 => None,
-        1 => {
-            let scope_code = reader.read_i16()?;
-            let scope =
-                DeadlineScope::from_db_code(scope_code).ok_or(TextFormError::Malformed {
-                    expected: TextFormKind::OutcomeUnknown,
-                    reason: "invalid deadline scope code",
-                })?;
-            let instant = reader.read_timestamp()?;
-            Some(TaskSendDeadline::At { instant, scope })
-        }
-        2 => {
-            let scope_code = reader.read_i16()?;
-            let scope =
-                DeadlineScope::from_db_code(scope_code).ok_or(TextFormError::Malformed {
-                    expected: TextFormKind::OutcomeUnknown,
-                    reason: "invalid deadline scope code",
-                })?;
-            let duration = reader.read_duration()?;
-            Some(TaskSendDeadline::AfterDue { duration, scope })
-        }
-        _ => {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "invalid TaskSendDeadline tag",
-            });
-        }
-    };
+    let due = read_due(reader)?;
+    let deadline = read_deadline(reader)?;
     let once = match reader.read_u8()? {
         0 => None,
         1 => {
@@ -1376,53 +1452,8 @@ pub(crate) fn read_prepared_task_send(
             });
         }
     };
-    let declared_run_limit = match reader.read_u8()? {
-        0 => None,
-        1 => {
-            let limit_name = reader.read_string()?;
-            let scope_code = reader.read_i16()?;
-            let scope = match scope_code {
-                1 => RunLimitScope::WholeLimit,
-                2 => RunLimitScope::InputField,
-                3 => RunLimitScope::CreatingRun,
-                _ => {
-                    return Err(TextFormError::Malformed {
-                        expected: TextFormKind::OutcomeUnknown,
-                        reason: "invalid run limit scope code",
-                    });
-                }
-            };
-            let limit_key_digest = reader.read_uuid()?;
-            Some(DeclaredRunLimit {
-                limit_name,
-                scope,
-                limit_key_digest,
-            })
-        }
-        _ => {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "invalid declared_run_limit tag",
-            });
-        }
-    };
-    let trace = match reader.read_u8()? {
-        0 => None,
-        1 => {
-            let trace_id = reader.read_uuid()?;
-            let trace_carrier = reader.read_string()?;
-            Some(TaskSendTrace {
-                trace_id,
-                trace_carrier,
-            })
-        }
-        _ => {
-            return Err(TextFormError::Malformed {
-                expected: TextFormKind::OutcomeUnknown,
-                reason: "invalid trace tag",
-            });
-        }
-    };
+    let declared_run_limit = read_declared_limit(reader)?;
+    let trace = read_trace(reader)?;
 
     Ok(PreparedTaskSend {
         task_run_id,

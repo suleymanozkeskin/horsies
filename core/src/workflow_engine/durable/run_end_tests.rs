@@ -33,14 +33,18 @@ use crate::broker::workflow_start::{
     WorkflowStartItem,
 };
 use crate::catalog::{BuiltInCode, WorkflowRunState};
+use crate::client::{Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::DeclaredRunLimit;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::{
-    rerun_workflow_in_caller_tx, rerun_workflow_run, CallerWorkflowRerunOutcome, RerunKey,
-    WorkflowRerunRequest,
+    rerun_workflow_run, CallerWorkflowRerunOutcome, RerunKey, WorkflowRerunRequest,
 };
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::workflow_start::RerunWorkflowRunInCaller;
+use crate::operations::dispatch_caller;
 use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandError, CommandRefusal, WorkflowRunCommandAction,
 };
@@ -1204,17 +1208,14 @@ async fn rerun_inline(h: &GraphTestHarness, source: Uuid) -> (Uuid, StartLimitDi
         .await
         .expect("begin");
     let database = AppDatabaseName::parse("main").expect("database name");
-    let outcome = rerun_workflow_in_caller_tx(
-        &h.pool,
-        &mut tx,
-        StatementLog::Off,
-        database,
-        None,
-        &request,
-        deadline,
-    )
-    .await
-    .expect("the rerun in the caller's transaction");
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let op = RerunWorkflowRunInCaller::new(request, CallerDatabase::Horsies, database);
+    let outcome = {
+        let mut own = OwnTransaction::new(&mut tx, deadline);
+        dispatch_caller(&on, op, &mut own, &FaultSeam::Production)
+            .await
+            .expect("the rerun in the caller's transaction")
+    };
     tx.commit(deadline).await.expect("commit");
     match outcome {
         CallerWorkflowRerunOutcome::Written {
@@ -1222,7 +1223,8 @@ async fn rerun_inline(h: &GraphTestHarness, source: Uuid) -> (Uuid, StartLimitDi
             limit,
             ..
         } => (workflow_run_id, limit),
-        other @ CallerWorkflowRerunOutcome::Held { .. } => {
+        other @ (CallerWorkflowRerunOutcome::Held { .. }
+        | CallerWorkflowRerunOutcome::Deferred { .. }) => {
             panic!("an unkeyed rerun is written inline, got {other:?}")
         }
     }

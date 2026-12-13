@@ -179,6 +179,31 @@ pub enum ContractDefect {
     PublishedValueContract,
     /// The task run row of a live attempt is missing.
     AttemptRunRowMissing,
+    /// The caller's driver failed a statement with an error that did not come
+    /// from the server and did not lose the connection (encoding, decoding or
+    /// another failure of the driver itself).
+    CallerDriverFailedOutsideTheServer,
+    /// The core built a caller statement that does not fit its own
+    /// declaration.
+    CallerStatementRefusedByTheCore,
+    /// The driver's answer to a caller statement, or a row of it, does not fit
+    /// the shape or the columns that the statement declares.
+    CallerDriverAnswerRefused,
+    /// A refusal that names a fact of the refused run (its key, its workflow
+    /// name) reached the conversion before the call read that fact.
+    RefusalFactsNotRead,
+    /// A read ended with an error that only another read makes.
+    ReadErrorOfAnotherRead,
+    /// A stored apply refusal says that a run id exists already: the ids of
+    /// runs are unique, so the stored answer is wrong.
+    RunIdAlreadyExists,
+    /// A held command of the caller's transaction has a payload that the core
+    /// wrote and cannot read back.
+    HeldCommandPayloadMalformed,
+    /// A batch error named an item index that no batch has.
+    BatchItemIndexOutOfRange,
+    /// A lost call keeps no run id, and its answer must name one.
+    RepeatRecordHasNoRun,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:

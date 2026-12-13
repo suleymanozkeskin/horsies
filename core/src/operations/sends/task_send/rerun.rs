@@ -1,0 +1,180 @@
+//! The operation `RerunTaskRun`: v9 `rerun` and `rerun_keyed` of a task run on
+//! the client's own pool.
+//!
+//! The value holds the request of the rerun with its pre-assigned command id
+//! and run id, so a lost reply can be repaired by running the same request
+//! again: the command id finds the first call.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use crate::broker::enqueue_task::SendMode;
+use crate::client::Connected;
+use crate::core::history::enqueue::PrepareSendConfig;
+use crate::core::history::identity::uuid7::{is_client_uuid7, mint_task_id};
+use crate::core::history::rerun::{
+    rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunRequest,
+};
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::task_send::convert::rerun_refusal_failure;
+use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
+use crate::operations::sends::task_send::send::lost_call_record;
+use crate::operations::{
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostReplyRepair,
+    OperationFuture, StatementAccess,
+};
+use crate::refusal::{
+    CallField, Failure, Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, TaskRunId,
+};
+use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
+
+/// One rerun of a task run (v9 `rerun` and `rerun_keyed`, call `RERUN`).
+#[derive(Debug, Clone)]
+pub struct RerunTaskRun {
+    request: TaskRerunRequest,
+    new_run: TaskRunId,
+    lost: LostCallRecord,
+}
+
+impl RerunTaskRun {
+    /// Prepares the rerun that `request` asks for: checks the reason and the
+    /// ids, and gives the rerun its command id and its run id when the request
+    /// has none. Reads and writes nothing; the source is read in `apply`.
+    ///
+    /// Errors: the refusal that the v9 `rerun` answers for a call that fails
+    /// its boundary check.
+    pub fn prepare(mut request: TaskRerunRequest) -> Result<Self, Refusal> {
+        let site = CallSite {
+            call: CallName::Rerun,
+            access: StatementAccess::ReadOnly,
+            lost_reply: LostReplyRepair::ReadOnly,
+        };
+        let target = SubjectTarget::Run(RunId::Task(TaskRunId::new(request.source_task_run_id)));
+        let refuse = |failure: Failure| {
+            refusal_at_prepare(
+                CallName::Rerun,
+                target.clone(),
+                failure,
+                RERUN_TASK_REFUSALS,
+            )
+        };
+        let (command_id, new_run_id) =
+            assigned_ids(&request).map_err(|error| refuse(error.failure(&site)))?;
+        request.command_id = Some(command_id);
+        request.new_task_run_id = Some(new_run_id);
+        let new_run = TaskRunId::new(new_run_id);
+        let text = OutcomeUnknownTaskRerun {
+            request: request.clone(),
+        }
+        .to_text();
+        let lost = lost_call_record(
+            CallName::Rerun,
+            vec![RunId::Task(new_run)],
+            text,
+            CallField::Reason,
+        )
+        .map_err(refuse)?;
+        Ok(Self {
+            request,
+            new_run,
+            lost,
+        })
+    }
+
+    /// The request, with its command id and run id assigned.
+    pub fn request(&self) -> &TaskRerunRequest {
+        &self.request
+    }
+
+    /// The id of the task run that the rerun creates.
+    pub fn new_run(&self) -> TaskRunId {
+        self.new_run
+    }
+
+    fn site(&self) -> CallSite {
+        CallSite {
+            call: CallName::Rerun,
+            access: StatementAccess::Writes,
+            lost_reply: LostReplyRepair::Repeat(self.lost.clone()),
+        }
+    }
+}
+
+/// The command id and the run id of a rerun: the ones the request names, or
+/// new ones. The run id is the command id when the request names neither.
+fn assigned_ids(
+    request: &TaskRerunRequest,
+) -> Result<(Uuid, Uuid), crate::core::history::rerun::TaskRerunError> {
+    use crate::core::history::enqueue::SendValidationError;
+    use crate::core::history::rerun::TaskRerunError;
+    validate_operator_reason(&request.operator_reason)?;
+    let command_id = match request.command_id {
+        Some(id) if is_client_uuid7(id) => id,
+        Some(id) => return Err(TaskRerunError::InvalidCommandId { command_id: id }),
+        None => mint_task_id().map_err(SendValidationError::from)?,
+    };
+    let new_run_id = match request.new_task_run_id {
+        Some(id) if is_client_uuid7(id) => id,
+        Some(id) => return Err(SendValidationError::InvalidTaskRunId { id }.into()),
+        None => command_id,
+    };
+    Ok((command_id, new_run_id))
+}
+
+impl sealed::Sealed for RerunTaskRun {}
+
+impl CoreOperation for RerunTaskRun {
+    const CALL: CallName = CallName::Rerun;
+    const REFUSALS: &'static [RefusalCode] = RERUN_TASK_REFUSALS;
+    type Answer = TaskRerunAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(TaskRunId::new(self.request.source_task_run_id)))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(self.lost.clone())
+    }
+
+    /// Reads the source on the main pool, then writes the new run and the
+    /// operator command in one transaction. A repeat first looks for the
+    /// command by its id. A domain refusal of the rerun is a refusal of the
+    /// call, never an answer.
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, TaskRerunAnswer> {
+        Box::pin(async move {
+            let site = self.site();
+            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+            let config = PrepareSendConfig::default().with_codec(on.codec().as_ref());
+            let send_mode = match mode.copy {
+                CallCopy::First => SendMode::Fresh,
+                CallCopy::Repeat => SendMode::Repeat,
+            };
+            let answer = rerun_task(
+                pools.main(),
+                on.statement_log(),
+                Some(&pools),
+                &self.request,
+                &config,
+                send_mode,
+            )
+            .await
+            .map_err(|error| error.failure(&site))?;
+            match answer {
+                TaskRerunAnswer::Refused(refusal) => {
+                    Err(rerun_refusal_failure(refusal, self.new_run, mode.copy))
+                }
+                TaskRerunAnswer::Enqueued { .. }
+                | TaskRerunAnswer::KeyReplayed { .. }
+                | TaskRerunAnswer::AlreadyApplied { .. } => Ok(answer),
+            }
+        })
+    }
+}

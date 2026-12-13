@@ -975,6 +975,8 @@ fn holds_integer_out_of_range(text: &str) -> bool {
     false
 }
 
+pub(crate) mod resolve;
+
 #[cfg(test)]
 mod tests {
     use super::*;

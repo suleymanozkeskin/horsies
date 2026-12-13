@@ -31,6 +31,12 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
+mod caller_tx;
+
+pub(crate) use caller_tx::{
+    apply_send_in_caller, load_class_kinds, read_clock, resolve_period_ranges,
+};
+
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
     StatementLog,
@@ -43,6 +49,10 @@ use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
 };
+use crate::core::history::enqueue::resolve::{
+    bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
+    stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
+};
 use crate::core::history::enqueue::{
     PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
@@ -52,7 +62,7 @@ use crate::db::{
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
-static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
+pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
     "SELECT \
          horsies.horsies_now() AS db_now, \
@@ -62,7 +72,7 @@ static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     &[],
 );
 
-static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+pub(crate) static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "enqueue_load_retention_classes",
     "SELECT retention_class_id, family, kind \
      FROM horsies.horsies_retention_classes \
@@ -70,7 +80,7 @@ static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int2Array],
 );
 
-static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
+pub(crate) static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     "enqueue_resolve_period_ranges",
     "SELECT u.item_index, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
@@ -86,13 +96,13 @@ static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     ],
 );
 
-static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
+pub(crate) static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "enqueue_admit_id_ranges",
     "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 
-static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
+pub(crate) static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
     "enqueue_load_task_registrations",
     "SELECT \
          t.name, \
@@ -110,7 +120,7 @@ static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
-static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
+pub(crate) static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
     "enqueue_load_queues_by_name",
     "SELECT name, queue_id \
      FROM horsies.horsies_queues \
@@ -118,7 +128,7 @@ static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
-static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
+pub(crate) static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
     "enqueue_load_attempt_routes",
     "SELECT DISTINCT r.queue_id, r.execution_mode, r.route_id \
      FROM horsies.horsies_claim_routes r \
@@ -232,6 +242,12 @@ static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Int2,
     ],
+);
+
+static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
+    "enqueue_read_run_limit_max_open",
+    "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    &[ParameterType::Int4],
 );
 
 static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
@@ -629,13 +645,15 @@ pub enum SendTaskError {
     },
     #[error(
         "item {item_index} run limit {limit_name:?} (id {run_limit_id}) key {limit_key_digest} \
-         is full"
+         is full at {max_open} open runs"
     )]
     RunLimitFull {
         item_index: usize,
         run_limit_id: i32,
         limit_name: String,
         limit_key_digest: Uuid,
+        /// The most runs of one key that hold a place at once.
+        max_open: u32,
     },
     #[error("task_run_id {task_run_id} already exists")]
     TaskRunIdConflict { task_run_id: Uuid },
@@ -768,48 +786,6 @@ pub async fn send_task_batch(
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
     send_items_in_tx(pool, log, drain, &batch.items, mode).await
-}
-
-struct RegisteredTaskMeta {
-    task_name_id: i32,
-    kind: i16,
-    queue_id: Option<i16>,
-    execution_mode: Option<i16>,
-    options_id: i32,
-    run_limit_id: Option<i32>,
-    run_limit_scope: Option<i16>,
-    run_limit_name: Option<String>,
-}
-
-struct ResolvedTiming {
-    due_at: DateTime<Utc>,
-    is_delayed: bool,
-    deadline: Option<DateTime<Utc>>,
-    deadline_scope: Option<i16>,
-}
-
-struct PrelimTaskBinding {
-    task_name_id: i32,
-    options_id: i32,
-    effective_queue_id: i16,
-    execution_mode: i16,
-    run_limit_id: Option<i32>,
-    run_limit_name: Option<String>,
-    limit_key_digest: Option<Uuid>,
-}
-
-struct ResolvedItem {
-    index: usize,
-    due_at: DateTime<Utc>,
-    is_delayed: bool,
-    deadline: Option<DateTime<Utc>>,
-    deadline_scope: Option<i16>,
-    task_name_id: i32,
-    options_id: i32,
-    route_id: i32,
-    run_limit_id: Option<i32>,
-    run_limit_name: Option<String>,
-    limit_key_digest: Option<Uuid>,
 }
 
 struct PreparedInsertRow {
@@ -1208,121 +1184,9 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let stored_value_limit_opt: Option<i64> =
         column(&clock_row, &READ_CLOCK_AND_SETTINGS, "stored_value_limit")
             .map_err(BrokerError::from)?;
-    let Some(stored_value_limit_i64) = stored_value_limit_opt else {
-        return Err(SendTaskError::ClusterSettingsNotRegistered);
-    };
-    let stored_limit = usize::try_from(stored_value_limit_i64)
-        .unwrap_or(STORED_VALUE_MAXIMUM as usize)
-        .min(STORED_VALUE_MAXIMUM as usize);
+    let stored_limit = stored_limit_of(stored_value_limit_opt)?;
 
-    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS as i64);
-
-    let mut total_stored_bytes: usize = 0;
-    let mut resolved_times: Vec<ResolvedTiming> = Vec::with_capacity(items.len());
-
-    for (idx, item) in items.iter().enumerate() {
-        if item.encoded_input.len() > stored_limit {
-            return Err(SendTaskError::ValueOverRegisteredLimit {
-                item_index: idx,
-                actual_bytes: item.encoded_input.len(),
-                limit_bytes: stored_limit,
-            });
-        }
-        total_stored_bytes = total_stored_bytes.saturating_add(item.stored_bytes());
-        if total_stored_bytes > stored_limit {
-            return Err(SendTaskError::BatchTooLarge {
-                total_bytes: total_stored_bytes,
-                limit_bytes: stored_limit,
-            });
-        }
-
-        let Some(id_time) = uuid7_birth_at(item.task_run_id) else {
-            return Err(SendValidationError::InvalidTaskRunId {
-                id: item.task_run_id,
-            }
-            .into());
-        };
-        if mode == SendMode::Fresh {
-            let diff = if id_time >= db_now {
-                id_time - db_now
-            } else {
-                db_now - id_time
-            };
-            if diff > max_skew {
-                return Err(SendTaskError::ClientClockSkewTooLarge {
-                    item_index: idx,
-                    task_run_id: item.task_run_id,
-                    id_time,
-                    db_now,
-                });
-            }
-        }
-
-        let due_at = match item.due {
-            TaskSendDue::Immediate => db_now,
-            TaskSendDue::At(at) => at,
-            TaskSendDue::AfterDelay(delay) => {
-                let delta = ChronoDuration::from_std(delay).map_err(|_| {
-                    SendValidationError::DueTimeOverMaximum {
-                        delay_secs: delay.as_secs(),
-                    }
-                })?;
-                match db_now.checked_add_signed(delta) {
-                    Some(ts) => ts,
-                    None => {
-                        return Err(SendValidationError::DueTimeOverMaximum {
-                            delay_secs: delay.as_secs(),
-                        }
-                        .into());
-                    }
-                }
-            }
-        };
-        let is_delayed = due_at > db_now;
-
-        let (resolved_deadline, deadline_scope) = match item.deadline {
-            None => (None, None),
-            Some(TaskSendDeadline::At { instant, scope }) => {
-                if instant <= due_at {
-                    return Err(SendTaskError::DeadlineNotAfterDueTime {
-                        item_index: idx,
-                        due_at,
-                        deadline: instant,
-                    });
-                }
-                (Some(instant), Some(scope.to_db_code()))
-            }
-            Some(TaskSendDeadline::AfterDue { duration, scope }) => {
-                if duration.is_zero() {
-                    return Err(SendTaskError::DeadlineNotAfterDueTime {
-                        item_index: idx,
-                        due_at,
-                        deadline: due_at,
-                    });
-                }
-                let delta = ChronoDuration::from_std(duration)
-                    .map_err(|_| SendValidationError::DeadlineNotAfterDueTime)?;
-                let Some(instant) = due_at.checked_add_signed(delta) else {
-                    return Err(SendValidationError::DeadlineNotAfterDueTime.into());
-                };
-                if instant <= due_at {
-                    return Err(SendTaskError::DeadlineNotAfterDueTime {
-                        item_index: idx,
-                        due_at,
-                        deadline: instant,
-                    });
-                }
-                (Some(instant), Some(scope.to_db_code()))
-            }
-        };
-
-        resolved_times.push(ResolvedTiming {
-            due_at,
-            is_delayed,
-            deadline: resolved_deadline,
-            deadline_scope,
-        });
-    }
+    let resolved_times = resolve_item_timings(items, mode, db_now, stored_limit)?;
 
     // 2. Validate retention classes & admit period partition ranges (NS 1213354825).
     let unique_classes: Vec<i16> = items
@@ -1352,27 +1216,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         class_kinds.insert(cid, (family, kind));
     }
 
-    let mut period_indexes: Vec<i32> = Vec::new();
-    let mut period_classes: Vec<i16> = Vec::new();
-    let mut period_ids: Vec<Uuid> = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        match class_kinds.get(&item.retention_class_id).copied() {
-            Some((1, 1)) => {
-                period_indexes.push(i32::try_from(idx).unwrap_or(0));
-                period_classes.push(item.retention_class_id);
-                period_ids.push(item.task_run_id);
-            }
-            Some((1, 2)) => {
-                // Forever class: single permanent leaf, always open.
-            }
-            _ => {
-                return Err(SendTaskError::RetentionClassNotRegistered {
-                    item_index: idx,
-                    retention_class_id: item.retention_class_id,
-                });
-            }
-        }
-    }
+    let PeriodRequests {
+        indexes: period_indexes,
+        classes: period_classes,
+        ids: period_ids,
+    } = period_requests(items, &class_kinds)?;
 
     if !period_indexes.is_empty() {
         let range_rows = query_in(
@@ -1421,19 +1269,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             column(&admit_row, &ADMIT_ID_RANGES, "not_open").map_err(BrokerError::from)?;
         if !not_open.is_empty() {
             let not_open_set: BTreeSet<i32> = not_open.into_iter().collect();
-            let failing_idx = (0..items.len())
-                .find(|idx| {
-                    item_range_ids
-                        .get(idx)
-                        .is_some_and(|rid| not_open_set.contains(rid))
-                })
-                .unwrap_or(0);
-            let failing_rid = item_range_ids.get(&failing_idx).copied();
-            return Err(SendTaskError::IdRangeNotOpen {
-                item_index: failing_idx,
-                retention_class_id: items[failing_idx].retention_class_id,
-                range_id: failing_rid,
-            });
+            return Err(range_not_open(items, &item_range_ids, &not_open_set));
         }
     }
 
@@ -1517,78 +1353,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         }
     }
 
-    let mut needed_route_pairs: BTreeSet<(i16, i16)> = BTreeSet::new();
-    let mut prelim: Vec<PrelimTaskBinding> = Vec::with_capacity(items.len());
-
-    for (idx, item) in items.iter().enumerate() {
-        let Some(meta) = task_map.get(&item.task_name) else {
-            return Err(SendTaskError::TaskNotRegistered {
-                item_index: idx,
-                task_name: item.task_name.clone(),
-            });
-        };
-        if meta.kind != 1 {
-            return Err(SendTaskError::TaskNotQueued {
-                item_index: idx,
-                task_name: item.task_name.clone(),
-            });
-        }
-        let (Some(default_queue_id), Some(execution_mode)) = (meta.queue_id, meta.execution_mode)
-        else {
-            return Err(SendTaskError::TaskNotQueued {
-                item_index: idx,
-                task_name: item.task_name.clone(),
-            });
-        };
-
-        // Verify caller's declared run limit against registered task row.
-        let (resolved_limit_id, resolved_limit_name, resolved_limit_key) = match (
-            &item.declared_run_limit,
-            meta.run_limit_id,
-            meta.run_limit_scope,
-            &meta.run_limit_name,
-        ) {
-            (None, None, None, None) => (None, None, None),
-            (Some(decl), Some(reg_id), Some(reg_scope), Some(reg_name))
-                if decl.limit_name == *reg_name && decl.scope.as_i16() == reg_scope =>
-            {
-                (
-                    Some(reg_id),
-                    Some(reg_name.clone()),
-                    Some(decl.limit_key_digest),
-                )
-            }
-            _ => {
-                return Err(SendTaskError::RunLimitOfDefinitionDiffers {
-                    item_index: idx,
-                    task_name: item.task_name.clone(),
-                });
-            }
-        };
-
-        let effective_queue_id = match &item.queue_override {
-            None => default_queue_id,
-            Some(qname) => match queue_by_name.get(qname).copied() {
-                Some(qid) => qid,
-                None => {
-                    return Err(SendTaskError::QueueNotRegistered {
-                        item_index: idx,
-                        queue_name: qname.clone(),
-                    });
-                }
-            },
-        };
-        needed_route_pairs.insert((effective_queue_id, execution_mode));
-        prelim.push(PrelimTaskBinding {
-            task_name_id: meta.task_name_id,
-            options_id: meta.options_id,
-            effective_queue_id,
-            execution_mode,
-            run_limit_id: resolved_limit_id,
-            run_limit_name: resolved_limit_name,
-            limit_key_digest: resolved_limit_key,
-        });
-    }
+    let (prelim, needed_route_pairs) = bind_registrations(items, &task_map, &queue_by_name)?;
 
     let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
     let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
@@ -1613,33 +1378,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         route_map.insert((qid, mode_code), rid);
     }
 
-    let mut resolved: Vec<ResolvedItem> = Vec::with_capacity(items.len());
-    for (idx, (timing, meta)) in resolved_times.into_iter().zip(prelim).enumerate() {
-        let Some(route_id) = route_map
-            .get(&(meta.effective_queue_id, meta.execution_mode))
-            .copied()
-        else {
-            return Err(SendTaskError::QueueNotServedForTaskMode {
-                item_index: idx,
-                task_name: items[idx].task_name.clone(),
-                queue_id: meta.effective_queue_id,
-                execution_mode: meta.execution_mode,
-            });
-        };
-        resolved.push(ResolvedItem {
-            index: idx,
-            due_at: timing.due_at,
-            is_delayed: timing.is_delayed,
-            deadline: timing.deadline,
-            deadline_scope: timing.deadline_scope,
-            task_name_id: meta.task_name_id,
-            options_id: meta.options_id,
-            route_id,
-            run_limit_id: meta.run_limit_id,
-            run_limit_name: meta.run_limit_name,
-            limit_key_digest: meta.limit_key_digest,
-        });
-    }
+    let resolved = bind_routes(items, resolved_times, prelim, &route_map)?;
 
     // 4. Acquire limit-key advisory locks (NS 1213354828) in ascending lock-key
     //    order for non-delayed limited items BEFORE any in-flight row lock/write.
@@ -1947,11 +1686,14 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
                 match status.as_str() {
                     "REFUSED" => {
+                        let max_open =
+                            read_run_limit_max_open(tx, log, run_limit_id, deadline).await?;
                         return Err(SendTaskError::RunLimitFull {
                             item_index: r.index,
                             run_limit_id,
                             limit_name: r.run_limit_name.clone().unwrap_or_default(),
                             limit_key_digest,
+                            max_open,
                         });
                     }
                     "HELD" => {
@@ -2288,6 +2030,36 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         all_replayed: false,
         notice_routes,
         state7_drained,
+    })
+}
+
+/// The most runs of one key that hold a place of the run limit `run_limit_id`.
+///
+/// Errors: [`SendTaskError::Broker`] for a failed statement or a row that
+/// does not fit.
+async fn read_run_limit_max_open(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_limit_id: i32,
+    deadline: WorkDeadline,
+) -> Result<u32, SendTaskError> {
+    let rows = query_in(
+        tx,
+        log,
+        &READ_RUN_LIMIT_MAX_OPEN.bind().value(&run_limit_id).finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let row = one_row(rows, &READ_RUN_LIMIT_MAX_OPEN).map_err(BrokerError::from)?;
+    let max_open: i32 =
+        column(&row, &READ_RUN_LIMIT_MAX_OPEN, "max_open").map_err(BrokerError::from)?;
+    u32::try_from(max_open).map_err(|_| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: READ_RUN_LIMIT_MAX_OPEN.name(),
+            reason: format!("run limit max_open {max_open} is negative"),
+        })
+        .into()
     })
 }
 

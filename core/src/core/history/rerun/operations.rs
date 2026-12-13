@@ -371,11 +371,13 @@ fn map_rerun_send_error(err: SendTaskError) -> Result<TaskRerunAnswer, TaskRerun
             run_limit_id,
             limit_name,
             limit_key_digest,
+            max_open,
             ..
         } => Ok(TaskRerunAnswer::Refused(TaskRerunRefusal::RunLimitFull {
             run_limit_id,
             limit_name,
             limit_key_digest,
+            max_open,
         })),
         SendTaskError::IdRangeNotOpen {
             retention_class_id,

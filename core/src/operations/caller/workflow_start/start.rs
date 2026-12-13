@@ -1,0 +1,225 @@
+//! The operations `StartWorkflowInCaller` and `StartWorkflowBatchInCaller`:
+//! a start in the caller's transaction.
+//!
+//! A start takes the root start id lock and a key row that other writers can
+//! name, so it never runs in the caller's transaction: it is held as one row
+//! on the horsies database, or deferred into the outbox of a separate app
+//! database. The relay applies it after the caller's commit. The operations
+//! never commit and never roll back the caller's transaction.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::outbox::{
+    encode_start_batch_payload, encode_start_payload, hold_starts_in_caller, run_entries_of,
+    write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
+    HeldWrite, HeldWriteError,
+};
+use crate::client::Connected;
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::rerun::CallerTransaction;
+use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::runner::CallerRun;
+use crate::operations::caller::workflow_start::answer::{
+    held_failure, transaction_site, HeldCallAnswer,
+};
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::{sealed, CallName, CallerOperation, OperationFuture};
+use crate::refusal::{RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal_set;
+use crate::workflow_engine::start::{PreparedWorkflowStart, PreparedWorkflowStartBatch};
+use uuid::Uuid;
+
+/// What the held write of a start needs: the command, where it goes and the
+/// name that `call_answer` finds it under.
+struct HeldTarget<'a> {
+    database: &'a CallerDatabase,
+    main_database: &'a AppDatabaseName,
+}
+
+/// Writes `items` as the held row `held`, on the database `target` names.
+async fn write_held<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    target: &HeldTarget<'_>,
+    held: &HeldWrite<'_>,
+    items: &[PreparedWorkflowStart],
+) -> Result<HeldCallAnswer, HeldWriteError> {
+    match target.database {
+        CallerDatabase::Horsies => {
+            let caller_transaction = hold_starts_in_caller(run, held, items).await?;
+            Ok(HeldCallAnswer::SameDatabase {
+                call: DeferredCallRecord {
+                    app_database: target.main_database.clone(),
+                    storage: DeferredCallStorage::SameDbHeld,
+                    kind: held.kind,
+                    command_id: held.command_id,
+                    run_entries: run_entries_of(items),
+                },
+                caller_transaction_xid: caller_transaction.as_i64(),
+            })
+        }
+        CallerDatabase::App(outbox) => {
+            let call = write_outbox_row_in_caller(run, outbox, held, run_entries_of(items)).await?;
+            Ok(HeldCallAnswer::AppOutbox { call })
+        }
+    }
+}
+
+/// A start of one root workflow run in the caller's transaction (v9: Python
+/// `transaction.start`, TypeScript `transaction.start`, Rust
+/// `CallerTransaction::start`, `start_keyed` and the `OutboxTransaction`
+/// forms).
+#[derive(Debug, Clone)]
+pub struct StartWorkflowInCaller {
+    prepared: PreparedWorkflowStart,
+    database: CallerDatabase,
+    main_database: AppDatabaseName,
+}
+
+impl StartWorkflowInCaller {
+    /// The start of `prepared` in a transaction on `database`;
+    /// `main_database` is the name of the horsies database for its record.
+    pub fn new(
+        prepared: PreparedWorkflowStart,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            prepared,
+            database,
+            main_database,
+        }
+    }
+}
+
+impl sealed::Sealed for StartWorkflowInCaller {}
+
+impl CallerOperation for StartWorkflowInCaller {
+    const CALL: CallName = CallName::Start;
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[RefusalCode::CallerTransactionFailed],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+    type Answer = HeldCallAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            self.prepared.workflow_run_id,
+        )))
+    }
+
+    fn apply<'a, T: CallerTransaction>(
+        self,
+        _on: &'a Connected,
+        caller: &'a mut T,
+    ) -> OperationFuture<'a, Self::Answer> {
+        Box::pin(async move {
+            let site = transaction_site(Self::CALL);
+            let payload =
+                encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+            let held = HeldWrite {
+                command_id: self.prepared.workflow_run_id,
+                kind: CallerCommandKind::WorkflowStart,
+                payload: &payload,
+            };
+            let target = HeldTarget {
+                database: &self.database,
+                main_database: &self.main_database,
+            };
+            let mut run = CallerRun::new(caller);
+            write_held(
+                &mut run,
+                &target,
+                &held,
+                std::slice::from_ref(&self.prepared),
+            )
+            .await
+            .map_err(|error| held_failure(error, &site))
+        })
+    }
+}
+
+/// A start of 1 to 1,000 root workflow runs, all or none, in the caller's
+/// transaction (v9: `transaction.start_batch`).
+#[derive(Debug, Clone)]
+pub struct StartWorkflowBatchInCaller {
+    prepared: PreparedWorkflowStartBatch,
+    database: CallerDatabase,
+    main_database: AppDatabaseName,
+}
+
+impl StartWorkflowBatchInCaller {
+    /// The start of the batch `prepared` in a transaction on `database`.
+    pub fn new(
+        prepared: PreparedWorkflowStartBatch,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            prepared,
+            database,
+            main_database,
+        }
+    }
+
+    /// The id of the held row: the run id of the first item.
+    fn command_id(&self) -> Uuid {
+        self.prepared
+            .items
+            .first()
+            .map_or_else(Uuid::nil, |item| item.workflow_run_id)
+    }
+}
+
+impl sealed::Sealed for StartWorkflowBatchInCaller {}
+
+impl CallerOperation for StartWorkflowBatchInCaller {
+    const CALL: CallName = CallName::StartBatch;
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[
+            RefusalCode::BatchItemRefused,
+            RefusalCode::CallerTransactionFailed,
+        ],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+    type Answer = HeldCallAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn apply<'a, T: CallerTransaction>(
+        self,
+        _on: &'a Connected,
+        caller: &'a mut T,
+    ) -> OperationFuture<'a, Self::Answer> {
+        Box::pin(async move {
+            let site = transaction_site(Self::CALL);
+            let payload =
+                encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+            let held = HeldWrite {
+                command_id: self.command_id(),
+                kind: CallerCommandKind::WorkflowStartBatch,
+                payload: &payload,
+            };
+            let target = HeldTarget {
+                database: &self.database,
+                main_database: &self.main_database,
+            };
+            let mut run = CallerRun::new(caller);
+            write_held(&mut run, &target, &held, &self.prepared.items)
+                .await
+                .map_err(|error| held_failure(error, &site))
+        })
+    }
+}
