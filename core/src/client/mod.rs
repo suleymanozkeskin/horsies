@@ -11,16 +11,28 @@
 )]
 
 pub mod attempt;
+pub mod client_core;
 pub mod config;
+pub mod connect_stage;
 pub mod connected;
+pub mod creating;
 pub mod defaults;
 pub mod faults;
+pub mod guards;
+pub mod serve;
 
 pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowBound, RowShape, SqlStateCode, SqlStateOf, StatementValue,
 };
 pub use attempt::{AttemptHandle, AttemptTransport};
+pub use client_core::ClientCore;
+pub use connect_stage::ConnectWait;
+pub use creating::{run_creation_of, RunCreation};
+pub use guards::{
+    check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread,
+};
+pub use serve::ServeRefused;
 pub use config::{
     ClientConfig, ClientConfigData, ConnectInputs, ConnectInputsRefused, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, TelemetrySettings,
