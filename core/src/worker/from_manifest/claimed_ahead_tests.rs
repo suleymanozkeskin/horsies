@@ -159,7 +159,11 @@ impl AheadFixture {
         }
     }
 
-    /// Waits until one attempt is begun and the other two are claimed.
+    /// Waits until one attempt is begun and the other two are claimed. The
+    /// tasks are sent one after the other while the worker runs, so the
+    /// claim passes take them one by one: the second claim comes after the
+    /// begin of the first attempt, by as long as the sends take. Each state
+    /// is waited for, up to `STATE_WAIT`.
     async fn until_one_runs_and_two_wait(&self) {
         until_count(
             &self.database,
@@ -169,7 +173,14 @@ impl AheadFixture {
             1,
         )
         .await;
-        assert_eq!(count_of(&self.database, COUNT_CLAIMED, &self.ids).await, 2);
+        until_count(
+            &self.database,
+            "the other two attempts are claimed ahead",
+            COUNT_CLAIMED,
+            &self.ids,
+            2,
+        )
+        .await;
     }
 }
 
