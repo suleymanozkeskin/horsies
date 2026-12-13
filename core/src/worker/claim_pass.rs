@@ -115,6 +115,10 @@ pub struct PreparedBegunAttempt {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The codec root of the task run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]): every value that the
+    /// attempt writes is encoded under it.
+    pub tree_root: Uuid,
     /// Plain decoded input bytes (`None` when `ValueCodec` reported `ValueErased`).
     pub decoded_input: Option<Vec<u8>>,
     pub options_encoded: Vec<u8>,
@@ -151,6 +155,8 @@ pub struct ReadAttempt {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The codec root of the task run's tree.
+    pub tree_root: Uuid,
     pub step_seq: Option<i32>,
     /// The attempt that this attempt replaces, as its superseded attempt
     /// row stores it.
@@ -419,6 +425,7 @@ pub(crate) async fn run_claim_and_begin_pass(
             trace_id: input_row.trace_id,
             trace_carrier: input_row.trace_carrier.clone(),
             rerun_root_task_run_id: input_row.rerun_root_task_run_id,
+            tree_root: input_row.tree_root,
             step_seq: input_row.step_seq,
             replaced_attempt: input_row.replaced_attempt,
         };
@@ -607,7 +614,7 @@ async fn claimed_input(
     let owner = StoredTaskInputOwner {
         task_run_id: entry.task_run_id,
         origin,
-        workflow_run_id: entry.workflow_run_id,
+        tree_root: input_row.tree_root,
         schedule_name: input_row.schedule_name.as_deref(),
     };
     match owner.input_form() {
@@ -700,6 +707,7 @@ fn build_prepared(
         trace_id,
         trace_carrier,
         rerun_root_task_run_id,
+        tree_root,
         step_seq,
         replaced_attempt,
     } = read;
@@ -735,6 +743,7 @@ fn build_prepared(
         trace_id,
         trace_carrier,
         rerun_root_task_run_id,
+        tree_root,
         decoded_input,
         options_encoded,
         stop_requested_before_launch,

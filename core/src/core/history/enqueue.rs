@@ -37,7 +37,7 @@ use crate::core::task::execution::{
 };
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 
 /// When a task run becomes due to be claimed.
@@ -567,7 +567,8 @@ fn prepare_single_item(
                 }
             })?;
             let key_digest = task_key_digest(&item.task_name, &once.key);
-            let key_ctx = CodecContext::new(CodecRole::KeyText, task_run_id);
+            let key_ctx =
+                CodecContext::new(CodecRole::KeyText, value_tree_root(None, None, task_run_id));
             let encoded_key_text = encode_stored_bytes(
                 config.codec,
                 once.key.as_bytes(),
@@ -593,7 +594,7 @@ fn prepare_single_item(
 
     // 3. Encode input bytes through ValueCodec with role Input and effective stored limit.
     let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
-    let input_ctx = CodecContext::new(CodecRole::Input, task_run_id);
+    let input_ctx = CodecContext::new(CodecRole::Input, value_tree_root(None, None, task_run_id));
     let encoded_input = encode_stored_bytes(
         config.codec,
         &item.plain_input,

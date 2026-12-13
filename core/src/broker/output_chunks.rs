@@ -27,6 +27,7 @@ use crate::broker::core_rows::{
     checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
 use crate::core::defaults::{
     OUTPUT_CHUNK_BYTES_MAXIMUM, OUTPUT_READ_BYTES_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM,
 };
@@ -77,7 +78,8 @@ pub struct AppendOutputChunkRequest {
     pub seq: i32,
     /// Plain chunk bytes prior to [`ValueCodec`] framing (must be non-empty).
     pub data: Vec<u8>,
-    /// Root UUID passed to [`ValueCodec`] (defaults to `fence.task_run_id`).
+    /// Root UUID passed to [`ValueCodec`]. `None` reads the task run's codec root
+    /// ([`crate::core::value_codec::value_tree_root`]) from its rows.
     pub codec_root: Option<Uuid>,
 }
 
@@ -129,7 +131,8 @@ pub struct ReadOutputChunksRequest {
     pub max_chunks: usize,
     /// Maximum total decoded+stored payload bytes returned in one call (`1..=OUTPUT_READ_BYTES_MAXIMUM`).
     pub max_bytes: usize,
-    /// Root UUID passed to [`ValueCodec`] (defaults to `task_run_id`).
+    /// Root UUID passed to [`ValueCodec`]. `None` reads the task run's codec root
+    /// ([`crate::core::value_codec::value_tree_root`]) from its rows.
     pub codec_root: Option<Uuid>,
 }
 
@@ -230,7 +233,24 @@ pub async fn append_output_chunk(
         return Err(OutputChunkError::EmptyChunk);
     }
 
-    let root = request.codec_root.unwrap_or(request.fence.task_run_id);
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &OUTPUT_CHECKOUT_TAG, deadline).await?;
+    let root = match codec_root_of_task_run_on(
+        &mut conn,
+        log,
+        request.fence.task_run_id,
+        request.retention_class_id,
+        request.codec_root,
+        deadline,
+    )
+    .await?
+    {
+        CodecRootRead::Root(root) => root,
+        CodecRootRead::LeafMissing { leaf_name } => {
+            return Ok(AppendOutputOutcome::MissingLeaf { leaf_name });
+        }
+    };
+    drop(conn);
     let ctx = CodecContext::new(CodecRole::OutputChunk, root);
     let stored = encode_stored_bytes(
         codec,
@@ -681,7 +701,28 @@ pub async fn read_output_chunks(
 
     tx.commit(deadline).await.map_err(BrokerError::from)?;
 
-    let root = request.codec_root.unwrap_or(request.task_run_id);
+    if rows.is_empty() {
+        return Ok(ReadOutputOutcome::Chunks {
+            chunks: Vec::new(),
+            has_more: false,
+            attempt_ended,
+        });
+    }
+    let root = match codec_root_of_task_run_on(
+        &mut conn,
+        log,
+        request.task_run_id,
+        request.retention_class_id,
+        request.codec_root,
+        deadline,
+    )
+    .await?
+    {
+        CodecRootRead::Root(root) => root,
+        CodecRootRead::LeafMissing { leaf_name } => {
+            return Ok(ReadOutputOutcome::MissingLeaf { leaf_name });
+        }
+    };
     let ctx = CodecContext::new(CodecRole::OutputChunk, root);
 
     let mut chunks = Vec::with_capacity(rows.len().min(request.max_chunks));

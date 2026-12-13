@@ -261,7 +261,10 @@ pub struct EndTaskRunItem {
     /// True when the caller already knows whether the task run carries an
     /// idempotency key (`key_digest = None` means unkeyed, skipping leaf lookup).
     pub key_digest_known: bool,
-    /// Optional run-tree root UUID passed to [`ValueCodec`] (defaults to `task_run_id`).
+    /// The codec root of the task run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]) that the producer knows.
+    /// `None` is for an item that writes no stored value, or for a task run
+    /// that is its own root.
     pub codec_root: Option<Uuid>,
     pub kind: EndTaskRunKind,
 }

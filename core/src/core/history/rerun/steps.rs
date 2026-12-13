@@ -26,7 +26,7 @@ use crate::core::history::reads::{
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodecError, ValueErased,
+    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodecError, ValueErased,
 };
 use crate::db::StatementFailure;
 
@@ -427,6 +427,10 @@ pub fn prepare_task_rerun_from_source(
         lineage.rerun_root_task_run_id,
     );
 
+    // Every value of a rerun is encoded under the first task run of its chain: the
+    // root of the rerun tree (the erasure of the chain destroys that one key).
+    let codec_root = value_tree_root(None, Some(lineage.rerun_root_task_run_id), new_task_run_id);
+
     // Optional Once(key, keep) / Once.forever(key): digest plain key, then encode key_text.
     let once = match &request.once {
         None => None,
@@ -447,7 +451,7 @@ pub fn prepare_task_rerun_from_source(
                 }
             })?;
             let key_digest = task_key_digest(&run.task_name, &once.key);
-            let key_ctx = CodecContext::new(CodecRole::KeyText, new_task_run_id);
+            let key_ctx = CodecContext::new(CodecRole::KeyText, codec_root);
             let encoded_key_text = encode_stored_bytes(
                 config.codec,
                 once.key.as_bytes(),
@@ -474,9 +478,9 @@ pub fn prepare_task_rerun_from_source(
         }
     };
 
-    // Re-encode plain input under the NEW rerun's task_run_id codec context.
+    // Re-encode plain input under the codec root of the rerun tree.
     let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
-    let input_ctx = CodecContext::new(CodecRole::Input, new_task_run_id);
+    let input_ctx = CodecContext::new(CodecRole::Input, codec_root);
     let encoded_input = encode_stored_bytes(
         config.codec,
         &plain_input,

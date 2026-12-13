@@ -20,7 +20,7 @@ use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
+use crate::core::value_codec::{decode_stored_bytes, value_tree_root, CodecContext, CodecRole};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::host::{StoredValueOwner, WorkflowCodeKey};
@@ -135,7 +135,11 @@ async fn outcome_findings(
         for row in &query_on(conn, log, &read, deadline).await? {
             let run_id: Uuid = column(row, &TASK_OUTCOME_SAMPLE, "task_run_id")?;
             let stored: Vec<u8> = column(row, &TASK_OUTCOME_SAMPLE, "result")?;
-            let codec_root: Uuid = column(row, &TASK_OUTCOME_SAMPLE, "codec_root")?;
+            let owner_root: Option<Uuid> =
+                column(row, &TASK_OUTCOME_SAMPLE, "owner_root_workflow_run_id")?;
+            let chain_root: Option<Uuid> =
+                column(row, &TASK_OUTCOME_SAMPLE, "rerun_root_task_run_id")?;
+            let codec_root = value_tree_root(owner_root, chain_root, run_id);
             let context = CodecContext::new(CodecRole::Output, codec_root);
             findings.extend(mismatch_finding(
                 inputs,

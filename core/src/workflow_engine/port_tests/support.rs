@@ -110,7 +110,9 @@ pub(crate) struct TaskExecContext {
     pub(crate) task_run_id: Uuid,
     pub(crate) task_name: String,
     pub(crate) workflow_run_id: Option<Uuid>,
-    pub(crate) root_workflow_run_id: Uuid,
+    /// The codec root of the task run's tree, as the claim read gives it
+    /// ([`crate::core::value_codec::value_tree_root`]).
+    pub(crate) tree_root: Uuid,
     pub(crate) attempt: i16,
     /// Raw stored `horsies_task_runs.input` bytes exactly as written by the engine.
     pub(crate) raw_input: Vec<u8>,
@@ -951,28 +953,11 @@ impl GraphTestHarness {
             other => panic!("unexpected begin_attempt_batch outcome: {other:?}"),
         }
 
-        let root_workflow_run_id = match attempt.workflow_run_id {
-            Some(wf_id) => match read_workflow_run(
-                &self.pool,
-                StatementLog::Off,
-                wf_id,
-                Some(attempt.retention_class_id),
-                None,
-            )
-            .await
-            .expect("read owning workflow run")
-            {
-                WorkflowReadOutcome::Found(detail) => detail.run.root_workflow_run_id,
-                other => panic!("owning workflow run {wf_id} not found: {other:?}"),
-            },
-            None => attempt.task_run_id,
-        };
-
         let ctx = TaskExecContext {
             task_run_id: attempt.task_run_id,
             task_name: attempt.task_name.clone(),
             workflow_run_id: attempt.workflow_run_id,
-            root_workflow_run_id,
+            tree_root: input_row.tree_root,
             attempt: attempt.attempt,
             raw_input: input_row.input.clone(),
         };
@@ -1025,7 +1010,7 @@ impl GraphTestHarness {
             exit_facts: None,
             key_digest: None,
             key_digest_known: true,
-            codec_root: Some(running.ctx.root_workflow_run_id),
+            codec_root: Some(running.ctx.tree_root),
             kind,
         };
         end_task_run_batch(

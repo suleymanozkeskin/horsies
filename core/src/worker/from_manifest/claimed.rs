@@ -124,6 +124,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
             Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
             None => StoredTraceId::NoTraceId,
         },
+        tree_root: attempt.tree_root,
     }
 }
 

@@ -36,6 +36,10 @@ use crate::broker::published_values::{
     ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome,
 };
 use crate::broker::registries::RetentionFamily;
+use crate::broker::value_tree_root::{
+    root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql, TaskRunTreeFacts,
+    TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
+};
 use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
 use crate::core::history::identity::keys::task_key_digest;
@@ -272,19 +276,9 @@ pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
 pub(crate) fn build_task_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT t.id, t.retention_class_id, t.origin, t.workflow_run_id, \
-                sn.name AS schedule_name, t.input \
+                t.rerun_root_task_run_id, sn.name AS schedule_name, t.input \
          FROM horsies.{leaf_name} t \
          LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
-         WHERE t.id = $1 AND t.retention_class_id = $2"
-    )
-}
-
-/// Builds the leaf-named workflow-owner probe on `horsies_task_runs_<leaf>`.
-/// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
-pub(crate) fn build_task_run_owner_by_id_sql(leaf_name: &str) -> String {
-    format!(
-        "SELECT t.workflow_run_id \
-         FROM horsies.{leaf_name} t \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -433,6 +427,105 @@ async fn probe_leaf_with_savepoint(
             Ok(LeafQueryOutcome::MissingLeaf)
         }
         Err(failure) => Err(BrokerError::from(failure)),
+    }
+}
+
+/// The tree facts of the task run row `row` of [`task_run_tree_facts_sql`].
+fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
+    Ok(TaskRunTreeFacts {
+        workflow_run_id: decode_col(row, TASK_RUN_TREE_FACTS_STATEMENT, "workflow_run_id")?,
+        rerun_root_task_run_id: decode_col(
+            row,
+            TASK_RUN_TREE_FACTS_STATEMENT,
+            "rerun_root_task_run_id",
+        )?,
+    })
+}
+
+/// The codec root of a task run in `tx` (the rule of
+/// [`crate::core::value_codec::value_tree_root`]): for a run that a workflow
+/// run owns, the root of that workflow run is read from its leaf, in the
+/// retention class of the task run.
+///
+/// Errors: a missing leaf or a missing workflow run row of an owned task run
+/// is a contract defect of the stored data (`HistoryReadContract`).
+async fn tree_root_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    deadline: WorkDeadline,
+) -> Result<Uuid, BrokerError> {
+    let Some(workflow_run_id) = facts.workflow_run_id else {
+        return Ok(root_of_task_run(task_run_id, facts, None));
+    };
+    let leaf = retention_leaf_name("horsies_workflow_runs", workflow_run_id, class_id, meta)?;
+    let sql = workflow_run_root_sql(&leaf);
+    match probe_leaf_with_savepoint(
+        tx,
+        log,
+        WORKFLOW_RUN_ROOT_STATEMENT,
+        &sql,
+        workflow_run_id,
+        class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafQueryOutcome::Rows(rows) => {
+            let Some(row) = rows.first() else {
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "task run {task_run_id} names workflow run {workflow_run_id}, which has no row in {leaf}"
+                )));
+            };
+            let owner_root: Option<Uuid> =
+                decode_col(row, WORKFLOW_RUN_ROOT_STATEMENT, "root_workflow_run_id")?;
+            Ok(root_of_task_run(task_run_id, facts, owner_root))
+        }
+        LeafQueryOutcome::MissingLeaf => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} names workflow run {workflow_run_id}, whose leaf {leaf} does not exist"
+        ))),
+    }
+}
+
+/// The codec root of the task run `task_run_id` of the retention class
+/// `class_id`, from its own row (see [`tree_root_in`]). The row must exist: the
+/// caller read an end row of the same task run in the same snapshot.
+async fn read_task_run_tree_root_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    deadline: WorkDeadline,
+) -> Result<Uuid, BrokerError> {
+    let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+    let sql = task_run_tree_facts_sql(&leaf);
+    match probe_leaf_with_savepoint(
+        tx,
+        log,
+        TASK_RUN_TREE_FACTS_STATEMENT,
+        &sql,
+        task_run_id,
+        class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafQueryOutcome::Rows(rows) => {
+            let Some(row) = rows.first() else {
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "task run {task_run_id} has an end row and no row in {leaf}"
+                )));
+            };
+            let facts = tree_facts_of_row(row)?;
+            tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await
+        }
+        LeafQueryOutcome::MissingLeaf => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} has an end row and its leaf {leaf} does not exist"
+        ))),
     }
 }
 
@@ -746,7 +839,7 @@ fn decode_superseded_attempt_row(
     })
 }
 
-/// Locates a task run's `(retention_class_id, RetentionClassMeta, default_codec_root)`
+/// Locates a task run's `(retention_class_id, RetentionClassMeta, codec root)`
 /// inside an already-open `REPEATABLE READ` transaction, recording any candidate
 /// classes whose leaf hit `42P01`.
 async fn locate_task_run_class_in(
@@ -761,11 +854,11 @@ async fn locate_task_run_class_in(
     let candidates = load_candidate_classes_in(tx, log, family, known_class_id, deadline).await?;
     for (class_id, meta) in candidates {
         let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
-        let sql = build_task_run_owner_by_id_sql(&leaf);
+        let sql = task_run_tree_facts_sql(&leaf);
         match probe_leaf_with_savepoint(
             tx,
             log,
-            "history_reads_locate_owner",
+            TASK_RUN_TREE_FACTS_STATEMENT,
             &sql,
             task_run_id,
             class_id,
@@ -778,10 +871,10 @@ async fn locate_task_run_class_in(
             }
             LeafQueryOutcome::Rows(rows) => {
                 if let Some(row) = rows.first() {
-                    let wf_id: Option<Uuid> =
-                        decode_col(row, "history_reads_locate_owner", "workflow_run_id")?;
-                    let default_root = wf_id.unwrap_or(task_run_id);
-                    return Ok((Some((class_id, meta, default_root)), missing_leaf_classes));
+                    let facts = tree_facts_of_row(row)?;
+                    let root =
+                        tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?;
+                    return Ok((Some((class_id, meta, root)), missing_leaf_classes));
                 }
             }
         }
@@ -920,8 +1013,17 @@ pub async fn read_task_run_detail(
             }
             LeafQueryOutcome::Rows(end_rows) => {
                 if let Some(end_row) = end_rows.first() {
-                    let codec_root =
-                        codec_root_override.unwrap_or_else(|| run.default_codec_root());
+                    let codec_root = match codec_root_override {
+                        Some(explicit) => explicit,
+                        None => {
+                            let facts = TaskRunTreeFacts {
+                                workflow_run_id: run.workflow_run_id,
+                                rerun_root_task_run_id: run.rerun_root_task_run_id,
+                            };
+                            tree_root_in(&mut tx, log, task_run_id, class_id, meta, facts, deadline)
+                                .await?
+                        }
+                    };
                     let end = decode_task_run_end_row(end_row, codec, codec_root)?;
                     roll_back(tx, deadline).await?;
                     return Ok(TaskReadOutcome::Found(TaskRunDetail {
@@ -1010,8 +1112,21 @@ pub async fn read_task_run_input(
                 if let Some(row) = rows.first() {
                     let origin_raw: i16 =
                         decode_col(row, "history_reads_task_run_input_by_id", "origin")?;
-                    let wf_id: Option<Uuid> =
-                        decode_col(row, "history_reads_task_run_input_by_id", "workflow_run_id")?;
+                    let facts = TaskRunTreeFacts {
+                        workflow_run_id: decode_col(
+                            row,
+                            "history_reads_task_run_input_by_id",
+                            "workflow_run_id",
+                        )?,
+                        rerun_root_task_run_id: decode_col(
+                            row,
+                            "history_reads_task_run_input_by_id",
+                            "rerun_root_task_run_id",
+                        )?,
+                    };
+                    let tree_root =
+                        tree_root_in(&mut tx, log, task_run_id, class_id, meta, facts, deadline)
+                            .await?;
                     let schedule_name: Option<String> =
                         decode_col(row, "history_reads_task_run_input_by_id", "schedule_name")?;
                     let raw_input: Vec<u8> =
@@ -1022,7 +1137,7 @@ pub async fn read_task_run_input(
                     let owner = StoredTaskInputOwner {
                         task_run_id,
                         origin,
-                        workflow_run_id: wf_id,
+                        tree_root,
                         schedule_name: schedule_name.as_deref(),
                     };
                     let (input, codec_root) = match owner.input_form() {
@@ -1035,7 +1150,7 @@ pub async fn read_task_run_input(
                         StoredInputForm::SubjectReference => {
                             let input =
                                 hook_input_in(&mut tx, log, &raw_input, codec, deadline).await?;
-                            (input, codec_root_override.unwrap_or(owner.tree_root()))
+                            (input, codec_root_override.unwrap_or(owner.tree_root))
                         }
                     };
                     roll_back(tx, deadline).await?;
@@ -1138,34 +1253,19 @@ pub async fn read_task_run_end(
             }
             LeafQueryOutcome::Rows(rows) => {
                 if let Some(end_row) = rows.first() {
-                    let origin_raw: i16 =
-                        decode_col(end_row, "history_reads_task_run_end_by_id", "origin")?;
-                    let codec_root = if let Some(explicit) = codec_root_override {
-                        explicit
-                    } else if matches!(origin_raw, 4..=6) {
-                        let runs_leaf =
-                            retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
-                        let owner_sql = build_task_run_owner_by_id_sql(&runs_leaf);
-                        match probe_leaf_with_savepoint(
-                            &mut tx,
-                            log,
-                            "history_reads_locate_owner",
-                            &owner_sql,
-                            task_run_id,
-                            class_id,
-                            deadline,
-                        )
-                        .await?
-                        {
-                            LeafQueryOutcome::Rows(owner_rows) => owner_rows
-                                .first()
-                                .and_then(|r| r.try_get::<_, Option<Uuid>>("workflow_run_id").ok())
-                                .flatten()
-                                .unwrap_or(task_run_id),
-                            LeafQueryOutcome::MissingLeaf => task_run_id,
+                    let codec_root = match codec_root_override {
+                        Some(explicit) => explicit,
+                        None => {
+                            read_task_run_tree_root_in(
+                                &mut tx,
+                                log,
+                                task_run_id,
+                                class_id,
+                                meta,
+                                deadline,
+                            )
+                            .await?
                         }
-                    } else {
-                        task_run_id
                     };
                     let end = decode_task_run_end_row(end_row, codec, codec_root)?;
                     roll_back(tx, deadline).await?;

@@ -270,7 +270,7 @@ fn prepare_preserves_chain_root_reframes_codec_and_never_copies_source_trace() {
     let decoded = decode_stored_bytes(
         Some(&codec),
         &prepared.send.encoded_input,
-        &CodecContext::new(CodecRole::Input, prepared.send.task_run_id),
+        &CodecContext::new(CodecRole::Input, prepared.lineage.rerun_root_task_run_id),
     )
     .unwrap();
     assert_eq!(decoded, b"{\"order\":7}");

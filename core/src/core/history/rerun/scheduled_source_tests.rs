@@ -205,8 +205,8 @@ async fn the_rerun_of_a_scheduled_task_run_decodes_its_source_input_under_the_sc
     assert_eq!(read.input, DecodedValue::Decoded(PLAIN_INPUT.to_vec()));
     assert_eq!(
         codec.decoded_under().last(),
-        Some(&CodecContext::new(CodecRole::Input, new_task_run_id)),
-        "the rerun stores the input under its own root"
+        Some(&CodecContext::new(CodecRole::Input, source)),
+        "the rerun stores the input under the root of its chain"
     );
     assert_the_rerun_packs_its_source(&fx, new_task_run_id, source).await;
 }

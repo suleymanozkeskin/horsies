@@ -23,7 +23,7 @@ use crate::broker::registries::{
     RegistrationRequest, RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 
@@ -361,7 +361,9 @@ pub(super) async fn codec_findings(
     for row in &rows {
         let task_run_id: Uuid = column(row, &RESULT_SAMPLE, "task_run_id")?;
         let stored: Vec<u8> = column(row, &RESULT_SAMPLE, "result")?;
-        let codec_root: Uuid = column(row, &RESULT_SAMPLE, "codec_root")?;
+        let owner_root: Option<Uuid> = column(row, &RESULT_SAMPLE, "owner_root_workflow_run_id")?;
+        let chain_root: Option<Uuid> = column(row, &RESULT_SAMPLE, "rerun_root_task_run_id")?;
+        let codec_root = value_tree_root(owner_root, chain_root, task_run_id);
         let context = CodecContext::new(CodecRole::Output, codec_root);
         match decode_stored_bytes(codec, &stored, &context) {
             Ok(_plain) => {}

@@ -34,6 +34,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
+use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
@@ -98,7 +99,8 @@ pub struct PublishTaskValueRequest {
     pub value_name_id: i32,
     /// Plain canonical value bytes prior to [`ValueCodec`] framing.
     pub value: Vec<u8>,
-    /// Root UUID passed to [`ValueCodec`] (defaults to `fence.task_run_id`).
+    /// Root UUID passed to [`ValueCodec`]. `None` reads the task run's codec
+    /// root ([`crate::core::value_codec::value_tree_root`]) from its rows.
     pub codec_root: Option<Uuid>,
     /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
     pub stored_value_limit: Option<usize>,
@@ -204,12 +206,25 @@ pub async fn publish_task_value(
         });
     }
 
-    let root = request.codec_root.unwrap_or(request.fence.task_run_id);
-    let ctx = CodecContext::new(CodecRole::PublishedValue, root);
-    let stored = encode_stored_bytes(codec, &request.value, &ctx, request.stored_value_limit)?;
-
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
+    let root = match codec_root_of_task_run_on(
+        &mut conn,
+        log,
+        request.fence.task_run_id,
+        request.retention_class_id,
+        request.codec_root,
+        deadline,
+    )
+    .await?
+    {
+        CodecRootRead::Root(root) => root,
+        CodecRootRead::LeafMissing { leaf_name } => {
+            return Ok(PublishTaskValueOutcome::MissingLeaf { leaf_name });
+        }
+    };
+    let ctx = CodecContext::new(CodecRole::PublishedValue, root);
+    let stored = encode_stored_bytes(codec, &request.value, &ctx, request.stored_value_limit)?;
     let leaf_name = resolve_leaf_on(
         &mut conn,
         log,
@@ -395,12 +410,22 @@ pub async fn read_published_value(
     let Some(row) = rows.first() else {
         return Ok(ReadPublishedValueOutcome::NotPublishedYet);
     };
-    let parsed = decode_published_row(
-        row,
-        "published_values_read_one_leaf",
-        codec,
-        codec_root.unwrap_or(task_run_id),
-    )?;
+    let root = match codec_root_of_task_run_on(
+        &mut conn,
+        log,
+        task_run_id,
+        retention_class_id,
+        codec_root,
+        deadline,
+    )
+    .await?
+    {
+        CodecRootRead::Root(root) => root,
+        CodecRootRead::LeafMissing { leaf_name } => {
+            return Ok(ReadPublishedValueOutcome::MissingLeaf { leaf_name });
+        }
+    };
+    let parsed = decode_published_row(row, "published_values_read_one_leaf", codec, root)?;
     Ok(ReadPublishedValueOutcome::Found(parsed))
 }
 
@@ -454,7 +479,24 @@ pub async fn read_all_published_values(
         Err(failure) => return Err(BrokerError::from(failure).into()),
     };
 
-    let root = codec_root.unwrap_or(task_run_id);
+    if rows.is_empty() {
+        return Ok(ReadAllPublishedValuesOutcome::Values(Vec::new()));
+    }
+    let root = match codec_root_of_task_run_on(
+        &mut conn,
+        log,
+        task_run_id,
+        retention_class_id,
+        codec_root,
+        deadline,
+    )
+    .await?
+    {
+        CodecRootRead::Root(root) => root,
+        CodecRootRead::LeafMissing { leaf_name } => {
+            return Ok(ReadAllPublishedValuesOutcome::MissingLeaf { leaf_name });
+        }
+    };
     let mut values = Vec::with_capacity(rows.len());
     for row in &rows {
         values.push(decode_published_row(
