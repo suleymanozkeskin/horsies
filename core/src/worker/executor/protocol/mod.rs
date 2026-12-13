@@ -70,8 +70,7 @@
 //! forms of the lease are as before. A frame with the old tag or field is
 //! malformed.
 //!
-//! Version 7 kept the framing and the content of version 6, and added the stop reason `START_REFUSED`
-//! ([`StopReason::StartRefused`]): the start statement of the run failed
+//! Version 7 kept the framing and the content of version 6, and added the stop reason `START_REFUSED`: the start statement of the run failed
 //! with a cause that no resend clears, and no task code ran. The worker
 //! charges the attempt `START_REFUSED` under the retry policy of the task. A
 //! shared child ends only that run and serves on; an isolated child sends
@@ -201,7 +200,7 @@ pub use child_frames::{
     IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
     ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, StopReason, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
+    ShortageErrno, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
     WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};

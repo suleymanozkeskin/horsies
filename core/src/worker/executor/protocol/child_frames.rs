@@ -43,41 +43,6 @@ pub enum ReportedBootCause {
     ThreadStartRefused,
 }
 
-/// Why a child stopped before it ran task code. The start's miss path wrote
-/// what each case needs, except for `OwnershipUnconfirmed`, whose unstarted
-/// attempt the parent releases, and `StartRefused`, whose attempt the parent
-/// charges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
-pub enum StopReason {
-    /// The row is not CLAIMED by this worker at this claim generation.
-    ClaimLost,
-    /// The start was not confirmed: the start statement failed with an error
-    /// that may clear (a lost reply, or its bound cancelled it), its miss
-    /// path failed, or a resume raced the start on each attempt. The start
-    /// may have committed, so the row is CLAIMED or RUNNING. The parent
-    /// returns the unstarted attempt to the queue with no attempt charged,
-    /// fenced on the claim generation.
-    OwnershipUnconfirmed,
-    /// The start statement failed with a cause that no resend clears: the
-    /// server refused it for good (for example a constraint, a trigger, or a
-    /// refusal of the function), or its answer does not decode. No task code
-    /// ran; the start may have committed, so the row is CLAIMED or RUNNING.
-    /// The parent charges the attempt `START_REFUSED` under the retry policy
-    /// of the task, fenced on the claim generation.
-    StartRefused,
-    /// The workflow of the task is PAUSED or CANCELLED.
-    WorkflowStopped,
-    /// The task's deadline passed while it was CLAIMED; it is EXPIRED.
-    TaskExpired,
-    /// The workflow node of the task is not linked to it, and the orphan
-    /// was not cancelled: the self-heal is off, or a runnable link exists.
-    NodeNotLinked,
-    /// The workflow node of the task is not linked to it, and the stop
-    /// function cancelled the task as an owned orphan, under the workflow
-    /// lock (the self-heal is on).
-    OrphanCancelled,
-}
-
 /// How an already-begun run ended in its child (Protocol v11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEnd {
@@ -192,7 +157,7 @@ pub enum ChildAfterFrame {
     /// apart by the exit code: the core of the child stopped
     /// ([`CORE_STOPPED_EXIT_CODE`](super::CORE_STOPPED_EXIT_CODE)), or the
     /// start of the run of an isolated child was refused for good
-    /// ([`StopReason::StartRefused`], exit code 1).
+    /// (its start statement failed with a cause that no resend clears, exit code 1).
     EndsItself,
 }
 

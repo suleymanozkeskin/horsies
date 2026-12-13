@@ -70,7 +70,6 @@ pub use values::{
 };
 
 pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
-pub use crate::worker::executor::protocol::StopReason;
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
