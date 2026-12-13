@@ -155,6 +155,9 @@ impl VersionNumber {
     }
 }
 
+/// The nanoseconds of one microsecond.
+const NANOSECONDS_PER_MICROSECOND: u32 = 1_000;
+
 /// Why an end window is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EndWindowRefused {
@@ -164,6 +167,10 @@ pub enum EndWindowRefused {
     /// The window passes the time that the database represents.
     #[error("an end window of {window:?} passes the representable time")]
     NotRepresentable { window: Duration },
+    /// The window has a part below one microsecond: the database and the
+    /// record of a lost command keep whole microseconds.
+    #[error("an end window is a whole number of microseconds; {window:?} is not")]
+    NotWholeMicroseconds { window: Duration },
 }
 
 impl EndWindowRefused {
@@ -181,11 +188,14 @@ pub struct EndWindow(Duration);
 impl EndWindow {
     /// The end window `window`.
     ///
-    /// Errors: [`EndWindowRefused`] for zero or a window that
-    /// `chrono::Duration` cannot hold.
+    /// Errors: [`EndWindowRefused`] for zero, a window with a part below one
+    /// microsecond, or a window that `chrono::Duration` cannot hold.
     pub fn new(window: Duration) -> Result<Self, EndWindowRefused> {
         if window.is_zero() {
             return Err(EndWindowRefused::NotAboveZero);
+        }
+        if window.subsec_nanos() % NANOSECONDS_PER_MICROSECOND != 0 {
+            return Err(EndWindowRefused::NotWholeMicroseconds { window });
         }
         match chrono::Duration::from_std(window) {
             Ok(_) => Ok(Self(window)),
@@ -328,9 +338,30 @@ mod tests {
             Err(EndWindowRefused::NotAboveZero)
         );
         assert!(matches!(
-            EndWindow::new(Duration::MAX),
+            EndWindow::new(Duration::from_secs(u64::MAX)),
             Err(EndWindowRefused::NotRepresentable { .. })
         ));
+    }
+
+    #[test]
+    fn an_end_window_with_a_part_below_one_microsecond_is_refused() {
+        assert!(EndWindow::new(Duration::from_nanos(1_000)).is_ok());
+        for nanos in [1_u64, 999, 1_001] {
+            assert_eq!(
+                EndWindow::new(Duration::from_nanos(nanos)),
+                Err(EndWindowRefused::NotWholeMicroseconds {
+                    window: Duration::from_nanos(nanos)
+                }),
+                "{nanos} ns"
+            );
+        }
+        assert_eq!(
+            EndWindowRefused::NotWholeMicroseconds {
+                window: Duration::from_nanos(1)
+            }
+            .invalid_call(),
+            (InvalidCallCode::DurationOutOfRange, CallField::Window)
+        );
     }
 
     #[test]
