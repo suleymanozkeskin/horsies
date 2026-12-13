@@ -733,7 +733,10 @@ async fn end_hooks_answers_not_recorded_for_a_durable_step_and_absent_for_an_unk
     let step = EndHooksSubject::Step(StepSelector::BySeq(3));
     assert_eq!(read(&h, run, step).await, EndHooksRead::StepNotRecordedYet);
     let by_node = EndHooksSubject::Step(StepSelector::ByNodeId("x".to_owned()));
-    assert_eq!(read(&h, run, by_node).await, EndHooksRead::StepNotInGraph);
+    assert_eq!(
+        read(&h, run, by_node).await,
+        EndHooksRead::NodeIdOnDurableFunctionRun
+    );
     let unknown = crate::core::history::identity::uuid7::mint_workflow_id().expect("id");
     assert!(matches!(
         read(&h, unknown, EndHooksSubject::Run).await,

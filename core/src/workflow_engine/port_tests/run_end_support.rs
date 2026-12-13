@@ -76,6 +76,7 @@ pub(crate) async fn step_of(h: &GraphTestHarness, run: Uuid, node_id: &str) -> W
         WorkflowStepReadOutcome::Found(step) => step,
         other @ (WorkflowStepReadOutcome::StepNotRecordedYet
         | WorkflowStepReadOutcome::StepNotInGraph
+        | WorkflowStepReadOutcome::NodeIdOnDurableFunctionRun
         | WorkflowStepReadOutcome::GraphNotBuiltYet
         | WorkflowStepReadOutcome::Absent(_)) => {
             panic!("expected the step {node_id}, got {other:?}")

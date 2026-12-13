@@ -1,0 +1,96 @@
+//! `wait_reply`: the reply of a workflow run to a signal that the caller sent.
+//!
+//! The receiver's end owes `run_done`: the wait wakes at it. A reply writes no
+//! notice of its own, so the wait also reads at the backoff of the broker wait
+//! (10 ms, doubled to 1 s); that backoff is the only wake of a reply.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use crate::client::Connected;
+use crate::operations::reads::answers::{PlainValue, ReplyAnswer};
+use crate::operations::reads::context::{
+    codec_of, listener_of, read_failure, until_closed, ReadContext,
+};
+use crate::operations::reads::refusals::{join_codes, refusal_set, DEPLOY_CODES, TRANSIENT_CODES};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
+use crate::workflow_engine::signals::{wait_for_reply_listening, ReplyWaitAnswer, SentSignalRef};
+
+/// `wait_reply` for the reply to the signal `sent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitReply {
+    pub sent: SentSignalRef,
+    pub max_wait: Duration,
+}
+
+/// The refusals of `wait_reply`: the receiver was dropped by retention, the
+/// reply value is erased, `max_wait` is zero, or the database could not serve
+/// the call.
+const WAIT_REPLY_REFUSALS: &[RefusalCode] = refusal_set![
+    TRANSIENT_CODES,
+    DEPLOY_CODES,
+    [
+        RefusalCode::RunDroppedByRetention,
+        RefusalCode::ValueErased,
+        RefusalCode::DurationOutOfRange,
+    ]
+];
+
+async fn wait_reply(on: &Connected, op: WaitReply) -> Result<ReplyAnswer, Failure> {
+    let call = CallName::WaitReply;
+    let ctx = ReadContext::open(on, call)?;
+    let waited = wait_for_reply_listening(
+        ctx.pool(),
+        listener_of(on),
+        ctx.log(),
+        codec_of(on),
+        op.sent,
+        op.max_wait,
+    )
+    .await
+    .map_err(|error| read_failure(call, error))?;
+    Ok(match waited {
+        ReplyWaitAnswer::Replied(bytes) => ReplyAnswer::Replied(PlainValue::new(bytes)),
+        ReplyWaitAnswer::NotComing {
+            cause,
+            receiver_end,
+        } => ReplyAnswer::NotComing {
+            cause,
+            receiver_end,
+        },
+        ReplyWaitAnswer::TimedOut { receiver_state } => ReplyAnswer::TimedOut { receiver_state },
+    })
+}
+
+impl sealed::Sealed for WaitReply {}
+
+impl CoreOperation for WaitReply {
+    const CALL: CallName = CallName::WaitReply;
+    const REFUSALS: &'static [RefusalCode] = WAIT_REPLY_REFUSALS;
+    type Answer = ReplyAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            self.sent.receiver.workflow_run_id,
+        )))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ReplyAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_reply(on, self)))
+    }
+}

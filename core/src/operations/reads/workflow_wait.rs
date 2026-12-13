@@ -1,0 +1,426 @@
+//! The waits of a workflow run: for its end, for a change of its state, and for
+//! a published value.
+//!
+//! The end wait listens to `run_done`; the two change waits listen to
+//! `run_change` (the broker waits `wait_workflow_run_end` and
+//! `wait_workflow_run_change`). The bounded slice of those waits is the
+//! fallback when the subscription is refused or the listener stops.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use crate::broker::workflow_reads::{WorkflowReadOutcome, WorkflowRunDetail};
+use crate::broker::workflow_waits::{
+    wait_workflow_run_change, wait_workflow_run_end, ChangeAfter, ChangeToken, ChangeWaitOutcome,
+    ChangeWaitRequest, ChangeWaitedFact, WorkflowWaitOptions, WorkflowWaitOutcome,
+};
+use crate::catalog::{InvalidCallCode, RunEndKind};
+use crate::client::Connected;
+use crate::core::history::reads::DecodedValue;
+use crate::operations::reads::answers::{
+    Seen, StateChangeAnswer, WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
+};
+use crate::operations::reads::context::{
+    codec_of, invalid_call, listener_of, read_contract_broken, read_failure, until_closed,
+    ReadContext,
+};
+use crate::operations::reads::convert::{plain_of_published, workflow_absent_failure};
+use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
+use crate::operations::reads::target::{workflow_detail, ExpectedDefinition};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{
+    CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget,
+    WorkflowRunId,
+};
+
+/// `wait` for the end of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitWorkflowRun {
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub max_wait: Duration,
+}
+
+/// `wait_change` with no token: the state of a workflow run now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitChange {
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub max_wait: Duration,
+}
+
+/// `wait_change` after a token: the next state of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitChangeAfter {
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub after: ChangeToken,
+    pub max_wait: Duration,
+}
+
+/// `wait_published` of a workflow run: the value `value`, past `after`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitWorkflowPublished {
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub value: RegisteredName,
+    pub after: ChangeAfter,
+    pub max_wait: Duration,
+}
+
+/// The refusals of `wait` of a workflow run.
+const WAIT_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [RefusalCode::ValueErased, RefusalCode::DurationOutOfRange]
+];
+
+/// The refusals of `wait_change` with no token.
+const WAIT_CHANGE_REFUSALS: &[RefusalCode] =
+    refusal_set![READ_REFUSAL_CODES, [RefusalCode::DurationOutOfRange]];
+
+/// The refusals of `wait_change` after a token.
+const WAIT_CHANGE_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [
+        RefusalCode::DurationOutOfRange,
+        RefusalCode::TokenOfAnotherRun,
+        RefusalCode::TextOfAnotherKind,
+    ]
+];
+
+/// The refusals of `wait_published` of a workflow run.
+const WAIT_PUBLISHED_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [
+        RefusalCode::ValueErased,
+        RefusalCode::DurationOutOfRange,
+        RefusalCode::PublishedValueNotDeclared,
+        RefusalCode::TokenOfAnotherRun,
+        RefusalCode::TextOfAnotherKind,
+        RefusalCode::TextOfAnotherDefinition,
+    ]
+];
+
+/// Refuses an ended run whose value the key of the run erased: the result of a
+/// completed run, the error data of a failed one.
+fn end_value_present(detail: &WorkflowRunDetail) -> Result<(), Failure> {
+    let value = match detail.run.end_kind {
+        Some(RunEndKind::Completed) => detail.result_or_error.as_ref(),
+        Some(RunEndKind::Failed) => detail
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.data.as_ref()),
+        Some(RunEndKind::Cancelled | RunEndKind::DeadlinePassed) => None,
+        None => return Err(read_contract_broken()),
+    };
+    match value {
+        Some(DecodedValue::Erased(erased)) => Err(Failure::refused(
+            RefusalKind::ValueErased,
+            &erased.to_string(),
+        )),
+        Some(DecodedValue::Decoded(_)) | None => Ok(()),
+    }
+}
+
+async fn wait_workflow_run(
+    on: &Connected,
+    op: WaitWorkflowRun,
+) -> Result<WorkflowWaitAnswer, Failure> {
+    let call = CallName::Wait;
+    let ctx = ReadContext::open(on, call)?;
+    if let ExpectedDefinition::Named(_) = op.expected {
+        workflow_detail(on, &ctx, call, op.run, &op.expected).await?;
+    }
+    let options = WorkflowWaitOptions {
+        max_wait: Some(op.max_wait),
+        ..WorkflowWaitOptions::default()
+    };
+    let waited = wait_workflow_run_end(
+        ctx.pool(),
+        listener_of(on),
+        ctx.log(),
+        op.run.uuid(),
+        &options,
+        codec_of(on),
+    )
+    .await
+    .map_err(|error| read_failure(call, error))?;
+    match waited {
+        WorkflowWaitOutcome::Ended(detail) => {
+            end_value_present(&detail)?;
+            Ok(WorkflowWaitAnswer::Ended(detail))
+        }
+        WorkflowWaitOutcome::TimedOut { state, .. } => Ok(WorkflowWaitAnswer::TimedOut { state }),
+        WorkflowWaitOutcome::Absent { reason, .. } => {
+            Err(workflow_absent_failure(reason, &op.run.uuid().to_string()))
+        }
+    }
+}
+
+/// What one change wait asks of the broker wait.
+struct ChangeAsked<'a> {
+    call: CallName,
+    run: WorkflowRunId,
+    expected: &'a ExpectedDefinition,
+    fact: ChangeWaitedFact<'a>,
+    after: ChangeAfter,
+    max_wait: Duration,
+}
+
+/// Runs the broker change wait and refuses what is not an answer: an absent
+/// run, a token that does not fit the wait.
+async fn change_wait(
+    on: &Connected,
+    ctx: &ReadContext,
+    asked: &ChangeAsked<'_>,
+) -> Result<ChangeWaitOutcome, Failure> {
+    if let ExpectedDefinition::Named(_) = asked.expected {
+        workflow_detail(on, ctx, asked.call, asked.run, asked.expected).await?;
+    }
+    let request = ChangeWaitRequest {
+        workflow_run_id: asked.run.uuid(),
+        fact: asked.fact,
+        after: asked.after,
+        max_wait: Some(asked.max_wait),
+        repoll_slice: ChangeWaitRequest::DEFAULT_REPOLL_SLICE,
+    };
+    let waited = wait_workflow_run_change(
+        ctx.pool(),
+        listener_of(on),
+        ctx.log(),
+        &request,
+        codec_of(on),
+    )
+    .await
+    .map_err(|error| read_failure(asked.call, error))?;
+    match waited {
+        ChangeWaitOutcome::TokenOfAnotherRun { .. } => Err(Failure::refused(
+            RefusalKind::TokenOfAnotherRun,
+            "the token belongs to another run than the wait",
+        )),
+        ChangeWaitOutcome::TokenOfAnotherFact { .. } => Err(invalid_call(
+            InvalidCallCode::TextOfAnotherKind,
+            CallField::After,
+            "the token was made by the other kind of wait",
+        )),
+        ChangeWaitOutcome::TokenOfAnotherValue { .. } => Err(invalid_call(
+            InvalidCallCode::TextOfAnotherDefinition,
+            CallField::After,
+            "the token belongs to another published value than the wait",
+        )),
+        ChangeWaitOutcome::Absent { reason, .. } => Err(workflow_absent_failure(
+            reason,
+            &asked.run.uuid().to_string(),
+        )),
+        answered @ (ChangeWaitOutcome::StateChanged { .. }
+        | ChangeWaitOutcome::PublishedValue { .. }
+        | ChangeWaitOutcome::TimedOut { .. }) => Ok(answered),
+    }
+}
+
+/// The answer of a state change wait: the detail of the run is read after the
+/// wake.
+async fn state_answer(
+    on: &Connected,
+    ctx: &ReadContext,
+    call: CallName,
+    run: WorkflowRunId,
+    waited: ChangeWaitOutcome,
+) -> Result<StateChangeAnswer, Failure> {
+    match waited {
+        ChangeWaitOutcome::StateChanged { token, skipped, .. } => {
+            let detail = workflow_detail(on, ctx, call, run, &ExpectedDefinition::Any).await?;
+            Ok(StateChangeAnswer::Changed(Seen {
+                value: Box::new(detail),
+                token,
+                skipped,
+            }))
+        }
+        ChangeWaitOutcome::TimedOut { state, .. } => Ok(StateChangeAnswer::TimedOut { state }),
+        ChangeWaitOutcome::PublishedValue { .. }
+        | ChangeWaitOutcome::TokenOfAnotherRun { .. }
+        | ChangeWaitOutcome::TokenOfAnotherFact { .. }
+        | ChangeWaitOutcome::TokenOfAnotherValue { .. }
+        | ChangeWaitOutcome::Absent { .. } => Err(read_contract_broken()),
+    }
+}
+
+async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer, Failure> {
+    let call = CallName::WaitChange;
+    let ctx = ReadContext::open(on, call)?;
+    let asked = ChangeAsked {
+        call,
+        run: op.run,
+        expected: &op.expected,
+        fact: ChangeWaitedFact::State,
+        after: ChangeAfter::NotSeenYet,
+        max_wait: op.max_wait,
+    };
+    let waited = change_wait(on, &ctx, &asked).await?;
+    state_answer(on, &ctx, call, op.run, waited).await
+}
+
+async fn wait_change_after(
+    on: &Connected,
+    op: WaitChangeAfter,
+) -> Result<StateChangeAnswer, Failure> {
+    let call = CallName::WaitChange;
+    let ctx = ReadContext::open(on, call)?;
+    let asked = ChangeAsked {
+        call,
+        run: op.run,
+        expected: &op.expected,
+        fact: ChangeWaitedFact::State,
+        after: ChangeAfter::Token(op.after),
+        max_wait: op.max_wait,
+    };
+    let waited = change_wait(on, &ctx, &asked).await?;
+    state_answer(on, &ctx, call, op.run, waited).await
+}
+
+async fn wait_workflow_published(
+    on: &Connected,
+    op: WaitWorkflowPublished,
+) -> Result<WorkflowPublishedWaitAnswer, Failure> {
+    let call = CallName::WaitPublished;
+    let ctx = ReadContext::open(on, call)?;
+    let asked = ChangeAsked {
+        call,
+        run: op.run,
+        expected: &op.expected,
+        fact: ChangeWaitedFact::PublishedValue {
+            value_name: op.value.as_str(),
+        },
+        after: op.after,
+        max_wait: op.max_wait,
+    };
+    match change_wait(on, &ctx, &asked).await? {
+        ChangeWaitOutcome::PublishedValue {
+            value,
+            token,
+            skipped,
+        } => Ok(WorkflowPublishedWaitAnswer::Published(Seen {
+            value: plain_of_published(value)?,
+            token,
+            skipped,
+        })),
+        ChangeWaitOutcome::TimedOut { state, .. } => {
+            Ok(WorkflowPublishedWaitAnswer::TimedOut { state })
+        }
+        ChangeWaitOutcome::StateChanged { .. }
+        | ChangeWaitOutcome::TokenOfAnotherRun { .. }
+        | ChangeWaitOutcome::TokenOfAnotherFact { .. }
+        | ChangeWaitOutcome::TokenOfAnotherValue { .. }
+        | ChangeWaitOutcome::Absent { .. } => Err(read_contract_broken()),
+    }
+}
+
+impl sealed::Sealed for WaitWorkflowRun {}
+
+impl CoreOperation for WaitWorkflowRun {
+    const CALL: CallName = CallName::Wait;
+    const REFUSALS: &'static [RefusalCode] = WAIT_REFUSALS;
+    type Answer = WorkflowWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, WorkflowWaitAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_workflow_run(on, self)))
+    }
+}
+
+impl sealed::Sealed for WaitChange {}
+
+impl CoreOperation for WaitChange {
+    const CALL: CallName = CallName::WaitChange;
+    const REFUSALS: &'static [RefusalCode] = WAIT_CHANGE_REFUSALS;
+    type Answer = StateChangeAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, StateChangeAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_change(on, self)))
+    }
+}
+
+impl sealed::Sealed for WaitChangeAfter {}
+
+impl CoreOperation for WaitChangeAfter {
+    const CALL: CallName = CallName::WaitChange;
+    const REFUSALS: &'static [RefusalCode] = WAIT_CHANGE_AFTER_REFUSALS;
+    type Answer = StateChangeAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, StateChangeAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_change_after(on, self)))
+    }
+}
+
+impl sealed::Sealed for WaitWorkflowPublished {}
+
+impl CoreOperation for WaitWorkflowPublished {
+    const CALL: CallName = CallName::WaitPublished;
+    const REFUSALS: &'static [RefusalCode] = WAIT_PUBLISHED_REFUSALS;
+    type Answer = WorkflowPublishedWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, WorkflowPublishedWaitAnswer> {
+        Box::pin(until_closed(
+            on,
+            Self::CALL,
+            wait_workflow_published(on, self),
+        ))
+    }
+}

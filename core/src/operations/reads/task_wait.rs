@@ -1,0 +1,450 @@
+//! The waits of a task run: for its end, for a published value, and for output.
+//!
+//! Each wait subscribes to the process listener (`task_done` for the end,
+//! `run_change` for a publish) and reads again at each notice. The bounded
+//! slice of the broker wait is the fallback when the subscription is refused
+//! or the listener stops. The waits hold no pooled connection between reads.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::{Duration, Instant};
+
+use crate::broker::output_chunks::{OutputChunkData, ReadOutputChunksRequest};
+use crate::broker::published_values::resolve_task_value_name_id;
+use crate::broker::task_waits::{
+    wait_task_run_end, wait_task_run_output, wait_task_run_published, TaskOutputWaitOutcome,
+    TaskPublishedWaitOutcome, TaskWaitOptions, TaskWaitOutcome,
+};
+use crate::broker::workflow_waits::{ChangeAfter, ChangeSeen, ChangeToken};
+use crate::catalog::{InvalidCallCode, RunEndKind};
+use crate::client::Connected;
+use crate::core::history::reads::{
+    DecodedValue, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
+};
+use crate::operations::reads::answers::{
+    OutputWaitAnswer, PlainValue, Seen, TaskPublishedWaitAnswer, TaskWaitAnswer,
+};
+use crate::operations::reads::context::{
+    codec_of, invalid_call, listener_of, read_contract_broken, read_failure, read_site,
+    until_closed, ReadContext,
+};
+use crate::operations::reads::convert::{
+    plain_of_published, published_value_failure, task_absent_failure,
+};
+use crate::operations::reads::published::value_not_declared;
+use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
+use crate::operations::reads::target::{task_detail, ExpectedDefinition};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{
+    CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
+};
+
+/// `wait` for the end of a task run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitTaskRun {
+    pub run: TaskRunId,
+    pub expected: ExpectedDefinition,
+    pub max_wait: Duration,
+}
+
+/// `wait_published` of a task run: the value `value`, past `after`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitTaskPublished {
+    pub run: TaskRunId,
+    pub expected: ExpectedDefinition,
+    pub value: RegisteredName,
+    pub after: ChangeAfter,
+    pub max_wait: Duration,
+}
+
+/// `wait_output`: the output chunks of a task run after the chunk `after`
+/// (0: from the first chunk), in the newest attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitOutput {
+    pub run: TaskRunId,
+    pub expected: ExpectedDefinition,
+    pub after: i32,
+    pub max_wait: Duration,
+}
+
+/// The refusals of `wait` of a task run.
+const WAIT_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [RefusalCode::ValueErased, RefusalCode::DurationOutOfRange]
+];
+
+/// The refusals of `wait_published` of a task run.
+const WAIT_PUBLISHED_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [
+        RefusalCode::ValueErased,
+        RefusalCode::DurationOutOfRange,
+        RefusalCode::PublishedValueNotDeclared,
+        RefusalCode::TokenOfAnotherRun,
+        RefusalCode::TextOfAnotherKind,
+        RefusalCode::TextOfAnotherDefinition,
+    ]
+];
+
+/// The refusals of `wait_output`.
+const WAIT_OUTPUT_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [
+        RefusalCode::ValueErased,
+        RefusalCode::DurationOutOfRange,
+        RefusalCode::CountOutOfRange,
+    ]
+];
+
+/// Refuses an end whose value the key of the run erased: the result of a
+/// completed run, the error data of a failed one.
+fn end_value_present(end: &TaskRunEndRecord) -> Result<(), Failure> {
+    let value = match end.outcome {
+        RunEndKind::Completed => end.result.as_ref(),
+        RunEndKind::Failed => end.error_data.as_ref(),
+        RunEndKind::Cancelled | RunEndKind::DeadlinePassed => None,
+    };
+    match value {
+        Some(DecodedValue::Erased(erased)) => Err(Failure::refused(
+            RefusalKind::ValueErased,
+            &erased.to_string(),
+        )),
+        Some(DecodedValue::Decoded(_)) | None => Ok(()),
+    }
+}
+
+async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer, Failure> {
+    let call = CallName::Wait;
+    let ctx = ReadContext::open(on, call)?;
+    if let ExpectedDefinition::Named(_) = op.expected {
+        task_detail(on, &ctx, call, op.run, &op.expected).await?;
+    }
+    let options = TaskWaitOptions::default().with_timeout(Some(op.max_wait));
+    let waited = wait_task_run_end(
+        ctx.pool(),
+        listener_of(on),
+        ctx.log(),
+        op.run.uuid(),
+        &options,
+        codec_of(on),
+    )
+    .await
+    .map_err(|error| read_failure(call, error))?;
+    match waited {
+        TaskWaitOutcome::Ended(end) => {
+            end_value_present(&end)?;
+            Ok(TaskWaitAnswer::Ended(end))
+        }
+        TaskWaitOutcome::TimedOut { last_state, .. } => Ok(TaskWaitAnswer::TimedOut { last_state }),
+        TaskWaitOutcome::Absent { reason, .. } => {
+            Err(task_absent_failure(reason, &op.run.uuid().to_string()))
+        }
+    }
+}
+
+/// The count that the wait must pass, from the token that the call gave.
+///
+/// Errors: `TokenOfAnotherRun`; `InvalidCall` for a token of the state of a
+/// run, or of another value.
+fn count_to_pass(after: ChangeAfter, run: TaskRunId, value_name_id: i32) -> Result<i32, Failure> {
+    let ChangeAfter::Token(token) = after else {
+        return Ok(0);
+    };
+    if token.workflow_run_id() != run.uuid() {
+        return Err(Failure::refused(
+            RefusalKind::TokenOfAnotherRun,
+            "the token belongs to another run than the wait",
+        ));
+    }
+    match token.seen() {
+        ChangeSeen::StateChangeSeq(_) => Err(invalid_call(
+            InvalidCallCode::TextOfAnotherKind,
+            CallField::After,
+            "the token is the token of a state wait; a task run has no state wait",
+        )),
+        ChangeSeen::Published {
+            value_name_id: seen_id,
+            ..
+        } if seen_id != value_name_id => Err(invalid_call(
+            InvalidCallCode::TextOfAnotherDefinition,
+            CallField::After,
+            "the token belongs to another published value than the wait",
+        )),
+        ChangeSeen::Published { publish_count, .. } => Ok(publish_count),
+    }
+}
+
+async fn wait_task_published(
+    on: &Connected,
+    op: WaitTaskPublished,
+) -> Result<TaskPublishedWaitAnswer, Failure> {
+    let call = CallName::WaitPublished;
+    let ctx = ReadContext::open(on, call)?;
+    let detail = task_detail(on, &ctx, call, op.run, &op.expected).await?;
+    let value_name_id = resolve_task_value_name_id(
+        ctx.pool(),
+        ctx.log(),
+        detail.run.task_name_id,
+        op.value.as_str(),
+    )
+    .await
+    .map_err(|error| read_failure(call, error))?
+    .ok_or_else(|| value_not_declared(&op.value))?;
+    let passed = count_to_pass(op.after, op.run, value_name_id)?;
+    let class = detail.run.retention_class_id;
+    let options = TaskWaitOptions::default()
+        .with_timeout(Some(op.max_wait))
+        .with_retention_class(class);
+    let waited = wait_task_run_published(
+        ctx.pool(),
+        listener_of(on),
+        ctx.log(),
+        op.run.uuid(),
+        class,
+        value_name_id,
+        passed,
+        &options,
+        codec_of(on),
+    )
+    .await
+    .map_err(|error| read_failure(call, error))?;
+    match waited {
+        TaskPublishedWaitOutcome::Published(row) => {
+            let skipped = match op.after {
+                ChangeAfter::NotSeenYet => 0,
+                ChangeAfter::Token(_) => u32::try_from(row.publish_count - passed - 1).unwrap_or(0),
+            };
+            Ok(TaskPublishedWaitAnswer::Published(Seen {
+                value: plain_of_published(row.value)?,
+                token: ChangeToken::of_published(op.run.uuid(), value_name_id, row.publish_count),
+                skipped,
+            }))
+        }
+        TaskPublishedWaitOutcome::TimedOut { last_state, .. } => {
+            Ok(TaskPublishedWaitAnswer::TimedOut { last_state })
+        }
+        TaskPublishedWaitOutcome::Absent { reason, .. } => {
+            Err(task_absent_failure(reason, &op.run.uuid().to_string()))
+        }
+    }
+}
+
+/// The attempt whose output a wait reads: the live attempt, or the last attempt
+/// of an ended run. None: the run ended with no attempt.
+fn newest_attempt(detail: &TaskRunDetail) -> Option<i16> {
+    match &detail.state {
+        TaskRunLifecycleState::Live(live) => Some(live.attempt),
+        TaskRunLifecycleState::Ended(end) => end.final_attempt,
+    }
+}
+
+/// Refuses a chunk whose value the key of the run erased.
+fn chunks_present(chunks: &[crate::broker::output_chunks::OutputChunkRow]) -> Result<(), Failure> {
+    for chunk in chunks {
+        if let OutputChunkData::Erased(erased) = &chunk.data {
+            return Err(Failure::refused(
+                RefusalKind::ValueErased,
+                &erased.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What one wait on the stream of one attempt found.
+enum OutputStep {
+    /// The call has its answer.
+    Answered(OutputWaitAnswer),
+    /// The attempt ended with no chunk after the position, and the run is still
+    /// open (a retry follows): the next attempt has the stream.
+    AttemptEndedRunOpen,
+}
+
+/// The pause before the stream of a retry is read, when the attempt that was
+/// read has ended and the next attempt is not there yet.
+const OUTPUT_RETRY_PAUSE: Duration = Duration::from_millis(100);
+
+/// Waits on the stream of the newest attempt, at most `remaining`.
+async fn wait_output_once(
+    on: &Connected,
+    ctx: &ReadContext,
+    op: &WaitOutput,
+    remaining: Duration,
+) -> Result<OutputStep, Failure> {
+    let call = CallName::WaitOutput;
+    let detail = task_detail(on, ctx, call, op.run, &op.expected).await?;
+    let class = detail.run.retention_class_id;
+    let Some(attempt) = newest_attempt(&detail) else {
+        return match detail.state {
+            TaskRunLifecycleState::Ended(end) => {
+                Ok(OutputStep::Answered(OutputWaitAnswer::Done(end)))
+            }
+            TaskRunLifecycleState::Live(_) => Err(read_contract_broken()),
+        };
+    };
+    let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, op.after);
+    let options = TaskWaitOptions::default()
+        .with_timeout(Some(remaining))
+        .with_retention_class(class);
+    let waited = wait_task_run_output(
+        ctx.pool(),
+        listener_of(on),
+        ctx.log(),
+        &request,
+        &options,
+        codec_of(on),
+    )
+    .await
+    .map_err(|error| read_failure(call, error))?;
+    match waited {
+        TaskOutputWaitOutcome::Chunks {
+            chunks,
+            has_more,
+            attempt_ended,
+        } => {
+            chunks_present(&chunks)?;
+            if chunks.is_empty() && attempt_ended {
+                return run_end_after_attempt(on, ctx, op).await;
+            }
+            Ok(OutputStep::Answered(OutputWaitAnswer::Chunks {
+                chunks,
+                has_more,
+                attempt_ended,
+            }))
+        }
+        TaskOutputWaitOutcome::Ended(end) => Ok(OutputStep::Answered(OutputWaitAnswer::Done(end))),
+        TaskOutputWaitOutcome::TimedOut { last_state, .. } => {
+            Ok(OutputStep::Answered(OutputWaitAnswer::TimedOut {
+                last_state,
+            }))
+        }
+        TaskOutputWaitOutcome::Absent { reason, .. } => {
+            Err(task_absent_failure(reason, &op.run.uuid().to_string()))
+        }
+    }
+}
+
+/// What an attempt with no chunk after the position means: the run ended (the
+/// output is done) or the run is open (a retry follows).
+async fn run_end_after_attempt(
+    on: &Connected,
+    ctx: &ReadContext,
+    op: &WaitOutput,
+) -> Result<OutputStep, Failure> {
+    let detail = task_detail(on, ctx, CallName::WaitOutput, op.run, &op.expected).await?;
+    Ok(match detail.state {
+        TaskRunLifecycleState::Ended(end) => OutputStep::Answered(OutputWaitAnswer::Done(end)),
+        TaskRunLifecycleState::Live(_) => OutputStep::AttemptEndedRunOpen,
+    })
+}
+
+async fn wait_output(on: &Connected, op: WaitOutput) -> Result<OutputWaitAnswer, Failure> {
+    let ctx = ReadContext::open(on, CallName::WaitOutput)?;
+    let started = Instant::now();
+    let mut remaining = op.max_wait;
+    loop {
+        match wait_output_once(on, &ctx, &op, remaining).await? {
+            OutputStep::Answered(answer) => return Ok(answer),
+            OutputStep::AttemptEndedRunOpen => {
+                remaining = op.max_wait.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return timed_out_in_state(on, &ctx, &op).await;
+                }
+                tokio::time::sleep(OUTPUT_RETRY_PAUSE.min(remaining)).await;
+                remaining = op.max_wait.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return timed_out_in_state(on, &ctx, &op).await;
+                }
+            }
+        }
+    }
+}
+
+/// The answer of an output wait whose bound passed: the state of the run.
+async fn timed_out_in_state(
+    on: &Connected,
+    ctx: &ReadContext,
+    op: &WaitOutput,
+) -> Result<OutputWaitAnswer, Failure> {
+    let detail = task_detail(on, ctx, CallName::WaitOutput, op.run, &op.expected).await?;
+    Ok(OutputWaitAnswer::TimedOut {
+        last_state: detail.state.state_code(),
+    })
+}
+
+impl sealed::Sealed for WaitTaskRun {}
+
+impl CoreOperation for WaitTaskRun {
+    const CALL: CallName = CallName::Wait;
+    const REFUSALS: &'static [RefusalCode] = WAIT_REFUSALS;
+    type Answer = TaskWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, TaskWaitAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_task_run(on, self)))
+    }
+}
+
+impl sealed::Sealed for WaitTaskPublished {}
+
+impl CoreOperation for WaitTaskPublished {
+    const CALL: CallName = CallName::WaitPublished;
+    const REFUSALS: &'static [RefusalCode] = WAIT_PUBLISHED_REFUSALS;
+    type Answer = TaskPublishedWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, TaskPublishedWaitAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_task_published(on, self)))
+    }
+}
+
+impl sealed::Sealed for WaitOutput {}
+
+impl CoreOperation for WaitOutput {
+    const CALL: CallName = CallName::WaitOutput;
+    const REFUSALS: &'static [RefusalCode] = WAIT_OUTPUT_REFUSALS;
+    type Answer = OutputWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, OutputWaitAnswer> {
+        Box::pin(until_closed(on, Self::CALL, wait_output(on, self)))
+    }
+}

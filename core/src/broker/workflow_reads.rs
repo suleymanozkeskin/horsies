@@ -453,9 +453,11 @@ pub enum WorkflowStepReadOutcome {
     /// Durable workflow run exists, but the requested step sequence has not been
     /// recorded yet.
     StepNotRecordedYet,
-    /// Graph run has been built, but no node matches the requested selector (or
-    /// `ByNodeId` was requested against a non-graph run).
+    /// Graph run has been built, but no node matches the requested selector.
     StepNotInGraph,
+    /// `ByNodeId` was requested against a durable function run, which has no
+    /// node ids.
+    NodeIdOnDurableFunctionRun,
     /// Graph run is still in `build_stage = 2` (awaiting its first wake-up build).
     GraphNotBuiltYet,
     /// Workflow run itself is absent or dropped by retention.
@@ -1405,7 +1407,7 @@ pub async fn read_workflow_step(
         match selector {
             StepSelector::ByNodeId(_) => {
                 roll_back(tx, deadline).await?;
-                return Ok(WorkflowStepReadOutcome::StepNotInGraph);
+                return Ok(WorkflowStepReadOutcome::NodeIdOnDurableFunctionRun);
             }
             StepSelector::BySeq(seq) => {
                 if *seq < 0 {
@@ -3741,7 +3743,7 @@ mod tests {
             GraphShapeReadOutcome::GraphNotBuiltYet
         );
 
-        // Durable function run: unrecorded seq -> StepNotRecordedYet; ByNodeId -> StepNotInGraph; shape -> NotAGraphWorkflow!
+        // Durable function run: unrecorded seq -> StepNotRecordedYet; ByNodeId -> NodeIdOnDurableFunctionRun; shape -> NotAGraphWorkflow!
         assert_eq!(
             read_workflow_step(
                 &fx.pool,
@@ -3766,7 +3768,7 @@ mod tests {
             )
             .await
             .unwrap(),
-            WorkflowStepReadOutcome::StepNotInGraph
+            WorkflowStepReadOutcome::NodeIdOnDurableFunctionRun
         );
         assert_eq!(
             read_graph_shape(
