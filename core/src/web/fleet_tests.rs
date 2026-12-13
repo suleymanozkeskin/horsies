@@ -136,3 +136,73 @@ async fn the_metrics_route_is_for_a_viewer_only() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(!text.contains("horsies_queue_tasks"), "{text}");
 }
+
+/// The same gauge that a scrape renders for a failed query.
+const SCHEDULES_FAILED: &str = r#"horsies_fleet_query_failed{query="schedules"}"#;
+
+/// The count that a rendered scrape gives for the failed schedule query.
+fn schedules_failed(text: &str) -> &str {
+    text.lines()
+        .find_map(|line| line.strip_prefix(SCHEDULES_FAILED))
+        .map(str::trim)
+        .unwrap_or_else(|| panic!("a series of the failed schedule query: {text}"))
+}
+
+/// Makes the schedule query of the fleet read fail in every read.
+async fn break_the_schedule_query(fx: &TaskSendFixture) {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_schedule_state RENAME TO horsies_schedule_state_gone",
+        )
+        .await
+        .expect("rename the table of the schedule query");
+}
+
+#[tokio::test]
+async fn two_concurrent_first_scrapes_share_one_read() {
+    let fx = TaskSendFixture::new().await;
+    break_the_schedule_query(&fx).await;
+    let handler = handler_on(fx.pool.url());
+
+    let (first, second, third) = tokio::join!(
+        scrape(&handler, ALLOWED),
+        scrape(&handler, ALLOWED),
+        scrape(&handler, ALLOWED)
+    );
+
+    for (status, text, _type) in [&first, &second, &third] {
+        assert_eq!(*status, StatusCode::OK, "{text}");
+        assert_eq!(
+            schedules_failed(text),
+            "1",
+            "one read ran, so the failed query is counted once"
+        );
+    }
+    assert_eq!(first.1, second.1);
+    assert_eq!(second.1, third.1);
+}
+
+#[tokio::test]
+async fn a_scrape_that_ends_during_its_read_leaves_the_read_to_the_next_scrape() {
+    let fx = TaskSendFixture::new().await;
+    break_the_schedule_query(&fx).await;
+    let handler = handler_on(fx.pool.url());
+
+    // The first scrape is polled once, which starts its connect, and is
+    // dropped before its read ends.
+    tokio::select! {
+        biased;
+        _ = scrape(&handler, ALLOWED) => panic!("the scrape cannot end in one poll"),
+        () = tokio::task::yield_now() => {}
+    }
+    let (status, text, _type) = scrape(&handler, ALLOWED).await;
+
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("horsies_fleet_workers{"), "{text}");
+    assert_eq!(
+        schedules_failed(&text),
+        "1",
+        "the dropped scrape kept no read; the next scrape ran the one read"
+    );
+}

@@ -12,6 +12,8 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -21,22 +23,19 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::health::{
-    read_health, HealthCheck, HealthCheckName, HealthReadError, HealthReadSettings, HealthStatus,
-};
-use crate::broker::ops::health_facts::HealthInputsError;
+use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthStatus};
 use crate::broker::ops::limits::{
-    list_limit_runs, LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsError, LimitRunsRead,
-    LimitRunsRequest, LimitStanding, LimitedRun,
+    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitStanding, LimitedRun,
 };
 use crate::broker::ops::list_runs::{
-    list_runs, ListRunsError, RunFilter, RunListCursor, RunListRequest, RunPage, RunPageScan,
-    RunState, RunSubject, RunSummary,
+    RunFilter, RunListCursor, RunListRequest, RunPage, RunPageScan, RunState, RunSubject,
+    RunSummary,
 };
 use crate::broker::ops::worker_facts::read_worker_facts;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
-use crate::core::defaults::LEAF_LEAD_TIME_LEAVES;
+use crate::operations::commands::ListLimitRuns;
+use crate::operations::ops::{ListRuns, ReadHealth};
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -104,28 +103,6 @@ pub(crate) struct HealthView {
     checks: Vec<CheckView>,
 }
 
-fn health_error(error: &HealthReadError) -> ApiError {
-    match error {
-        HealthReadError::Workers(workers) => worker_facts_error(workers),
-        HealthReadError::ChildExits(child_exits) => {
-            ApiError::stored_row("child process exits", child_exits)
-        }
-        HealthReadError::Inputs(inputs) => inputs_error(inputs),
-        HealthReadError::Broker(broker) => ApiError::from_broker("health read", broker),
-    }
-}
-
-fn inputs_error(error: &HealthInputsError) -> ApiError {
-    match error {
-        HealthInputsError::DatabaseTime(broker) => ApiError::from_broker("health inputs", broker),
-        HealthInputsError::Retention(history) => match history.is_retryable() {
-            true => ApiError::unavailable(format!("health inputs: {history}")),
-            false => ApiError::stored_row("health inputs", history),
-        },
-        HealthInputsError::Feed { .. } => ApiError::stored_row("health inputs", error),
-    }
-}
-
 fn worker_facts_error(error: &WorkerFactsError) -> ApiError {
     match error {
         WorkerFactsError::TooManyWorkers { .. } => ApiError::new(
@@ -143,15 +120,11 @@ async fn health(
     RawQuery(raw): RawQuery,
 ) -> Result<Json<HealthView>, ApiError> {
     QueryValues::parse(raw.as_deref()).refuse_unknown(HEALTH_PARAMETERS)?;
-    let pools = state.open().await?;
-    let pool = pools.main();
-    let settings = HealthReadSettings {
-        sequencer_watch: &state.sequencer_watch,
-        ranges_required: u32::from(LEAF_LEAD_TIME_LEAVES),
-    };
-    let report = read_health(pool, LOG, settings)
-        .await
-        .map_err(|error| health_error(&error))?;
+    let report = state
+        .run(ReadHealth {
+            sequencer_watch: Arc::clone(&state.sequencer_watch),
+        })
+        .await?;
     Ok(Json(HealthView {
         checks: report.checks.iter().map(CheckView::from).collect(),
     }))
@@ -264,13 +237,6 @@ pub(crate) struct RunPageView {
     scan_limit_reached: bool,
 }
 
-fn list_runs_error(error: &ListRunsError) -> ApiError {
-    match error {
-        ListRunsError::Page(page) => page_error(page),
-        ListRunsError::Broker(broker) => ApiError::from_broker("run list", broker),
-    }
-}
-
 fn text_of<E: std::fmt::Display>(what: &str, text: Result<String, E>) -> Result<String, ApiError> {
     text.map_err(|error| ApiError::stored_row(what, &error))
 }
@@ -307,10 +273,7 @@ async fn runs(
         .map_err(|error| page_error(&error))?;
     let request = RunListRequest::new(filter, size, after)
         .map_err(|error| ApiError::invalid(error.to_string()))?;
-    let pools = state.open().await?;
-    let page = list_runs(pools.main(), LOG, &request)
-        .await
-        .map_err(|error| list_runs_error(&error))?;
+    let page = state.run(ListRuns { request }).await?;
     Ok(Json(run_page_view(&page)?))
 }
 
@@ -360,13 +323,6 @@ pub(crate) struct LimitRunsQuery {
     pub key: LimitKeyFilter,
 }
 
-fn limit_runs_error(error: &LimitRunsError) -> ApiError {
-    match error {
-        LimitRunsError::Broker(broker) => ApiError::from_broker("run limit holders", broker),
-        LimitRunsError::KeyValue(key) => ApiError::invalid(key.to_string()),
-    }
-}
-
 async fn limit_runs(
     State(state): State<WebState>,
     Path(limit_name): Path<String>,
@@ -382,40 +338,15 @@ async fn limit_runs(
         .map_err(|error| page_error(&error))?;
     let request = LimitRunsRequest::new(&limit_name, wanted.key, wanted.role, size, after)
         .map_err(|error| ApiError::invalid(error.to_string()))?;
-    let pools = state.open().await?;
-    let read = list_limit_runs(pools.main(), LOG, &request)
-        .await
-        .map_err(|error| limit_runs_error(&error))?;
-    match read {
-        LimitRunsRead::NoSuchLimit { name } => Err(ApiError::not_found(
-            ApiCode::ObjectNotFound,
-            format!("no run limit is named {name:?}"),
-        )),
-        LimitRunsRead::LimitHasNoKeyField { name } => Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            ApiCode::RunLimitHasNoKeyField,
-            format!(
-                "the scope of the run limit {name:?} is not the input field, so a key value names no key of it"
-            ),
-        )),
-        LimitRunsRead::LimitNotKeyedByCreatingRun { name } => Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            ApiCode::RunLimitNotKeyedByCreatingRun,
-            format!(
-                "the scope of the run limit {name:?} is not the creating run, so a creating-run key names no key of it"
-            ),
-        )),
-        LimitRunsRead::Page(page) => {
-            let next_cursor = page
-                .next
-                .map(|cursor| text_of("page cursor", cursor.to_text()))
-                .transpose()?;
-            Ok(Json(LimitRunsView {
-                entries: page.runs.iter().map(LimitedRunView::from).collect(),
-                has_more: next_cursor.is_some(),
-                next_cursor,
-                position: text_of("feed position", page.position.to_text())?,
-            }))
-        }
-    }
+    let page = state.run(ListLimitRuns { request }).await?;
+    let next_cursor = page
+        .next
+        .map(|cursor| text_of("page cursor", cursor.to_text()))
+        .transpose()?;
+    Ok(Json(LimitRunsView {
+        entries: page.runs.iter().map(LimitedRunView::from).collect(),
+        has_more: next_cursor.is_some(),
+        next_cursor,
+        position: text_of("feed position", page.position.to_text())?,
+    }))
 }

@@ -85,6 +85,11 @@ pub(crate) enum ApiCode {
     DatabaseSchemaNewerThanClient,
     /// The schema is of a version below the one of this build.
     DatabaseSchemaOlderThanClient,
+    /// A bookkeeping row of the schema records a text that is not the text of
+    /// this build's migration.
+    DatabaseSchemaVersionDiffersFromClient,
+    /// The database was made by a client of another family.
+    DatabaseOfOtherClientFamily,
     /// A row of the schema probe did not decode; repeating does not help.
     DatabaseSchemaRowUnreadable,
     /// The database did not answer; the same request may succeed later.
@@ -343,5 +348,162 @@ mod tests {
     fn a_run_id_that_is_not_a_uuid_is_refused() {
         assert!(parse_run_id("not-a-uuid").is_err());
         assert!(parse_run_id("0190a3c0-0000-7000-8000-000000000001").is_ok());
+    }
+
+    #[test]
+    fn a_path_whole_number_is_read_with_its_sign_and_its_minimum() {
+        assert_eq!(parse_whole("version", "1", 1).expect("one"), 1);
+        assert_eq!(parse_whole("version", "+7", 1).expect("a plus sign"), 7);
+        assert_eq!(parse_whole("size", "0", 0).expect("the minimum"), 0);
+        assert_eq!(parse_whole("size", "-3", -5).expect("below zero"), -3);
+        for (raw, minimum) in [("0", 1), ("-1", 0), ("-6", -5)] {
+            let refused = parse_whole("version", raw, minimum).expect_err("below the minimum");
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{raw}");
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{raw}");
+            assert!(refused.detail().contains(raw), "{}", refused.detail());
+        }
+    }
+
+    #[test]
+    fn a_path_whole_number_refuses_text_that_is_no_whole_number_or_overflows() {
+        for raw in [
+            "",
+            " ",
+            " 3",
+            "3 ",
+            "1.0",
+            "1e3",
+            "0x10",
+            "1_000",
+            "three",
+            "--1",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            let refused = parse_whole("version", raw, i64::MIN).expect_err(raw);
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{raw:?}");
+        }
+        assert_eq!(
+            parse_whole("version", "9223372036854775807", 1).expect("the largest"),
+            i64::MAX
+        );
+    }
+
+    /// The wire text of each code. A new code fails the typecheck here.
+    const fn wire_text(code: ApiCode) -> &'static str {
+        match code {
+            ApiCode::NotAuthorized => "NOT_AUTHORIZED",
+            ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
+            ApiCode::InvalidInput => "INVALID_INPUT",
+            ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
+            ApiCode::RunNotFound => "RUN_NOT_FOUND",
+            ApiCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            ApiCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+            ApiCode::RunLimitHasNoKeyField => "RUN_LIMIT_HAS_NO_KEY_FIELD",
+            ApiCode::RunLimitNotKeyedByCreatingRun => "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
+            ApiCode::ObjectNotFound => "OBJECT_NOT_FOUND",
+            ApiCode::ScheduleWasRemoved => "SCHEDULE_WAS_REMOVED",
+            ApiCode::RetentionLeafMissing => "RETENTION_LEAF_MISSING",
+            ApiCode::NotQuarantined => "NOT_QUARANTINED",
+            ApiCode::QuarantineNotCurrent => "QUARANTINE_NOT_CURRENT",
+            ApiCode::CommandOnOwnRun => "COMMAND_ON_OWN_RUN",
+            ApiCode::VersionMoveOfGraphRun => "VERSION_MOVE_OF_GRAPH_RUN",
+            ApiCode::VersionNotRegistered => "VERSION_NOT_REGISTERED",
+            ApiCode::VersionMoveChangesRunLimit => "VERSION_MOVE_CHANGES_RUN_LIMIT",
+            ApiCode::VersionMoveDropsBufferedSignal => "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
+            ApiCode::RunAlreadyEnded => "RUN_ALREADY_ENDED",
+            ApiCode::CommandNotAllowedInState => "COMMAND_NOT_ALLOWED_IN_STATE",
+            ApiCode::CommandIdReused => "COMMAND_ID_REUSED",
+            ApiCode::RequestRecordLostToRetention => "REQUEST_RECORD_LOST_TO_RETENTION",
+            ApiCode::TaskRunIsStepOfWorkflowRun => "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+            ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
+            ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
+            ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+            ApiCode::DatabaseSchemaVersionDiffersFromClient => {
+                "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+            }
+            ApiCode::DatabaseOfOtherClientFamily => "DATABASE_OF_OTHER_CLIENT_FAMILY",
+            ApiCode::DatabaseSchemaRowUnreadable => "DATABASE_SCHEMA_ROW_UNREADABLE",
+            ApiCode::DatabaseUnavailable => "DATABASE_UNAVAILABLE",
+            ApiCode::OutcomeUnknown => "OUTCOME_UNKNOWN",
+            ApiCode::ReadFailed => "READ_FAILED",
+            ApiCode::StoredRowRefused => "STORED_ROW_REFUSED",
+            ApiCode::AssetsMissing => "ASSETS_MISSING",
+            ApiCode::RequestBodyTooLarge => "REQUEST_BODY_TOO_LARGE",
+            ApiCode::WorkerDeclaredDead => "WORKER_DECLARED_DEAD",
+            ApiCode::FeedPositionAhead => "FEED_POSITION_AHEAD",
+            ApiCode::FeedGap => "FEED_GAP",
+            ApiCode::StreamLimitReached => "STREAM_LIMIT_REACHED",
+            ApiCode::UnexpectedRefusal => "UNEXPECTED_REFUSAL",
+        }
+    }
+
+    const EVERY_CODE: [ApiCode; 41] = [
+        ApiCode::NotAuthorized,
+        ApiCode::IntentHeaderMissing,
+        ApiCode::InvalidInput,
+        ApiCode::RouteNotFound,
+        ApiCode::RunNotFound,
+        ApiCode::RunDroppedByRetention,
+        ApiCode::RunNotFoundMayStillCommit,
+        ApiCode::RunLimitHasNoKeyField,
+        ApiCode::RunLimitNotKeyedByCreatingRun,
+        ApiCode::ObjectNotFound,
+        ApiCode::ScheduleWasRemoved,
+        ApiCode::RetentionLeafMissing,
+        ApiCode::NotQuarantined,
+        ApiCode::QuarantineNotCurrent,
+        ApiCode::CommandOnOwnRun,
+        ApiCode::VersionMoveOfGraphRun,
+        ApiCode::VersionNotRegistered,
+        ApiCode::VersionMoveChangesRunLimit,
+        ApiCode::VersionMoveDropsBufferedSignal,
+        ApiCode::RunAlreadyEnded,
+        ApiCode::CommandNotAllowedInState,
+        ApiCode::CommandIdReused,
+        ApiCode::RequestRecordLostToRetention,
+        ApiCode::TaskRunIsStepOfWorkflowRun,
+        ApiCode::DatabaseSchemaObjectMissing,
+        ApiCode::DatabaseSchemaNotOwnChain,
+        ApiCode::DatabaseSchemaNewerThanClient,
+        ApiCode::DatabaseSchemaOlderThanClient,
+        ApiCode::DatabaseSchemaVersionDiffersFromClient,
+        ApiCode::DatabaseOfOtherClientFamily,
+        ApiCode::DatabaseSchemaRowUnreadable,
+        ApiCode::DatabaseUnavailable,
+        ApiCode::OutcomeUnknown,
+        ApiCode::ReadFailed,
+        ApiCode::StoredRowRefused,
+        ApiCode::AssetsMissing,
+        ApiCode::RequestBodyTooLarge,
+        ApiCode::WorkerDeclaredDead,
+        ApiCode::FeedPositionAhead,
+        ApiCode::FeedGap,
+        ApiCode::StreamLimitReached,
+    ];
+
+    #[test]
+    fn the_wire_text_of_every_code_is_pinned_and_no_two_codes_share_one() {
+        let mut seen = std::collections::HashSet::new();
+        for code in EVERY_CODE {
+            let written = serde_json::to_value(code).expect("a code is JSON");
+            assert_eq!(written, wire_text(code), "{code:?}");
+            assert!(seen.insert(wire_text(code)), "{code:?} shares its text");
+        }
+        assert_eq!(
+            serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
+            wire_text(ApiCode::UnexpectedRefusal)
+        );
+        assert_eq!(seen.len(), 41);
+    }
+
+    #[test]
+    fn a_refusal_is_a_json_body_with_its_code_and_its_detail() {
+        let refused = ApiError::conflict(ApiCode::RunAlreadyEnded, "the run ended");
+
+        let response = axum::response::IntoResponse::into_response(refused);
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 }

@@ -13,8 +13,8 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::pools::handle_for_test_url;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::operations::wire::families::sends::test_support::client_on;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -31,7 +31,7 @@ pub(super) const ALLOWED: AccessGrant = AccessGrant {
 
 pub(super) fn handler_on(url: &str) -> WebHandler {
     WebHandler::new(
-        Arc::new(handle_for_test_url(url)),
+        Arc::new(client_on(url)),
         WebHandlerConfig {
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
@@ -81,19 +81,59 @@ pub(super) const BOTH: AccessGrant = AccessGrant {
     act: Verdict::Allowed,
 };
 
-async fn cancel(handler: &WebHandler, id: Uuid) -> (StatusCode, serde_json::Value) {
+/// The five action routes, each with a body that the route takes.
+pub(super) const ACTION_ROUTES: [(&str, &str); 5] = [
+    (
+        "/api/tasks/0190a3c0-0000-7000-8000-000000000001/cancel",
+        r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#,
+    ),
+    (
+        "/api/workflows/0190a3c0-0000-7000-8000-000000000001/commands/pause",
+        r#"{"reason":"stop"}"#,
+    ),
+    ("/api/queues/default/pause", r#"{"reason":"stop"}"#),
+    ("/api/schedules/nightly/pause", r#"{"reason":"stop"}"#),
+    ("/api/workers/1/drain", r#"{"reason":"stop"}"#),
+];
+
+/// A POST of `body` to `path` with the intent header, as a caller who may
+/// view and act.
+pub(super) async fn post(
+    handler: &WebHandler,
+    path: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    post_bytes(handler, path, Bytes::from(body.to_owned()), BOTH).await
+}
+
+/// A POST of the bytes `body` to `path` with the intent header, as `grant`.
+pub(super) async fn post_bytes(
+    handler: &WebHandler,
+    path: &str,
+    body: Bytes,
+    grant: AccessGrant,
+) -> (StatusCode, serde_json::Value) {
     let request = RequestParts {
         method: Method::POST,
-        path: format!("/api/tasks/{id}/cancel"),
+        path: path.to_owned(),
         raw_query: None,
         intent_header: Some(super::INTENT_VALUE.to_owned()),
         content_type: Some("application/json".to_owned()),
-        body: Bytes::from(r#"{"reason":"operator stop","scope":"STOP_IF_RUNNING"}"#),
+        body,
         base_path: String::new(),
     };
-    let parts = handler.handle(request, BOTH).await;
+    let parts = handler.handle(request, grant).await;
     let body = serde_json::from_slice(&parts.body).unwrap_or(serde_json::Value::Null);
     (parts.status, body)
+}
+
+async fn cancel(handler: &WebHandler, id: Uuid) -> (StatusCode, serde_json::Value) {
+    post(
+        handler,
+        &format!("/api/tasks/{id}/cancel"),
+        r#"{"reason":"operator stop","scope":"STOP_IF_RUNNING"}"#,
+    )
+    .await
 }
 
 pub(super) async fn send_plain_task(fx: &TaskSendFixture) -> Uuid {
@@ -280,7 +320,7 @@ async fn a_cut_database_answers_503_in_bounded_time_and_the_read_after_the_retur
 }
 
 #[tokio::test]
-async fn a_cold_failure_of_the_schema_probe_is_not_kept() {
+async fn a_cold_failure_of_the_connect_is_not_kept() {
     let fx = TaskSendFixture::new().await;
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     proxy.cut_connections();
@@ -339,17 +379,19 @@ async fn concurrent_409() {
 
 #[tokio::test]
 async fn a_handler_of_a_client_serves_the_database_of_the_client_and_reports_its_command_switch() {
-    use crate::operations::wire::families::sends::test_support::client_on;
-
     let fx = TaskSendFixture::new().await;
-    let client = client_on(fx.pool.url());
-    let (status, queues) = get(&WebHandler::from_client(&client, false), "/api/queues").await;
+    let client = Arc::new(client_on(fx.pool.url()));
+    let (status, queues) = get(
+        &WebHandler::from_client(Arc::clone(&client), false),
+        "/api/queues",
+    )
+    .await;
     assert_eq!((status, queues), (StatusCode::OK, serde_json::json!([])));
 
-    let (status, meta) = get_meta(&WebHandler::from_client(&client, false)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), false)).await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "DISABLED", "{meta}");
-    let (status, meta) = get_meta(&WebHandler::from_client(&client, true)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), true)).await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "ENABLED", "{meta}");
 }

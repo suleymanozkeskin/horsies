@@ -22,7 +22,11 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 use crate::broker::ops::health_facts::FeedSequencerWatch;
-use crate::broker::pools::{CoreHandle, OpenPools};
+use crate::broker::pools::OpenPools;
+use crate::client::{CallForm, ClientCore, ConnectWait, Connected};
+use crate::operations::commands::refusal_sets::SERVICE_CODES;
+use crate::operations::{CallName, CoreOperation};
+use crate::refusal::Refusal;
 
 use super::auth::{
     WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
@@ -33,8 +37,9 @@ use super::feed_stream;
 use super::fleet_route::{fleet_metrics, FleetMetrics};
 use super::handler::Actions;
 use super::ops_routes;
+use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
-use super::schema::{SchemaProbe, SchemaProbeError, SchemaState, SchemaStatus};
+use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
     inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
 };
@@ -71,9 +76,10 @@ pub(crate) enum ActionsDisabledReason {
 
 #[derive(Clone)]
 pub(crate) struct WebState {
-    pub handle: Arc<CoreHandle>,
+    /// The connected client that every read and command of the app goes
+    /// through. It connects at the first request.
+    pub client: Arc<ClientCore>,
     pub authorization_policy: Arc<dyn WebAuthorizationPolicy>,
-    pub schema_probe: Arc<SchemaProbe>,
     pub actions: Actions,
     pub ui_config: WebUiConfig,
     pub assets: Arc<dyn AssetStore>,
@@ -89,72 +95,104 @@ pub(crate) struct WebState {
     pub fleet: Arc<FleetMetrics>,
 }
 
+/// The call whose refusals are the refusals of a connect (`DeployError |
+/// TransientError`): the gate of a web read that no v9 call serves names it.
+const GATE_CALL: CallName = CallName::Health;
+
 impl WebState {
+    /// The connected client, or the refusal of its connect. The first request
+    /// connects; a refused connect is not kept, so the next request asks
+    /// again. This is the schema gate: the connect admits the schema chain
+    /// of this build or refuses it with one deploy code per cause.
+    ///
+    /// A defect of the connect unwinds, except a ledger row that does not
+    /// read back, which is [`Err`] with the answer for it.
+    pub(crate) async fn connect_refusal(&self) -> Result<Arc<Connected>, GateRefusal> {
+        let client = Arc::clone(&self.client);
+        let joined = tokio::spawn(async move {
+            client
+                .connected_for_wire(
+                    GATE_CALL,
+                    SERVICE_CODES,
+                    CallForm::Async,
+                    ConnectWait::ForConnectBound,
+                )
+                .await
+        })
+        .await;
+        match joined {
+            Ok(Ok(connected)) => Ok(connected),
+            Ok(Err(refusal)) => Err(GateRefusal::Refused(refusal)),
+            Err(failed) => Err(GateRefusal::Defect(gate_failure(failed))),
+        }
+    }
+
+    /// The connected client, or the answer for the refusal of its connect.
+    pub(crate) async fn connect(&self) -> Result<Arc<Connected>, ApiError> {
+        self.connect_refusal().await.map_err(GateRefusal::answer)
+    }
+
     /// The open pools of a read or a command, after the schema gate.
     ///
-    /// Errors, one code per cause (see [`schema_refusal`] and
-    /// [`probe_failure`]): 409 for a schema that is not of this build, 503
-    /// `DATABASE_UNAVAILABLE` when the pools cannot open or a failed probe
-    /// statement may clear, 500 `READ_FAILED` when it stays, 500
-    /// `DATABASE_SCHEMA_ROW_UNREADABLE` for a probe row that does not
-    /// decode. No answer is kept: the next request asks again.
+    /// Errors, one code per cause (see [`api_error_of_refusal`]): 409 for a
+    /// schema that is not of this build, 503 `DATABASE_UNAVAILABLE` when the
+    /// connect failed in a way that may clear or the pools cannot open, 500
+    /// `READ_FAILED` when it stays. No answer is kept: the next request asks
+    /// again.
     pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
-        let status = self
-            .schema_probe
-            .status()
-            .await
-            .map_err(|error| probe_failure(&error))?;
-        if let Some(refusal) = schema_refusal(status) {
-            return Err(refusal);
+        let connected = self.connect().await?;
+        connected
+            .open_pools()
+            .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
+    }
+
+    /// Runs the operation `op` through the client and answers its refusal
+    /// with one status and one code. The call runs to its end when the host
+    /// leaves.
+    pub(crate) async fn run<O>(&self, op: O) -> Result<O::Answer, ApiError>
+    where
+        O: CoreOperation + Send + 'static,
+        O::Answer: Send + 'static,
+    {
+        let client = Arc::clone(&self.client);
+        let joined = tokio::spawn(async move { client.run(op, CallForm::Async).await }).await;
+        match joined {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(refusal)) => Err(api_error_of_refusal(&refusal)),
+            Err(failed) => Err(panic_answer(failed, DefectSite::Call)),
         }
-        self.handle
-            .pools()
-            .map_err(|error| probe_failure(&SchemaProbeError::PoolsCannotOpen(error)))
     }
 }
 
-/// The answer for a probe that gave no verdict: one code per cause.
-pub(super) fn probe_failure(error: &SchemaProbeError) -> ApiError {
-    match error {
-        SchemaProbeError::PoolsCannotOpen(_) => ApiError::unavailable(error.to_string()),
-        SchemaProbeError::StatementFailed(cause) => {
-            ApiError::from_broker("the schema probe", cause)
+/// Why the connect gate gave no connected client.
+pub(crate) enum GateRefusal {
+    /// The connect was refused: the refusal says why.
+    Refused(Refusal),
+    /// The connect met a defect that the web answers.
+    Defect(ApiError),
+}
+
+impl GateRefusal {
+    /// The answer for the refusal.
+    pub(crate) fn answer(self) -> ApiError {
+        match self {
+            GateRefusal::Refused(refusal) => api_error_of_refusal(&refusal),
+            GateRefusal::Defect(answer) => answer,
         }
-        SchemaProbeError::RowUndecodable(_) => ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiCode::DatabaseSchemaRowUnreadable,
-            error.to_string(),
-        ),
     }
 }
 
-/// The 409 answer for a schema that is not of this build: one code per
-/// state. `None` for a match.
-pub(super) fn schema_refusal(status: SchemaStatus) -> Option<ApiError> {
-    let code = match status.state {
-        SchemaState::Match => return None,
-        SchemaState::Absent => ApiCode::DatabaseSchemaObjectMissing,
-        SchemaState::LedgerEmpty => ApiCode::DatabaseSchemaNotOwnChain,
-        SchemaState::Newer => ApiCode::DatabaseSchemaNewerThanClient,
-        SchemaState::Older => ApiCode::DatabaseSchemaOlderThanClient,
-    };
-    Some(ApiError::conflict(code, schema_detail(status)))
+/// The answer for a spawned call that did not finish: a panic that the web
+/// answers, or a call that the runtime cancelled. Any other panic unwinds.
+fn panic_answer(failed: tokio::task::JoinError, site: DefectSite) -> ApiError {
+    match failed.try_into_panic() {
+        Ok(payload) => answer_of_panic(payload, site),
+        Err(_cancelled) => ApiError::unavailable("the call was cancelled: the runtime is stopping"),
+    }
 }
 
-fn schema_detail(status: SchemaStatus) -> String {
-    match (status.state, status.version) {
-        (SchemaState::Absent, _) => "this database holds no horsies schema; the web handler \
-             never installs one"
-            .to_owned(),
-        (_, Some(version)) => format!(
-            "the database schema is version {version}; this build expects {}",
-            status.expected_version
-        ),
-        (_, None) => format!(
-            "the database schema has no version; this build expects {}",
-            status.expected_version
-        ),
-    }
+fn gate_failure(failed: tokio::task::JoinError) -> ApiError {
+    panic_answer(failed, DefectSite::Gate)
 }
 
 /// The mount path of a request that the framework-neutral handler serves:
@@ -200,7 +238,7 @@ async fn view_guard(State(state): State<WebState>, request: Request, next: Next)
 
 /// The guard of an action route, in order: the view verdict, the act verdict
 /// (refused while the deployment turned actions off), the intent header. The
-/// schema gate follows in the route (`WebState::open`).
+/// schema gate follows in the route (the connect of the client).
 async fn action_guard(State(state): State<WebState>, request: Request, next: Next) -> Response {
     let policy = &state.authorization_policy;
     if !policy.can_view(WebRequest::from_request(&request)).await {
@@ -262,9 +300,13 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
         .authorization_policy
         .can_act(WebRequest::from_request(&request))
         .await;
-    let schema = match state.schema_probe.status().await {
-        Ok(schema) => schema,
-        Err(error) => return probe_failure(&error).into_response(),
+    let schema = match state.connect_refusal().await {
+        Ok(_connected) => SchemaStatus::matching(),
+        Err(GateRefusal::Refused(refusal)) => match SchemaStatus::of_refusal(&refusal.kind) {
+            Some(schema) => schema,
+            None => return api_error_of_refusal(&refusal).into_response(),
+        },
+        Err(GateRefusal::Defect(answer)) => return answer.into_response(),
     };
     let reason = disabled_reason(state.actions, schema);
     Json(MetaResponse {

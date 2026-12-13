@@ -21,17 +21,12 @@ use http::{HeaderName, HeaderValue, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
-use crate::broker::pools::{CoreHandle, PoolProfile};
-use crate::client::client_core::raise_defect;
 use crate::client::ClientCore;
-use crate::db::LoopWork;
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject};
 
 use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
 use super::common::{ApiCode, ApiError};
 use super::feed_stream::StreamLimits;
-use super::schema::SchemaProbe;
 use super::spa::{EmbeddedAssets, WebUiConfig};
 
 /// The largest response body that [`WebHandler::handle`] collects:
@@ -183,7 +178,7 @@ pub struct WebHandlerConfig {
     pub client_version: String,
 }
 
-/// The web app of one core handle as a framework-neutral handler.
+/// The web app of one client as a framework-neutral handler.
 pub struct WebHandler {
     router: Router,
     actions: Actions,
@@ -194,34 +189,21 @@ const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl WebHandler {
     /// The web UI of `client`: the read routes of its database and, when
-    /// `allow_commands`, the command routes. The handler reads the database
-    /// settings of the client and opens pools of its own on them at its first
-    /// request; it opens no connection before. The page, the access guards
-    /// and the schema gate are as in [`WebHandler::handle`].
+    /// `allow_commands`, the command routes. Every read and command runs
+    /// through `client`: the first request connects it (and the connect is
+    /// the schema gate, as for every other call of the client), and the
+    /// handler opens no pool of its own. The page, the access guards and the
+    /// answers are as in [`WebHandler::handle`].
     ///
-    /// Settings that the check of the client passed and the pools refuse are
-    /// the defect `SettingsRefusedAfterCheck`.
-    pub fn from_client(client: &ClientCore, allow_commands: bool) -> Self {
-        let opened = CoreHandle::open(
-            client.checked().config().connect().config(),
-            PoolProfile::Producer,
-            LoopWork::NoLoops,
-        );
-        let handle = match opened {
-            Ok(handle) => handle,
-            Err(_refused) => raise_defect(
-                DefectSubject::Component(CoreComponent::ClientHandle),
-                DefectCause::ContractBroken {
-                    what: ContractDefect::SettingsRefusedAfterCheck,
-                },
-            ),
-        };
+    /// A client that was closed is a defect when a request reaches it, as for
+    /// any call of a closed client.
+    pub fn from_client(client: Arc<ClientCore>, allow_commands: bool) -> Self {
         let actions = match allow_commands {
             true => Actions::Enabled,
             false => Actions::Disabled,
         };
         Self::new(
-            Arc::new(handle),
+            client,
             WebHandlerConfig {
                 actions,
                 ui: WebUiConfig::default(),
@@ -230,20 +212,19 @@ impl WebHandler {
         )
     }
 
-    /// The handler of `handle`. Opens no connection: the first request does.
-    pub(crate) fn new(handle: Arc<CoreHandle>, config: WebHandlerConfig) -> Self {
-        Self::with_stream_limits(handle, config, StreamLimits::DESIGN)
+    /// The handler of `client`. Opens no connection: the first request does.
+    pub(crate) fn new(client: Arc<ClientCore>, config: WebHandlerConfig) -> Self {
+        Self::with_stream_limits(client, config, StreamLimits::DESIGN)
     }
 
-    /// The handler of `handle` with the bounds of its event windows.
+    /// The handler of `client` with the bounds of its event windows.
     pub(crate) fn with_stream_limits(
-        handle: Arc<CoreHandle>,
+        client: Arc<ClientCore>,
         config: WebHandlerConfig,
         stream_limits: StreamLimits,
     ) -> Self {
         let state = WebState {
-            schema_probe: Arc::new(SchemaProbe::new(Arc::clone(&handle))),
-            handle,
+            client,
             authorization_policy: Arc::new(GrantedAccess),
             actions: config.actions,
             ui_config: config.ui,
@@ -284,7 +265,12 @@ impl WebHandler {
     /// action writes, and runs to its end when the host leaves.
     ///
     /// Panics on a defect of the host: a grant that does not answer the
-    /// verdicts of [`route_access`](Self::route_access).
+    /// verdicts of [`route_access`](Self::route_access). A defect that a
+    /// call of the client meets unwinds to the host with its
+    /// `HorsiesDefect` payload, as it does from any call of the client; two
+    /// causes that a request can make are answers instead: a stored row that
+    /// does not read back (500) and a command id used for another command
+    /// (409).
     pub async fn handle(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
         let access = self.route_access(&request.method, &request.path);
         assert!(

@@ -12,6 +12,7 @@ mod feed_stream;
 mod fleet_route;
 mod handler;
 mod ops_routes;
+mod refusal_answer;
 mod routes;
 mod run_filters;
 mod schema;
@@ -40,6 +41,9 @@ pub use trace_link::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod action_tests;
 
 #[cfg(test)]
 mod db_tests;
