@@ -48,6 +48,7 @@ mod task_contract_tests;
 pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;
+pub(crate) mod value_tree_root;
 pub mod wait_limit;
 #[cfg(test)]
 mod worker_state_read_tests;
