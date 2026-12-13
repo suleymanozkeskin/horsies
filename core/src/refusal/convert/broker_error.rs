@@ -122,6 +122,9 @@ impl RefusalOf for BrokerError {
             BrokerError::InvalidClaimArgument(_) => {
                 contract_broken(ContractDefect::InvalidClaimArgument)
             }
+            BrokerError::EndingCauseMissing { .. } => {
+                contract_broken(ContractDefect::EndingCauseMissing)
+            }
             BrokerError::ProcessRuntime(refusal) => refusal.failure(site),
             BrokerError::ListenerClosed => defect(
                 DefectCause::ClientUsedAfterClose,

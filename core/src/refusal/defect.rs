@@ -147,6 +147,9 @@ pub enum ContractDefect {
     ClaimContract,
     /// A claim argument is outside the range of the claim function.
     InvalidClaimArgument,
+    /// An engine caller ended a workflow run as cancelled or expired with no
+    /// ending cause; the end function refuses it before it writes.
+    EndingCauseMissing,
     /// A connect step of a worker ran on the path of an app.
     ConnectStepNotOfAnApp,
     /// A 0.8 broker error reached a v9 call that never makes it.

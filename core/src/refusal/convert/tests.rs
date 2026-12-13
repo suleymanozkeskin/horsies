@@ -579,6 +579,13 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
             defect_of(ContractDefect::InvalidClaimArgument),
         ),
         (
+            BrokerError::EndingCauseMissing {
+                workflow_run_id: uuid::Uuid::nil(),
+                end_state: crate::catalog::WorkflowRunState::Cancelled,
+            },
+            defect_of(ContractDefect::EndingCauseMissing),
+        ),
+        (
             BrokerError::ProcessRuntime(ProcessRuntimeRefusal::ForkedAfterStart {
                 core_pid: 1,
                 this_pid: 2,
@@ -644,7 +651,7 @@ fn every_broker_error_variant_has_its_failure() {
     .into_iter()
     .flatten()
     .collect();
-    assert_eq!(cases.len(), 25);
+    assert_eq!(cases.len(), 26);
     for (error, expected) in cases {
         let text = error.to_string();
         let answer = error.failure(&write_site());
