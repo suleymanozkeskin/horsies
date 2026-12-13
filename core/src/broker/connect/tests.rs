@@ -857,7 +857,9 @@ async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
     assert!(!statements.is_empty(), "the statement log is on");
     for sql in &statements {
         let words = sql.to_ascii_uppercase();
-        for writing in ["CREATE ", "INSERT ", "UPDATE ", "DELETE ", "ALTER ", "DROP "] {
+        for writing in [
+            "CREATE ", "INSERT ", "UPDATE ", "DELETE ", "ALTER ", "DROP ",
+        ] {
             assert!(!words.contains(writing), "{sql}");
         }
     }
