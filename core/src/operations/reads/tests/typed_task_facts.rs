@@ -20,7 +20,6 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::client::Connected;
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, ScheduleFiredBy, ScheduleTarget,
@@ -28,6 +27,7 @@ use crate::broker::schedules::{
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, RunEndKind, SeatEndCode,
 };
+use crate::client::Connected;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::{RunKeyText, RunQueue, TaskRunLifecycleState};
