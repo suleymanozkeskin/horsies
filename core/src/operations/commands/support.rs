@@ -128,7 +128,7 @@ fn text_of_payload(payload: &str) -> Option<LostCallText> {
 }
 
 /// The text of a record that names only its operation: a few dozen bytes.
-fn named_text(op: &'static str) -> LostCallText {
+pub(super) fn named_text(op: &'static str) -> LostCallText {
     match text_of_payload(&format!("{{\"op\":\"{op}\"}}")) {
         Some(text) => text,
         None => constant_outside_bound(),
