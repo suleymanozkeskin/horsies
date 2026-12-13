@@ -48,6 +48,7 @@ use crate::core::config::AppConfig;
 use crate::core::config::PostgresConfig;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 use crate::db::{CheckoutClass, CorePool, TypedStatement};
+use crate::worker::executor::protocol::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
 
 /// Connections of the process listener of a worker: one connection carries
 /// every `LISTEN` of the process.
@@ -210,7 +211,6 @@ pub struct ModePools {
     pub per_child: u32,
     /// Per-child database-step connections (`0` for isolated children or when disabled).
     pub database_step_connections: u32,
-    pub task_send_pool: u32,
 }
 
 impl ModePools {
@@ -233,11 +233,6 @@ impl ModePools {
     /// the drain peak.
     pub fn database_step_total(&self) -> u64 {
         self.peak_children() * u64::from(self.database_step_connections)
-    }
-
-    /// Additional connections opened by task code with one sending loop per child.
-    pub fn task_sends(&self) -> u64 {
-        self.peak_children() * u64::from(self.task_send_pool)
     }
 
     fn label(&self) -> String {
@@ -269,15 +264,6 @@ impl ModePools {
                 self.database_step_connections
             )
         }
-    }
-
-    fn task_send_term(&self) -> String {
-        format!(
-            "{} x {}.task_send_pool {}",
-            self.label(),
-            self.mode.field(),
-            self.task_send_pool
-        )
     }
 }
 
@@ -331,16 +317,6 @@ impl WorkerConnectionNeed {
                 .sum::<u64>()
     }
 
-    /// Additional connections opened if task code sends from one event loop per child.
-    pub fn task_sends(&self) -> u64 {
-        self.child_pools.iter().map(ModePools::task_sends).sum()
-    }
-
-    /// Total connections including one task-send loop per child.
-    pub fn with_task_sends(&self) -> u64 {
-        self.total() + self.task_sends()
-    }
-
     /// Human-readable term-by-term connection formula.
     pub fn formula(&self) -> String {
         let terms: Vec<String> = [
@@ -356,20 +332,14 @@ impl WorkerConnectionNeed {
         format!("{} = {}", terms.join(" + "), self.total())
     }
 
-    /// Note describing uncounted task-code send pools.
-    pub fn task_sends_note(&self) -> String {
-        let terms: Vec<String> = self
-            .child_pools
-            .iter()
-            .map(ModePools::task_send_term)
-            .collect();
+    /// Note describing the places of the parent pool that the attempt calls of
+    /// the children use. A child opens no connection for a send: its attempt
+    /// calls run on the parent pool, which is counted above.
+    pub fn relay_places_note(&self) -> String {
         format!(
-            "not counted: task code that sends opens a pool of the task_send_pool of its \
-             child kind in its child, for each event loop that it sends from; with one such \
-             loop in each child, {} = {} more, {} in all",
-            terms.join(" + "),
-            self.task_sends(),
-            self.with_task_sends()
+            "counted in the parent pool max_size {}: the attempt calls that the children relay \
+             (task sends among them) use at most {} of its connections at once",
+            self.parent_pool, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
         )
     }
 }
@@ -382,7 +352,6 @@ fn isolated_pools(isolated: &IsolatedSetting) -> Option<ModePools> {
             draining_children: 0,
             per_child: children.pool.max_size.connections.get(),
             database_step_connections: 0,
-            task_send_pool: children.task_send_pool.connections.get(),
         }),
         IsolatedSetting::NoIsolatedChildren {} => None,
     }
@@ -396,7 +365,6 @@ fn shared_async_pools(shared_async: &SharedAsyncSetting) -> Option<ModePools> {
             draining_children: children.count.get(),
             per_child: children.resolved_max_pool_size().get(),
             database_step_connections: children.database_step_connections.get(),
-            task_send_pool: children.task_send_pool.connections.get(),
         }),
         SharedAsyncSetting::NoSharedAsyncChildren {} => None,
     }
@@ -410,7 +378,6 @@ fn shared_thread_pools(shared_thread: &SharedThreadSetting) -> Option<ModePools>
             draining_children: children.count.get(),
             per_child: children.resolved_max_pool_size().get(),
             database_step_connections: children.database_step_connections.get(),
-            task_send_pool: children.task_send_pool.connections.get(),
         }),
         SharedThreadSetting::NoSharedThreadChildren {} => None,
     }
@@ -590,7 +557,7 @@ fn fits_text(need: &WorkerConnectionNeed, limit: ServerConnectionLimit) -> Strin
         "one worker opens up to {} Postgres connections itself, of {} usable on the server; {}",
         need.total(),
         limit.usable(),
-        need.task_sends_note()
+        need.relay_places_note()
     )
 }
 
@@ -631,7 +598,7 @@ fn exceeds_server_error(
     ))
     .with_code(HorsiesErrorCode::CheckWorkerConnections)
     .with_note(need.formula())
-    .with_note(need.task_sends_note())
+    .with_note(need.relay_places_note())
     .with_help(CONNECTIONS_HELP)
 }
 
@@ -734,7 +701,7 @@ pub fn boot_connection_log(name: &str, fit: &BootConnectionFit) -> BootConnectio
                     "Worker profile {profile}: {}. {}; {}. To fix: {CONNECTIONS_HELP}",
                     fit.describe(),
                     need.formula(),
-                    need.task_sends_note()
+                    need.relay_places_note()
                 ),
             }
         }

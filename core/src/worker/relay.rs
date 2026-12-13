@@ -66,7 +66,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_on_tx, RerunLineage, SendMode, SendTaskError,
-    SendTxPolicy,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::retention_family_of_task_run_id;
@@ -85,6 +84,8 @@ use crate::core::value_codec::ValueCodec;
 #[cfg(test)]
 use crate::db::IsolationLevel;
 use crate::db::{CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline};
+use crate::operations::CallName;
+use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
 mod app_databases;
 mod pass;
@@ -500,7 +501,6 @@ async fn apply_command_inside_locked_tx(
                 log,
                 std::slice::from_ref(item.as_ref()),
                 SendMode::Repeat,
-                SendTxPolicy::EngineTransaction,
                 deadline,
             )
             .await
@@ -531,21 +531,12 @@ async fn apply_command_inside_locked_tx(
                 &rerun_cmd.send,
                 lineage,
                 SendMode::Repeat,
-                SendTxPolicy::EngineTransaction,
                 deadline,
             )
             .await
         }
         DecodedCallerCommand::TaskSendBatch(batch) => {
-            apply_send_items_on_tx(
-                tx,
-                log,
-                &batch.items,
-                SendMode::Repeat,
-                SendTxPolicy::EngineTransaction,
-                deadline,
-            )
-            .await
+            apply_send_items_on_tx(tx, log, &batch.items, SendMode::Repeat, deadline).await
         }
     };
 
@@ -828,7 +819,7 @@ fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
-        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => send_refusal_by_code(&other),
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => send_refusal_by_code(other),
     }
 }
 
@@ -837,24 +828,25 @@ fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
 ///
 /// Panics when the failure has neither code: each of these variants has one,
 /// so a variant without one is a defect of the code tables.
-fn send_refusal_by_code(err: &SendTaskError) -> RelayApplyDisposition {
-    let item_index = item_index_of(err);
-    match (err.deploy_code(), err.invalid_call_code()) {
-        (Some(code), _) => {
+fn send_refusal_by_code(err: SendTaskError) -> RelayApplyDisposition {
+    let item_index = item_index_of(&err);
+    let text = err.to_string();
+    match stored_refusal_code_of(err, CallName::Send) {
+        Ok(StoredRefusalCode::Deploy(code)) => {
             RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::DeployRefused {
                 item_index,
                 code,
             })
         }
-        (None, Some(code)) => {
+        Ok(StoredRefusalCode::InvalidCall(code)) => {
             RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::InvalidCallRefused {
                 item_index,
                 code,
             })
         }
-        (None, None) => panic!(
-            "the task send refusal `{err}` has neither a deployment code nor an invalid-call \
-             code, so the relay cannot store it"
+        Err(failure) => panic!(
+            "the task send refusal `{text}` has neither a deployment code nor an invalid-call \
+             code, so the relay cannot store it: {failure:?}"
         ),
     }
 }

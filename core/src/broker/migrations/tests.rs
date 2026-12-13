@@ -5,6 +5,9 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::operations::CallName;
+use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::test_support::TestDatabase;
@@ -306,8 +309,13 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
         ),
     ];
     for (error, code) in cases {
-        assert_eq!(error.deploy_code(), code, "{error:?}");
         assert!(!error.is_retryable(), "{error:?}");
+        let text = format!("{error:?}");
+        assert_eq!(
+            stored_code_in_test(error, CallName::Send),
+            code.map(StoredRefusalCode::Deploy),
+            "{text}"
+        );
     }
     let texts = [
         (
@@ -818,8 +826,10 @@ async fn a_schema_horsies_with_no_chain_table_is_refused_as_not_own_chain_and_no
     );
     assert!(!error.is_retryable());
     assert_eq!(
-        error.deploy_code(),
-        Some(crate::catalog::DeployCode::DatabaseSchemaNotOwnChain)
+        stored_code_in_test(error, CallName::Send),
+        Some(StoredRefusalCode::Deploy(
+            crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+        ))
     );
     assert_eq!(horsies_schema_contents(&database).await, before);
 
@@ -966,8 +976,10 @@ async fn a_schema_horsies_with_one_foreign_object_of_any_kind_is_refused_as_not_
             "{foreign}: expected NotOwnChain with no chain table, got {error:?}"
         );
         assert_eq!(
-            error.deploy_code(),
-            Some(crate::catalog::DeployCode::DatabaseSchemaNotOwnChain),
+            stored_code_in_test(error, CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+            )),
             "{foreign}"
         );
         assert_eq!(horsies_schema_objects(&database).await, before, "{foreign}");

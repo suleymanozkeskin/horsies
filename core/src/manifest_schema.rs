@@ -12,7 +12,7 @@
 //! bound has one definition. A `Vec` is a list and a `BTreeMap`
 //! with `String` keys a map of its values; their items are not
 //! containers. `horsies-codegen` renders [`PRODUCER_MANIFEST`],
-//! [`WORKER_MANIFEST`], [`SCHEDULER_MANIFEST`] and [`WORKFLOW_SPEC_DATA`]
+//! [`WORKER_MANIFEST`] and [`SCHEDULER_MANIFEST`]
 //! for each client.
 //!
 //! [`SCHEDULE_PATTERN`] is the schema of the `pattern_json` text of the
@@ -57,10 +57,6 @@ use crate::worker_manifest::{
     TaskLimit, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest,
     WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest,
     WORKER_MANIFEST_VERSION,
-};
-use crate::workflow_engine::spec_data::{
-    SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOutput, SpecSubWorkflowParams,
-    SpecTaskOptions, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,
 };
 
 /// An inclusive integer range with the name of its constants
@@ -484,25 +480,6 @@ pub const SCHEDULE_PATTERN: ManifestModule = ManifestModule {
         <DaySelector as ManifestItem>::ITEM,
         <CronSchedule as ManifestItem>::ITEM,
         <SchedulePattern as ManifestItem>::ITEM,
-    ],
-};
-
-/// A built workflow spec as data: what the Python client sends for a
-/// workflow start and for the child of a sub-workflow node.
-pub const WORKFLOW_SPEC_DATA: ManifestModule = ManifestModule {
-    root: "WorkflowSpecData",
-    version: WORKFLOW_SPEC_DATA_VERSION,
-    reader: "the core's spec data parser (`parse_workflow_spec_data`)",
-    reader_short: "`parse_workflow_spec_data`",
-    types: &[
-        <SpecDefinitionKey as ManifestItem>::ITEM,
-        <SpecOutput as ManifestItem>::ITEM,
-        <SpecJoin as ManifestItem>::ITEM,
-        <SpecTaskOptions as ManifestItem>::ITEM,
-        <SpecSubWorkflowParams as ManifestItem>::ITEM,
-        <SpecNodeBody as ManifestItem>::ITEM,
-        <SpecNode as ManifestItem>::ITEM,
-        <WorkflowSpecData as ManifestItem>::ITEM,
     ],
 };
 

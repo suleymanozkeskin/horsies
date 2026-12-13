@@ -1,0 +1,3 @@
+const EXIT_DRAIN_BOUND
+enum ExitDrain
+enum ProcessExit

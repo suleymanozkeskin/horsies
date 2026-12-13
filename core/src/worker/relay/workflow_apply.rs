@@ -33,6 +33,8 @@ use crate::broker::outbox::{
     HeldWorkflowKind,
 };
 use crate::db::{Transaction, WorkDeadline};
+use crate::operations::CallName;
+use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::workflow_engine::start_statement::{
     apply_start_items_on_tx, apply_start_items_with_lineage_on_tx, StartLineage, StartMode,
     StartWorkflowError,
@@ -234,7 +236,7 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
-        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => refusal_by_code(&other),
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => refusal_by_code(other),
     }
 }
 
@@ -242,8 +244,8 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
 ///
 /// Panics when the refusal has neither code: each of these variants has one,
 /// so a variant without one is a defect of the code tables.
-fn refusal_by_code(error: &StartWorkflowError) -> StartApplyFailure {
-    let item_index = match error {
+fn refusal_by_code(error: StartWorkflowError) -> StartApplyFailure {
+    let item_index = match &error {
         StartWorkflowError::ValueOverRegisteredLimit { item_index, .. }
         | StartWorkflowError::ClientClockSkewTooLarge { item_index, .. }
         | StartWorkflowError::DeadlineNotAfterDueTime { item_index, .. }
@@ -261,16 +263,17 @@ fn refusal_by_code(error: &StartWorkflowError) -> StartApplyFailure {
         | StartWorkflowError::OutcomeUnknown { .. }
         | StartWorkflowError::Broker(_) => 0,
     };
-    match (error.deploy_code(), error.invalid_call_code()) {
-        (Some(code), _) => {
+    let text = error.to_string();
+    match stored_refusal_code_of(error, CallName::Start) {
+        Ok(StoredRefusalCode::Deploy(code)) => {
             StartApplyFailure::Refused(CallRefusedAtApply::DeployRefused { item_index, code })
         }
-        (None, Some(code)) => {
+        Ok(StoredRefusalCode::InvalidCall(code)) => {
             StartApplyFailure::Refused(CallRefusedAtApply::InvalidCallRefused { item_index, code })
         }
-        (None, None) => panic!(
-            "the workflow start refusal `{error}` has neither a deployment code nor an \
-             invalid-call code, so the relay cannot store it"
+        Err(failure) => panic!(
+            "the workflow start refusal `{text}` has neither a deployment code nor an \
+             invalid-call code, so the relay cannot store it: {failure:?}"
         ),
     }
 }

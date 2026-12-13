@@ -336,3 +336,20 @@ async fn concurrent_409() {
     };
     assert_eq!(refused["code"], "RUN_ALREADY_ENDED");
 }
+
+#[tokio::test]
+async fn a_handler_of_a_client_serves_the_database_of_the_client_and_reports_its_command_switch() {
+    use crate::operations::wire::families::sends::test_support::client_on;
+
+    let fx = TaskSendFixture::new().await;
+    let client = client_on(fx.pool.url());
+    let (status, queues) = get(&WebHandler::from_client(&client, false), "/api/queues").await;
+    assert_eq!((status, queues), (StatusCode::OK, serde_json::json!([])));
+
+    let (status, meta) = get_meta(&WebHandler::from_client(&client, false)).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["actions"], "DISABLED", "{meta}");
+    let (status, meta) = get_meta(&WebHandler::from_client(&client, true)).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["actions"], "ENABLED", "{meta}");
+}

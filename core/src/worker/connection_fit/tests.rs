@@ -17,7 +17,6 @@ use crate::test_support::migrated_pool;
 use crate::test_support::sql;
 
 const THREAD_SEATS: u32 = 8;
-const DEFAULT_TASK_SEND_POOL: u32 = 2;
 
 fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
     BoundedU32::try_from(value).expect("test value inside bounds")
@@ -241,10 +240,9 @@ fn a_shared_slot_counts_the_connections_of_its_draining_child() {
         (4, 4 * thread_pool)
     );
     assert_eq!(async_pools.database_step_total(), 6);
-    assert_eq!(
-        async_pools.task_sends(),
-        6 * u64::from(DEFAULT_TASK_SEND_POOL)
-    );
+    assert!(need
+        .relay_places_note()
+        .contains(&ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER.to_string()));
     let wake_up_connections: u64 = wake_up_seat_sizing(&profile)
         .iter()
         .map(WakeUpSeatPoolSizing::connections)

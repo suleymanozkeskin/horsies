@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::test_support::{
-    call, class_code_field, client_on, failed_task_run, key, run_of, slot, task, task_item,
-    task_runs_of, whole,
+    call, class_code_field, client_on, client_with, failed_task_run, key, run_of, slot, task,
+    task_item, task_runs_of, whole,
 };
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
@@ -303,6 +303,93 @@ async fn a_wire_call_answer_of_a_text_that_is_not_a_deferred_call_is_refused_on_
     let record = refused(call(&client, "call_answer", args, &[]).await);
     assert_eq!(record["class"], "InvalidCall");
     assert_eq!(record["field"], "call");
+}
+
+static TEST_CHECKOUT: crate::db::TypedStatement =
+    crate::db::TypedStatement::new("sends_wire_tests_checkout", "SELECT 1", &[]);
+
+/// The app databases of a client that declares `orders` as a separate
+/// database at `url`.
+fn orders_declared_at(url: &str) -> crate::core::config::app_databases::AppDatabasesManifest {
+    use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
+    let entry: AppDatabaseManifest = serde_json::from_value(json!({
+        "kind": "SEPARATE",
+        "database_url": url,
+        "schema": "public",
+        "relay_wake": { "kind": "LISTEN_ON_DATABASE_URL" },
+    }))
+    .expect("an entry of a separate database");
+    AppDatabasesManifest::try_from(std::collections::BTreeMap::from([(
+        "orders".to_owned(),
+        entry,
+    )]))
+    .expect("one separate database is a valid set")
+}
+
+#[tokio::test]
+async fn a_wire_call_answer_of_a_call_held_in_a_separate_app_database_reads_that_database() {
+    use crate::broker::core_rows::{checkout_batch, StatementLog};
+    use crate::broker::outbox::{ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox};
+    use crate::broker::pools::session_core_pool_for_test_url;
+    use crate::core::config::app_databases::{
+        AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
+    };
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::db::IsolationLevel;
+    use crate::test_support::TestDatabase;
+
+    let fixture = TaskSendFixture::new().await;
+    let app = TestDatabase::create_empty().await;
+    let app_pool = session_core_pool_for_test_url(app.url(), 2);
+    let declared = SeparateAppDatabase::new(
+        app.url(),
+        OutboxSchema::public(),
+        RelayWake::ListenOnDatabaseUrl,
+    );
+    let outbox =
+        AppOutbox::of_declaration(AppDatabaseName::parse("orders").expect("a name"), &declared);
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let deadline = app_pool.caller_work_deadline();
+    let mut connection = checkout_batch(&app_pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let record = outbox_send_in_tx(
+        &mut transaction,
+        StatementLog::Off,
+        &outbox,
+        &prepared,
+        deadline,
+    )
+    .await
+    .expect("the held send");
+    transaction.commit(deadline).await.expect("commit");
+    drop(connection);
+
+    let client = client_with(fixture.pool.url(), orders_declared_at(app.url()));
+    let args = json!({ "call": record.to_text().expect("the record writes") });
+    let (state, _values) = answered(call(&client, "call_answer", args, &[]).await);
+    assert_eq!(state["kind"], "not_yet_applied", "{state}");
+
+    let undeclared = client_on(fixture.pool.url());
+    let args = json!({ "call": record.to_text().expect("the record writes") });
+    let refusal = refused(call(&undeclared, "call_answer", args, &[]).await);
+    assert_refused(
+        &refusal,
+        "InvalidCall",
+        "APP_DATABASE_NOT_IN_CONFIG",
+        "database",
+    );
+
+    app_pool.close();
+    app.drop().await;
 }
 
 #[test]

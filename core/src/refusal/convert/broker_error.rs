@@ -142,13 +142,6 @@ impl RefusalOf for BrokerError {
                 contract_broken(ContractDefect::SettingsRefusedAfterCheck)
             }
             BrokerError::PoolSettings(error) => error.failure(site),
-            BrokerError::PayloadMismatch { .. }
-            | BrokerError::EnqueueConflictUnverifiable { .. }
-            | BrokerError::IdempotencyKeyConflict { .. }
-            | BrokerError::EnqueueContract(_)
-            | BrokerError::RetentionClassKey(_)
-            | BrokerError::IncompleteTaskHistoryCutover
-            | BrokerError::InstallCoverage(_) => contract_broken(ContractDefect::OldBrokerVariant),
         }
     }
 }

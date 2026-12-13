@@ -1,36 +1,23 @@
 //! Caller-transaction task reruns (`origin = 3`) for both same-database
 //! transactions and separate app-database outbox transactions.
 //!
-//! Two storage models share the unified `DeferredCallRecord` / `call_answer`
-//! contract:
-//! 1. **Same database as horsies ([`rerun_task_in_caller_tx`])**:
-//!    - Pre-reads the source run on `horsies_pool` (never locking an old source
-//!      leaf inside the caller's transaction).
-//!    - **Unkeyed**: pre-inserts `horsies_route_priorities` in autocommit on
-//!      `horsies_pool`, then runs inline inside `caller_tx` under
-//!      `SendTxPolicy::InlineCallerTransaction` (zero run-limit key lock;
-//!      limited reruns enter `state = 7, arrives_at = due_at`; rolls back
-//!      atomically with `caller_tx`).
-//!    - **Keyed (`Once` finite or `Once.forever`)**: holds a `kind = 4` row in
-//!      `horsies_caller_commands` (`state = 1`) after admitting the period
-//!      range and owing a `horsies_relay` notice; applied asynchronously by
-//!      `worker::relay` after commit.
-//! 2. **Separate app database ([`outbox_rerun_task_in_tx`])**:
-//!    - Pre-reads and validates the source on `horsies_pool`, then inserts a
-//!      `kind = 4` row into `horsies_app_outbox` inside `app_tx` under
-//!      `LOCK_NS_APP_OUTBOX_CALL` on the app database only.
+//! The outcome types of the caller-transaction task rerun, the preparation of
+//! a rerun on the pool, and the relay payload of a prepared rerun. The call
+//! itself runs once, in
+//! [`rerun_in_caller`](crate::broker::outbox::task_caller::rerun_in_caller)
+//! (same database: inline when unkeyed, held when keyed) and
+//! [`outbox_rerun`](crate::broker::outbox::task_caller::outbox_rerun)
+//! (separate app database).
 
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{RerunLineage, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{RerunLineage, SendItemOutcome};
 use crate::broker::outbox::{
-    outbox_rerun_prepared_in_tx, pre_insert_route_priorities, rerun_prepared_in_caller_tx,
-    AppOutbox, CallerSendOutcome, DeferredCallRecord, TaskRerunCommandPayload,
+    pre_insert_route_priorities, DeferredCallRecord, TaskRerunCommandPayload,
 };
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::PrepareSendConfig;
-use crate::db::{CorePool, Transaction, WorkDeadline};
+use crate::db::CorePool;
 
 use super::operations::read_rerun_source_on_pool;
 use super::steps::{
@@ -105,97 +92,6 @@ pub(crate) fn to_rerun_command_payload(prepared: &PreparedTaskRerun) -> TaskReru
     }
 }
 
-/// Executes a task rerun inside an open caller-owned transaction on the
-/// horsies database (inline when unkeyed; held `kind = 4` when keyed).
-///
-/// Nothing commits inside this function: the caller owns commit and rollback.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn rerun_task_in_caller_tx(
-    horsies_pool: &CorePool,
-    caller_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    app_database: AppDatabaseName,
-    request: &TaskRerunRequest,
-    config: &PrepareSendConfig<'_>,
-    mode: SendMode,
-    deadline: WorkDeadline,
-) -> Result<CallerRerunOutcome, TaskRerunError> {
-    let is_unkeyed = request.once.is_none();
-    let prepared =
-        match prepare_task_rerun_on_pool(horsies_pool, log, request, config, is_unkeyed).await? {
-            PrepareTaskRerunOutcome::Ready(prepared) => prepared,
-            PrepareTaskRerunOutcome::Refused(refusal) => {
-                return Ok(CallerRerunOutcome::Refused(refusal));
-            }
-        };
-
-    let payload = to_rerun_command_payload(&prepared);
-    match rerun_prepared_in_caller_tx(
-        caller_tx,
-        log,
-        app_database,
-        prepared.command_id,
-        &payload,
-        mode,
-        deadline,
-    )
-    .await?
-    {
-        CallerSendOutcome::Written {
-            outcome,
-            call,
-            notice_routes,
-        } => Ok(CallerRerunOutcome::Written {
-            outcome,
-            lineage: prepared.lineage,
-            call,
-            notice_routes,
-        }),
-        CallerSendOutcome::Deferred {
-            call,
-            caller_transaction_xid,
-        } => Ok(CallerRerunOutcome::Deferred {
-            lineage: prepared.lineage,
-            call,
-            caller_transaction_xid,
-        }),
-    }
-}
-
-/// Executes a task rerun inside an open caller-owned transaction on a separate
-/// app database by inserting a `kind = 4` row into `horsies_app_outbox` under
-/// `LOCK_NS_APP_OUTBOX_CALL`.
-///
-/// Nothing commits inside this function: the caller owns commit and rollback.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn outbox_rerun_task_in_tx(
-    horsies_pool: &CorePool,
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    request: &TaskRerunRequest,
-    config: &PrepareSendConfig<'_>,
-    deadline: WorkDeadline,
-) -> Result<OutboxRerunOutcome, TaskRerunError> {
-    let prepared =
-        match prepare_task_rerun_on_pool(horsies_pool, log, request, config, false).await? {
-            PrepareTaskRerunOutcome::Ready(prepared) => prepared,
-            PrepareTaskRerunOutcome::Refused(refusal) => {
-                return Ok(OutboxRerunOutcome::Refused(refusal));
-            }
-        };
-
-    let payload = to_rerun_command_payload(&prepared);
-    let call =
-        outbox_rerun_prepared_in_tx(app_tx, log, outbox, prepared.command_id, &payload, deadline)
-            .await?;
-
-    Ok(OutboxRerunOutcome::Queued {
-        lineage: prepared.lineage,
-        call,
-    })
-}
-
 /// Low-level helper returning the new task run ID for a [`CallerRerunOutcome`]
 /// when accepted (`Written` or `Deferred`).
 pub fn outcome_task_run_id(outcome: &CallerRerunOutcome) -> Option<Uuid> {
@@ -209,3 +105,117 @@ pub fn outcome_task_run_id(outcome: &CallerRerunOutcome) -> Option<Uuid> {
 
 #[cfg(test)]
 mod tests;
+
+/// The rerun calls of a caller's transaction, run on the core's own
+/// transaction: test helpers that leave the commit to the test.
+#[cfg(test)]
+pub(crate) mod own_transaction_calls {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::SendMode;
+    use crate::broker::outbox::task_caller::{outbox_rerun, rerun_in_caller};
+    use crate::broker::outbox::{AppOutbox, CallerSendOutcome, OutboxError};
+    use crate::core::config::app_databases::AppDatabaseName;
+    use crate::core::history::enqueue::PrepareSendConfig;
+    use crate::core::history::rerun::caller::OwnTransaction;
+    use crate::core::history::rerun::rerun_in::{
+        prepare_task_rerun_on_pool, to_rerun_command_payload, CallerRerunOutcome,
+        OutboxRerunOutcome,
+    };
+    use crate::core::history::rerun::steps::{
+        PrepareTaskRerunOutcome, TaskRerunError, TaskRerunRequest,
+    };
+    use crate::db::{CorePool, Transaction, WorkDeadline};
+    use crate::operations::caller::call_error::CallerCallError;
+    use crate::operations::caller::runner::CallerRun;
+
+    /// The task rerun error of a failed call.
+    fn rerun_error_of(error: CallerCallError) -> TaskRerunError {
+        match error {
+            CallerCallError::Call(error) => TaskRerunError::Outbox(error),
+            CallerCallError::Statement(error) => {
+                TaskRerunError::Outbox(OutboxError::CorruptCommandRecord {
+                    reason: error.to_string(),
+                })
+            }
+        }
+    }
+
+    /// One task rerun in the open transaction `caller_tx` on the horsies
+    /// database.
+    pub(crate) async fn rerun_task_in_caller_tx(
+        horsies_pool: &CorePool,
+        caller_tx: &mut Transaction<'_>,
+        log: StatementLog,
+        app_database: AppDatabaseName,
+        request: &TaskRerunRequest,
+        config: &PrepareSendConfig<'_>,
+        mode: SendMode,
+        deadline: WorkDeadline,
+    ) -> Result<CallerRerunOutcome, TaskRerunError> {
+        let is_unkeyed = request.once.is_none();
+        let prepared =
+            match prepare_task_rerun_on_pool(horsies_pool, log, request, config, is_unkeyed).await?
+            {
+                PrepareTaskRerunOutcome::Ready(prepared) => prepared,
+                PrepareTaskRerunOutcome::Refused(refusal) => {
+                    return Ok(CallerRerunOutcome::Refused(refusal));
+                }
+            };
+        let payload = to_rerun_command_payload(&prepared);
+        let mut own = OwnTransaction::new(caller_tx, deadline);
+        let mut run = CallerRun::new(&mut own);
+        let sent = rerun_in_caller(&mut run, app_database, prepared.command_id, &payload, mode)
+            .await
+            .map_err(rerun_error_of)?;
+        Ok(match sent {
+            CallerSendOutcome::Written {
+                outcome,
+                call,
+                notice_routes,
+            } => CallerRerunOutcome::Written {
+                outcome,
+                lineage: prepared.lineage,
+                call,
+                notice_routes,
+            },
+            CallerSendOutcome::Deferred {
+                call,
+                caller_transaction_xid,
+            } => CallerRerunOutcome::Deferred {
+                lineage: prepared.lineage,
+                call,
+                caller_transaction_xid,
+            },
+        })
+    }
+
+    /// One task rerun into the outbox of a separate app database, in the open
+    /// transaction `app_tx` there.
+    pub(crate) async fn outbox_rerun_task_in_tx(
+        horsies_pool: &CorePool,
+        app_tx: &mut Transaction<'_>,
+        log: StatementLog,
+        outbox: &AppOutbox,
+        request: &TaskRerunRequest,
+        config: &PrepareSendConfig<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<OutboxRerunOutcome, TaskRerunError> {
+        let prepared =
+            match prepare_task_rerun_on_pool(horsies_pool, log, request, config, false).await? {
+                PrepareTaskRerunOutcome::Ready(prepared) => prepared,
+                PrepareTaskRerunOutcome::Refused(refusal) => {
+                    return Ok(OutboxRerunOutcome::Refused(refusal));
+                }
+            };
+        let payload = to_rerun_command_payload(&prepared);
+        let mut own = OwnTransaction::new(app_tx, deadline);
+        let mut run = CallerRun::new(&mut own);
+        let call = outbox_rerun(&mut run, outbox, prepared.command_id, &payload)
+            .await
+            .map_err(rerun_error_of)?;
+        Ok(OutboxRerunOutcome::Queued {
+            lineage: prepared.lineage,
+            call,
+        })
+    }
+}

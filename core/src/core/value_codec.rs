@@ -321,19 +321,33 @@ pub enum ValueCodecError {
     Erased(#[from] ValueErased),
 }
 
+/// Where a codec refusal belongs when a call meets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueCodecRefusalClass {
+    /// The deployment is not ready: the codec or the registered stored limit
+    /// of the app refuses the value.
+    Deploy(crate::catalog::DeployCode),
+    /// The key for the run tree of the value was destroyed.
+    Erased,
+    /// A key text or a recorded value is over its bound.
+    BoundExceeded,
+}
+
 impl ValueCodecError {
-    /// Deployment code corresponding to codec or stored-size refusals, when
-    /// applicable (`ValueCodecRefused` or `ValueOverRegisteredLimit`).
-    pub const fn deploy_code(&self) -> Option<crate::catalog::DeployCode> {
+    /// The class of this refusal. Pure.
+    pub(crate) const fn refusal_class(&self) -> ValueCodecRefusalClass {
         match self {
             Self::CodecPanicked { .. }
             | Self::CodecMissingForEncodedValue { .. }
-            | Self::MalformedHeader { .. } => Some(crate::catalog::DeployCode::ValueCodecRefused),
-            Self::StoredSizeExceeded { .. } => {
-                Some(crate::catalog::DeployCode::ValueOverRegisteredLimit)
+            | Self::MalformedHeader { .. } => {
+                ValueCodecRefusalClass::Deploy(crate::catalog::DeployCode::ValueCodecRefused)
             }
-            Self::KeyTextTooLong { .. } | Self::RecordedValueTooLarge { .. } | Self::Erased(_) => {
-                None
+            Self::StoredSizeExceeded { .. } => {
+                ValueCodecRefusalClass::Deploy(crate::catalog::DeployCode::ValueOverRegisteredLimit)
+            }
+            Self::Erased(_) => ValueCodecRefusalClass::Erased,
+            Self::KeyTextTooLong { .. } | Self::RecordedValueTooLarge { .. } => {
+                ValueCodecRefusalClass::BoundExceeded
             }
         }
     }

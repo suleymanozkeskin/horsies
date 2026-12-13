@@ -58,7 +58,8 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::{send_in_caller_tx, CallerSendOutcome, OutboxError};
+use crate::broker::outbox::task_caller::send_in_caller;
+use crate::broker::outbox::{CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
@@ -67,14 +68,19 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::enqueue::PreparedTaskSend;
+use crate::core::history::rerun::caller::OwnTransaction;
+use crate::core::history::rerun::SqlStateOf;
 use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
+use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
     CorePool, DiscardReason, IsolationLevel, ParameterType, RollbackOutcome, SqlScript,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::operations::caller::call_error::CallerCallError;
+use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
@@ -329,21 +335,21 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     }
 
     /// Sends a task atomically inside this database step's transaction: an
-    /// inline send or a held caller command (`send_in_caller_tx`).
+    /// inline send or a held caller command ([`send_in_caller`]).
     pub(crate) async fn send_task(
         &mut self,
         item: &PreparedTaskSend,
         mode: crate::broker::enqueue_task::SendMode,
-    ) -> Result<CallerSendOutcome, OutboxError> {
-        send_in_caller_tx(
-            self.tx,
-            self.log,
-            self.app_database.clone(),
-            item,
-            mode,
-            self.deadline,
-        )
-        .await
+    ) -> Result<CallerSendOutcome, DatabaseStepBodyError> {
+        let mut own = OwnTransaction::new(self.tx, self.deadline);
+        let mut run = CallerRun::new(&mut own);
+        match send_in_caller(&mut run, self.app_database.clone(), item, mode).await {
+            Ok(outcome) => Ok(outcome),
+            Err(CallerCallError::Call(error)) => Err(DatabaseStepBodyError::Outbox(error)),
+            Err(CallerCallError::Statement(error)) => {
+                Err(DatabaseStepBodyError::CallerStatement(error))
+            }
+        }
     }
 }
 
@@ -365,6 +371,10 @@ pub enum DatabaseStepBodyError {
     /// A caller-transaction send of the body failed.
     #[error("database step caller-tx send error: {0}")]
     Outbox(#[from] OutboxError),
+    /// A statement of a caller-transaction send of the body failed in the
+    /// transaction: a time bound or a lost transaction by its SQLSTATE.
+    #[error("database step caller-tx send statement failed: {0}")]
+    CallerStatement(#[from] CallerTxError),
     /// The body raised an error that it did not declare: the attempt ends
     /// with `UNHANDLED_EXCEPTION`.
     #[error("database step unhandled error: {0}")]
@@ -1050,6 +1060,74 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
         }
         Err(DatabaseStepBodyError::Outbox(error)) => {
             classify_outbox_failure(error, backend_cancelled)
+        }
+        Err(DatabaseStepBodyError::CallerStatement(error)) => {
+            classify_caller_statement_failure(&error, bound, backend_cancelled)
+        }
+    }
+}
+
+/// What a SQLSTATE of a caller-transaction statement means for the step.
+enum CallerStatementEffect {
+    /// Refused at a server time bound.
+    TimeBound,
+    /// The transaction is lost: the same step can run again.
+    TransactionLost,
+    /// The body's own error.
+    BodyError,
+}
+
+/// The effect of the driver's SQLSTATE `sqlstate`. Pure.
+fn caller_statement_effect(sqlstate: &SqlStateOf) -> CallerStatementEffect {
+    match sqlstate {
+        SqlStateOf::ConnectionLost => CallerStatementEffect::TransactionLost,
+        SqlStateOf::Database(code) => match code.as_str() {
+            text if text == SqlState::QUERY_CANCELED.code()
+                || text == SqlState::LOCK_NOT_AVAILABLE.code() =>
+            {
+                CallerStatementEffect::TimeBound
+            }
+            text => match classify_transient_or_deploy(Some(text), false) {
+                SqlStateClassification::Transient(_) | SqlStateClassification::OutcomeUnknown => {
+                    CallerStatementEffect::TransactionLost
+                }
+                SqlStateClassification::Deploy(_) | SqlStateClassification::Unrecognized => {
+                    CallerStatementEffect::BodyError
+                }
+            },
+        },
+        SqlStateOf::DatabaseCodeAbsent
+        | SqlStateOf::DatabaseCodeMalformed
+        | SqlStateOf::NotADatabaseError => CallerStatementEffect::BodyError,
+    }
+}
+
+/// A failed statement of a caller-transaction send of the body, by the
+/// SQLSTATE that the driver gave (as [`classify_sql_failure`]). Pure.
+fn classify_caller_statement_failure(
+    error: &CallerTxError,
+    bound: StepBound,
+    backend_cancelled: bool,
+) -> BodyEnd {
+    let effect = match error {
+        CallerTxError::Driver { sqlstate, .. } => caller_statement_effect(sqlstate),
+        CallerTxError::StatementBuild(_)
+        | CallerTxError::Row(_)
+        | CallerTxError::RowBound(_)
+        | CallerTxError::NullInRequiredColumn { .. } => CallerStatementEffect::BodyError,
+    };
+    match (effect, bound) {
+        (CallerStatementEffect::TimeBound, StepBound::StepTimeout) => {
+            BodyEnd::Failed(timed_out(backend_cancelled))
+        }
+        (CallerStatementEffect::TimeBound, StepBound::WakeUpLimit) => {
+            BodyEnd::StoppedByWakeUp { backend_cancelled }
+        }
+        (CallerStatementEffect::TransactionLost, _) => {
+            BodyEnd::TransactionLost(BrokerError::ConnectionFailed(error.to_string()))
+        }
+        (CallerStatementEffect::BodyError, _) => {
+            BodyEnd::Failed(unhandled(error.to_string(), backend_cancelled))
         }
     }
 }
@@ -2257,5 +2335,86 @@ mod pure_tests {
         );
         assert_eq!(budget_within(None, Duration::from_micros(900)), None);
         assert_eq!(budget_within(Some(Duration::ZERO), wake_up_left), None);
+    }
+    fn driver_failure(sqlstate: SqlStateOf) -> CallerTxError {
+        CallerTxError::Driver {
+            sqlstate,
+            message: "the driver failed".to_owned(),
+        }
+    }
+
+    fn sqlstate(text: &str) -> SqlStateOf {
+        SqlStateOf::Database(
+            crate::core::history::rerun::SqlStateCode::parse(text).expect("a SQLSTATE"),
+        )
+    }
+
+    fn caller_end(error: CallerTxError, bound: StepBound) -> BodyEnd {
+        classify_body_end(
+            run(
+                Err(DatabaseStepBodyError::CallerStatement(error)),
+                WatchdogFire::NotFired,
+            ),
+            bound,
+            false,
+        )
+    }
+
+    #[test]
+    fn a_caller_statement_refused_at_a_time_bound_ends_by_the_bound_of_the_step() {
+        for text in ["57014", "55P03"] {
+            assert_eq!(
+                failed_code(&caller_end(
+                    driver_failure(sqlstate(text)),
+                    StepBound::StepTimeout
+                )),
+                Some((
+                    BuiltInCode::TaskTimeout.as_str(),
+                    SeatEndCode::TimeLimitAloneInOwnCode
+                )),
+                "{text}"
+            );
+            assert!(
+                matches!(
+                    caller_end(driver_failure(sqlstate(text)), StepBound::WakeUpLimit),
+                    BodyEnd::StoppedByWakeUp { .. }
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_caller_statement_that_lost_its_transaction_loses_the_step_transaction() {
+        for sqlstate_of in [
+            SqlStateOf::ConnectionLost,
+            sqlstate("40001"),
+            sqlstate("08006"),
+        ] {
+            assert!(
+                matches!(
+                    caller_end(driver_failure(sqlstate_of), StepBound::StepTimeout),
+                    BodyEnd::TransactionLost(_)
+                ),
+                "{sqlstate_of:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_caller_statement_that_the_server_refused_for_its_own_cause_is_the_body_error() {
+        let end = caller_end(driver_failure(sqlstate("23505")), StepBound::StepTimeout);
+        assert_eq!(
+            failed_code(&end),
+            Some((
+                BuiltInCode::UnhandledException.as_str(),
+                SeatEndCode::BodyEnded
+            ))
+        );
+        let end = caller_end(
+            driver_failure(SqlStateOf::NotADatabaseError),
+            StepBound::StepTimeout,
+        );
+        assert!(matches!(end, BodyEnd::Failed(_)));
     }
 }

@@ -342,24 +342,6 @@ fn wire_body(heard_by_wake_up: HeardByWakeUp) -> impl DurableBody {
     }
 }
 
-/// `answers` with the value name id of a publish answer left out: the engine's
-/// replay of a publish answers its step and no value name id (`frontier.rs`,
-/// `DurableContext::publish`), on the typed path as on the wire.
-fn without_published_name_id(answers: &[Value]) -> Vec<Value> {
-    answers
-        .iter()
-        .map(|answer| {
-            let mut answer = answer.clone();
-            if let Some(members) = answer.as_object_mut() {
-                if members.get("kind") == Some(&json!("published")) {
-                    let _name_id = members.remove("value_name_id");
-                }
-            }
-            answer
-        })
-        .collect()
-}
-
 fn assert_suspend_suspend_complete(outcomes: &[DurableTurnOutcome]) {
     assert!(
         matches!(
@@ -401,8 +383,8 @@ async fn a_body_of_wire_calls_writes_the_journal_of_the_typed_body_and_replays_t
         "the step replays its handle"
     );
     assert_eq!(
-        without_published_name_id(&wake_ups[1]),
-        without_published_name_id(&wake_ups[2][..6]),
+        wake_ups[1],
+        wake_ups[2][..6].to_vec(),
         "the replay gives the same answers"
     );
     assert_eq!(wake_ups[1][2]["kind"], "succeeded");

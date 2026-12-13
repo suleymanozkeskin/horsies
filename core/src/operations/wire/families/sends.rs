@@ -33,7 +33,13 @@ mod tests;
 #[cfg(test)]
 mod workflow_tests;
 
-use crate::broker::outbox::{DeferredCallRecord, DeferredCallStorage};
+use std::sync::Arc;
+
+use crate::broker::outbox::{AppOutbox, DeferredCallRecord, DeferredCallStorage};
+use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
+use crate::catalog::InvalidCallCode;
+use crate::core::config::app_databases::AppDatabaseLocation;
+use crate::db::{ConnectionEnvironment, LoopWork};
 use crate::operations::sends::keyed::{
     CallAnswer, CallAnswerSource, TaskRunForKey, WorkflowRunForKey,
 };
@@ -47,7 +53,7 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
 };
 use crate::operations::{CallName, CoreOperation, NoWaitOperation};
-use crate::refusal::{ContractDefect, DefectCause, DefectSubject, HorsiesDefect, RefusalOf};
+use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
 use build::CallContract;
 use requests::{
     CallAnswerRequest, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
@@ -217,26 +223,78 @@ impl WireOperation for WorkflowRunForKey {
 
 /// The answer read of the deferred call `call` for the client of `context`.
 ///
-/// A call deferred into the outbox of a separate app database needs a pool
-/// on that database, which the connected client does not hold: the defect
-/// `AppDatabasePoolNotHeld`.
-fn call_answer_of(call: DeferredCallRecord, context: &BuildContext<'_>) -> CallAnswer {
+/// A call deferred into the outbox of a separate app database is read on a
+/// pool that the build opens on that database from the declaration of the
+/// client (it connects at its first checkout, and the answer closes it).
+///
+/// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG, database)` for a record
+/// whose database the client does not declare;
+/// `InvalidCall(CALL_OF_ANOTHER_DATABASE, call)` for a record of a separate
+/// database that the client declares as the horsies database; the failure of
+/// the pool settings (a URL, a TLS file or the environment that cannot be
+/// read).
+fn call_answer_of(
+    call: DeferredCallRecord,
+    context: &BuildContext<'_>,
+) -> Result<CallAnswer, Failure> {
     match call.storage {
         DeferredCallStorage::SameDbInline | DeferredCallStorage::SameDbHeld => {
             let expected_database = expected_horsies_name(context.checked, &call);
-            CallAnswer {
+            Ok(CallAnswer {
                 call,
                 source: CallAnswerSource::Horsies { expected_database },
-            }
+            })
         }
-        DeferredCallStorage::SeparateAppOutbox => HorsiesDefect {
-            subject: DefectSubject::Call(CallName::CallAnswer),
-            cause: DefectCause::ContractBroken {
-                what: ContractDefect::AppDatabasePoolNotHeld,
-            },
+        DeferredCallStorage::SeparateAppOutbox => {
+            let source = separate_source(&call, context)?;
+            Ok(CallAnswer { call, source })
         }
-        .raise(),
     }
+}
+
+/// The source of the answer of a call deferred into a separate app database:
+/// its outbox and a pool on it.
+fn separate_source(
+    call: &DeferredCallRecord,
+    context: &BuildContext<'_>,
+) -> Result<CallAnswerSource, Failure> {
+    let site = resolve::build_site(CallName::CallAnswer);
+    let refused = |code: InvalidCallCode, field: CallField, detail: String| {
+        Failure::refused(RefusalKind::InvalidCall { code, field }, &detail)
+    };
+    let app_databases = context.checked.config().app_databases.app_databases();
+    let declared = app_databases
+        .declared(call.app_database.as_str())
+        .map_err(|error| {
+            refused(
+                InvalidCallCode::AppDatabaseNotInConfig,
+                CallField::Database,
+                error.to_string(),
+            )
+        })?;
+    let AppDatabaseLocation::Separate(separate) = declared.location() else {
+        return Err(refused(
+            InvalidCallCode::CallOfAnotherDatabase,
+            CallField::Call,
+            format!(
+                "the call is in the outbox of app database {}, which this client declares as the horsies database",
+                call.app_database
+            ),
+        ));
+    };
+    let environment = ConnectionEnvironment::capture()
+        .map_err(|cause| PoolSettingsError::Environment(cause).failure(&site))?;
+    let pool = app_outbox_relay_pool(
+        separate.database_url(),
+        context.checked.config().connect().config(),
+        LoopWork::NoLoops,
+        &environment,
+    )
+    .map_err(|error| error.failure(&site))?;
+    Ok(CallAnswerSource::App {
+        outbox: AppOutbox::of_declaration(declared.name().clone(), separate),
+        pool: Arc::new(pool),
+    })
 }
 
 impl WireOperation for CallAnswer {
@@ -250,8 +308,9 @@ impl WireOperation for CallAnswer {
     ) -> BuildFuture<'a, Self> {
         let site = resolve::build_site(CallName::CallAnswer);
         let built_answer = DeferredCallRecord::parse(&request.call.0)
-            .map(|call| call_answer_of(call, context))
-            .map_err(|error| BuildFailure::Failed(error.failure(&site)));
+            .map_err(|error| error.failure(&site))
+            .and_then(|call| call_answer_of(call, context))
+            .map_err(BuildFailure::Failed);
         Box::pin(std::future::ready(built_answer))
     }
 }

@@ -276,55 +276,6 @@ pub enum WorkflowStartValidationError {
     IdGenerationFailed(#[from] Uuid7Error),
 }
 
-impl WorkflowStartValidationError {
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::VersionOutOfRange { .. }
-            | Self::PriorityOutOfRange { .. }
-            | Self::InvalidRetentionClassId { .. }
-            | Self::BatchEmpty
-            | Self::BatchOverMaximum { .. }
-            | Self::IdGenerationFailed(_) => Some(InvalidCallCode::CountOutOfRange),
-            Self::InvalidWorkflowName { .. } => Some(InvalidCallCode::NameInvalid),
-            Self::InvalidWorkflowRunId { .. } => Some(InvalidCallCode::TextFormMalformed),
-            Self::KeyRepeatedInBatch { .. } => Some(InvalidCallCode::KeyRepeatedInBatch),
-            Self::InvalidKey { .. } | Self::TraceCarrierTooLarge { .. } => {
-                Some(InvalidCallCode::TextSizeOutOfRange)
-            }
-            Self::KeyWindowOutOfRange { .. } => Some(InvalidCallCode::DurationOutOfRange),
-            Self::DueTimeOverMaximum { .. } => Some(InvalidCallCode::DueTimeOverMaximum),
-            Self::DeadlineNotAfterDueTime => Some(InvalidCallCode::DeadlineNotAfterDueTime),
-            Self::ValueOverRegisteredLimit { .. }
-            | Self::BatchTooLarge { .. }
-            | Self::ValueCodecRefused { .. }
-            | Self::SendsAndStartsTurnedOff => None,
-        }
-    }
-
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::SendsAndStartsTurnedOff => Some(DeployCode::SendsAndStartsTurnedOff),
-            Self::ValueOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
-            Self::BatchTooLarge { .. } => Some(DeployCode::BatchTooLarge),
-            Self::ValueCodecRefused { .. } => Some(DeployCode::ValueCodecRefused),
-            Self::InvalidWorkflowName { .. }
-            | Self::VersionOutOfRange { .. }
-            | Self::PriorityOutOfRange { .. }
-            | Self::InvalidRetentionClassId { .. }
-            | Self::InvalidWorkflowRunId { .. }
-            | Self::BatchEmpty
-            | Self::BatchOverMaximum { .. }
-            | Self::KeyRepeatedInBatch { .. }
-            | Self::InvalidKey { .. }
-            | Self::KeyWindowOutOfRange { .. }
-            | Self::DueTimeOverMaximum { .. }
-            | Self::DeadlineNotAfterDueTime
-            | Self::TraceCarrierTooLarge { .. }
-            | Self::IdGenerationFailed(_) => None,
-        }
-    }
-}
-
 fn prepare_single_item(
     item: &WorkflowStartItem,
     item_index: usize,
@@ -552,6 +503,8 @@ pub fn prepare_workflow_start_batch(
 mod tests {
     use super::*;
     use crate::core::value_codec::decode_stored_bytes;
+    use crate::operations::CallName;
+    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
 
     struct XorCodec(u8);
     impl ValueCodec for XorCodec {
@@ -611,8 +564,10 @@ mod tests {
             }
         ));
         assert_eq!(
-            err.invalid_call_code(),
-            Some(InvalidCallCode::KeyRepeatedInBatch)
+            stored_code_in_test(err, CallName::Start),
+            Some(StoredRefusalCode::InvalidCall(
+                InvalidCallCode::KeyRepeatedInBatch
+            ))
         );
     }
 

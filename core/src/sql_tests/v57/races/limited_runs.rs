@@ -22,8 +22,7 @@ use super::harness::{
 use super::support::{checkout_statement, durable, pid_in};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition,
-    SendMode, SendTxPolicy,
+    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
 };
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
@@ -149,7 +148,6 @@ async fn a_frontier_that_sends_to_a_held_limit_key_waits_for_its_lock_before_any
         StatementLog::Off,
         std::slice::from_ref(&held),
         SendMode::Fresh,
-        SendTxPolicy::EngineTransaction,
         deadline,
     )
     .await

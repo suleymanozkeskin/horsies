@@ -13,7 +13,6 @@ mod text_forms;
 mod trace_carrier;
 mod value_codec;
 mod workflow_ends;
-mod workflow_spec_data;
 
 use serde_json::Value;
 use uuid::Uuid;

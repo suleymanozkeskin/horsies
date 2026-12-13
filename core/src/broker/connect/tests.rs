@@ -59,7 +59,15 @@ fn install_deploy_code_of(error: &ProcessConnectError) -> Option<DeployCode> {
     let ProcessConnectError::SchemaInstall(install) = error else {
         panic!("not an install refusal: {error:?}");
     };
-    install.deploy_code()
+    match install {
+        SchemaInstallError::Refused(refusal) => Some(refusal.deploy_code()),
+        SchemaInstallError::OtherFamily { .. } => Some(DeployCode::DatabaseOfOtherClientFamily),
+        SchemaInstallError::Lock(_)
+        | SchemaInstallError::Statement(_)
+        | SchemaInstallError::RowDecode(_)
+        | SchemaInstallError::InMigration { .. }
+        | SchemaInstallError::LockWaitExhausted { .. } => None,
+    }
 }
 
 async fn connect_worker(url: &str) -> Result<ProcessConnection, ProcessConnectError> {

@@ -178,49 +178,6 @@ pub enum HeldSignalCallError {
     },
 }
 
-impl HeldSignalCallError {
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::ValueNotEncodable { .. } => Some(DeployCode::ValueCodecRefused),
-            Self::PayloadOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
-            Self::ClientClockSkewTooLarge { .. } => Some(DeployCode::ClientClockSkewTooLarge),
-            Self::ClusterSettingsNotRegistered => Some(DeployCode::ClusterSettingsNotRegistered),
-            Self::RetentionClassNotRegistered { .. } => {
-                Some(DeployCode::RetentionClassNotRegistered)
-            }
-            Self::PayloadOverStoredMaximum { .. }
-            | Self::CallIdNotUuid7 { .. }
-            | Self::IdRangeNotOpen { .. } => None,
-        }
-    }
-
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::PayloadOverStoredMaximum { .. } => Some(InvalidCallCode::ValueTooLarge),
-            Self::CallIdNotUuid7 { .. } => Some(InvalidCallCode::TextFormMalformed),
-            Self::ValueNotEncodable { .. }
-            | Self::PayloadOverRegisteredLimit { .. }
-            | Self::ClientClockSkewTooLarge { .. }
-            | Self::ClusterSettingsNotRegistered
-            | Self::RetentionClassNotRegistered { .. }
-            | Self::IdRangeNotOpen { .. } => None,
-        }
-    }
-
-    pub const fn transient_code(&self) -> Option<TransientCode> {
-        match self {
-            Self::IdRangeNotOpen { .. } => Some(TransientCode::IdRangeNotOpen),
-            Self::ValueNotEncodable { .. }
-            | Self::PayloadOverRegisteredLimit { .. }
-            | Self::PayloadOverStoredMaximum { .. }
-            | Self::CallIdNotUuid7 { .. }
-            | Self::ClientClockSkewTooLarge { .. }
-            | Self::ClusterSettingsNotRegistered
-            | Self::RetentionClassNotRegistered { .. } => None,
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The stored values
 // ---------------------------------------------------------------------------
@@ -638,6 +595,8 @@ pub(crate) async fn outbox_signal_or_start_in_tx(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+    use crate::operations::CallName;
+    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
     use crate::workflow_engine::signals::{
         prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
     };
@@ -702,20 +661,26 @@ mod pure_tests {
             })
         ));
         assert_eq!(
-            HeldSignalCallError::PayloadOverRegisteredLimit {
-                stored_bytes: 6,
-                limit_bytes: 3
-            }
-            .deploy_code(),
-            Some(DeployCode::ValueOverRegisteredLimit)
+            stored_code_in_test(
+                HeldSignalCallError::PayloadOverRegisteredLimit {
+                    stored_bytes: 6,
+                    limit_bytes: 3
+                },
+                CallName::Signal
+            ),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::ValueOverRegisteredLimit
+            ))
         );
         let over_maximum = HeldSignalCallError::PayloadOverStoredMaximum {
             stored_bytes: STORED_VALUE_MAXIMUM + 1,
             limit_bytes: STORED_VALUE_MAXIMUM,
         };
         assert_eq!(
-            over_maximum.invalid_call_code(),
-            Some(InvalidCallCode::ValueTooLarge)
+            stored_code_in_test(over_maximum, CallName::Signal),
+            Some(StoredRefusalCode::InvalidCall(
+                InvalidCallCode::ValueTooLarge
+            ))
         );
     }
 }

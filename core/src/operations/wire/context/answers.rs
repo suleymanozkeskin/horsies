@@ -159,7 +159,7 @@ context_union! {
 context_union! {
     /// What a publish of the run recorded.
     pub enum PublishOutcomeWire, tag "kind" {
-        Published = "published" { step_seq: Int32, value_name_id: Int32 },
+        Published = "published" { step_seq: Int32 },
         ValueTooLarge = "value_too_large" {
             step_seq: Int32,
             stored_bytes: Count,
@@ -171,12 +171,8 @@ context_union! {
 impl From<DurablePublishOutcome> for PublishOutcomeWire {
     fn from(outcome: DurablePublishOutcome) -> Self {
         match outcome {
-            DurablePublishOutcome::Published {
-                step_seq,
-                value_name_id,
-            } => Self::Published {
+            DurablePublishOutcome::Published { step_seq } => Self::Published {
                 step_seq: Int32(step_seq),
-                value_name_id: Int32(value_name_id),
             },
             DurablePublishOutcome::ValueTooLarge {
                 step_seq,

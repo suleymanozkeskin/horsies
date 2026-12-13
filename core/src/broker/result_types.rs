@@ -74,6 +74,10 @@ impl std::fmt::Display for DatabaseErrorCode {
 /// [`DatabaseOperationError::OperationFailed`], that keeps the code
 /// (`DatabaseOperationFailedCode`, a subset of `DatabaseErrorCode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant is the name of a 0.8 database error code that a client reads"
+)]
 pub enum DatabaseOperationFailedCode {
     SchemaInitFailed,
     TaskInfoQueryFailed,
@@ -499,110 +503,6 @@ impl DatabaseOperationError {
         Self::InvalidInput {
             message,
             cause: BrokerRefusalCause::Check,
-        }
-    }
-
-    /// The class of a failed enqueue of the task `task_name`: the code that
-    /// Python's broker gave `error`, with its message and its cause. Pure.
-    ///
-    /// - The core refused the send before any statement: by the refused
-    ///   part ([`Self::enqueue_refused`]).
-    /// - A value that does not serialize, or a reservation window out of
-    ///   range: `INVALID_INPUT` with the error's text and no exception (a
-    ///   check of the core).
-    /// - The task id holds another command or key: `PAYLOAD_MISMATCH` with
-    ///   the error's text.
-    /// - Another task holds the key with another command:
-    ///   `IDEMPOTENCY_KEY_CONFLICT` with the error's text and the owner.
-    /// - The conflicting row was gone before the compare: `ENQUEUE_FAILED`,
-    ///   not retryable, with the error's text (Python's) and no exception:
-    ///   the broker found it by a data check.
-    /// - Every other error: [`Self::enqueue_failed`].
-    pub fn enqueue_error(task_name: &str, error: BrokerError) -> Self {
-        match error {
-            BrokerError::EnqueueContract(refusal) => Self::enqueue_refused(task_name, &refusal),
-            BrokerError::Serialization(_) => Self::InvalidInput {
-                message: error.to_string(),
-                cause: BrokerRefusalCause::Check,
-            },
-            BrokerError::PayloadMismatch { .. } => Self::PayloadMismatch {
-                message: error.to_string(),
-            },
-            BrokerError::IdempotencyKeyConflict {
-                task_id: owner_task_id,
-                ..
-            } => Self::IdempotencyKeyConflict {
-                message: error.to_string(),
-                owner_task_id,
-            },
-            BrokerError::EnqueueConflictUnverifiable { .. } => Self::EnqueueFailed {
-                message: error.to_string(),
-                retryable: false,
-                cause: Box::new(BrokerCheckCause::Check),
-            },
-            BrokerError::InvalidWorkflowNodeStatus
-            | BrokerError::IncompleteTaskHistoryCutover
-            | BrokerError::InvalidStatus(_)
-            | BrokerError::InvalidExecutionClass(_)
-            | BrokerError::ConnectionFailed(_)
-            | BrokerError::InvalidConnectionSettings(_)
-            | BrokerError::RetentionClassKey(_)
-            | BrokerError::ClientFamilyMismatch { .. }
-            | BrokerError::SchemaRefused(_)
-            | BrokerError::InstallLock(_)
-            | BrokerError::InstallCoverage(_)
-            | BrokerError::ListenerClosed
-            | BrokerError::TerminalizationContract(_)
-            | BrokerError::HistoryReadContract(_)
-            | BrokerError::InvalidClaimArgument(_)
-            | BrokerError::ClaimContract(_)
-            | BrokerError::EndingCauseMissing { .. }
-            | BrokerError::Statement(_)
-            | BrokerError::PoolSettings(_)
-            | BrokerError::RowDecode(_)
-            | BrokerError::ProcessRuntime(_) => Self::enqueue_failed(task_name, error),
-        }
-    }
-
-    /// `INVALID_INPUT` (the input, or a fact of the call that the input
-    /// carries) or `INVALID_TASK_OPTIONS`, by the part that the core refused
-    /// before any statement. Nothing was written. Pure.
-    ///
-    /// A rule of the version-1 command or of the scoped idempotency key has
-    /// Python's message (`enqueue input refused for {task_name}: {rule}`,
-    /// `idempotency key refused for {task_name}: {rule}`) and the rule as
-    /// the cause (Python: `ValueError`). A text that does not read as JSON
-    /// has the reader's error as the cause (Python: `SerializationError`),
-    /// and a rule that refused a value that reads has no exception; both
-    /// have the text of the core's error.
-    pub fn enqueue_refused(task_name: &str, refusal: &EnqueueRefusal) -> Self {
-        let message = match &refusal.cause {
-            EnqueueRefusalCause::JsonUnreadable(_) | EnqueueRefusalCause::RuleRefused => {
-                BrokerError::EnqueueContract(refusal.clone()).to_string()
-            }
-            EnqueueRefusalCause::CommandRuleRefused(rule) => {
-                format!("enqueue input refused for {task_name}: {rule}")
-            }
-            EnqueueRefusalCause::KeyRuleRefused(rule) => {
-                format!("idempotency key refused for {task_name}: {rule}")
-            }
-        };
-        let cause = BrokerRefusalCause::of_enqueue_refusal(&refusal.cause);
-        match refusal.part {
-            SendPart::Input => Self::InvalidInput { message, cause },
-            SendPart::TaskOptions => Self::InvalidTaskOptions { message, cause },
-        }
-    }
-
-    /// `ENQUEUE_FAILED` of the task `task_name` with `error`: Python's
-    /// message (`Failed to enqueue task {task_name}: {error}`), the error's
-    /// retry rule, and the error as the cause. The row may or may not
-    /// exist. Pure.
-    pub fn enqueue_failed(task_name: &str, error: BrokerError) -> Self {
-        Self::EnqueueFailed {
-            message: format!("Failed to enqueue task {task_name}: {error}"),
-            retryable: error.is_retryable(),
-            cause: Box::new(BrokerCheckCause::Error(error)),
         }
     }
 }

@@ -547,24 +547,6 @@ impl SchemaInstallError {
         }
     }
 
-    /// The API deploy code of the error: the code of a refusal
-    /// ([`SchemaRefusal::deploy_code`]), and `DATABASE_OF_OTHER_CLIENT_FAMILY`
-    /// for a database of another client family; `None` for every other
-    /// cause. Pure.
-    pub(crate) const fn deploy_code(&self) -> Option<crate::catalog::DeployCode> {
-        match self {
-            SchemaInstallError::Refused(refusal) => Some(refusal.deploy_code()),
-            SchemaInstallError::OtherFamily { .. } => {
-                Some(crate::catalog::DeployCode::DatabaseOfOtherClientFamily)
-            }
-            SchemaInstallError::Lock(_)
-            | SchemaInstallError::Statement(_)
-            | SchemaInstallError::RowDecode(_)
-            | SchemaInstallError::InMigration { .. }
-            | SchemaInstallError::LockWaitExhausted { .. } => None,
-        }
-    }
-
     fn is_deadlock(&self) -> bool {
         match self {
             SchemaInstallError::Statement(StatementFailure::StatementRefused { cause, .. }) => {

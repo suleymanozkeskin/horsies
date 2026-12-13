@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::broker::core_rows::{checkout_batch, execute_in, roll_back, StatementLog};
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError,
-    SendTxPolicy,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
@@ -250,7 +249,6 @@ pub(crate) async fn rerun_task(
         &prepared.send,
         prepared.lineage,
         mode,
-        SendTxPolicy::EngineTransaction,
         deadline,
     )
     .await

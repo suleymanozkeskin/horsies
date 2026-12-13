@@ -21,7 +21,11 @@ use http::{HeaderName, HeaderValue, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
-use crate::broker::pools::CoreHandle;
+use crate::broker::pools::{CoreHandle, PoolProfile};
+use crate::client::client_core::raise_defect;
+use crate::client::ClientCore;
+use crate::db::LoopWork;
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject};
 
 use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
@@ -185,7 +189,47 @@ pub struct WebHandler {
     actions: Actions,
 }
 
+/// The version that `/api/meta` reports for a handler of a client.
+const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 impl WebHandler {
+    /// The web UI of `client`: the read routes of its database and, when
+    /// `allow_commands`, the command routes. The handler reads the database
+    /// settings of the client and opens pools of its own on them at its first
+    /// request; it opens no connection before. The page, the access guards
+    /// and the schema gate are as in [`WebHandler::handle`].
+    ///
+    /// Settings that the check of the client passed and the pools refuse are
+    /// the defect `SettingsRefusedAfterCheck`.
+    pub fn from_client(client: &ClientCore, allow_commands: bool) -> Self {
+        let opened = CoreHandle::open(
+            client.checked().config().connect().config(),
+            PoolProfile::Producer,
+            LoopWork::NoLoops,
+        );
+        let handle = match opened {
+            Ok(handle) => handle,
+            Err(_refused) => raise_defect(
+                DefectSubject::Component(CoreComponent::ClientHandle),
+                DefectCause::ContractBroken {
+                    what: ContractDefect::SettingsRefusedAfterCheck,
+                },
+            ),
+        };
+        let actions = match allow_commands {
+            true => Actions::Enabled,
+            false => Actions::Disabled,
+        };
+        Self::new(
+            Arc::new(handle),
+            WebHandlerConfig {
+                actions,
+                ui: WebUiConfig::default(),
+                client_version: CORE_VERSION.to_owned(),
+            },
+        )
+    }
+
     /// The handler of `handle`. Opens no connection: the first request does.
     pub(crate) fn new(handle: Arc<CoreHandle>, config: WebHandlerConfig) -> Self {
         Self::with_stream_limits(handle, config, StreamLimits::DESIGN)

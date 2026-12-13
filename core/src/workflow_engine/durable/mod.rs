@@ -435,6 +435,10 @@ impl DurableStepMetadata {
 
 /// Reason a durable function body suspended at its frontier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant names what the body waits on"
+)]
 pub enum DurableSuspendReason {
     WaitingOnStep,
     WaitingOnChild,
@@ -658,7 +662,6 @@ pub enum DurableTurnOutcome {
 pub enum DurablePublishOutcome {
     Published {
         step_seq: i32,
-        value_name_id: i32,
     },
     ValueTooLarge {
         step_seq: i32,
@@ -1034,7 +1037,6 @@ pub(crate) async fn persist_durable_publish_in_tx(
             Ok(Some((
                 DurablePublishOutcome::Published {
                     step_seq: write.step_seq,
-                    value_name_id,
                 },
                 stored_bytes,
                 NOTICE_OWED,

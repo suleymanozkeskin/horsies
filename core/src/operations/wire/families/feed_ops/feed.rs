@@ -19,7 +19,9 @@ use serde_json::Value;
 use super::kit::raise_unwritable;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
-use crate::core::defaults::{FEED_PAGE_EVENTS_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION};
+use crate::core::defaults::{
+    FEED_PAGE_EVENTS_MAXIMUM, FEED_READER_MIN_LAG_SECS, TEXT_FORM_MAX_FEED_POSITION,
+};
 use crate::events::{encode_event, AnyEvent, FeedNotice};
 use crate::feed::reader::{
     FeedMaxLag, FeedMaxLagError, FeedReaderName, FeedReaderNameError, READER_NAME_MAX_BYTES,
@@ -98,8 +100,12 @@ impl ReadWire for FeedStartAt {
     }
 }
 
+/// The microseconds of one second.
+const MICROS_PER_SECOND: i64 = 1_000_000;
+
 impl WireShape for FeedMaxLag {
     const SHAPE: WireType = WireType::Micros {
+        min: FEED_READER_MIN_LAG_SECS as i64 * MICROS_PER_SECOND,
         max: JSON_INTEGER_MAXIMUM,
     };
 }
@@ -127,6 +133,7 @@ pub struct ReadWait(pub Duration);
 
 impl WireShape for ReadWait {
     const SHAPE: WireType = WireType::Micros {
+        min: 1,
         max: JSON_INTEGER_MAXIMUM,
     };
 }

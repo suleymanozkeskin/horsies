@@ -3457,7 +3457,6 @@ impl DurableContext {
                 }
                 return Ok(DurablePublishOutcome::Published {
                     step_seq: row.step_seq,
-                    value_name_id: 0,
                 });
             }
             ReplayDecision::NewStep { step_seq } => step_seq,

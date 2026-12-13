@@ -10,26 +10,23 @@
 extern crate self as horsies_core;
 
 // Internal modules (merged from formerly separate crates).
-// `core` is `pub` (rather than `pub(crate)`) because the clients name some of
-// its items by module path (`horsies_core::core::…`).
 pub(crate) mod broker;
 pub mod catalog;
 pub(crate) mod caught_future;
 pub mod check;
 pub mod client;
-#[doc(hidden)]
-pub mod core;
+pub(crate) mod core;
 pub mod db;
 pub mod definitions;
-pub mod error_catalog;
+pub(crate) mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
-pub mod failure_cause;
+pub(crate) mod failure_cause;
 pub(crate) mod feed;
 pub mod host;
 // Deferred to task-path phase
 // pub mod handle;
-pub mod log_targets;
+pub(crate) mod log_targets;
 pub mod manifest;
 pub mod manifest_schema;
 pub mod operations;
@@ -43,7 +40,7 @@ mod sql_tests;
 #[cfg(test)]
 mod stored_form_vectors;
 pub mod telemetry;
-pub mod test_runtime;
+pub(crate) mod test_runtime;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod testing;
@@ -60,15 +57,15 @@ pub(crate) mod workflow_engine;
 // ---------------------------------------------------------------------------
 
 // core re-exports
-pub use crate::core::lifecycle::{
+pub(crate) use crate::core::lifecycle::{
     decide_solo_probation, AttemptEndDecodeError, AttemptEndOutcome, AttemptFence,
     AttemptFenceError, AttemptQueueState, ExitFacts, ExitFactsError, SoloProbationDecision,
     MAX_SUSPECT_COUNT, MAX_TASK_ATTEMPTS,
 };
-pub use crate::core::RegisteredTask;
-pub use crate::core::{
+pub(crate) use crate::core::RegisteredTask;
+pub(crate) use crate::core::{
     check_cancel_grace_ms, check_explicit_execution_mode, check_max_attempts, error_code_label,
-    mask_database_url, AnyNode, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
+    mask_database_url, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
     CancelGraceOutOfRange, Cap, CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal,
     CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError,
     DailySchedule, DaySelector, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused,
@@ -84,16 +81,16 @@ pub use crate::core::{
     TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo,
     TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
-    WeeklySchedule, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
-    DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
-    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
+    WeeklySchedule, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MS,
+    DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES,
+    UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
     WORKFLOW_TERMINAL_STATES,
 };
-pub use crate::core::{AppConfig, HorsiesError};
+pub(crate) use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
-pub use crate::core::codec::{JsonText, JsonTextRefused};
+pub(crate) use crate::core::codec::{JsonText, JsonTextRefused};
 // Stored value codec boundary, framing constants, and pre-codec digests.
-pub use crate::core::value_codec::{
+pub(crate) use crate::core::value_codec::{
     decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecOperation,
     CodecRole, NoValueCodec, ValueCodec, ValueCodecError, ValueErased, CODEC_HEADER_CUSTOM,
     CODEC_HEADER_PLAIN, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
@@ -103,28 +100,28 @@ pub use crate::core::value_codec::{
 };
 
 // broker re-exports
-pub use crate::broker::attempt_writes::{
+pub(crate) use crate::broker::attempt_writes::{
     FinishAttemptFailure, FinishAttemptSuccess, RetryPlacement,
 };
-pub use crate::broker::enqueue_task::{RerunLineage, ScheduleFireLineage, SendTaskLineage};
-pub use crate::broker::history_reads::TaskReadError;
-pub use crate::broker::lifecycle_operations::{
+pub(crate) use crate::broker::enqueue_task::{RerunLineage, ScheduleFireLineage, SendTaskLineage};
+pub(crate) use crate::broker::history_reads::TaskReadError;
+pub(crate) use crate::broker::lifecycle_operations::{
     CancelTaskRunCause, CancelTaskRunError, CancelTaskRunOutcome,
 };
-pub use crate::broker::output_chunks::{
+pub(crate) use crate::broker::output_chunks::{
     AppendOutputChunkRequest, AppendOutputEndRequest, AppendOutputOutcome, OutputChunkData,
     OutputChunkError, OutputChunkKind, OutputChunkRow, ReadOutputChunksRequest, ReadOutputOutcome,
 };
-pub use crate::broker::published_values::{
+pub(crate) use crate::broker::published_values::{
     PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData, PublishedValueError,
     ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome, TaskPublishedValue,
 };
-pub use crate::broker::queue_pauses::{
+pub(crate) use crate::broker::queue_pauses::{
     PausedQueueInfo, QueuePauseError, QueuePauseOutcome, QueuePauseRequest, QueuePauseState,
     QueueResumeOutcome, QueueResumeRequest, OPERATOR_COMMAND_QUEUE_PAUSE,
     OPERATOR_COMMAND_QUEUE_RESUME, QUEUE_PAUSE_NOTICE_CHANNEL,
 };
-pub use crate::broker::schedules::{
+pub(crate) use crate::broker::schedules::{
     CodeScheduleInput, CreateDataScheduleOutcome, CreateDataScheduleRequest, FireCursorEntry,
     FireIssuer, FireScheduleNowOutcome, FireScheduleNowRequest, FireScheduleSlotOutcome,
     FireSlotOutcome, FiredRun, FiredRunState, PauseScheduleOutcome, PauseScheduleRequest,
@@ -139,15 +136,15 @@ pub use crate::broker::schedules::{
     OPERATOR_COMMAND_SCHEDULE_PAUSE, OPERATOR_COMMAND_SCHEDULE_REMOVE,
     OPERATOR_COMMAND_SCHEDULE_RESUME,
 };
-pub use crate::broker::task_waits::{
+pub(crate) use crate::broker::task_waits::{
     TaskWaitError, TaskWaitOptions, TaskWaitOutcome, DEFAULT_TASK_WAIT_REPOLL_SLICE,
     MIN_TASK_WAIT_REPOLL_SLICE,
 };
-pub use crate::broker::terminalization::{
+pub(crate) use crate::broker::terminalization::{
     truncate_utf8_to_bytes, EndBatchOptions, EndTaskRunBatchOutcome, EndTaskRunItem,
     EndTaskRunItemOutcome, EndTaskRunKind, EndTaskRunRetry, TerminalizationError,
 };
-pub use crate::broker::{
+pub(crate) use crate::broker::{
     BrokerCheckCause, BrokerError, BrokerOperationSource, BrokerRefusalCause, CheckInterruption,
     DatabaseErrorCode, DatabaseOperationError, DatabaseOperationFailedCode, DatabaseResult,
     EnqueueRefusal, EnqueueRefusalCause, ExpiredTaskRow, HeartbeatRow, ListenError,
@@ -156,103 +153,106 @@ pub use crate::broker::{
     TaskInfoRow,
 };
 // The wait limit of a result wait; a client checks it before the read.
-pub use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
+pub(crate) use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
 
-pub use crate::core::history::errors::HistoryError;
-pub use crate::core::history::periods::RetentionDays;
+pub(crate) use crate::core::history::errors::HistoryError;
+pub(crate) use crate::core::history::periods::RetentionDays;
 
 // The payload of the gap notice of a channel, for the contract check, which
 // ties it to its protocol item.
-#[doc(hidden)]
-pub use crate::db::listener::GAP_NOTICE_PAYLOAD;
+pub(crate) use crate::db::listener::GAP_NOTICE_PAYLOAD;
 
-pub use crate::core::history::enqueue::SendPart;
+pub(crate) use crate::core::history::enqueue::SendPart;
 /// The origin of a claimed task row.
-pub use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
+pub(crate) use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
 
 // The fencing token of a run and the attempt facts.
-pub use crate::core::task::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
+pub(crate) use crate::core::task::{
+    FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+};
 
 // The parent-child frame codec, for the Python child program and the
 // preload process: they speak it through `horsies._core`.
 pub use crate::worker::executor::protocol as frame_protocol;
 
 // How the core ends the process from its own threads.
-pub use crate::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
+pub(crate) use crate::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
 // The bounds of a task's `timeout_ms`: the check of a declared task
 // (`core::task::declared_options`) and a client's text of its refusal.
-pub use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+pub(crate) use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
 // The default route of a task, the idempotency key bound, the longest
 // reservation window of a rerun's key and the schedule defaults.
-pub use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
-pub use crate::core::config::schedule::{
+pub(crate) use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
+pub(crate) use crate::core::config::schedule::{
     DEFAULT_MAX_CATCH_UP_RUNS, DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED,
     DEFAULT_SCHEDULE_TIMEZONE,
 };
-pub use crate::core::history::identity::keys::{
+pub(crate) use crate::core::history::identity::keys::{
     IdempotencyKeyError, IDEMPOTENCY_KEY_MAX_BYTES, IDEMPOTENCY_WINDOW_MAX_DAYS,
 };
 // The key horizon of a keyed send: its bounds, its levels and the check
 // against the retention of the send's class.
-pub use crate::core::history::identity::key_horizon::{
+pub(crate) use crate::core::history::identity::key_horizon::{
     check_key_horizon, retention_cap, EffectiveKeyHorizon, KeyHorizon, KeyHorizonAboveRetention,
     KeyHorizonInvalid, KeyHorizonSource, KeyKeepWindow, KeyKeepWindowError, SendKey,
     KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS, KEY_HORIZON_MIN_MICROS,
 };
 
-pub use crate::broker::client_family::{ClientFamily, FamilyCheckFailure, RecordedFamily};
-pub use crate::broker::installation::{
+pub(crate) use crate::broker::client_family::{ClientFamily, FamilyCheckFailure, RecordedFamily};
+pub(crate) use crate::broker::installation::{
     InstallationId, InstallationQueryFailure, InstallationRecheck, InstallationReset,
     RecordedInstallation, ResetAfterFailure,
 };
-pub use crate::broker::migrations::{
+pub(crate) use crate::broker::migrations::{
     expected_schema_version, migration_sql_file_texts, BaselineForm, SchemaContent,
-    SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, BASELINE_SQL_FILE_TEXTS,
-    MIGRATIONS_TABLE, READABLE_BASELINE_SQL_FILE_TEXTS,
+    SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, MIGRATIONS_TABLE,
+    READABLE_BASELINE_SQL_FILE_TEXTS,
 };
-pub use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
-pub use crate::broker::workflow_reads::{
+pub(crate) use crate::broker::repeat::{
+    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
+};
+pub(crate) use crate::broker::workflow_reads::{
     KeyedWorkflowRunRead, LiveWakeUpFacts, WorkflowAbsenceReason, WorkflowListCursor,
     WorkflowListEntry, WorkflowListPage, WorkflowListPageRequest, WorkflowReadError,
     WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunInputRead,
     WorkflowRunRecord,
 };
-pub use crate::broker::workflow_start::{
+pub(crate) use crate::broker::workflow_start::{
     prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
     PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition, StartMode,
     StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
     WorkflowStartBatch, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem,
     WorkflowStartTrace, WorkflowStartValidationError,
 };
-pub use crate::catalog::{
+pub(crate) use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
     EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
     RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
     WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
     WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
 };
-pub use crate::core::config::app_databases::{
+pub(crate) use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
     AppDatabases, AppDatabasesRefused, DeclaredAppDatabase, OutboxSchema, OutboxSchemaRefused,
     RelayPollEvery, RelayPollEveryRefused, RelayWake, SeparateAppDatabase, DEFAULT_OUTBOX_SCHEMA,
     OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MIN,
 };
-pub use crate::core::history::identity::fingerprint::{
+pub(crate) use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
 };
-pub use crate::core::history::identity::uuid7::{
+pub(crate) use crate::core::history::identity::uuid7::{
     mint_engine_v8_id, mint_schedule_fire_id, mint_task_id, mint_workflow_id,
     try_mint_engine_v8_id, try_mint_schedule_fire_id, Uuid7Error,
 };
-pub use crate::core::history::reads::{
+pub(crate) use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, LiveAttemptFacts, PageRequestError,
     RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
     TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
     TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead, TaskReadOutcome,
     TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
-pub use crate::core::history::rerun::{
+pub(crate) use crate::core::history::rerun::{
     disposition_of, named_bind, named_bind_sql, outcome_task_run_id, positional_sql,
     prepare_task_rerun_from_source, validate_operator_reason, CallerColumn, CallerCommit,
     CallerRerunOutcome, CallerRow, CallerRowRefused, CallerStatement, CallerStatementRefused,
@@ -264,7 +264,7 @@ pub use crate::core::history::rerun::{
 };
 // The calls of a caller's transaction, the separate app database outbox and
 // the answers of held calls.
-pub use crate::broker::outbox::{
+pub(crate) use crate::broker::outbox::{
     app_outbox_insert_statement, held_caller_command_statement, AppOutbox, AppliedCommandOutcome,
     BatchAppliedItem, CallAnswerOutcome, CallRefusedAtApply, CallerBatchOutcome,
     CallerCommandAnswerCode, CallerCommandKind, CallerSendOutcome, DeferredCallRecord,
@@ -273,23 +273,25 @@ pub use crate::broker::outbox::{
     CALLER_COMMAND_PAYLOAD_MAXIMUM, HELD_CALLER_COMMAND_COLUMNS, HELD_CALLER_COMMAND_INSERT,
     SWEEP_MARK_CALLER_COMMANDS,
 };
-pub use crate::core::workflow::{
+pub(crate) use crate::core::workflow::{
     WorkflowCancelGrace, WorkflowDefinitionDecl, WorkflowDefinitionError, WorkflowEndWindow,
     WorkflowHookDeadline, WorkflowKind, WorkflowTimerDuration, WorkflowVersionNumber,
     WorkflowWakeUpPolicy, MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY,
     MIN_WORKFLOW_VERSION,
 };
-pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
+pub(crate) use crate::failure_cause::{FailureCause, ServerErrorFacts};
 // The worker entry: one worker process from its manifest and the app's
 // definitions. The client bridges and the CLI call it.
-pub use crate::worker::from_manifest::{
-    run_worker, AppCodec, AppDefinitions, BootStep, RegistrationRefused, ServiceLoop,
-    ServiceLoopCause, ServiceLoopDeath, StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd,
-    WorkerStart, WorkerStartRefused, WorkerStopped, WORKER_BOOT,
+pub(crate) use crate::worker::from_manifest::{
+    AppCodec, AppDefinitions, BootStep, RegistrationRefused, ServiceLoop, ServiceLoopCause,
+    ServiceLoopDeath, StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd, WorkerStart,
+    WorkerStartRefused, WorkerStopped, WORKER_BOOT,
 };
-pub use crate::worker::runner_beats::{ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger};
+pub(crate) use crate::worker::runner_beats::{
+    ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger,
+};
 // The registration input of the worker entry (`AppDefinitions`).
-pub use crate::broker::registries::{
+pub(crate) use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
     ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
@@ -297,27 +299,26 @@ pub use crate::broker::registries::{
     TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
     WorkflowVersionDeclaration,
 };
-pub use crate::worker::probation::{
+pub(crate) use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
     ChildExitClassification, ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft,
     IncidentSuspectGroup, IncidentSuspectsPayload, ProbationError, ProbationVerdict,
     RecordedIncident, MAX_INCIDENT_SUSPECTS, MIN_INCIDENT_SUSPECTS,
 };
-pub use crate::worker::relay::{
+pub(crate) use crate::worker::relay::{
     AppOutboxListenStopped, AppOutboxRelayRefusal, AppOutboxRelayRefused, AppOutboxRelays,
     AppOutboxRow, OutboxApplyOutcome, RelayError, RelayFailedStep, RelayFailure, RelayPassReport,
     RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
-pub use crate::worker::scheduler::service::{
+pub(crate) use crate::worker::scheduler::service::{
     SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop, SchedulerTickFailure,
     SchedulerTickReport, DEFAULT_MAX_SCHEDULES_PER_TICK, MAX_CHECK_INTERVAL_SECONDS,
     MIN_CHECK_INTERVAL_SECONDS,
 };
-pub use crate::worker::scheduler::state::{
+pub(crate) use crate::worker::scheduler::state::{
     DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
 };
-pub use crate::workflow_engine::child_spec::ClientSpec;
-pub use crate::workflow_engine::durable::{
+pub(crate) use crate::workflow_engine::durable::{
     check_segment_capacity, compute_durable_input_digest, compute_sleep_input_digest,
     decode_recorded_id, decode_recorded_now, encode_recorded_id, encode_recorded_now,
     is_patch_marker_payload, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
@@ -332,8 +333,10 @@ pub use crate::workflow_engine::durable::{
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
-pub use crate::workflow_engine::error::WorkflowError;
-pub use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
-pub use crate::workflow_engine::spec_data::{
-    parse_workflow_spec_data, SpecDataRefused, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,
-};
+pub(crate) use crate::workflow_engine::error::WorkflowError;
+pub(crate) use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
+
+// The one function of the root: the worker entry of the CLI.
+pub use crate::worker::from_manifest::run_worker;
+// The baseline SQL texts, for the schema guard suites of `tests/`.
+pub use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
