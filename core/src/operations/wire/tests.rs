@@ -1,5 +1,7 @@
 //! The wire against a database: the shared paths of every operation.
 
+mod request_round_trip;
+
 use serde_json::json;
 
 use super::test_support::{answered, refused, slot_bytes, WireFixture};
