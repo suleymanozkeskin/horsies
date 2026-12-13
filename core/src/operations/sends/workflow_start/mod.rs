@@ -1,4 +1,10 @@
 //! The operations `StartWorkflow`, `StartWorkflowBatch` and `RerunWorkflowRun`.
+//!
+//! - `start`: `StartWorkflow` and `StartWorkflowBatch`.
+//! - `rerun`: `RerunWorkflowRun`.
+//! - `answered`: the answer of a call and the copy that gave it.
+//! - `convert`: the `RefusalOf` impls of the workflow start and rerun errors.
+//! - `lost`: the repair record of a lost start.
 
 #![deny(
     clippy::too_many_lines,
@@ -8,3 +14,18 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+pub mod answered;
+pub mod convert;
+#[cfg(test)]
+pub(crate) mod fixture;
+pub mod lost;
+pub mod rerun;
+pub mod start;
+
+pub use answered::{Answered, CopyOutcome};
+pub use rerun::RerunWorkflowRun;
+pub use start::{StartWorkflow, StartWorkflowBatch};
+
+#[cfg(test)]
+mod tests;

@@ -33,6 +33,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
+use super::{app_outbox_insert_statement, held_caller_command_statement};
 use super::{
     format_range_ids_csv, read_opt_i16_detail, read_opt_timestamp_detail, read_u32_detail,
     read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
@@ -54,10 +55,17 @@ use crate::core::defaults::{
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::rerun::caller::CallerTransactionId;
+use crate::core::history::rerun::{
+    CallerColumn, CallerRowRefused, CallerStatement, CallerTransaction, CallerType, RowBound,
+    RowShape, StatementValue, CALLER_ROWS_MAXIMUM,
+};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::operations::caller::runner::{CallerRun, CallerTxError};
+use crate::operations::caller::values::{read, read_opt};
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
+use crate::workflow_engine::start_statement::check_start_items;
 use crate::workflow_engine::start_statement::{
     StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
 };
@@ -437,6 +445,7 @@ fn read_batch_items(
 // The held write
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Holds one start in the caller's open transaction on the horsies database
 /// (caller command kind 1; its command id is the new run's id).
 pub(crate) async fn start_in_caller_tx(
@@ -456,6 +465,7 @@ pub(crate) async fn start_in_caller_tx(
     hold_workflow_command(tx, log, app_database, &held, items, deadline).await
 }
 
+#[cfg(test)]
 /// Holds a start batch of `1..=BATCH_ITEM_MAXIMUM` items in the caller's open
 /// transaction as one row of kind 6 (the relay applies it all or none). The
 /// command id is `explicit_command_id`, else the first item's run id.
@@ -483,12 +493,13 @@ pub(crate) async fn start_batch_in_caller_tx(
 }
 
 /// One held caller command to write: its id, its kind and its payload.
-pub(super) struct HeldWrite<'a> {
+pub(crate) struct HeldWrite<'a> {
     pub command_id: Uuid,
     pub kind: CallerCommandKind,
     pub payload: &'a [u8],
 }
 
+#[cfg(test)]
 async fn hold_workflow_command(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -517,7 +528,7 @@ async fn hold_workflow_command(
 }
 
 /// The `(run id, retention class)` entries of the starts, in item order.
-pub(super) fn run_entries_of(items: &[PreparedWorkflowStart]) -> Vec<(Uuid, i16)> {
+pub(crate) fn run_entries_of(items: &[PreparedWorkflowStart]) -> Vec<(Uuid, i16)> {
     items
         .iter()
         .map(|item| (item.workflow_run_id, item.retention_class_id))
@@ -663,7 +674,7 @@ fn check_item(
 
 /// The period ranges of `(id, retention class)` entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum EntryRanges {
+pub(crate) enum EntryRanges {
     /// Every period-class entry has its range (sorted, distinct); a forever
     /// class adds none.
     Resolved(BTreeSet<i32>),
@@ -734,7 +745,7 @@ pub(super) async fn resolve_period_ranges(
 
 /// What the held insert did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum HeldInsert {
+pub(crate) enum HeldInsert {
     /// The row is written in the caller's transaction, with its notice.
     Inserted(CallerTransactionId),
     /// A range closed before the admission: nothing was written.
@@ -811,6 +822,7 @@ fn range_not_open(items: &[PreparedWorkflowStart], not_open: &[i32]) -> OutboxEr
 // The outbox write on a separate app database
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Writes one start as an outbox row of kind 1 in the caller's open
 /// transaction on a separate app database, under the shared call lock. The
 /// relay applies it on the horsies database after the commit; its command id
@@ -832,6 +844,7 @@ pub(crate) async fn outbox_start_in_tx(
     write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
 }
 
+#[cfg(test)]
 /// Writes a start batch of `1..=BATCH_ITEM_MAXIMUM` items as one outbox row
 /// of kind 6 (the relay applies it all or none). The command id is
 /// `explicit_command_id`, else the first item's run id.
@@ -884,6 +897,246 @@ pub(super) async fn write_outbox_row(
         deadline,
     )
     .await?;
+    Ok(DeferredCallRecord {
+        app_database: outbox.database().clone(),
+        storage: DeferredCallStorage::SeparateAppOutbox,
+        kind: held.kind,
+        command_id: held.command_id,
+        run_entries,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The held write on the caller's transaction
+// ---------------------------------------------------------------------------
+
+/// Why a held or outbox write on the caller's transaction was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum HeldWriteError {
+    /// The start was refused before any write: a bound, the clock, the
+    /// retention class or the id range.
+    #[error(transparent)]
+    Start(#[from] StartWorkflowError),
+    /// The command cannot be written: its id or its payload.
+    #[error(transparent)]
+    Command(#[from] OutboxError),
+    /// A statement failed on the caller's transaction.
+    #[error(transparent)]
+    Statement(#[from] CallerTxError),
+}
+
+const CLOCK_COLUMNS: &[CallerColumn] = &[
+    CallerColumn {
+        name: "db_now",
+        value_type: CallerType::Timestamptz,
+    },
+    CallerColumn {
+        name: "stored_value_limit",
+        value_type: CallerType::Int8,
+    },
+];
+
+const RANGE_COLUMNS: &[CallerColumn] = &[
+    CallerColumn {
+        name: "item_index",
+        value_type: CallerType::Int4,
+    },
+    CallerColumn {
+        name: "family",
+        value_type: CallerType::Int2,
+    },
+    CallerColumn {
+        name: "kind",
+        value_type: CallerType::Int2,
+    },
+    CallerColumn {
+        name: "range_id",
+        value_type: CallerType::Int4,
+    },
+];
+
+/// Holds the starts `items` as the held row `held` in the caller's open
+/// transaction on the horsies database: checks them at the database clock,
+/// admits the id ranges of their run ids and inserts the row with its relay
+/// notice. Gives the id of the caller's transaction. Never commits.
+///
+/// Errors: [`HeldWriteError::Command`] for an id that is not a client UUIDv7;
+/// [`HeldWriteError::Start`] for a start that breaks a bound or whose range is
+/// not open; [`HeldWriteError::Statement`] for a failed statement (the caller
+/// rolls back).
+pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    held: &HeldWrite<'_>,
+    items: &[PreparedWorkflowStart],
+) -> Result<CallerTransactionId, HeldWriteError> {
+    if !is_client_uuid7(held.command_id) {
+        return Err(OutboxError::InvalidCommandId {
+            command_id: held.command_id,
+        }
+        .into());
+    }
+    let clock = CallerStatement::with_shape(
+        &READ_CLOCK_AND_LIMIT,
+        Vec::new(),
+        CLOCK_COLUMNS,
+        RowShape::One,
+    )
+    .map_err(CallerTxError::from)?;
+    let row = run.one(&clock).await?;
+    let db_now: DateTime<Utc> = read(&row, &clock, "db_now")?;
+    let limit: Option<i64> = read_opt(&row, &clock, "stored_value_limit")?;
+    check_start_items(items, db_now, limit)?;
+    let ranges = resolve_ranges_in_caller(run, &run_entries_of(items)).await?;
+    let ranges = match ranges {
+        EntryRanges::Resolved(ranges) => ranges,
+        EntryRanges::NoOpenRange {
+            entry_index,
+            retention_class_id,
+        } => {
+            return Err(StartWorkflowError::IdRangeNotOpen {
+                item_index: entry_index,
+                retention_class_id,
+                range_id: None,
+            }
+            .into())
+        }
+        EntryRanges::NotAWorkflowClass {
+            entry_index,
+            retention_class_id,
+        } => {
+            return Err(StartWorkflowError::RetentionClassNotRegistered {
+                item_index: entry_index,
+                retention_class_id,
+            }
+            .into())
+        }
+    };
+    match insert_held_row_in_caller(run, held, &ranges).await? {
+        HeldInsert::Inserted(caller_transaction) => Ok(caller_transaction),
+        HeldInsert::RangesNotOpen(not_open) => Err(StartWorkflowError::IdRangeNotOpen {
+            item_index: 0,
+            retention_class_id: items.first().map_or(0, |item| item.retention_class_id),
+            range_id: not_open.first().copied(),
+        }
+        .into()),
+    }
+}
+
+/// The period ranges of `(id, retention class)` entries, read on the caller's
+/// transaction (no lock).
+pub(crate) async fn resolve_ranges_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    entries: &[(Uuid, i16)],
+) -> Result<EntryRanges, CallerTxError> {
+    let indexes: Vec<i32> = (0..entries.len())
+        .map(|index| i32::try_from(index).unwrap_or(i32::MAX))
+        .collect();
+    let classes: Vec<i16> = entries.iter().map(|(_, class)| *class).collect();
+    let ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
+    let bound = RowBound::new(entries.len().max(1)).map_err(|refused| {
+        CallerRowRefused::MoreRowsThanBound {
+            statement: RESOLVE_WORKFLOW_RANGES.name(),
+            bound: CALLER_ROWS_MAXIMUM,
+            given: refused.given,
+        }
+    })?;
+    let statement = CallerStatement::with_shape(
+        &RESOLVE_WORKFLOW_RANGES,
+        vec![
+            StatementValue::Int4Array(indexes),
+            StatementValue::Int2Array(classes.clone()),
+            StatementValue::UuidArray(ids),
+        ],
+        RANGE_COLUMNS,
+        RowShape::AtMost(bound),
+    )?;
+    let rows = run.rows(&statement).await?;
+    let mut found = Vec::with_capacity(rows.rows().len());
+    for row in rows.rows() {
+        found.push((
+            read_opt::<i16>(row, &statement, "family")?,
+            read_opt::<i16>(row, &statement, "kind")?,
+            read_opt::<i32>(row, &statement, "range_id")?,
+        ));
+    }
+    Ok(entry_ranges(&classes, &found))
+}
+
+/// The ranges of the entries from the `(family, kind, range)` of each row of
+/// the range statement. Pure.
+pub(super) fn entry_ranges(
+    classes: &[i16],
+    rows: &[(Option<i16>, Option<i16>, Option<i32>)],
+) -> EntryRanges {
+    let mut ranges = BTreeSet::new();
+    for (entry_index, (family, kind, range_id)) in rows.iter().enumerate() {
+        let retention_class_id = classes[entry_index];
+        match (StartClass::of_row(*family, *kind), range_id) {
+            (StartClass::Period, Some(range)) => {
+                let _new = ranges.insert(*range);
+            }
+            (StartClass::Period, None) => {
+                return EntryRanges::NoOpenRange {
+                    entry_index,
+                    retention_class_id,
+                }
+            }
+            (StartClass::Forever, _) => {}
+            (StartClass::NotAWorkflowClass, _) => {
+                return EntryRanges::NotAWorkflowClass {
+                    entry_index,
+                    retention_class_id,
+                }
+            }
+        }
+    }
+    EntryRanges::Resolved(ranges)
+}
+
+/// Admits the ranges and inserts the held row with its relay notice, in one
+/// statement on the caller's transaction.
+pub(crate) async fn insert_held_row_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    held: &HeldWrite<'_>,
+    ranges: &BTreeSet<i32>,
+) -> Result<HeldInsert, HeldWriteError> {
+    let range_ids: Vec<i32> = ranges.iter().copied().collect();
+    let statement = held_caller_command_statement(
+        held.command_id,
+        held.kind,
+        held.payload.to_vec(),
+        &range_ids,
+    )?;
+    let row = run.one(&statement).await?;
+    let inserted: Option<Uuid> = read_opt(&row, &statement, "command_id")?;
+    let not_open: Option<String> = read_opt(&row, &statement, "not_open_ranges")?;
+    let caller_xid: i64 = read(&row, &statement, "caller_transaction")?;
+    match inserted {
+        Some(_) => Ok(HeldInsert::Inserted(CallerTransactionId::from_i64(
+            caller_xid,
+        ))),
+        None => Ok(HeldInsert::RangesNotOpen(parse_range_ids(
+            not_open.as_deref().unwrap_or(""),
+        )?)),
+    }
+}
+
+/// Inserts one outbox row of a held call kind on the caller's transaction on
+/// the app database, under the shared call lock, and names the call for
+/// `call_answer_outbox`. Never commits.
+///
+/// Errors: [`HeldWriteError::Command`] for an id that is not a client UUIDv7
+/// or a payload over its bound; [`HeldWriteError::Statement`] for a failed
+/// statement.
+pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    outbox: &AppOutbox,
+    held: &HeldWrite<'_>,
+    run_entries: Vec<(Uuid, i16)>,
+) -> Result<DeferredCallRecord, HeldWriteError> {
+    let statement =
+        app_outbox_insert_statement(outbox, held.command_id, held.kind, held.payload.to_vec())?;
+    let _row = run.one(&statement).await?;
     Ok(DeferredCallRecord {
         app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,

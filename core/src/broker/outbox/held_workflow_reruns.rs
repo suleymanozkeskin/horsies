@@ -26,9 +26,6 @@
 
 use uuid::Uuid;
 
-use super::held_workflow_calls::{
-    admit_and_hold_starts, check_items_at_clock, write_outbox_row, HeldWorkflowCall, HeldWrite,
-};
 use super::{
     classify_absent_partition_ranges, read_uuid_detail, wait_for_replication_on, write_opt_i16,
     write_opt_timestamp, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
@@ -98,7 +95,7 @@ pub(crate) struct WorkflowRerunCommand {
 
 impl WorkflowRerunCommand {
     /// The `(run id, retention class)` entry of the new run.
-    fn run_entries(&self) -> Vec<(Uuid, i16)> {
+    pub(crate) fn run_entries(&self) -> Vec<(Uuid, i16)> {
         vec![(self.start.workflow_run_id, self.start.retention_class_id)]
     }
 }
@@ -202,57 +199,6 @@ pub(super) fn read_workflow_rerun_started(
             rerun_root_workflow_run_id: read_uuid_detail(reader)?,
         },
     ))
-}
-
-/// Holds a keyed workflow rerun in the caller's open transaction on the
-/// horsies database: one caller command row of kind 8 and its relay notice,
-/// after the admission of the new run's id range. Its command id is the new
-/// run's id.
-pub(crate) async fn workflow_rerun_in_caller_tx(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    app_database: AppDatabaseName,
-    command: &WorkflowRerunCommand,
-    deadline: WorkDeadline,
-) -> Result<HeldWorkflowCall, OutboxError> {
-    let payload = encode_workflow_rerun_payload(command)?;
-    let held = HeldWrite {
-        command_id: command.start.workflow_run_id,
-        kind: CallerCommandKind::WorkflowRerun,
-        payload: &payload,
-    };
-    let items = std::slice::from_ref(&command.start);
-    let _limit_bytes = check_items_at_clock(tx, log, items, deadline).await?;
-    let caller_transaction = admit_and_hold_starts(tx, log, &held, items, deadline).await?;
-    Ok(HeldWorkflowCall {
-        call: DeferredCallRecord {
-            app_database,
-            storage: DeferredCallStorage::SameDbHeld,
-            kind: CallerCommandKind::WorkflowRerun,
-            command_id: held.command_id,
-            run_entries: command.run_entries(),
-        },
-        caller_transaction,
-    })
-}
-
-/// Writes a workflow rerun, keyed or not, as an outbox row of kind 8 in the
-/// caller's open transaction on a separate app database, under the shared
-/// call lock. The relay applies it on the horsies database after the commit.
-pub(crate) async fn outbox_workflow_rerun_in_tx(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    command: &WorkflowRerunCommand,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    let payload = encode_workflow_rerun_payload(command)?;
-    let held = HeldWrite {
-        command_id: command.start.workflow_run_id,
-        kind: CallerCommandKind::WorkflowRerun,
-        payload: &payload,
-    };
-    write_outbox_row(app_tx, log, outbox, &held, command.run_entries(), deadline).await
 }
 
 /// The answer of an inline workflow rerun: its run row, with its lineage;

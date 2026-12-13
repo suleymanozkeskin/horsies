@@ -69,9 +69,8 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 mod caller;
 
-pub(crate) use caller::{
-    outbox_rerun_workflow_in_tx, rerun_workflow_in_caller_tx, CallerWorkflowRerunOutcome,
-};
+pub(crate) use caller::{prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller};
+pub use caller::{CallerRerunWriteError, CallerWorkflowRerunOutcome};
 
 /// `horsies_operator_commands.kind` of a workflow run rerun.
 pub const OPERATOR_COMMAND_WORKFLOW_RERUN: i16 = 12;
@@ -162,6 +161,8 @@ pub enum WorkflowRerunRefusal {
         run_limit_id: i32,
         limit_name: String,
         limit_key_digest: Uuid,
+        /// The most runs that the limit holds open at once.
+        max_open: u32,
     },
     /// The id range of the new run is closed in the source's retention class.
     IdRangeClosed {
@@ -743,11 +744,13 @@ fn start_failure(failure: StartWorkflowError) -> WorkflowRerunError {
             run_limit_id,
             limit_name,
             limit_key_digest,
+            max_open,
             ..
         } => refused(WorkflowRerunRefusal::RunLimitFull {
             run_limit_id,
             limit_name,
             limit_key_digest,
+            max_open,
         }),
         StartWorkflowError::IdRangeNotOpen {
             retention_class_id,
@@ -852,7 +855,5 @@ fn rerun_detail_run(detail: Option<&[u8]>) -> Option<Uuid> {
     Some(Uuid::from_bytes(run))
 }
 
-#[cfg(test)]
-mod caller_tests;
 #[cfg(test)]
 mod tests;

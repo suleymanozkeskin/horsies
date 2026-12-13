@@ -1,0 +1,191 @@
+//! The operation `RerunWorkflowRun` on the client's own pool.
+//!
+//! The value holds the request of the rerun: its command id (the id of the new
+//! run), its source, its reason, its key and its trace. The call reads the
+//! source, decodes its input and starts the new run in one transaction. Its
+//! repeat finds the stored command by the command id.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::repeat::TextFormError;
+use crate::catalog::InvalidCallCode;
+use crate::client::Connected;
+use crate::core::history::rerun::{
+    rerun_workflow_run, validate_rerun, WorkflowRerunAnswer, WorkflowRerunRequest,
+};
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::workflow_start::answered::Answered;
+use crate::operations::{
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
+    LostReplyRepair, OperationFuture, StatementAccess,
+};
+use crate::refusal::{
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
+    SubjectTarget, WorkflowRunId,
+};
+use crate::refusal_set;
+use crate::text_forms::workflow_rerun::LostWorkflowRerun;
+use crate::workflow_engine::start_statement::StartMode;
+
+/// A rerun of an ended workflow run that did not complete (v9: `app.rerun`
+/// and `app.rerun_keyed` of a workflow run).
+#[derive(Debug, Clone)]
+pub struct RerunWorkflowRun {
+    request: WorkflowRerunRequest,
+    record: LostCallRecord,
+}
+
+impl RerunWorkflowRun {
+    /// The rerun of `request`.
+    ///
+    /// Errors: the refusal that the call answers for a request that fails its
+    /// boundary check (a reason outside its bounds, a command id that is not a
+    /// client UUIDv7). Pure: it reads no database.
+    pub fn new(request: WorkflowRerunRequest) -> Result<Self, Refusal> {
+        let source_run = RunId::Workflow(WorkflowRunId::new(request.source.workflow_run_id));
+        let refuse = |failure: Failure| {
+            refusal_at_prepare(
+                CallName::Rerun,
+                SubjectTarget::Run(source_run),
+                failure,
+                Self::REFUSALS,
+            )
+        };
+        validate_rerun(&request).map_err(|error| refuse(error.failure(&validation_site())))?;
+        let record = lost_record(&request).map_err(refuse)?;
+        Ok(Self { request, record })
+    }
+
+    /// The request.
+    pub fn request(&self) -> &WorkflowRerunRequest {
+        &self.request
+    }
+}
+
+fn validation_site() -> CallSite {
+    CallSite {
+        call: CallName::Rerun,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+fn text_failure(error: &TextFormError) -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code: error.invalid_call_code(),
+            field: CallField::Reason,
+        },
+        &error.to_string(),
+    )
+}
+
+fn size_failure(detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::TextSizeOutOfRange,
+            field: CallField::Reason,
+        },
+        detail,
+    )
+}
+
+/// The record that repairs a lost rerun: its text and the id of its new run.
+pub(crate) fn lost_record(request: &WorkflowRerunRequest) -> Result<LostCallRecord, Failure> {
+    let text = LostWorkflowRerun {
+        request: request.clone(),
+    }
+    .to_text()
+    .map_err(|error| text_failure(&error))?;
+    let text = LostCallText::new(text).map_err(|refused| size_failure(&refused.to_string()))?;
+    let new_run = RunId::Workflow(WorkflowRunId::new(request.command_id));
+    let ids =
+        BoundedRunIds::new(vec![new_run]).map_err(|refused| size_failure(&refused.to_string()))?;
+    Ok(LostCallRecord::new(CallName::Rerun, ids, text))
+}
+
+impl sealed::Sealed for RerunWorkflowRun {}
+
+impl CoreOperation for RerunWorkflowRun {
+    const CALL: CallName = CallName::Rerun;
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[
+            RefusalCode::RerunRefusedSourceCompleted,
+            RefusalCode::RerunRefusedSourceNotEnded,
+            RefusalCode::RerunSourceIsChild,
+            RefusalCode::KeyConflict,
+            RefusalCode::RunLimitFull,
+            RefusalCode::OutcomeUnknown,
+            RefusalCode::RunNotFound,
+            RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunNotFoundMayStillCommit,
+            RefusalCode::RunOfAnotherDefinition,
+        ],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+    type Answer = Answered<WorkflowRerunAnswer>;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            self.request.source.workflow_run_id,
+        )))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(self.record.clone())
+    }
+
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
+        Box::pin(async move {
+            let site = CallSite {
+                call: Self::CALL,
+                access: StatementAccess::Writes,
+                lost_reply: LostReplyRepair::Repeat(self.record.clone()),
+            };
+            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+            let (start_mode, copy) = match mode.copy {
+                CallCopy::First => (StartMode::Fresh, CallCopy::First),
+                CallCopy::Repeat => (StartMode::Repeat, CallCopy::Repeat),
+            };
+            let answer = rerun_workflow_run(
+                pools.main(),
+                on.statement_log(),
+                Some(&pools),
+                Some(on.codec().as_ref()),
+                &self.request,
+                start_mode,
+            )
+            .await
+            .map_err(|error| error.failure(&site))?;
+            Ok(match copy {
+                CallCopy::First => Answered::first_copy(answer),
+                CallCopy::Repeat => {
+                    let committed = answer_was_committed_before(&answer);
+                    Answered::repeated(answer, committed)
+                }
+            })
+        })
+    }
+}
+
+/// Whether the answer of a repeat is the answer of a first call that had
+/// committed: a repeat that finds the stored command answers
+/// `AlreadyApplied`; a repeat that starts the run answers `Started`.
+fn answer_was_committed_before(answer: &WorkflowRerunAnswer) -> bool {
+    match answer {
+        WorkflowRerunAnswer::AlreadyApplied { .. } | WorkflowRerunAnswer::KeyReplayed { .. } => {
+            true
+        }
+        WorkflowRerunAnswer::Started { .. } => false,
+    }
+}

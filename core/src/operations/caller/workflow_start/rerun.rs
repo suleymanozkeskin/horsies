@@ -1,0 +1,143 @@
+//! The operation `RerunWorkflowRunInCaller`: the rerun of a workflow run in
+//! the caller's transaction.
+//!
+//! The call first reads and checks its source on the client's own pool (the
+//! prelude: a failure there leaves the caller's transaction untouched and
+//! answers `TransientError` or a refusal). Then it writes on the caller's
+//! transaction: see [`write_workflow_rerun_in_caller`].
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::client::Connected;
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::rerun::{
+    prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerRerunWriteError,
+    CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
+};
+use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::runner::CallerRun;
+use crate::operations::caller::workflow_start::answer::{held_failure, transaction_site};
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::{
+    sealed, CallName, CallSite, CallerOperation, LostReplyRepair, OperationFuture, StatementAccess,
+};
+use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal_set;
+use crate::workflow_engine::start_statement::inline::InlineStartError;
+
+/// A rerun of an ended workflow run that did not complete, in the caller's
+/// transaction (v9: `transaction.rerun` and `transaction.rerun_keyed` of a
+/// workflow run, and the `OutboxTransaction` forms).
+#[derive(Debug, Clone)]
+pub struct RerunWorkflowRunInCaller {
+    request: WorkflowRerunRequest,
+    database: CallerDatabase,
+    main_database: AppDatabaseName,
+}
+
+impl RerunWorkflowRunInCaller {
+    /// The rerun of `request` in a transaction on `database`;
+    /// `main_database` is the name of the horsies database for its record.
+    pub fn new(
+        request: WorkflowRerunRequest,
+        database: CallerDatabase,
+        main_database: AppDatabaseName,
+    ) -> Self {
+        Self {
+            request,
+            database,
+            main_database,
+        }
+    }
+}
+
+/// The site of the own-pool steps that run before the caller's statements:
+/// they read, and write only a pair that is never deleted, so a lost reply is
+/// a lost connection.
+fn prelude_site() -> CallSite {
+    CallSite {
+        call: CallName::Rerun,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+/// The failure of the write on the caller's transaction.
+fn write_failure(error: CallerRerunWriteError, site: &CallSite) -> Failure {
+    match error {
+        CallerRerunWriteError::Held(held) => held_failure(held, site),
+        CallerRerunWriteError::Inline(InlineStartError::Start(start)) => start.failure(site),
+        CallerRerunWriteError::Inline(InlineStartError::Statement(statement)) => {
+            statement.failure(site)
+        }
+    }
+}
+
+impl sealed::Sealed for RerunWorkflowRunInCaller {}
+
+impl CallerOperation for RerunWorkflowRunInCaller {
+    const CALL: CallName = CallName::Rerun;
+    const REFUSALS: &'static [RefusalCode] = refusal_set![
+        &[
+            RefusalCode::RerunRefusedSourceCompleted,
+            RefusalCode::RerunRefusedSourceNotEnded,
+            RefusalCode::RerunSourceIsChild,
+            RefusalCode::RunNotFound,
+            RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunNotFoundMayStillCommit,
+            RefusalCode::RunOfAnotherDefinition,
+            RefusalCode::CallerTransactionFailed,
+        ],
+        INVALID_CALL_CODES,
+        DEPLOY_CODES,
+        TRANSIENT_CODES,
+    ];
+    type Answer = CallerWorkflowRerunOutcome;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            self.request.source.workflow_run_id,
+        )))
+    }
+
+    fn apply<'a, T: CallerTransaction>(
+        self,
+        on: &'a Connected,
+        caller: &'a mut T,
+    ) -> OperationFuture<'a, Self::Answer> {
+        Box::pin(async move {
+            let prelude = prelude_site();
+            let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
+            let command = prepare_workflow_rerun_in_caller(
+                pools.main(),
+                on.statement_log(),
+                Some(on.codec().as_ref()),
+                &self.request,
+                &self.database,
+            )
+            .await
+            .map_err(|error| error.failure(&prelude))?;
+            let app_database = match &self.database {
+                CallerDatabase::Horsies => self.main_database.clone(),
+                CallerDatabase::App(outbox) => outbox.database().clone(),
+            };
+            let mut run = CallerRun::new(caller);
+            write_workflow_rerun_in_caller(
+                &mut run,
+                app_database,
+                &self.database,
+                &self.request.key,
+                &command,
+            )
+            .await
+            .map_err(|error| write_failure(error, &transaction_site(Self::CALL)))
+        })
+    }
+}
