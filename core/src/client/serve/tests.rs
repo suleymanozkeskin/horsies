@@ -43,9 +43,9 @@ fn one_isolated_child() -> Value {
     })
 }
 
-/// The manifest of a worker of one isolated child on `url`, whose child
-/// runs `command`.
-fn worker_manifest_on(url: &str, command: &ChildCommand) -> crate::worker_manifest::WorkerManifest {
+/// The manifest document of a worker of one isolated child on `url`, whose
+/// child runs `command`.
+pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
     let mut document = manifest(&json!({ "only": one_isolated_child() }), &named("only"));
     document["database"]["database_url"] = json!(url);
     document["database"]["pool_timeout_seconds"] = json!(10);
@@ -62,18 +62,36 @@ fn worker_manifest_on(url: &str, command: &ChildCommand) -> crate::worker_manife
         "log_level": "INFO",
         "start_hook": {"kind": "NO_START_HOOK"}
     });
-    parsed(&document)
+    document
+}
+
+/// The manifest of a worker of one isolated child on `url`, whose child
+/// runs `command`.
+fn worker_manifest_on(url: &str, command: &ChildCommand) -> crate::worker_manifest::WorkerManifest {
+    parsed(&worker_document_on(url, command))
 }
 
 fn client_with_worker(url: &str, command: &ChildCommand) -> ClientCore {
-    let config = small_config(url);
+    client_from(
+        small_config(url),
+        worker_manifest_on(url, command),
+        empty_definitions(),
+    )
+}
+
+/// A client that serves `manifest` on `config` with `definitions`.
+pub(super) fn client_from(
+    config: crate::core::config::PostgresConfig,
+    manifest: crate::worker_manifest::WorkerManifest,
+    definitions: crate::worker::from_manifest::AppDefinitions,
+) -> ClientCore {
     let data = ClientConfigData {
         database: config.clone(),
         app_databases: crate::core::config::app_databases::AppDatabasesManifest::try_from(
             BTreeMap::new(),
         )
         .expect("no app database is a valid set"),
-        worker: WorkerChoice::Worker(Box::new(worker_manifest_on(url, command))),
+        worker: WorkerChoice::Worker(Box::new(manifest)),
         scheduler: crate::worker_manifest::SchedulerChoice::NoScheduler,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
@@ -88,7 +106,7 @@ fn client_with_worker(url: &str, command: &ChildCommand) -> ClientCore {
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
         ClientConfig::of_checked(data, connect),
-        empty_definitions(),
+        definitions,
         app_code(),
     ))
 }
