@@ -1,0 +1,393 @@
+//! Tests of `TaskRunForKey`, `WorkflowRunForKey` and `CallAnswer`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use super::call_answer::stored_refusal_kind;
+use super::run_for_key::{task_key_failure, workflow_key_failure};
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::history_reads::{KeyedTaskRunRead, TaskReadError};
+use crate::broker::outbox::DeferredCallStorage;
+use crate::broker::outbox::{CallRefusedAtApply, CallerCommandKind, DeferredCallRecord};
+use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowReadError};
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::client::{Connected, FaultSeam};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::task::SendOnce;
+use crate::operations::{
+    dispatch, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess,
+};
+use crate::refusal::{
+    ApplyRefusedCause, BatchItemCause, CallField, Failure, KeyText, NameKind, RefusalCode,
+    RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
+};
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+fn name(text: &str) -> RegisteredName {
+    RegisteredName::new(text.to_owned()).expect("a valid name")
+}
+
+fn key(text: &str) -> KeyText {
+    KeyText::new(text.to_owned()).expect("a valid key")
+}
+
+fn site() -> CallSite {
+    CallSite {
+        call: CallName::RunForKey,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+fn refused_kind(failure: Failure) -> RefusalKind {
+    match failure {
+        Failure::Refused { kind, .. } => kind,
+        Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
+    }
+}
+
+#[test]
+fn run_for_key_answers_the_codes_of_an_infrastructure_refusal_only() {
+    let codes = <TaskRunForKey as CoreOperation>::REFUSALS;
+    assert!(codes.contains(&RefusalCode::NameInvalid));
+    assert!(codes.contains(&RefusalCode::DatabaseSchemaObjectMissing));
+    assert!(codes.contains(&RefusalCode::DatabaseUnreachable));
+    assert!(!codes.contains(&RefusalCode::RunNotFound));
+    assert_eq!(
+        codes,
+        <WorkflowRunForKey as CoreOperation>::REFUSALS,
+        "both kinds answer one union"
+    );
+}
+
+#[test]
+fn run_for_key_names_the_definition_as_its_subject() {
+    let task = TaskRunForKey {
+        task: name("plain_task"),
+        key: key("k"),
+    };
+    let workflow = WorkflowRunForKey {
+        workflow: name("flow"),
+        key: key("k"),
+    };
+    let SubjectTarget::Named(target) = task.target() else {
+        panic!("a task key read names its task");
+    };
+    assert_eq!(target.kind, NameKind::Task);
+    let SubjectTarget::Named(target) = workflow.target() else {
+        panic!("a workflow key read names its workflow");
+    };
+    assert_eq!(target.kind, NameKind::Workflow);
+    assert_eq!(task.lost_reply(), LostReplyRepair::ReadOnly);
+}
+
+#[test]
+fn a_name_or_key_that_the_read_refused_is_an_invalid_call_of_its_argument() {
+    let cases = [
+        (
+            refused_kind(task_key_failure(
+                TaskReadError::InvalidTaskName { actual_bytes: 0 },
+                &site(),
+            )),
+            InvalidCallCode::NameInvalid,
+            CallField::Task,
+        ),
+        (
+            refused_kind(task_key_failure(
+                TaskReadError::InvalidKey { actual_bytes: 0 },
+                &site(),
+            )),
+            InvalidCallCode::TextSizeOutOfRange,
+            CallField::Key,
+        ),
+        (
+            refused_kind(workflow_key_failure(
+                WorkflowReadError::InvalidWorkflowName { actual_bytes: 0 },
+                &site(),
+            )),
+            InvalidCallCode::NameInvalid,
+            CallField::Workflow,
+        ),
+        (
+            refused_kind(workflow_key_failure(
+                WorkflowReadError::InvalidKey { actual_bytes: 0 },
+                &site(),
+            )),
+            InvalidCallCode::TextSizeOutOfRange,
+            CallField::Key,
+        ),
+    ];
+    for (kind, code, field) in cases {
+        assert_eq!(kind, RefusalKind::InvalidCall { code, field });
+    }
+}
+
+#[tokio::test]
+async fn a_task_key_with_no_row_answers_no_key_row() {
+    let fx = TaskSendFixture::new().await;
+    let connected = Connected::for_test_url(fx.pool.url(), 4).await;
+    let answer = dispatch(
+        &connected,
+        TaskRunForKey {
+            task: name("plain_task"),
+            key: key("never-written"),
+        },
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("a key with no row is an answer");
+    assert_eq!(answer, KeyedTaskRunRead::NoKeyRow);
+}
+
+#[tokio::test]
+async fn a_task_key_with_an_open_run_answers_that_run() {
+    let fx = TaskSendFixture::new().await;
+    let connected = Connected::for_test_url(fx.pool.url(), 4).await;
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"k\":1}".to_vec());
+    item.once = Some(SendOnce::new("open-key", 3_600).expect("a key"));
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item;
+    let SendItemOutcome::Sent { task_run_id, .. } = sent else {
+        panic!("the first send of a key creates the run");
+    };
+    let answer = dispatch(
+        &connected,
+        TaskRunForKey {
+            task: name("plain_task"),
+            key: key("open-key"),
+        },
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("the key row is read");
+    assert_eq!(
+        answer,
+        KeyedTaskRunRead::Found {
+            task_run_id,
+            end_kind: None,
+            kept_until: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_workflow_key_with_no_row_answers_no_key_row() {
+    let fx = TaskSendFixture::new().await;
+    let connected = Connected::for_test_url(fx.pool.url(), 4).await;
+    let answer = dispatch(
+        &connected,
+        WorkflowRunForKey {
+            workflow: name("flow"),
+            key: key("never-written"),
+        },
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("a key with no row is an answer");
+    assert_eq!(answer, KeyedWorkflowRunRead::NoKeyRow);
+}
+
+fn call(kind: CallerCommandKind) -> DeferredCallRecord {
+    DeferredCallRecord {
+        app_database: AppDatabaseName::parse("main").expect("a database name"),
+        storage: DeferredCallStorage::SameDbHeld,
+        kind,
+        command_id: Uuid::nil(),
+        run_entries: vec![(Uuid::nil(), 1)],
+    }
+}
+
+async fn stored(
+    fx: &TaskSendFixture,
+    kind: CallerCommandKind,
+    refusal: CallRefusedAtApply,
+) -> Result<RefusalKind, Failure> {
+    stored_refusal_kind(&fx.core, StatementLog::Off, None, &call(kind), refusal).await
+}
+
+#[tokio::test]
+async fn a_stored_key_conflict_is_a_key_conflict_of_a_single_call_and_an_item_of_a_batch() {
+    let fx = TaskSendFixture::new().await;
+    let existing = Uuid::from_u128(7);
+    let refusal = || CallRefusedAtApply::KeyConflict {
+        item_index: 3,
+        key_digest: Uuid::nil(),
+        existing_task_run_id: existing,
+        existing_end_kind: None,
+        kept_until: None,
+    };
+    let single = stored(&fx, CallerCommandKind::TaskSend, refusal()).await;
+    assert_eq!(
+        single.expect("a refusal"),
+        RefusalKind::KeyConflict {
+            existing: RunId::Task(TaskRunId::new(existing)),
+        }
+    );
+    let batch = stored(&fx, CallerCommandKind::TaskSendBatch, refusal())
+        .await
+        .expect("a refusal");
+    let RefusalKind::BatchItemRefused { item, cause } = batch else {
+        panic!("a batch names the item");
+    };
+    assert_eq!(item.get(), 3);
+    assert_eq!(
+        cause,
+        BatchItemCause::KeyConflict {
+            existing: RunId::Task(TaskRunId::new(existing)),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_stored_run_limit_refusal_names_the_limit_that_was_full() {
+    let fx = TaskSendFixture::new().await;
+    let limit_id = fx.ids.run_limits["refuse_whole"];
+    let refusal = || CallRefusedAtApply::RunLimitFull {
+        item_index: 0,
+        run_limit_id: limit_id,
+        limit_key_digest: Uuid::nil(),
+    };
+    let single = stored(&fx, CallerCommandKind::TaskSend, refusal())
+        .await
+        .expect("a refusal");
+    assert_eq!(
+        single,
+        RefusalKind::RunLimitFull {
+            limit: name("refuse_whole"),
+            max_open: 1,
+        }
+    );
+    let batch = stored(&fx, CallerCommandKind::TaskSendBatch, refusal())
+        .await
+        .expect("a refusal");
+    assert_eq!(
+        batch,
+        RefusalKind::BatchItemRunLimitFull {
+            item: crate::refusal::BatchIndex::new(0).expect("an index"),
+            limit: name("refuse_whole"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_other_stored_refusals_have_their_classes() {
+    let fx = TaskSendFixture::new().await;
+    let id = Uuid::from_u128(9);
+    let cases = [
+        (
+            CallRefusedAtApply::IdRangeClosed {
+                item_index: 0,
+                retention_class_id: 1,
+                range_id: 1,
+            },
+            RefusalKind::IdRangeClosed,
+        ),
+        (
+            CallRefusedAtApply::DeployRefused {
+                item_index: 0,
+                code: DeployCode::TaskNotRegistered,
+            },
+            RefusalKind::ApplyRefused {
+                cause: ApplyRefusedCause::Deploy(DeployCode::TaskNotRegistered),
+            },
+        ),
+        (
+            CallRefusedAtApply::InvalidCallRefused {
+                item_index: 0,
+                code: InvalidCallCode::ValueTooLarge,
+            },
+            RefusalKind::ApplyRefused {
+                cause: ApplyRefusedCause::InvalidCall {
+                    code: InvalidCallCode::ValueTooLarge,
+                    field: CallField::Call,
+                },
+            },
+        ),
+        (
+            CallRefusedAtApply::RerunSourceCompleted {
+                source_task_run_id: id,
+            },
+            RefusalKind::RerunRefusedSourceCompleted,
+        ),
+        (
+            CallRefusedAtApply::RerunSourceNotEnded {
+                source_task_run_id: id,
+            },
+            RefusalKind::RerunRefusedSourceNotEnded,
+        ),
+        (
+            CallRefusedAtApply::RunNotFound { target_id: id },
+            RefusalKind::RunNotFound,
+        ),
+        (
+            CallRefusedAtApply::RunDroppedByRetention { target_id: id },
+            RefusalKind::RunDroppedByRetention,
+        ),
+        (
+            CallRefusedAtApply::RunNotFoundMayStillCommit { target_id: id },
+            RefusalKind::RunNotFoundMayStillCommit,
+        ),
+        (
+            CallRefusedAtApply::ValueErased { root: id },
+            RefusalKind::ValueErased,
+        ),
+    ];
+    for (refusal, expected) in cases {
+        let kind = stored(&fx, CallerCommandKind::TaskSend, refusal)
+            .await
+            .expect("a refusal");
+        assert_eq!(kind, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_stored_refusal_that_no_class_holds_is_a_defect() {
+    let fx = TaskSendFixture::new().await;
+    let cases = [
+        CallRefusedAtApply::TaskRunIdConflict {
+            task_run_id: Uuid::nil(),
+        },
+        CallRefusedAtApply::WorkflowRunIdConflict {
+            workflow_run_id: Uuid::nil(),
+        },
+        CallRefusedAtApply::PayloadMalformed,
+    ];
+    for refusal in cases {
+        let answer = stored(&fx, CallerCommandKind::TaskSend, refusal).await;
+        assert!(matches!(answer, Err(Failure::Defect(_))), "{answer:?}");
+    }
+}
+
+#[test]
+fn call_answer_answers_the_codes_of_its_v9_union() {
+    let codes = <CallAnswer as CoreOperation>::REFUSALS;
+    assert!(codes.contains(&RefusalCode::ApplyRefused));
+    assert!(codes.contains(&RefusalCode::OutcomeUnknowable));
+    assert!(codes.contains(&RefusalCode::KeyConflict));
+    assert!(codes.contains(&RefusalCode::DatabaseUnreachable));
+    assert!(!codes.contains(&RefusalCode::OutcomeUnknown));
+    let _transient = TransientCode::DatabaseUnreachable;
+}

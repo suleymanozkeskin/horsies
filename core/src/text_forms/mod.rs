@@ -15,10 +15,13 @@
     clippy::unused_result_ok
 )]
 
+pub mod convert;
 pub mod signal;
 pub mod signal_or_start;
 pub mod task_rerun;
 pub mod workflow_rerun;
+
+use crate::broker::repeat::{decode_text_form, TextFormError, TextFormKind};
 
 /// The operation that a lost call text holds: the first byte of its payload.
 /// Closed: a new repeatable operation is a new subtag.
@@ -75,6 +78,24 @@ impl LostCallSubtag {
             _ => None,
         }
     }
+}
+
+/// The subtag of the lost call text `text`: the operation that `app.repeat`
+/// runs again. Reads one byte after the checks of the text form (its prefix,
+/// its byte cap and its checksum).
+///
+/// Errors: [`TextFormError`] for a text that is not a well-formed
+/// `OutcomeUnknown` text form, or whose first payload byte is no subtag.
+pub fn subtag_of_text(text: &str) -> Result<LostCallSubtag, TextFormError> {
+    let payload = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
+    payload
+        .first()
+        .copied()
+        .and_then(LostCallSubtag::from_byte)
+        .ok_or(TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "unknown OutcomeUnknown operation tag",
+        })
 }
 
 #[cfg(test)]
