@@ -94,6 +94,15 @@ impl SendTask {
         };
         let prepared = prepare_task_send(item, config)
             .map_err(|error| refuse(error.failure(&site), SubjectTarget::NoTarget))?;
+        Self::of_prepared(prepared)
+    }
+
+    /// The send of a prepared request: the repeat of a lost call decodes its
+    /// text into one.
+    ///
+    /// Errors: the invalid-call refusal for a send whose repair text is over
+    /// its size bound.
+    pub fn of_prepared(prepared: PreparedTaskSend) -> Result<Self, Refusal> {
         let target = SubjectTarget::Run(RunId::Task(TaskRunId::new(prepared.task_run_id)));
         let text = OutcomeUnknownTaskSend {
             send: prepared.clone(),
@@ -105,7 +114,9 @@ impl SendTask {
             text,
             CallField::Input,
         )
-        .map_err(|failure| refuse(failure, target))?;
+        .map_err(|failure| {
+            refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS)
+        })?;
         Ok(Self { prepared, lost })
     }
 
@@ -201,6 +212,23 @@ impl SendTaskBatch {
         };
         let prepared =
             prepare_task_send_batch(batch, config).map_err(|error| refuse(error.failure(&site)))?;
+        Self::of_prepared(prepared)
+    }
+
+    /// The batch of a prepared request: the repeat of a lost call decodes its
+    /// text into one.
+    ///
+    /// Errors: the invalid-call refusal for a batch whose repair text is over
+    /// its size bound.
+    pub fn of_prepared(prepared: PreparedTaskSendBatch) -> Result<Self, Refusal> {
+        let refuse = |failure: Failure| {
+            refusal_at_prepare(
+                CallName::SendBatch,
+                SubjectTarget::NoTarget,
+                failure,
+                SEND_BATCH_REFUSALS,
+            )
+        };
         let ids = prepared
             .items
             .iter()

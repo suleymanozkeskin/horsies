@@ -77,6 +77,24 @@ impl SignalWorkflow {
         })
     }
 
+    /// The signal of a prepared request: the repeat of a lost call decodes its
+    /// text into one.
+    ///
+    /// Errors: the invalid-call refusal for a signal whose repair text is over
+    /// its size bound.
+    pub fn of_prepared(prepared: PreparedSignal) -> Result<Self, Refusal> {
+        let target = SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+            prepared.target().workflow_run_id,
+        )));
+        let lost_call = lost_call_of(&prepared).map_err(|failure| {
+            refusal_at_prepare(CallName::Signal, target, failure, Self::REFUSALS)
+        })?;
+        Ok(Self {
+            prepared,
+            lost_call,
+        })
+    }
+
     /// The prepared signal.
     pub fn prepared(&self) -> &PreparedSignal {
         &self.prepared
