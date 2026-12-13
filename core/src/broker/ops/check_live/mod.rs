@@ -37,14 +37,17 @@ mod registry;
 mod routes;
 mod servers;
 
+
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::{RegistrationRequest, RunLimitScope};
+use crate::check::CheckText;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::AppConfig;
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::CorePool;
+use crate::host::{AppCode, StoredValueOwner};
 #[cfg(test)]
 pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 
@@ -113,6 +116,20 @@ pub struct LiveCheckInputs<'a> {
     pub codec: Option<&'a dyn ValueCodec>,
     pub sample: DecodeSample,
     pub separate_databases: &'a [SeparateAppDatabaseConnection],
+    /// The code of the app: its stored value type checks and its graph builders.
+    pub host: &'a AppCode,
+    /// The wake-up time limit that the workers of this build run with.
+    pub wake_up_time_limit: WakeUpTimeLimit,
+}
+
+/// The wake-up time limit that the idle transaction timeout of the server is
+/// compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpTimeLimit {
+    /// The config has a worker, with this wake-up time limit.
+    OfWorker(std::time::Duration),
+    /// The config has no worker: no time limit to compare with.
+    NoWorker,
 }
 
 /// What a problem of a deploy is about, one variant per problem.
@@ -178,9 +195,6 @@ pub enum LiveFinding {
     /// The connection limit of a server could not be read: its budget was
     /// not compared.
     ConnectionLimitUnreadable { server: String, cause: String },
-    /// A worker profile of the config is refused, so its connections cannot
-    /// be counted.
-    WorkerProfileRefused { cause: String },
     /// The shared lock table is smaller than the live workers and the batches
     /// need.
     SharedLockTableSmallForBatches {
@@ -194,6 +208,69 @@ pub enum LiveFinding {
     WaitingWorkOnUnservedRoute {
         queue: String,
         execution: crate::core::task::Execution,
+    },
+    /// The server has no synchronous standby: a commit is not replicated
+    /// before it is acknowledged.
+    SynchronousReplicationOff,
+    /// The server does not end idle transactions.
+    IdleTransactionTimeoutOff,
+    /// The server ends idle transactions only after the wake-up time limit or
+    /// later.
+    IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
+        idle_timeout: std::time::Duration,
+        wake_up_time_limit: std::time::Duration,
+    },
+    /// Autovacuum visits the database less often than every second.
+    AutovacuumNaptimeAboveOneSecond { naptime: std::time::Duration },
+    /// A live worker registered a task with another execution mode than this
+    /// build declares.
+    WorkersDisagreeOnTaskMode {
+        task: String,
+        registered_mode_code: Option<i16>,
+        declared_mode: Option<crate::broker::registries::ExecutionMode>,
+        registered_by: i32,
+    },
+    /// A live worker registered a task with another queue or other options than
+    /// this build declares.
+    WorkersDisagreeOnTaskQueueOrOptions {
+        task: String,
+        queue_differs: bool,
+        options_differ: bool,
+        registered_by: i32,
+    },
+    /// A live worker registered other cluster settings than this build
+    /// declares.
+    WorkersDisagreeOnClusterSettings {
+        fields: Vec<&'static str>,
+        registered_by: i32,
+    },
+    /// A live worker killed a child process and saw no exit.
+    ChildProcessExitNotSeen { worker_id: i32, child_pid: i32 },
+    /// A worker that was declared dead still holds claimed or begun task runs.
+    TaskRunsWithoutLiveWorker { worker_id: i32, task_runs: u64 },
+    /// A registration of this build would meet a conflict with the registry.
+    RegistryConflict(RegistryConflict),
+    /// The outbox table of the separate app database is not the table of this
+    /// build.
+    AppOutboxSchemaOld {
+        database: AppDatabaseName,
+        detail: String,
+    },
+    /// A stored outcome does not fit the type of this build.
+    StoredOutcomeTypeChanged {
+        owner: StoredValueOwner,
+        run_id: uuid::Uuid,
+        detail: CheckText,
+    },
+    /// The stored input of a code schedule does not fit the type of this
+    /// build.
+    ScheduleStoredInputDoesNotFit { schedule: String, detail: CheckText },
+    /// An open graph run with a pending child has another graph shape than
+    /// this build's builder gives for its input.
+    BuilderWithPendingChildChanged {
+        workflow: String,
+        version: i16,
+        workflow_run_id: uuid::Uuid,
     },
 }
 
@@ -225,6 +302,16 @@ pub enum CheckLiveError {
     Workers(#[from] crate::broker::ops::worker_facts::WorkerFactsError),
 }
 
+/// An in-memory count as the bound of a statement.
+fn bound(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or_else(|_| panic!("the bound {count} passes i64"))
+}
+
+/// A count that a statement read, never below zero.
+fn count_of(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
 /// Runs every check of the live check and returns the findings.
 ///
 /// Reads only. Findings are in the order of the checks above.
@@ -235,7 +322,21 @@ pub async fn check_live(
 ) -> Result<LiveCheckAnswer, CheckLiveError> {
     let mut findings = registry::registry_findings(pool, log, inputs.declared).await?;
     findings.extend(registry::codec_findings(pool, log, inputs.codec, inputs.sample).await?);
+    findings.extend(registry_conflicts::conflict_findings(pool, log, inputs.declared).await?);
+    findings.extend(host_values::host_findings(pool, log, inputs).await?);
     findings.extend(servers::database_findings(pool, log, inputs).await?);
+    findings.extend(settings::setting_findings(pool, log, inputs.wake_up_time_limit).await?);
+    findings.extend(
+        workers::registration_findings(
+            pool,
+            log,
+            &inputs.declared.tasks,
+            &inputs.declared.cluster_settings,
+        )
+        .await?,
+    );
+    findings.extend(workers::child_exit_findings(pool, log).await?);
+    findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);
     Ok(match findings.is_empty() {
         true => LiveCheckAnswer::Passed,
