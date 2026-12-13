@@ -17,10 +17,11 @@ use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
 };
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+    register_worker, ClusterCapDeclaration, ClusterSettingsDeclaration, ExecutionMode,
+    QueueDeclaration, RegisteredIds, RegistrationRequest, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget,
+    WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_LIMIT,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -229,8 +230,10 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
             code_schedules: Vec::new(),
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
-                cluster_cap,
-                cluster_cap_stripes: None,
+                cluster_cap: cluster_cap.map(|limit| ClusterCapDeclaration {
+                    limit,
+                    stripes: None,
+                }),
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
                 request_record_days: 1,
@@ -497,7 +500,6 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: None,
-                cluster_cap_stripes: None,
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
                 request_record_days: 1,
@@ -1197,7 +1199,6 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: None,
-                cluster_cap_stripes: None,
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
                 request_record_days: 1,
@@ -1719,7 +1720,6 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8 * 1024 * 1024,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 1,

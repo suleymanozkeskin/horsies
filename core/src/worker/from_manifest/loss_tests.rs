@@ -1794,7 +1794,6 @@ async fn register_lost_worker(database: &TestDatabase) -> i32 {
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 14,
             request_record_days: 10,

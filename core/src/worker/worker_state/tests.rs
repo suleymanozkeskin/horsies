@@ -58,7 +58,6 @@ fn worker_req(name: &str) -> RegistrationRequest {
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 7,
             request_record_days: 7,

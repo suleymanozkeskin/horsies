@@ -41,11 +41,14 @@ async fn stored_cluster_settings(client: &tokio_postgres::Client) -> StoredClust
     }
 }
 
+fn cap_of(limit: i32, stripes: Option<i16>) -> ClusterCapDeclaration {
+    ClusterCapDeclaration { limit, stripes }
+}
+
 fn default_cluster_settings() -> ClusterSettingsDeclaration {
     ClusterSettingsDeclaration {
         stored_value_limit: 1_048_576,
         cluster_cap: None,
-        cluster_cap_stripes: None,
         worker_snapshot_days: 30,
         incident_record_days: 30,
         request_record_days: 30,
@@ -187,7 +190,7 @@ fn permit_stripe_distribution_sums_exactly_to_limit() {
 fn validation_rejects_cluster_cap_with_prefetch() {
     let mut req = empty_request("prefetch-worker");
     req.prefetch_buffer = 4;
-    req.cluster_settings.cluster_cap = Some(20);
+    req.cluster_settings.cluster_cap = Some(cap_of(20, None));
     assert!(matches!(
         validate_registration_request(&req),
         Err(RegistrationError::ClusterCapWithPrefetch)
@@ -497,8 +500,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         ],
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 2_097_152,
-            cluster_cap: Some(50),
-            cluster_cap_stripes: Some(8),
+            cluster_cap: Some(cap_of(50, Some(8))),
             worker_snapshot_days: 14,
             incident_record_days: 21,
             request_record_days: 7,
@@ -1747,13 +1749,11 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
 
     let mut settings_a = default_cluster_settings();
     settings_a.stored_value_limit = 4_096;
-    settings_a.cluster_cap = Some(25);
-    settings_a.cluster_cap_stripes = Some(5);
+    settings_a.cluster_cap = Some(cap_of(25, Some(5)));
 
     let mut settings_b = default_cluster_settings();
     settings_b.stored_value_limit = 8_192;
-    settings_b.cluster_cap = Some(30);
-    settings_b.cluster_cap_stripes = Some(6);
+    settings_b.cluster_cap = Some(cap_of(30, Some(6)));
 
     // 1. While old worker is LIVE (dead_at IS NULL), takeover MUST NOT overwrite.
     let taken_live = takeover_dead_task_registrations(
@@ -1918,7 +1918,7 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
 
     let mut bad_prefetch = empty_request("prefetch-fail");
     bad_prefetch.prefetch_buffer = 2;
-    bad_prefetch.cluster_settings.cluster_cap = Some(10);
+    bad_prefetch.cluster_settings.cluster_cap = Some(cap_of(10, None));
     assert!(matches!(
         register_worker(&mut client, &bad_prefetch).await,
         Err(RegistrationError::ClusterCapWithPrefetch)
