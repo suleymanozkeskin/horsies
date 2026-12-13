@@ -79,7 +79,7 @@ async fn publish_value(
     on: &Connected,
     mode: CallMode,
 ) -> Result<(), Failure> {
-    let fence = queued_attempt(
+    let attempt = queued_attempt(
         CallName::Publish,
         mode.origin,
         QueuedOnly::Publish,
@@ -89,7 +89,7 @@ async fn publish_value(
     let slot = resolve_published_value_slot(
         pools.main(),
         on.statement_log(),
-        fence.task_run_id,
+        attempt.fence.task_run_id,
         operation.run.retention_class.get(),
         operation.name.as_str(),
     )
@@ -106,11 +106,11 @@ async fn publish_value(
         PublishedValueSlot::NameNotDeclared => return Err(not_declared(&operation.name)),
     };
     let request = PublishTaskValueRequest {
-        fence,
+        fence: attempt.fence,
         retention_class_id: operation.run.retention_class.get(),
         value_name_id,
         value: operation.value.into_bytes(),
-        codec_root: None,
+        codec_root: attempt.tree_root,
         stored_value_limit,
     };
     let outcome = write_attempt_published_value(

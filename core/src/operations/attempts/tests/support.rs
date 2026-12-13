@@ -181,7 +181,7 @@ impl StartedAttempt {
     /// The handle of the queued attempt, with no fault.
     pub(super) fn handle(&self) -> AttemptHandle {
         AttemptHandle::direct(
-            CallOrigin::Attempt(self.fence),
+            CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(self.fence)),
             Arc::clone(&self.connected),
             FaultSeam::Production,
         )
@@ -190,7 +190,7 @@ impl StartedAttempt {
     /// The handle of the queued attempt under the fault hooks `hooks`.
     pub(super) fn handle_with(&self, hooks: &Arc<LostReplies>) -> AttemptHandle {
         AttemptHandle::direct(
-            CallOrigin::Attempt(self.fence),
+            CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(self.fence)),
             Arc::clone(&self.connected),
             FaultSeam::TestRuntime(Arc::clone(hooks) as Arc<dyn TestFaultHooks>),
         )

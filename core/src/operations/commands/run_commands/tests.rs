@@ -235,7 +235,14 @@ async fn the_cancel_of_its_own_run_from_the_body_of_the_attempt_is_refused_with_
     let generation = claim_entry(&fx, run, 3).await;
     let fence = AttemptFence::new(run, generation, fx.ids.worker_id, 1).expect("a valid fence");
     let op = NoWait(cancel_task(run, CancelScope::StopIfRunning));
-    let refusal = refusal_of(run_from(&on, op, CallOrigin::Attempt(fence)).await);
+    let refusal = refusal_of(
+        run_from(
+            &on,
+            op,
+            CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+        )
+        .await,
+    );
     assert_eq!(refusal.kind, RefusalKind::CommandOnOwnRun);
 }
 
@@ -248,7 +255,7 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
     let generation = claim_entry(&fx, own, 3).await;
     let fence = AttemptFence::new(own, generation, fx.ids.worker_id, 1).expect("a valid fence");
     let attempt = crate::client::AttemptHandle::direct(
-        CallOrigin::Attempt(fence),
+        CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         Arc::clone(&on),
         crate::client::FaultSeam::Production,
     );
@@ -466,7 +473,7 @@ async fn the_command_of_a_body_on_its_own_workflow_run_form_is_refused_with_comm
         run_from(
             &on,
             NoWait(PauseWorkflowRun { facts: facts(run) }),
-            CallOrigin::Attempt(fence),
+            CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         )
         .await,
     );

@@ -1,4 +1,4 @@
-//! The writer of a child's frames: two lanes and a progress slot behind one
+//! The writer of a child's frames: three lanes and a progress slot behind one
 //! lock, and one writer thread that writes them in order.
 //!
 //! The places a frame can wait:
@@ -12,6 +12,10 @@
 //!   first out. A control frame of run R goes to the body lane in place of
 //!   this lane when a frame of R waits in the body lane or is in write, so
 //!   the frames of one run keep their order.
+//! - The relay lane: the `attempt_call` frames of the bodies, which carry the
+//!   value of a call (an output chunk, a published value). First in, first
+//!   out. The relay lane is the last to be written: no frame of any other
+//!   lane waits for a relay frame that is not yet in write.
 //! - The progress slot: one `end_progress` entry for each run, and one
 //!   `isolated_end_path` entry for the one run of an isolated child. A new
 //!   entry of a run replaces its old one, and it is never counted in the
@@ -19,15 +23,18 @@
 //!
 //! After each frame it writes, and when it wakes, the writer thread writes
 //! every progress entry, then every control frame, then one frame of the
-//! body lane. So a control frame or a progress entry waits for at most the
-//! one body frame that is in write when it is queued.
+//! body lane, else one frame of the relay lane. So a control frame or a
+//! progress entry waits for at most the one body frame or relay frame that is
+//! in write when it is queued.
 //!
 //! A frame of a run, queued in either lane, removes the progress entry of
 //! that run in the same step under the lock: an entry never follows a later
 //! frame of its run (the parent ends the child for that order).
 //!
-//! The two lanes share one bound. A send waits while they hold `bound`
-//! frames; a progress entry never waits.
+//! The body lane and the control lane share one bound. A send waits while they
+//! hold `bound` frames; a progress entry never waits. The relay lane has a
+//! bound of its own (the same number), so a relay frame never takes room that a
+//! control frame needs.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -66,6 +73,8 @@ enum Routed {
     },
     Progress(EndProgressFrame),
     IsolatedEndPath(IsolatedEndPathFrame),
+    /// An `attempt_call` frame.
+    Relay(ChildFrame),
 }
 
 /// What waits in the body lane.
@@ -83,8 +92,10 @@ fn route(frame: ChildFrame) -> Routed {
         Control(DispatchNumber),
         Progress(EndProgressFrame),
         IsolatedEndPath(IsolatedEndPathFrame),
+        Relay,
     }
     let place = match &frame {
+        ChildFrame::AttemptCall(_) => Place::Relay,
         ChildFrame::DeadlineFired(run)
         | ChildFrame::SecondCancel(run)
         | ChildFrame::CancelFired(run) => Place::Control(run.dispatch),
@@ -125,6 +136,7 @@ fn route(frame: ChildFrame) -> Routed {
         Place::Control(run) => Routed::Control { frame, run },
         Place::Progress(progress) => Routed::Progress(progress),
         Place::IsolatedEndPath(end_path) => Routed::IsolatedEndPath(end_path),
+        Place::Relay => Routed::Relay(frame),
     }
 }
 
@@ -155,6 +167,8 @@ enum WriterLife {
 struct WriterState {
     body: VecDeque<BodyQueued>,
     control: VecDeque<ChildFrame>,
+    /// The `attempt_call` frames, written when no other lane has a frame.
+    relay: VecDeque<ChildFrame>,
     progress: BTreeMap<DispatchNumber, EndProgressFrame>,
     /// The entry of the run of an isolated child, if one waits.
     isolated_progress: Option<IsolatedEndPathFrame>,
@@ -190,6 +204,13 @@ enum QueueAttempt {
 impl WriterState {
     fn lanes_full(&self) -> bool {
         self.body.len() + self.control.len() >= self.bound
+    }
+
+    /// Whether the relay lane holds `bound` frames. The relay lane has its
+    /// own count, so a frame of another lane never waits for room that relay
+    /// frames took.
+    fn relay_full(&self) -> bool {
+        self.relay.len() >= self.bound
     }
 
     /// Whether a frame of `run` waits in the body lane or is in write.
@@ -234,6 +255,13 @@ impl WriterState {
                 false => {
                     self.drop_progress_of(of);
                     self.body.push_back(BodyQueued { item, of });
+                    QueueAttempt::Queued
+                }
+            },
+            Routed::Relay(frame) => match self.relay_full() {
+                true => QueueAttempt::Full(Routed::Relay(frame)),
+                false => {
+                    self.relay.push_back(frame);
                     QueueAttempt::Queued
                 }
             },
@@ -293,7 +321,9 @@ impl WriterState {
         if let Some(frame) = self.control.pop_front() {
             return Some(Next::Frame(frame));
         }
-        let queued = self.body.pop_front()?;
+        let Some(queued) = self.body.pop_front() else {
+            return self.relay.pop_front().map(Next::Frame);
+        };
         match queued.item {
             BodyItem::Frame(frame) => {
                 self.in_write = InWrite::BodyFrame(queued.of);
@@ -455,6 +485,7 @@ impl Drop for WriterEndedGuard {
         state.life = WriterLife::WriterEnded;
         state.body.clear();
         state.control.clear();
+        state.relay.clear();
         state.progress.clear();
         drop(state);
         self.shared.after_take();
@@ -507,6 +538,7 @@ impl FrameWriter {
             state: Mutex::new(WriterState {
                 body: VecDeque::new(),
                 control: VecDeque::new(),
+                relay: VecDeque::new(),
                 progress: BTreeMap::new(),
                 isolated_progress: None,
                 in_write: InWrite::Nothing,
@@ -614,7 +646,7 @@ impl QueuedFrames {
     /// How many frames are queued now: the two lanes and the progress slot.
     pub(super) fn count(&self) -> usize {
         let state = self.shared.lock();
-        state.body.len() + state.control.len() + state.progress.len()
+        state.body.len() + state.control.len() + state.relay.len() + state.progress.len()
     }
 
     /// How many frames wait in the body lane and the control lane together.

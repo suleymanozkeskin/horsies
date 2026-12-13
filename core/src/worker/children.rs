@@ -71,6 +71,7 @@ use crate::worker::executor::slots::{
     SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
+use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
@@ -434,6 +435,8 @@ pub struct PoolFacts {
     pub stored_value_limit: StoredValueLimitBytes,
     /// Where the `notice_events` frames of the children go.
     pub notices: NoticeRoute,
+    /// Where the `attempt_call` frames of the children go.
+    pub attempts: AttemptRoute,
 }
 
 /// The config of the isolated pool of the profile, when it has isolated
@@ -758,7 +761,8 @@ impl WorkerChildren {
         let board = Arc::new(
             PoolBoard::new(child_layout(profile))
                 .with_telemetry(facts.telemetry.clone())
-                .with_notice_route(facts.notices.clone()),
+                .with_notice_route(facts.notices.clone())
+                .with_attempt_route(facts.attempts.clone()),
         );
         let isolated = isolated_pool_config(profile, launch, facts).map(|config| {
             IsolatedPool::start_with_wake_ups(

@@ -2167,7 +2167,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"chunk-1".to_vec(),
-                codec_root: None,
+                codec_root: fence1.task_run_id,
             },
             Some(&codec),
         )
@@ -2187,7 +2187,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: 501,
                 value: b"{\"pct\":50}".to_vec(),
-                codec_root: None,
+                codec_root: fence1.task_run_id,
                 stored_value_limit: None,
             },
             Some(&codec),

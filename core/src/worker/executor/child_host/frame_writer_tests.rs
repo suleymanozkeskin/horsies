@@ -316,3 +316,86 @@ async fn an_end_progress_frame_sent_through_send_takes_the_slot() {
     assert_eq!(queued.count(), 1);
     assert_eq!(queued.lane_count(), 0);
 }
+
+/// An `attempt_call` frame of the run `number`.
+fn call_of(number: u64) -> ChildFrame {
+    use crate::operations::wire::WireCall;
+    use crate::worker::executor::protocol::{AttemptCallFrame, AttemptCallId, AttemptOccupant};
+    ChildFrame::AttemptCall(
+        AttemptCallFrame::new(
+            AttemptCallId::new(number).expect("a call number"),
+            AttemptOccupant::Shared {
+                dispatch: DispatchNumber::new(number).expect("a dispatch number"),
+                task_id: Uuid::from_u128(u128::from(number)),
+            },
+            &WireCall {
+                meta: br#"{"op":"write_output","args":{}}"#.to_vec(),
+                values: vec![7; 64],
+            },
+        )
+        .expect("a call"),
+    )
+}
+
+/// A control frame that the parent reads while a call frame is in write
+/// waits for that one frame, and no more: it goes before every call frame
+/// that waits.
+#[tokio::test]
+async fn a_control_frame_waits_behind_at_most_the_one_call_frame_that_is_in_write() {
+    let (writer, mut queued) = FrameWriter::without_thread(8);
+    for number in 1..=3 {
+        writer.send(call_of(number)).await;
+    }
+    let (in_write, held) = queued.take_held().await;
+    assert_eq!(in_write, call_of(1));
+
+    writer.send(ChildFrame::DeadlineFired(run(9))).await;
+    drop(held);
+
+    assert_eq!(queued.take().await, ChildFrame::DeadlineFired(run(9)));
+    assert_eq!(queued.take().await, call_of(2));
+    assert_eq!(queued.take().await, call_of(3));
+}
+
+/// The body lane goes before the relay lane, and a progress entry goes
+/// before both: a result that a run waits for is never behind a call.
+#[tokio::test]
+async fn a_result_and_a_progress_entry_go_before_the_call_frames_that_wait() {
+    let (writer, mut queued) = FrameWriter::without_thread(8);
+    writer.send(call_of(1)).await;
+    writer.send(result_of(2)).await;
+    assert_eq!(writer.set_progress(progress(3, 4)), ProgressSet::Set);
+
+    assert_eq!(queued.take().await, progress_frame(3, 4));
+    assert_eq!(queued.take().await, result_of(2));
+    assert_eq!(queued.take().await, call_of(1));
+}
+
+/// The relay lane has a bound of its own: a send of a call frame waits when
+/// the relay lane is full, and a control frame never waits for it.
+#[tokio::test]
+async fn the_relay_lane_has_its_own_bound_and_a_control_frame_never_waits_for_it() {
+    let (writer, mut queued) = FrameWriter::without_thread(SMALL_BOUND);
+    for number in 1..=SMALL_BOUND as u64 {
+        writer.send(call_of(number)).await;
+    }
+    let blocked = {
+        let writer = writer.clone();
+        tokio::spawn(async move { writer.send(call_of(10)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !blocked.is_finished(),
+        "the third call frame waits for room"
+    );
+
+    tokio::time::timeout(SEND_WAIT, writer.send(ChildFrame::DeadlineFired(run(9))))
+        .await
+        .expect("a control frame does not wait for the full relay lane");
+    assert_eq!(queued.take().await, ChildFrame::DeadlineFired(run(9)));
+    assert_eq!(queued.take().await, call_of(1));
+    tokio::time::timeout(SEND_WAIT, blocked)
+        .await
+        .expect("the waiting call frame goes in once a call frame left")
+        .expect("the send ends");
+}

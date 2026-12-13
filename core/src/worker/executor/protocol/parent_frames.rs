@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::attempt_frames::{decode_attempt_reply, AttemptReplyFrame, ReplyKind};
 use super::bounds::{
     AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
     PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskSendPool,
@@ -356,6 +357,11 @@ pub struct RunFrame {
     pub begun_at: DateTime<Utc>,
     /// Partition retention class id of the task run.
     pub retention_class_id: i16,
+    /// The codec root of the run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]): the root of every
+    /// value that an attempt call of the run writes. The child gives it to
+    /// no call: the parent holds it for the run.
+    pub tree_root: Uuid,
     /// Task run origin (`1..=7`).
     pub origin: i16,
     pub work: IsolatedWork,
@@ -395,6 +401,8 @@ pub struct SharedRunFrame {
     pub begun_at: DateTime<Utc>,
     /// As [`RunFrame::retention_class_id`].
     pub retention_class_id: i16,
+    /// As [`RunFrame::tree_root`].
+    pub tree_root: Uuid,
     /// As [`RunFrame::origin`].
     pub origin: i16,
     pub work: SharedWork,
@@ -589,6 +597,8 @@ pub enum ParentFrame {
     /// each child that holds a run after each covered beat pass. No body.
     RunLease(RunLease),
     Events(EventsFrame),
+    /// The answer to a call of a task attempt: no run lease, no seat state.
+    AttemptReply(AttemptReplyFrame),
     /// The facts of the span of an attempt that the worker ended. Sent to a
     /// handler child only. No body.
     WorkerEndedSpan(WorkerEndedSpanFrame),
@@ -649,6 +659,7 @@ enum ParentWire<'a> {
         claim_generation: i64,
         begun_at: String,
         retention_class_id: i16,
+        tree_root: Uuid,
         origin: i16,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
@@ -665,6 +676,7 @@ enum ParentWire<'a> {
         claim_generation: i64,
         begun_at: String,
         retention_class_id: i16,
+        tree_root: Uuid,
         origin: i16,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
@@ -744,6 +756,10 @@ enum ParentWire<'a> {
         lease: RunLeaseWire,
     },
     Events,
+    AttemptReply {
+        call_id: u64,
+        reply: AttemptReplyWire,
+    },
     WorkerEndedSpan {
         task_id: Uuid,
         task_name: &'a str,
@@ -759,6 +775,24 @@ enum ParentWire<'a> {
         origin: &'static str,
     },
     Stop,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AttemptReplyWire {
+    Answered { meta_bytes: u64 },
+    Refused { meta_bytes: u64 },
+    ParentDefect,
+}
+
+/// The reply object of an `attempt_reply` frame. Pure.
+fn attempt_reply_wire(reply: &AttemptReplyFrame) -> AttemptReplyWire {
+    let meta_bytes = reply.meta_len() as u64;
+    match reply.kind() {
+        ReplyKind::Answered => AttemptReplyWire::Answered { meta_bytes },
+        ReplyKind::Refused => AttemptReplyWire::Refused { meta_bytes },
+        ReplyKind::ParentDefect => AttemptReplyWire::ParentDefect,
+    }
 }
 
 #[derive(Serialize)]
@@ -1104,6 +1138,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 claim_generation: run.claim_generation,
                 begun_at: time_text(&run.begun_at),
                 retention_class_id: run.retention_class_id,
+                tree_root: run.tree_root,
                 origin: run.origin,
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
@@ -1123,6 +1158,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 claim_generation: run.claim_generation,
                 begun_at: time_text(&run.begun_at),
                 retention_class_id: run.retention_class_id,
+                tree_root: run.tree_root,
                 origin: run.origin,
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
@@ -1239,6 +1275,13 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
             NO_BODY,
         ),
         ParentFrame::Events(events) => pack(&ParentWire::Events, events.events.body().as_bytes()),
+        ParentFrame::AttemptReply(reply) => pack(
+            &ParentWire::AttemptReply {
+                call_id: reply.call_id.get(),
+                reply: attempt_reply_wire(reply),
+            },
+            reply.body(),
+        ),
         ParentFrame::WorkerEndedSpan(span) => encode_worker_ended_span(span),
         ParentFrame::Stop => pack(&ParentWire::Stop, NO_BODY),
     }
@@ -1331,6 +1374,9 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
                 events: decode_event_batch(body)?,
             }))
         }
+        "attempt_reply" => Ok(ParentFrame::AttemptReply(decode_attempt_reply(
+            &fields, body,
+        )?)),
         "worker_ended_span" => {
             no_body("worker_ended_span", &body)?;
             Ok(ParentFrame::WorkerEndedSpan(decode_worker_ended_span(
@@ -1843,6 +1889,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "claim_generation",
         "begun_at",
         "retention_class_id",
+        "tree_root",
         "origin",
         "work",
         "trace",
@@ -1858,6 +1905,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         claim_generation: fields.positive_i64("claim_generation")?,
         begun_at: fields.time("begun_at")?,
         retention_class_id: fields.positive_i16("retention_class_id")?,
+        tree_root: fields.task_id("tree_root")?,
         origin: decode_origin(fields)?,
         work: decode_isolated_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
@@ -1878,6 +1926,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "claim_generation",
         "begun_at",
         "retention_class_id",
+        "tree_root",
         "origin",
         "work",
         "trace",
@@ -1894,6 +1943,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         claim_generation: fields.positive_i64("claim_generation")?,
         begun_at: fields.time("begun_at")?,
         retention_class_id: fields.positive_i16("retention_class_id")?,
+        tree_root: fields.task_id("tree_root")?,
         origin: decode_origin(fields)?,
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,

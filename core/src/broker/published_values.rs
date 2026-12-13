@@ -99,9 +99,10 @@ pub struct PublishTaskValueRequest {
     pub value_name_id: i32,
     /// Plain canonical value bytes prior to [`ValueCodec`] framing.
     pub value: Vec<u8>,
-    /// Root UUID passed to [`ValueCodec`]. `None` reads the task run's codec
-    /// root ([`crate::core::value_codec::value_tree_root`]) from its rows.
-    pub codec_root: Option<Uuid>,
+    /// Root UUID passed to [`ValueCodec`]: the codec root of the task run's
+    /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
+    /// carries it, so the publish reads no statement for it.
+    pub codec_root: Uuid,
     /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
     pub stored_value_limit: Option<usize>,
 }
@@ -208,22 +209,7 @@ pub async fn publish_task_value(
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
-    let root = match codec_root_of_task_run_on(
-        &mut conn,
-        log,
-        request.fence.task_run_id,
-        request.retention_class_id,
-        request.codec_root,
-        deadline,
-    )
-    .await?
-    {
-        CodecRootRead::Root(root) => root,
-        CodecRootRead::LeafMissing { leaf_name } => {
-            return Ok(PublishTaskValueOutcome::MissingLeaf { leaf_name });
-        }
-    };
-    let ctx = CodecContext::new(CodecRole::PublishedValue, root);
+    let ctx = CodecContext::new(CodecRole::PublishedValue, request.codec_root);
     let stored = encode_stored_bytes(codec, &request.value, &ctx, request.stored_value_limit)?;
     let leaf_name = resolve_leaf_on(
         &mut conn,
@@ -729,7 +715,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":30}"#.to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -755,7 +741,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":100}"#.to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -781,7 +767,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: stage_id,
                 value: br#""charging""#.to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -829,7 +815,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":101}"#.to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -947,7 +933,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":50}"#.to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             None,
@@ -987,7 +973,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":75}"#.to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             None,
@@ -1020,7 +1006,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: 1,
                 value: b"1".to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             None,
@@ -1084,7 +1070,7 @@ mod tests {
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: br#"{"pct":1}"#.to_vec(),
-            codec_root: None,
+            codec_root: fence.task_run_id,
             stored_value_limit: None,
         }
     }

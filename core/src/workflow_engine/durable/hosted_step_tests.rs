@@ -80,7 +80,8 @@ impl AsyncTaskFn for InlineBody {
             self.seen.runs.fetch_add(1, Ordering::SeqCst);
             let attempt = current_attempt().expect("the inline step has an attempt in scope");
             let _input: serde_json::Value = serde_json::from_slice(&args).expect("a JSON input");
-            let CallOrigin::InlineStep(fence) = attempt.fence() else {
+            let crate::client::HeldFence::Here(CallOrigin::InlineStep(fence)) = attempt.fence()
+            else {
                 panic!("an inline step has the inline step fence");
             };
             let own_task_run = fence.step_task_run.uuid();

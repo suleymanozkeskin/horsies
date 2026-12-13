@@ -443,6 +443,7 @@ pub(super) fn run_frame_of(
         claim_generation: task.claim_generation,
         begun_at: task.begun_at,
         retention_class_id: task.retention_class_id,
+        tree_root: task.tree_root,
         origin: task.origin,
         work,
         trace: task.trace.clone(),

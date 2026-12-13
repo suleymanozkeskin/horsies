@@ -69,7 +69,7 @@ mod host_link;
 mod host_link_queue;
 mod link;
 mod panic;
-mod producer;
+mod relay;
 mod result_blocks;
 mod role;
 mod rss;
@@ -106,6 +106,8 @@ mod isolated_end_path_tests;
 #[cfg(test)]
 mod notice_tap_tests;
 #[cfg(test)]
+mod relay_tests;
+#[cfg(test)]
 mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
@@ -141,9 +143,6 @@ pub use host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HOST_LINK_FRAME_BOUND,
 };
-#[cfg(test)]
-pub(crate) use producer::test_producer_manifest;
-pub use producer::{child_producer, ChildProducer, ChildProducerConfig};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
 pub use run_work::{
     current_run, end_path_step, enter_end_path, in_end_path, run_cancel_signal, run_cancel_state,

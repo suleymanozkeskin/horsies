@@ -1,0 +1,188 @@
+//! The codec root of the attempt writes: a publish and an output chunk are
+//! encoded under the tree root that the attempt carries, and the call reads no
+//! statement to find it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::support::{started_attempt, StartedAttempt};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::output_chunks::{
+    read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
+};
+use crate::broker::pools::open_pools_for_test_url;
+use crate::broker::published_values::{
+    read_published_value, PublishedValueData, ReadPublishedValueOutcome,
+};
+use crate::broker::value_tree_root::{TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT};
+use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
+use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::operations::attempts::{
+    OutputChunk, OutputSeq, PublishFromAttempt, PublishedBytes, PublishedValueName, WriteOutput,
+};
+use crate::operations::{CallOrigin, QueuedAttempt};
+use crate::test_support::LogCapture;
+
+const WRONG_ROOT_MARKER: &[u8] = b"decoded-with-another-root";
+
+/// Frames a value with its root: a value read under another root decodes to
+/// a marker.
+struct RootFramedCodec;
+
+impl ValueCodec for RootFramedCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mut framed = context.root.as_bytes().to_vec();
+        framed.extend_from_slice(data);
+        framed
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        match data.strip_prefix(context.root.as_bytes().as_slice()) {
+            Some(plain) => Some(plain.to_vec()),
+            None => Some(WRONG_ROOT_MARKER.to_vec()),
+        }
+    }
+}
+
+/// The tree root of the attempts of these tests: not the id of their run, so
+/// a write that took the run id as its root is a failed test.
+fn tree_root() -> Uuid {
+    Uuid::from_u128(0x7ee)
+}
+
+/// An attempt of a run in a tree of root [`tree_root`], with the statements
+/// of its connection logged.
+async fn attempt_in_a_tree() -> (StartedAttempt, AttemptHandle) {
+    let attempt = started_attempt("tree-root", Arc::new(RootFramedCodec)).await;
+    let connected = Arc::new(Connected::new(
+        ConnectedScope::WakeUpChild {
+            pools: open_pools_for_test_url(attempt.fixture.pool.url()),
+            log: StatementLog::Info,
+        },
+        Arc::new(RootFramedCodec),
+        4,
+    ));
+    let handle = AttemptHandle::direct(
+        CallOrigin::Attempt(QueuedAttempt {
+            fence: attempt.fence,
+            tree_root: tree_root(),
+        }),
+        connected,
+        FaultSeam::Production,
+    );
+    (attempt, handle)
+}
+
+fn root_reads(capture: &LogCapture) -> usize {
+    capture
+        .events()
+        .iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| event.field("statement").map(str::to_owned))
+        .filter(|name| name == TASK_RUN_TREE_FACTS_STATEMENT || name == WORKFLOW_RUN_ROOT_STATEMENT)
+        .count()
+}
+
+#[tokio::test]
+async fn a_publish_is_encoded_under_the_tree_root_of_the_attempt_and_runs_no_root_read() {
+    let (attempt, handle) = attempt_in_a_tree().await;
+    let value_name_id = attempt.declare_value("progress").await;
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        handle
+            .run(PublishFromAttempt {
+                run: attempt.run,
+                name: PublishedValueName::new("progress".to_owned()).expect("a name"),
+                value: PublishedBytes::new(br#"{"pct":5}"#.to_vec()).expect("a value"),
+            })
+            .await
+            .expect("the publish");
+    }
+
+    assert_eq!(root_reads(&capture), 0, "the publish reads no root");
+    for (root, expected) in [
+        (tree_root(), br#"{"pct":5}"#.to_vec()),
+        (attempt.fence.task_run_id, WRONG_ROOT_MARKER.to_vec()),
+    ] {
+        let read = read_published_value(
+            &attempt.fixture.core,
+            StatementLog::Off,
+            attempt.fence.task_run_id,
+            attempt.run.retention_class.get(),
+            value_name_id,
+            Some(&RootFramedCodec),
+            Some(root),
+        )
+        .await
+        .expect("the value reads");
+        let ReadPublishedValueOutcome::Found(row) = read else {
+            panic!("a value was published");
+        };
+        assert_eq!(row.value, PublishedValueData::Decoded(expected));
+    }
+}
+
+#[tokio::test]
+async fn an_output_chunk_is_encoded_under_the_tree_root_of_the_attempt_and_runs_no_root_read() {
+    let (attempt, handle) = attempt_in_a_tree().await;
+    let capture = LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        handle
+            .run(WriteOutput {
+                run: attempt.run,
+                seq: OutputSeq::new(1).expect("a number"),
+                chunk: OutputChunk::new(b"chunk".to_vec()).expect("a chunk"),
+            })
+            .await
+            .expect("the write");
+    }
+
+    assert_eq!(root_reads(&capture), 0, "the write reads no root");
+    let mut request = ReadOutputChunksRequest::new(
+        attempt.fence.task_run_id,
+        attempt.run.retention_class.get(),
+        1,
+        0,
+    );
+    for (root, expected) in [
+        (tree_root(), b"chunk".to_vec()),
+        (attempt.fence.task_run_id, WRONG_ROOT_MARKER.to_vec()),
+    ] {
+        request.codec_root = Some(root);
+        let read = read_output_chunks(
+            &attempt.fixture.core,
+            StatementLog::Off,
+            &request,
+            Some(&RootFramedCodec),
+        )
+        .await
+        .expect("the chunks read");
+        let ReadOutputOutcome::Chunks { chunks, .. } = read else {
+            panic!("the leaf of the run exists");
+        };
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].data, OutputChunkData::Decoded(expected));
+    }
+}
+
+#[test]
+fn an_attempt_of_a_run_that_is_its_own_root_carries_its_own_id_as_the_root() {
+    let fence =
+        crate::core::lifecycle::AttemptFence::new(Uuid::from_u128(5), 1, 1, 1).expect("a fence");
+    assert_eq!(
+        QueuedAttempt::of_own_root(fence).tree_root,
+        Uuid::from_u128(5)
+    );
+}

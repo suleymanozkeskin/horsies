@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::attempt_frames::{decode_attempt_call, AttemptCallFrame};
 use super::bounds::MAX_EVENT_HANDLERS;
 use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY};
 use super::metadata::{
@@ -610,6 +611,9 @@ pub enum ChildFrame {
     WakeUpEndNotWritten(WakeUpEndNotWrittenFrame),
     /// A workflow wake-up turn remained stuck after cancel grace.
     WakeUpStuck(WakeUpStuckFrame),
+    /// A call of the body of a task attempt: the parent runs it and answers
+    /// with an `attempt_reply` frame.
+    AttemptCall(AttemptCallFrame),
 }
 
 /// Why the parent refuses a child frame. Each refusal kills the child.
@@ -768,6 +772,12 @@ enum ChildWire<'a> {
         tasks: u64,
         executor_items: u64,
         names: &'a [LeftoverName],
+    },
+    AttemptCall {
+        call_id: u64,
+        dispatch: Option<u64>,
+        task_id: Uuid,
+        call_meta_bytes: u64,
     },
 }
 
@@ -1184,6 +1194,15 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::AttemptCall(call) => pack(
+            &ChildWire::AttemptCall {
+                call_id: call.call_id.get(),
+                dispatch: call.occupant.dispatch().map(DispatchNumber::get),
+                task_id: call.occupant.task_id(),
+                call_meta_bytes: call.meta_len() as u64,
+            },
+            call.body(),
+        ),
     }
 }
 
@@ -1229,6 +1248,7 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
             ChildFrame::WakeUpEndNotWritten(decode_wake_up_end_not_written(&fields, &body)?)
         }
         "wake_up_stuck" => ChildFrame::WakeUpStuck(decode_wake_up_stuck(&fields, &body)?),
+        "attempt_call" => ChildFrame::AttemptCall(decode_attempt_call(&fields, body)?),
         other => return Err(fields.unknown_kind(other).into()),
     };
     Ok(frame)

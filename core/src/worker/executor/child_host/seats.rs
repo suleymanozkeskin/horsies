@@ -117,17 +117,18 @@ use super::run_work::{
 };
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
+use crate::client::AttemptHandle;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
 use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMs, CancelRunCause, CancelTarget,
-    CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail,
-    IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame,
-    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
-    LOOP_BLOCK_LIMIT,
+    AttemptOccupant, BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMs, CancelRunCause,
+    CancelTarget, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber,
+    FailureDetail, IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame,
+    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
+    ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
+    TaskTimeoutMs, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
@@ -327,6 +328,7 @@ pub(super) async fn serve_isolated(
                 | ParentFrame::SharedRunWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_)
+                | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
             ) => return TaskServeEnd::BadParentFrame,
         }
@@ -475,6 +477,7 @@ pub(super) async fn run_isolated(
         claim_generation: _,
         begun_at,
         retention_class_id: _,
+        tree_root: _,
         origin: _,
         work,
         trace,
@@ -532,8 +535,19 @@ pub(super) async fn run_isolated(
                     },
                 );
                 let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
-                let result =
-                    isolated_body(scope, &facts.task_name, *task, input, body, &mut reports).await;
+                let calls = context
+                    .relay
+                    .attempt_of(AttemptOccupant::Isolated { task_id });
+                let result = isolated_body(
+                    scope,
+                    &facts.task_name,
+                    *task,
+                    input,
+                    body,
+                    &mut reports,
+                    calls,
+                )
+                .await;
                 match scope.cancel_state() {
                     SignalState::NotFired | SignalState::EndPath => {
                         result_end(&facts.task_name, result)
@@ -580,6 +594,7 @@ pub(super) async fn isolated_body(
     input: Vec<u8>,
     body: OpenBody,
     reports: &mut IsolatedReports<'_>,
+    calls: AttemptHandle,
 ) -> RawTaskResult {
     let span = body.span();
     let result = match task {
@@ -587,7 +602,7 @@ pub(super) async fn isolated_body(
             task_name,
             metadata.module,
             reports
-                .until(scope.spawn_body(task_name, async_body_in(task, input, span)))
+                .until(scope.spawn_body(task_name, async_body_in(task, input, span, calls)))
                 .await,
         ),
         RegisteredTask::Blocking { task, metadata } => {
@@ -604,6 +619,7 @@ pub(super) async fn isolated_body(
                     attempt,
                     cancel,
                     BlockingLatch::Signal,
+                    calls,
                 )
             });
             match reports.until(thread).await {
@@ -1080,6 +1096,7 @@ pub(super) async fn serve_shared_async(
                 | ParentFrame::RunWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_)
+                | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
             ) => return TaskServeEnd::BadParentFrame,
         };
@@ -1297,7 +1314,11 @@ async fn async_body(
         .host
         .body_scope
         .open(facts, Execution::SharedAsync, span);
-    let body = async_body_in(task, input, open.span());
+    let calls = context.relay.attempt_of(AttemptOccupant::Shared {
+        dispatch: run_ref.dispatch,
+        task_id: run_ref.task_id,
+    });
+    let body = async_body_in(task, input, open.span(), calls);
     let mut handle = scope.spawn_body(&facts.task_name, body);
     let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
     tokio::pin!(deadline);
@@ -1816,6 +1837,7 @@ pub(super) async fn serve_shared_thread(
                 | ParentFrame::RunWakeUp { .. }
                 | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_)
+                | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
             ) => return TaskServeEnd::BadParentFrame,
         };
@@ -2328,6 +2350,10 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         facts.task_attempt(),
         cancel.signal.clone(),
         latch,
+        context.relay.attempt_of(AttemptOccupant::Shared {
+            dispatch: run_ref.dispatch,
+            task_id: run_ref.task_id,
+        }),
     );
     let gate_end = cancel.gate.finish();
     // No progress entry of the run is set after this call returns, so none

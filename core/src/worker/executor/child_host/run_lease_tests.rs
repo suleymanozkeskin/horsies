@@ -217,6 +217,7 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             claim_generation: 1,
             begun_at: Utc.with_ymd_and_hms(2026, 12, 1, 9, 30, 0).unwrap(),
             retention_class_id: 1,
+            tree_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,
@@ -253,6 +254,7 @@ fn the_control_thread_records_each_lease_and_keeps_renewals_from_the_serve_loop(
         4,
         ProcessExit::Standard,
         LeaseIntake::Record(clock.clone()),
+        super::relay::ReplyIntake::NotServed,
     )
     .expect("the control thread starts");
 
@@ -287,6 +289,7 @@ fn the_handler_child_hands_a_lease_frame_on() {
         4,
         ProcessExit::Standard,
         LeaseIntake::HandOnAll,
+        super::relay::ReplyIntake::NotServed,
     )
     .expect("the control thread starts");
     write_parent_frame(&theirs, &ParentFrame::RunLease(lease_ms(5)));
@@ -324,6 +327,7 @@ fn start_probe_child(runs: usize) -> ProbeChild {
         4,
         exit,
         LeaseIntake::Record(clock),
+        super::relay::ReplyIntake::NotServed,
     )
     .expect("the control thread starts");
     ProbeChild {
@@ -461,6 +465,7 @@ fn serve_probe(kind: ServeKind) {
             PROBE_FRAME_BOUND,
             exit,
             LeaseIntake::Record(clock),
+            super::relay::ReplyIntake::NotServed,
         )
         .expect("the control thread starts");
         mark_lease_sent();
@@ -561,9 +566,7 @@ fn child_host_probe(fast_return: bool) {
         code: crate::host::AppCode::of_tasks(registry),
         host: ChildHostFacts {
             hostname: "run-lease-probe".to_owned(),
-            producer_manifest: super::producer::test_producer_manifest(),
             log_setup: ChildLogSetup::NoSetup,
-            family: crate::broker::client_family::ClientFamily::Rust,
             body_scope: super::BodyScope::NoScope,
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,

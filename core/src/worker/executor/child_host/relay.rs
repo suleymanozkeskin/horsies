@@ -1,0 +1,225 @@
+//! The child side of the attempt relay: the calls of a task body leave the
+//! child in `attempt_call` frames, and the replies of the worker parent come
+//! back to the call that waits.
+//!
+//! A task child opens no database connection. Each run gets one
+//! [`AttemptHandle`] whose transport is the link of its occupant
+//! ([`ChildRelay::attempt_of`]). The calls of one occupant wait for a reply at
+//! most [`ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT`] at a time: a further call
+//! waits in the child, and nothing about it reaches the parent.
+//!
+//! The control thread of the child gives each `attempt_reply` frame to
+//! [`ChildRelay::deliver`], so a busy serve loop never delays a reply. A reply
+//! for a call that no longer waits (its body was dropped) is dropped.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::{oneshot, Semaphore};
+
+use super::frame_writer::FrameWriter;
+use crate::client::{AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+use crate::operations::wire::read::{ShapeCause, ShapeRefused};
+use crate::operations::wire::run::raise_shape;
+use crate::operations::wire::WireCall;
+use crate::worker::executor::protocol::{
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+};
+
+/// What the control thread does with an `attempt_reply` frame.
+#[derive(Clone)]
+pub(super) enum ReplyIntake {
+    /// A task child: the reply goes to the call that waits.
+    To(ChildRelay),
+    /// The handler child makes no relayed call, so a reply is a bad frame.
+    NotServed,
+}
+
+impl ReplyIntake {
+    /// Tells the calls that wait that the link ended.
+    pub(super) fn end_link(&self) {
+        match self {
+            Self::To(relay) => relay.end(),
+            Self::NotServed => {}
+        }
+    }
+}
+
+/// The calls that wait for a reply, by their number.
+type Pending = HashMap<AttemptCallId, oneshot::Sender<AttemptReply>>;
+
+struct RelayState {
+    pending: Pending,
+    next: AttemptCallId,
+    /// Whether the link ended: no call is taken, and none waits.
+    ended: bool,
+}
+
+struct RelayShared {
+    writer: FrameWriter,
+    state: Mutex<RelayState>,
+}
+
+impl RelayShared {
+    fn lock(&self) -> MutexGuard<'_, RelayState> {
+        // A poisoned lock means a panic while the table was held; the table
+        // is still a valid value.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The relay of one child: its writer and the calls that wait.
+#[derive(Clone)]
+pub(super) struct ChildRelay {
+    shared: Arc<RelayShared>,
+}
+
+impl ChildRelay {
+    /// The relay of a child that sends its call frames through `writer`.
+    pub(super) fn new(writer: FrameWriter) -> Self {
+        Self {
+            shared: Arc::new(RelayShared {
+                writer,
+                state: Mutex::new(RelayState {
+                    pending: HashMap::new(),
+                    next: AttemptCallId::FIRST,
+                    ended: false,
+                }),
+            }),
+        }
+    }
+
+    /// The attempt of the occupant `occupant`: its calls travel over the
+    /// relay of this child.
+    pub(super) fn attempt_of(&self, occupant: AttemptOccupant) -> AttemptHandle {
+        let calls = OccupantCalls {
+            relay: self.clone(),
+            occupant,
+            in_flight: Arc::new(Semaphore::new(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT)),
+        };
+        AttemptHandle::relayed(RelayLink::new(Arc::new(calls)))
+    }
+
+    /// Gives `frame` to the call that waits for it. A reply for a call that
+    /// does not wait (its body was dropped) is dropped.
+    pub(super) fn deliver(&self, frame: AttemptReplyFrame) {
+        let call_id = frame.call_id;
+        let waiting = self.shared.lock().pending.remove(&call_id);
+        match waiting {
+            Some(sender) => {
+                // The receiver is gone when the body dropped the call between
+                // the removal and this send; the reply has no reader then.
+                if sender.send(frame.into_reply()).is_err() {
+                    tracing::debug!(call_id = call_id.get(), "a relay reply found no reader");
+                }
+            }
+            None => {
+                tracing::debug!(
+                    call_id = call_id.get(),
+                    "a relay reply came for a call that no longer waits; it is dropped"
+                );
+            }
+        }
+    }
+
+    /// Ends the link: each call that waits, and each call that comes later,
+    /// ends with [`RelayOutcome::LinkEnded`]. The control thread calls it when
+    /// the parent is gone, just before the process ends.
+    pub(super) fn end(&self) {
+        let mut state = self.shared.lock();
+        state.ended = true;
+        state.pending.clear();
+    }
+
+    /// The number of calls that wait for a reply now.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.shared.lock().pending.len()
+    }
+
+    /// Registers a new call: its number and the receiver of its reply.
+    /// `None`: the link ended.
+    fn register(&self) -> Option<(AttemptCallId, oneshot::Receiver<AttemptReply>, PendingEntry)> {
+        let (sender, receiver) = oneshot::channel();
+        let mut state = self.shared.lock();
+        if state.ended {
+            return None;
+        }
+        let id = state.next;
+        state.next = id.next();
+        state.pending.insert(id, sender);
+        drop(state);
+        let entry = PendingEntry {
+            relay: self.clone(),
+            id,
+        };
+        Some((id, receiver, entry))
+    }
+}
+
+/// Removes the call from the table when its future ends or is dropped.
+struct PendingEntry {
+    relay: ChildRelay,
+    id: AttemptCallId,
+}
+
+impl Drop for PendingEntry {
+    fn drop(&mut self) {
+        let _removed = self.relay.shared.lock().pending.remove(&self.id);
+    }
+}
+
+/// The calls of one occupant.
+struct OccupantCalls {
+    relay: ChildRelay,
+    occupant: AttemptOccupant,
+    in_flight: Arc<Semaphore>,
+}
+
+impl OccupantCalls {
+    /// One call: waits for its place, sends its frame, waits for its reply.
+    async fn call_inner(&self, call: WireCall) -> RelayOutcome {
+        let Ok(_place) = Arc::clone(&self.in_flight).acquire_owned().await else {
+            return RelayOutcome::LinkEnded;
+        };
+        let Some((id, receiver, _entry)) = self.relay.register() else {
+            return RelayOutcome::LinkEnded;
+        };
+        let frame = match AttemptCallFrame::new(id, self.occupant, &call) {
+            Ok(frame) => frame,
+            Err(refused) => raise_shape(
+                None,
+                &ShapeRefused {
+                    path: format!("meta ({refused})"),
+                    cause: ShapeCause::NotJson,
+                },
+            ),
+        };
+        self.relay
+            .shared
+            .writer
+            .send(ChildFrame::AttemptCall(frame))
+            .await;
+        match receiver.await {
+            Ok(AttemptReply::Reply(reply)) => RelayOutcome::Reply(reply),
+            Ok(AttemptReply::ParentDefect) => RelayOutcome::ParentDefect,
+            Err(_link_ended) => RelayOutcome::LinkEnded,
+        }
+    }
+}
+
+impl RelayCalls for OccupantCalls {
+    fn call(&self, call: WireCall) -> RelayFuture<'_> {
+        Box::pin(self.call_inner(call))
+    }
+}

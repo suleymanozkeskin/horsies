@@ -41,7 +41,7 @@ pub(crate) use operation::sealed;
 pub use operation::{CoreOperation, NoWaitOperation, OperationFuture};
 pub use site::{
     CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallRecord, LostCallText,
-    LostCallTextRefused, LostReplyRepair, StatementAccess,
+    LostCallTextRefused, LostReplyRepair, QueuedAttempt, StatementAccess,
 };
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! A Rust child of the `handler` kind: it runs the event handlers of the
 //! app and no task (Python: the handler branch of the child program).
 //!
-//! Boot, after the log setup and the producer handle of the child:
+//! Boot, after the log setup of the child:
 //!
 //! 1. the child's runtime;
 //! 2. the start hooks of the handler child, each with the facts
@@ -42,6 +42,7 @@ use super::host::{
     ChildStartFacts, CHILD_START_HOOK_BOUND,
 };
 use super::link::{start_control_thread, Flushed, FrameWriter, LeaseIntake};
+use super::relay::ReplyIntake;
 use super::rss::read_rss;
 use super::seats::ServeEnd;
 use crate::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
@@ -52,8 +53,7 @@ use crate::worker::executor::protocol::{
 };
 
 /// The runtime threads of a handler child: the dispatch of the events, the
-/// `handler_stats` frames, and the connections of the producer handle. The handlers run on threads
-/// of their own.
+/// `handler_stats` frames. The handlers run on threads of their own.
 const HANDLER_RUNTIME_THREADS: NonZeroUsize = match NonZeroUsize::new(2) {
     Some(threads) => threads,
     None => panic!("2 is not zero"),
@@ -184,6 +184,7 @@ fn start_links(
         HANDLER_CHILD_FRAMES.get(),
         exit,
         LeaseIntake::HandOnAll,
+        ReplyIntake::NotServed,
     )?;
     Ok((writer, frames))
 }
@@ -273,6 +274,7 @@ async fn dispatch_frames(
                 | ParentFrame::WakeUpLingerWake { .. }
                 | ParentFrame::SuspendLingerNow { .. }
                 | ParentFrame::CancelWakeUp { .. }
+                | ParentFrame::AttemptReply(_)
                 | ParentFrame::RunLease(_),
             ) => {
                 tracing::error!(

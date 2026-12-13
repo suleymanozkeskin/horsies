@@ -75,7 +75,7 @@ async fn write_chunk(
     on: &Connected,
     mode: CallMode,
 ) -> Result<(), Failure> {
-    let fence = queued_attempt(
+    let attempt = queued_attempt(
         CallName::WriteOutput,
         mode.origin,
         QueuedOnly::Output,
@@ -83,11 +83,11 @@ async fn write_chunk(
     )?;
     let pools = on.open_pools().map_err(|error| error.failure(&SITE))?;
     let request = AppendOutputChunkRequest {
-        fence,
+        fence: attempt.fence,
         retention_class_id: operation.run.retention_class.get(),
         seq: operation.seq.get(),
         data: operation.chunk.into_bytes(),
-        codec_root: None,
+        codec_root: attempt.tree_root,
     };
     let outcome = write_attempt_output_chunk(
         pools.main(),

@@ -180,6 +180,7 @@ fn frame_step(
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::NoticeEvents(_)
+            | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
             | ChildFrame::WakeUpStuck(_),

@@ -14,8 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::lifecycle::AttemptFence;
-use crate::operations::{CallName, CallOrigin};
+use crate::operations::{CallName, CallOrigin, QueuedAttempt};
 use crate::refusal::{
     ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, TaskRunId,
 };
@@ -49,8 +48,8 @@ fn contract(call: CallName, what: ContractDefect) -> Failure {
     defect_of(call, DefectCause::ContractBroken { what })
 }
 
-/// The fence of the queued attempt that makes the write `what` of `call` to
-/// `run`.
+/// The queued attempt (its fence and its tree root) that makes the write
+/// `what` of `call` to `run`.
 ///
 /// Errors (all defects): an inline step (its own cause), the app, or a fence
 /// of another run than `run`.
@@ -59,10 +58,10 @@ pub(super) fn queued_attempt(
     origin: CallOrigin,
     what: QueuedOnly,
     run: TaskRunId,
-) -> Result<AttemptFence, Failure> {
+) -> Result<QueuedAttempt, Failure> {
     match origin {
-        CallOrigin::Attempt(fence) => match fence.task_run_id == run.uuid() {
-            true => Ok(fence),
+        CallOrigin::Attempt(attempt) => match attempt.fence.task_run_id == run.uuid() {
+            true => Ok(attempt),
             false => Err(contract(call, ContractDefect::AttemptCallOfAnotherRun)),
         },
         CallOrigin::InlineStep(_) => Err(defect_of(call, what.inline_step_defect())),
@@ -81,7 +80,7 @@ pub(super) fn own_run(
     run: TaskRunId,
 ) -> Result<TaskRunId, Failure> {
     let own = match origin {
-        CallOrigin::Attempt(fence) => TaskRunId::new(fence.task_run_id),
+        CallOrigin::Attempt(attempt) => TaskRunId::new(attempt.fence.task_run_id),
         CallOrigin::InlineStep(fence) => fence.step_task_run,
         CallOrigin::App => {
             return Err(contract(call, ContractDefect::AttemptCallOutsideAttempt));

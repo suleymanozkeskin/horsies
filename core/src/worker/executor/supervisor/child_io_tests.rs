@@ -107,6 +107,7 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
                 claim_generation: 7,
                 begun_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
                 retention_class_id: 1,
+                tree_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: IsolatedWork::Run,
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),
@@ -240,8 +241,11 @@ async fn a_notice_events_frame_goes_to_the_route_and_never_to_the_inbox() {
         spawner.handle(),
         MailboxBound::for_seats(NonZeroUsize::MIN),
         CHILD_KILL_WAIT,
-        notice_route::NoticeRoute::To(
-            std::sync::Arc::clone(&sink) as std::sync::Arc<dyn notice_route::NoticeSink>
+        (
+            notice_route::NoticeRoute::To(
+                std::sync::Arc::clone(&sink) as std::sync::Arc<dyn notice_route::NoticeSink>
+            ),
+            super::AttemptRoute::NotServed,
         ),
     )
     .unwrap();

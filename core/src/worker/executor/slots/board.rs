@@ -25,6 +25,7 @@ use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::executor::protocol::{ProcessId, RssReading};
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
+use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{BootFailure, BootFailureCause, PoolAtFailure};
 
 /// A slot that is down after a boot failure that can clear.
@@ -344,6 +345,8 @@ pub struct PoolBoard {
     telemetry: WorkerTelemetry,
     /// Where the `notice_events` frames of the children go.
     notices: NoticeRoute,
+    /// Where the `attempt_call` frames of the children go.
+    attempts: AttemptRoute,
 }
 
 impl PoolBoard {
@@ -385,6 +388,7 @@ impl PoolBoard {
             child_ready: Notify::new(),
             telemetry: WorkerTelemetry::Off,
             notices: NoticeRoute::Dropped,
+            attempts: AttemptRoute::NotServed,
         }
     }
 
@@ -402,6 +406,17 @@ impl PoolBoard {
     /// Where the `notice_events` frames of the children go.
     pub fn notice_route(&self) -> &NoticeRoute {
         &self.notices
+    }
+
+    /// This board, sending the `attempt_call` frames of its children to
+    /// `attempts`.
+    pub fn with_attempt_route(self, attempts: AttemptRoute) -> Self {
+        Self { attempts, ..self }
+    }
+
+    /// Where the `attempt_call` frames of the children go.
+    pub fn attempt_route(&self) -> &AttemptRoute {
+        &self.attempts
     }
 
     /// Where the boots of the slots are told.

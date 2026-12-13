@@ -196,6 +196,7 @@ fn the_child_decoder_refuses_a_parent_frame() {
             claim_generation: 7,
             begun_at: claim_time(),
             retention_class_id: 1,
+            tree_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: SharedWork::AsyncTask {
                 timeout_ms: TaskTimeoutMs::new(30_000).unwrap(),

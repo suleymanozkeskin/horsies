@@ -1,0 +1,422 @@
+//! The attempt relay under load, on PostgreSQL: 200 seats that call at once
+//! cannot take the connections that a `begin` needs, and the measurement of
+//! the two constants of the relay.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use uuid::Uuid;
+
+use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
+use super::{AttemptCalls, WorkerAttemptCalls};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::pools::{CoreHandle, OpenPools};
+use crate::broker::PoolProfile;
+use crate::client::{Connected, ConnectedScope, FaultSeam};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::lifecycle::AttemptFence;
+use crate::core::value_codec::NoValueCodec;
+use crate::db::{CheckoutClass, ConnectionEnvironment};
+use crate::operations::wire::WireCall;
+use crate::operations::QueuedAttempt;
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::worker::executor::protocol::{
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReplyFrame, DispatchNumber,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+};
+
+/// The seats of the load test.
+const SEATS: u64 = 200;
+/// The connections of the worker pool of the load test: the relay calls may
+/// hold all but the reserve of it.
+const POOL_CONNECTIONS: u32 = 12;
+/// The longest that a `begin` of the load test may wait for its connection.
+const BEGIN_BOUND: Duration = Duration::from_millis(500);
+/// The name of the value that the load reads.
+const VALUE_NAME: &str = "progress";
+
+/// A line that counts the replies and keeps the call numbers of the answers.
+#[derive(Clone, Default)]
+struct CountingLine {
+    replies: Arc<Mutex<Vec<AttemptReplyFrame>>>,
+    gone: Arc<AtomicBool>,
+}
+
+impl CountingLine {
+    fn count(&self) -> usize {
+        self.replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
+impl ReplyLine for CountingLine {
+    fn send(
+        &self,
+        frame: AttemptReplyFrame,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ReplyNotSent>> + Send + '_>>
+    {
+        Box::pin(async move {
+            match self.gone.load(Ordering::SeqCst) {
+                true => Err(ReplyNotSent::ChannelGone),
+                false => {
+                    self.replies
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(frame);
+                    Ok(())
+                }
+            }
+        })
+    }
+}
+
+/// An attempt that the worker of the fixture began, with a declared value.
+struct LoadFixture {
+    fixture: TaskSendFixture,
+    attempt: QueuedAttempt,
+    run_json: serde_json::Value,
+}
+
+async fn load_fixture() -> LoadFixture {
+    let fixture = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
+    let sent = send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send"),
+        SendMode::Fresh,
+    )
+    .await
+    .expect("the send commits");
+    let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
+        panic!("the send created a new run");
+    };
+    let generation: i64 = sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue SET state = 3, worker_id = $2, \
+         claim_generation = nextval('horsies.horsies_claim_generation'), \
+         claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+         lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 AND state = 1 RETURNING claim_generation",
+    )
+    .bind(task_run_id)
+    .bind(fixture.ids.worker_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("the attempt begins");
+    let value_name_id: i32 = sql::query_scalar(
+        "SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names",
+    )
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("an id");
+    sql::query(
+        "INSERT INTO horsies.horsies_value_names \
+         (value_name_id, workflow_id, task_name_id, owner_kind, name) VALUES ($1, NULL, $2, 1, $3)",
+    )
+    .bind(value_name_id)
+    .bind(fixture.ids.task_names["plain_task"])
+    .bind(VALUE_NAME)
+    .execute(&fixture.pool)
+    .await
+    .expect("the name is declared");
+    let fence = AttemptFence::new(task_run_id, generation, fixture.ids.worker_id, 1)
+        .expect("a valid fence");
+    LoadFixture {
+        attempt: QueuedAttempt::of_own_root(fence),
+        run_json: json!({
+            "id": task_run_id.to_string(),
+            "retention_class": fixture.period_14d_class,
+        }),
+        fixture,
+    }
+}
+
+/// The pools of a worker of `connections` connections on the test database.
+fn worker_pools(url: &str, connections: u32) -> Arc<OpenPools> {
+    let mut config = crate::core::PostgresConfig::from_database_url(url);
+    config.pool_size = connections;
+    config.max_overflow = 0;
+    CoreHandle::open_with_environment(
+        &config,
+        PoolProfile::Worker,
+        ConnectionEnvironment::isolated(),
+    )
+    .expect("the settings of a test worker pool are accepted")
+    .pools()
+    .expect("the pools open")
+}
+
+fn read_call(fixture: &LoadFixture) -> WireCall {
+    WireCall {
+        meta: serde_json::to_vec(&json!({
+            "op": "read_published_from_attempt",
+            "args": {"run": fixture.run_json, "name": VALUE_NAME},
+        }))
+        .expect("the call writes"),
+        values: Vec::new(),
+    }
+}
+
+fn frame(fixture: &LoadFixture, number: u64, occupant: AttemptOccupant) -> AttemptCallFrame {
+    AttemptCallFrame::new(
+        AttemptCallId::new(number).expect("a number"),
+        occupant,
+        &read_call(fixture),
+    )
+    .expect("a call")
+}
+
+fn seat(index: u64) -> AttemptOccupant {
+    AttemptOccupant::Shared {
+        dispatch: DispatchNumber::new(index).expect("a dispatch"),
+        task_id: Uuid::from_u128(u128::from(index)),
+    }
+}
+
+/// How many sessions of the test database wait for a lock now.
+async fn lock_waiters(client: &tokio_postgres::Client) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            &[],
+        )
+        .await
+        .expect("read the activity")
+        .get(0)
+}
+
+/// The relay of a worker whose 200 seats are admitted for the attempt of
+/// `load`.
+struct Flood {
+    pools: Arc<OpenPools>,
+    runner: Arc<WorkerAttemptCalls>,
+    relay: ChannelRelay<CountingLine>,
+    line: CountingLine,
+    _held: Vec<super::relay::Admission>,
+}
+
+fn flood_of(load: &LoadFixture) -> Flood {
+    let pools = worker_pools(load.fixture.pool.url(), POOL_CONNECTIONS);
+    let connected = Arc::new(Connected::new(
+        ConnectedScope::WorkerParent {
+            pools: Arc::clone(&pools),
+            log: StatementLog::Off,
+        },
+        Arc::new(NoValueCodec),
+        4,
+    ));
+    let runner = Arc::new(WorkerAttemptCalls::new(
+        connected,
+        crate::broker::client_family::ClientFamily::Rust,
+        FaultSeam::Production,
+    ));
+    let admissions = Admissions::default();
+    let line = CountingLine::default();
+    let relay = ChannelRelay::new(
+        AttemptRoute::Served(Arc::clone(&runner) as Arc<dyn AttemptCalls>),
+        admissions.clone(),
+        line.clone(),
+        4242,
+    );
+    let held: Vec<_> = (1..=SEATS)
+        .map(|index| admissions.admit(seat(index), load.attempt))
+        .collect();
+    Flood {
+        pools,
+        runner,
+        relay,
+        line,
+        _held: held,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_needs() {
+    let load = load_fixture().await;
+    let Flood {
+        pools,
+        runner,
+        relay,
+        line,
+        _held,
+    } = flood_of(&load);
+
+    // The value names are locked: each call that starts waits for the lock
+    // on its connection, so the calls that run hold connections.
+    let locker = crate::test_support::connect(load.fixture.pool.url()).await;
+    locker
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the value names");
+    let watcher = crate::test_support::connect(load.fixture.pool.url()).await;
+
+    let calls_per_seat = ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64;
+    for index in 1..=SEATS {
+        for number in 1..=calls_per_seat {
+            assert_eq!(
+                relay.accept(frame(&load, number, seat(index))),
+                Accepted::Started
+            );
+        }
+    }
+    let waiting_for = i64::try_from(ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER).expect("a small count");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while lock_waiters(&watcher).await < waiting_for {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the calls that run hold their connections");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert_eq!(
+        runner.free_places(),
+        0,
+        "every place of the worker is taken"
+    );
+    assert_eq!(
+        lock_waiters(&watcher).await,
+        waiting_for,
+        "only the calls that hold a place run: the other calls wait for a place"
+    );
+    let began = Instant::now();
+    let begin_connection = pools
+        .main()
+        .checkout_within(CheckoutClass::Reserved, BEGIN_BOUND)
+        .await
+        .expect("a begin gets its connection while the calls wait");
+    let waited = began.elapsed();
+    drop(begin_connection);
+    assert!(
+        waited < BEGIN_BOUND,
+        "the begin waited {waited:?} for its connection"
+    );
+
+    locker.batch_execute("COMMIT").await.expect("unlock");
+    let total = (SEATS * calls_per_seat) as usize;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while line.count() < total {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("every call is answered once the lock is gone");
+    assert_eq!(line.count(), total);
+}
+
+/// The calls per second of `calls` read calls of the one attempt, with
+/// `occupants` occupants that each keep `per_occupant` calls in flight, on a
+/// worker pool of `connections` connections and a worker semaphore of
+/// `places` places. Not a test of a rule: the measurement that sets the two
+/// constants.
+async fn measured(
+    load: &LoadFixture,
+    (occupants, per_occupant): (u64, usize),
+    (connections, places): (u32, usize),
+    calls: u64,
+) -> (f64, Duration) {
+    let pools = worker_pools(load.fixture.pool.url(), connections);
+    let connected = Arc::new(Connected::new(
+        ConnectedScope::WorkerParent {
+            pools,
+            log: StatementLog::Off,
+        },
+        Arc::new(NoValueCodec),
+        4,
+    ));
+    let permits = Arc::new(tokio::sync::Semaphore::new(places));
+    let handle = crate::client::AttemptHandle::direct(
+        crate::operations::CallOrigin::Attempt(load.attempt),
+        connected,
+        FaultSeam::Production,
+    );
+    let per_task = calls / occupants;
+    let started = Instant::now();
+    let mut tasks = Vec::new();
+    for _ in 0..occupants {
+        let handle = handle.clone();
+        let permits = Arc::clone(&permits);
+        let call = read_call(load);
+        tasks.push(tokio::spawn(async move {
+            let in_flight = Arc::new(tokio::sync::Semaphore::new(per_occupant));
+            let mut done = Vec::new();
+            let mut slowest = Duration::ZERO;
+            for _ in 0..per_task {
+                let place = Arc::clone(&in_flight)
+                    .acquire_owned()
+                    .await
+                    .expect("a place of the occupant");
+                let handle = handle.clone();
+                let permits = Arc::clone(&permits);
+                let call = call.clone();
+                done.push(tokio::spawn(async move {
+                    let _worker_place = permits.acquire().await.expect("a place of the worker");
+                    let began = Instant::now();
+                    let reply = handle
+                        .run_wire(call, crate::broker::client_family::ClientFamily::Rust)
+                        .await;
+                    drop(place);
+                    (began.elapsed(), reply)
+                }));
+            }
+            for task in done {
+                let (took, _reply) = task.await.expect("a call ends");
+                slowest = slowest.max(took);
+            }
+            slowest
+        }));
+    }
+    let mut slowest = Duration::ZERO;
+    for task in tasks {
+        slowest = slowest.max(task.await.expect("an occupant ends"));
+    }
+    (
+        f64::from(u32::try_from(per_task * occupants).unwrap_or(u32::MAX))
+            / started.elapsed().as_secs_f64(),
+        slowest,
+    )
+}
+
+/// Prints the measurement that sets [`ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER`]
+/// and [`ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT`]. Run it by name with
+/// `--ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "the measurement that sets the constants of the relay; run by name"]
+async fn the_measurement_of_the_relay_constants() {
+    let load = load_fixture().await;
+    println!("MEASURE worker places (200 occupants, 4 calls in flight each, pool 24)");
+    for places in [1_usize, 2, 4, 6, 8, 12, 16, 22] {
+        let (rate, slowest) = measured(&load, (200, 4), (24, places), 4_000).await;
+        println!("MEASURE places={places} calls_per_second={rate:.0} slowest_call={slowest:?}");
+    }
+    println!("MEASURE calls in flight of one occupant (1 occupant, pool 24, 22 places)");
+    for per_occupant in [1_usize, 2, 4, 8, 16] {
+        let (rate, slowest) = measured(&load, (1, per_occupant), (24, 22), 2_000).await;
+        println!(
+            "MEASURE per_occupant={per_occupant} calls_per_second={rate:.0} slowest_call={slowest:?}"
+        );
+    }
+}
+
+const _: () = assert!(
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT >= 1
+        && ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT <= ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+    "one occupant never holds more places than the worker has"
+);

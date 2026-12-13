@@ -529,6 +529,7 @@ async fn isolated_run_with(
         b"{}".to_vec(),
         open,
         &mut IsolatedReports::NoParent,
+        no_relay_attempt(),
     )
     .await;
     (result, spans.calls(), seen(&seen_inside))
@@ -691,6 +692,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         TaskAttempt::new(task_id, AttemptNumber::SMALLEST, MaxRetries::SMALLEST),
         RunCancelSignal::new(),
         BlockingLatch::Signal,
+        no_relay_attempt(),
     );
     assert!(matches!(result, RawTaskResult::Ok(_)));
     assert_eq!(seen(&seen_inside), vec![Some(span_number(&span))]);
@@ -721,6 +723,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         claim_generation: 1,
         begun_at,
         retention_class_id: 1,
+        tree_root: uuid::Uuid::from_u128(0x7007),
         origin: 1,
         work: IsolatedWork::Run,
         trace: carrier_trace(),
@@ -760,4 +763,18 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         ]
     );
     assert_eq!(seen(&seen_inside), vec![Some(span), Some(span)]);
+}
+
+/// A relayed attempt whose link answers nothing: for a body that makes no
+/// attempt call.
+fn no_relay_attempt() -> crate::client::AttemptHandle {
+    use crate::client::{AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+    use crate::operations::wire::WireCall;
+    struct NoCalls;
+    impl RelayCalls for NoCalls {
+        fn call(&self, _call: WireCall) -> RelayFuture<'_> {
+            Box::pin(std::future::ready(RelayOutcome::LinkEnded))
+        }
+    }
+    AttemptHandle::relayed(RelayLink::new(std::sync::Arc::new(NoCalls)))
 }

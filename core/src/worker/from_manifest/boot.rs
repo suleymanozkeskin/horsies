@@ -52,7 +52,8 @@ use crate::broker::registries::{
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
 use crate::catalog::engine_written_error_codes;
-use crate::client::ConnectInputs;
+use crate::client::connect_stage::value_codec_of;
+use crate::client::{ConnectInputs, Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
@@ -80,6 +81,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
+use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
@@ -1030,6 +1032,25 @@ enum FirstGeneration {
     Stopped,
 }
 
+/// The route of the `attempt_call` frames of the children: the calls run on
+/// the pools of the worker parent, under the worker's semaphore of relayed
+/// calls.
+fn attempt_route_of(context: &BootContext<'_>) -> AttemptRoute {
+    let connected = Connected::new(
+        ConnectedScope::WorkerParent {
+            pools: Arc::clone(context.pools),
+            log: context.log,
+        },
+        value_codec_of(&context.start.codec),
+        0,
+    );
+    AttemptRoute::Served(Arc::new(WorkerAttemptCalls::new(
+        Arc::new(connected),
+        context.start.family,
+        FaultSeam::Production,
+    )))
+}
+
 /// Starts the spawner and the pools of the profile of `plan` for worker
 /// `worker_id`, and waits for their first generation, or for `stop`.
 ///
@@ -1048,6 +1069,7 @@ async fn start_children(
     let placement = plan_placement(profile.parent_cpu).map_err(WorkerStartRefused::Placement)?;
     let spawner = Spawner::start().map_err(WorkerStartRefused::Spawner)?;
     let facts = PoolFacts {
+        attempts: attempt_route_of(context),
         worker_id,
         pending_limit: pending_task_limit(profile, plan.prefetch_buffer),
         placement,

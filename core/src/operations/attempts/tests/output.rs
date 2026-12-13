@@ -356,7 +356,7 @@ async fn an_unreachable_database_refuses_the_write_as_transient_and_nothing_is_w
         4,
     ));
     let handle = AttemptHandle::direct(
-        CallOrigin::Attempt(attempt.fence),
+        CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(attempt.fence)),
         unreachable,
         FaultSeam::Production,
     );

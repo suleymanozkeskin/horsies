@@ -23,6 +23,7 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
+use super::relay::ReplyIntake;
 use super::run_lease::RunLeaseClock;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
@@ -106,6 +107,7 @@ pub(super) fn frame_lease(frame: &ParentFrame) -> FrameLease {
         | ParentFrame::CancelWakeUp { .. }
         | ParentFrame::CancelRun { .. }
         | ParentFrame::Events(_)
+        | ParentFrame::AttemptReply(_)
         | ParentFrame::WorkerEndedSpan(_)
         | ParentFrame::Stop => FrameLease::NoLease,
     }
@@ -138,8 +140,8 @@ fn take_lease(intake: &LeaseIntake, frame: ParentFrame, received_at: Instant) ->
 }
 
 /// Start the control thread: it reads the parent's frames, takes their
-/// run leases per `lease`, and hands each other frame to the serve loop,
-/// at most `bound` ahead. At EOF or a failed read it ends the process
+/// run leases per `lease`, gives each `attempt_reply` frame to `replies`, and
+/// hands each other frame to the serve loop, at most `bound` ahead. At EOF or a failed read it ends the process
 /// through `exit` with the parent-gone code; at a bad frame with the
 /// bad-frame code.
 pub(super) fn start_control_thread(
@@ -148,6 +150,7 @@ pub(super) fn start_control_thread(
     bound: usize,
     exit: ProcessExit,
     lease: LeaseIntake,
+    replies: ReplyIntake,
 ) -> io::Result<mpsc::Receiver<ParentFrame>> {
     let (frames, receiver) = mpsc::channel(bound);
     thread::Builder::new()
@@ -157,7 +160,10 @@ pub(super) fn start_control_thread(
             loop {
                 let raw = match read_frame(&mut stream, &mut reader) {
                     Ok(raw) => raw,
-                    Err(ReadEnd::Eof | ReadEnd::Failed) => exit.end(PARENT_GONE_EXIT_CODE),
+                    Err(ReadEnd::Eof | ReadEnd::Failed) => {
+                        replies.end_link();
+                        exit.end(PARENT_GONE_EXIT_CODE)
+                    }
                     Err(ReadEnd::OverBound(over)) => {
                         tracing::error!(
                             error = %over,
@@ -167,6 +173,15 @@ pub(super) fn start_control_thread(
                     }
                 };
                 match decode_parent_frame(&raw.meta, raw.body) {
+                    Ok(ParentFrame::AttemptReply(reply)) => match &replies {
+                        ReplyIntake::To(relay) => relay.deliver(reply),
+                        ReplyIntake::NotServed => {
+                            tracing::error!(
+                                "Parent sent an attempt reply to a child that makes no relayed call"
+                            );
+                            exit.end(BAD_PARENT_FRAME_EXIT_CODE)
+                        }
+                    },
                     Ok(frame) => match take_lease(&lease, frame, Instant::now()) {
                         AfterLease::Recorded => {}
                         AfterLease::HandOn(frame) => {

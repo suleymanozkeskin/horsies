@@ -29,6 +29,7 @@ use crate::worker::executor::protocol::{
     BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMs,
 };
 use crate::worker::executor::slots::ExecutionClass;
+use crate::worker::executor::supervisor::Admission;
 use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, SelfStopReason};
 
 #[cfg(test)]
@@ -289,6 +290,7 @@ impl LiveDispatches {
         Ok(HeldDispatch {
             key,
             live: self.clone(),
+            admission: AdmissionHold::NotAdmitted,
         })
     }
 
@@ -426,13 +428,29 @@ impl ChildKillHook for LiveDispatches {
     }
 }
 
+/// Whether the calls of a held dispatch run in the parent.
+enum AdmissionHold {
+    /// The slot admitted no calls for this dispatch.
+    NotAdmitted,
+    /// The calls of the run run while the dispatch is held: the admission
+    /// ends when the dispatch is released.
+    Admitted(Admission),
+}
+
 /// RAII guard for one held dispatch in [`LiveDispatches`].
 pub struct HeldDispatch {
     key: AttemptFenceKey,
     live: LiveDispatches,
+    admission: AdmissionHold,
 }
 
 impl HeldDispatch {
+    /// This dispatch, whose attempt calls run in the parent while it is held.
+    pub fn with_admission(mut self, admission: Admission) -> Self {
+        self.admission = AdmissionHold::Admitted(admission);
+        self
+    }
+
     /// Takes a newly routed stop cause once (returns [`StopTake::NoRequest`] thereafter).
     pub fn take_stop(&self) -> StopTake {
         self.live.take_stop(self.key)

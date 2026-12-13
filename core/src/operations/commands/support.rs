@@ -77,8 +77,8 @@ pub(crate) fn invalid_call(code: InvalidCallCode, field: CallField, detail: &str
 pub(crate) fn issuer_of(origin: CallOrigin) -> CommandIssuer {
     match origin {
         CallOrigin::App => CommandIssuer::Operator,
-        CallOrigin::Attempt(fence) => CommandIssuer::TaskRun {
-            task_run_id: fence.task_run_id,
+        CallOrigin::Attempt(attempt) => CommandIssuer::TaskRun {
+            task_run_id: attempt.fence.task_run_id,
         },
         CallOrigin::InlineStep(fence) => CommandIssuer::TaskRun {
             task_run_id: fence.step_task_run.uuid(),
@@ -238,7 +238,7 @@ mod tests {
             CommandIssuer::Operator
         ));
         assert!(matches!(
-            issuer_of(CallOrigin::Attempt(fence)),
+            issuer_of(CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence))),
             CommandIssuer::TaskRun { task_run_id } if task_run_id == id
         ));
     }

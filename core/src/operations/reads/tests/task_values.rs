@@ -60,7 +60,7 @@ pub(super) async fn publish_again(
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: value.to_vec(),
-            codec_root: None,
+            codec_root: fence.task_run_id,
             stored_value_limit: None,
         },
         None,
