@@ -1,0 +1,475 @@
+//! The values of the creating calls on the wire, as v9 states the call
+//! arguments: the retention, the `Once` key, the due time, the deadlines, the
+//! declared run limit and the trace of a send or a start.
+//!
+//! Each type reads into the type of the core that the prepare step of the
+//! operation takes. A tagged union names its variant in its member `kind`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, RETENTION_PERIOD_MAXIMUM};
+use crate::catalog::InvalidCallCode;
+use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
+use crate::core::history::enqueue::{DeclaredRunLimit, TaskSendDeadline, TaskSendDue};
+use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::scalars::{Int, RawBytes, Span, Text, UserJson};
+use crate::operations::wire::shape::{
+    WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
+};
+use crate::refusal::RegisteredName;
+use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+
+/// The member that names the variant of a tagged union.
+pub(crate) const TAG: &str = "kind";
+
+/// The longest length of time on the wire, in microseconds: a JSON integer
+/// holds no more (about 285 years). A protocol bound: v9 states no maximum
+/// for a delay, a deadline or a key window.
+pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
+
+const MICROS_PER_SECOND: u128 = 1_000_000;
+
+/// A member `name` of the wire type `T`.
+pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
+    WireField {
+        name,
+        ty: T::SHAPE,
+        presence: T::PRESENCE,
+    }
+}
+
+/// The tag of the tagged union `shape` at `from`, after the check that the
+/// object holds only the tag and the members of that variant.
+///
+/// Errors: a shape failure for a missing or unknown tag or member.
+pub(crate) fn union_tag(from: &Reader<'_>, shape: WireType) -> Result<&'static str, ReadFailure> {
+    let WireType::Tagged { tag, variants } = shape else {
+        return Err(from.shape(ShapeCause::ExpectedObject));
+    };
+    let member = from.member(tag)?;
+    let text = member.text()?;
+    let Some(variant) = variants.iter().find(|variant| variant.tag == text) else {
+        return Err(member.shape(ShapeCause::VariantUnknown));
+    };
+    let mut known: Vec<&str> = variant.fields.iter().map(|field| field.name).collect();
+    known.push(tag);
+    from.only_members(&known)?;
+    Ok(variant.tag)
+}
+
+/// The member `name` of the record at `from`, read as `W`. A value refusal
+/// keeps the field that the record around it names.
+pub(crate) fn inner<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W, ReadFailure> {
+    match from.optional_member(name)? {
+        Some(value) => W::read(&value),
+        None => W::read_absent().ok_or_else(|| from.member_missing(name)),
+    }
+}
+
+/// The failure of a tag that the union of `from` does not name.
+fn unknown_variant(from: &Reader<'_>) -> ReadFailure {
+    from.shape(ShapeCause::VariantUnknown)
+}
+
+/// The days of a period retention: 1 to [`RETENTION_PERIOD_MAXIMUM`].
+type RetentionDays = Int<1, { RETENTION_PERIOD_MAXIMUM as i64 }>;
+
+/// How long the record of an ended run is kept, as v9 `Retention` states it:
+/// `{"kind": "days", "days": n}` or `{"kind": "forever"}`. The build reads
+/// the id of its class from the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetentionWire {
+    Days(i16),
+    Forever,
+}
+
+impl WireShape for RetentionWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "days",
+                fields: &[member::<RetentionDays>("days")],
+            },
+            WireVariant {
+                tag: "forever",
+                fields: &[],
+            },
+        ],
+    };
+}
+
+impl ReadWire for RetentionWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match union_tag(from, Self::SHAPE)? {
+            "days" => {
+                let days: RetentionDays = inner(from, "days")?;
+                i16::try_from(days.0)
+                    .map(Self::Days)
+                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+            }
+            "forever" => Ok(Self::Forever),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+/// The keep window of a key: `{"kind": "window", "keep": micros}` (whole
+/// seconds, the unit of the stored key window) or `{"kind": "forever"}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepWire {
+    Seconds(u64),
+    Forever,
+}
+
+impl WireShape for KeepWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "window",
+                fields: &[member::<Span<WIRE_DURATION_MAXIMUM_MICROS>>("keep")],
+            },
+            WireVariant {
+                tag: "forever",
+                fields: &[],
+            },
+        ],
+    };
+}
+
+impl ReadWire for KeepWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match union_tag(from, Self::SHAPE)? {
+            "window" => {
+                let keep: Span<WIRE_DURATION_MAXIMUM_MICROS> = inner(from, "keep")?;
+                let micros = keep.0.as_micros();
+                match micros % MICROS_PER_SECOND {
+                    0 => u64::try_from(micros / MICROS_PER_SECOND)
+                        .map(Self::Seconds)
+                        .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange)),
+                    _ => Err(from.refuse(
+                        InvalidCallCode::DurationOutOfRange,
+                        "a key window is a whole number of seconds",
+                    )),
+                }
+            }
+            "forever" => Ok(Self::Forever),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+/// The v9 `Once` key of a call: `{"key": text, "keep": KeepWire}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnceWire(pub SendOnce);
+
+impl WireShape for OnceWire {
+    const SHAPE: WireType = WireType::Record(&[
+        member::<Text<IDEMPOTENCY_KEY_MAX_BYTES>>("key"),
+        member::<KeepWire>("keep"),
+    ]);
+}
+
+impl ReadWire for OnceWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.only_members(&["key", "keep"])?;
+        let key: Text<IDEMPOTENCY_KEY_MAX_BYTES> = inner(from, "key")?;
+        let keep: KeepWire = inner(from, "keep")
+            .map_err(|failure| failure.in_field(crate::refusal::CallField::KeyKeep))?;
+        let once = match keep {
+            KeepWire::Seconds(seconds) => SendOnce::new(key.0, seconds),
+            KeepWire::Forever => SendOnce::forever(key.0),
+        };
+        once.map(Self).map_err(|error| match error {
+            SendOnceError::KeyLengthOutOfRange { .. } => {
+                from.refuse(InvalidCallCode::TextSizeOutOfRange, error.to_string())
+            }
+            SendOnceError::KeepOverflow { .. } => from
+                .refuse(InvalidCallCode::DurationOutOfRange, error.to_string())
+                .in_field(crate::refusal::CallField::KeyKeep),
+        })
+    }
+}
+
+/// When a run becomes due: `{"kind": "now"}`, `{"kind": "at", "at":
+/// micros}` or `{"kind": "after", "delay": micros}` (v9 `delay`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DueWire(pub TaskSendDue);
+
+impl WireShape for DueWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "now",
+                fields: &[],
+            },
+            WireVariant {
+                tag: "at",
+                fields: &[member::<chrono::DateTime<chrono::Utc>>("at")],
+            },
+            WireVariant {
+                tag: "after",
+                fields: &[member::<Span<WIRE_DURATION_MAXIMUM_MICROS>>("delay")],
+            },
+        ],
+    };
+}
+
+impl ReadWire for DueWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match union_tag(from, Self::SHAPE)? {
+            "now" => Ok(Self(TaskSendDue::Immediate)),
+            "at" => inner(from, "at").map(|at| Self(TaskSendDue::At(at))),
+            "after" => inner::<Span<WIRE_DURATION_MAXIMUM_MICROS>>(from, "delay")
+                .map(|delay| Self(TaskSendDue::AfterDelay(delay.0))),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+impl DueWire {
+    /// The due time of a workflow start.
+    pub fn of_workflow(self) -> WorkflowStartDue {
+        match self.0 {
+            TaskSendDue::Immediate => WorkflowStartDue::Immediate,
+            TaskSendDue::At(at) => WorkflowStartDue::At(at),
+            TaskSendDue::AfterDelay(delay) => WorkflowStartDue::AfterDelay(delay),
+        }
+    }
+}
+
+/// The texts of [`DeadlineScope`] on the wire.
+const DEADLINE_SCOPES: &[&str] = &["first_attempt", "every_attempt"];
+
+impl WireShape for DeadlineScope {
+    const SHAPE: WireType = WireType::Choice(DEADLINE_SCOPES);
+}
+
+impl ReadWire for DeadlineScope {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match from.text()? {
+            "first_attempt" => Ok(Self::BeforeFirstAttempt),
+            "every_attempt" => Ok(Self::BeforeEveryAttempt),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+/// The v9 `Deadline` of a task run: `{"kind": "at", "at": micros, "scope":
+/// ...}` or `{"kind": "after_due", "after": micros, "scope": ...}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskDeadlineWire(pub TaskSendDeadline);
+
+impl WireShape for TaskDeadlineWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "at",
+                fields: &[
+                    member::<chrono::DateTime<chrono::Utc>>("at"),
+                    member::<DeadlineScope>("scope"),
+                ],
+            },
+            WireVariant {
+                tag: "after_due",
+                fields: &[
+                    member::<Span<WIRE_DURATION_MAXIMUM_MICROS>>("after"),
+                    member::<DeadlineScope>("scope"),
+                ],
+            },
+        ],
+    };
+}
+
+impl ReadWire for TaskDeadlineWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let tag = union_tag(from, Self::SHAPE)?;
+        let scope: DeadlineScope = inner(from, "scope")?;
+        match tag {
+            "at" => inner(from, "at").map(|instant| Self(TaskSendDeadline::At { instant, scope })),
+            "after_due" => {
+                inner::<Span<WIRE_DURATION_MAXIMUM_MICROS>>(from, "after").map(|after| {
+                    Self(TaskSendDeadline::AfterDue {
+                        duration: after.0,
+                        scope,
+                    })
+                })
+            }
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+/// The deadline of a workflow start: `{"kind": "of_version"}` (v9
+/// `deadline=None`: the version's run deadline), `{"kind": "at", "at":
+/// micros}` or `{"kind": "after_due", "after": micros}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkflowDeadlineWire(pub WorkflowStartDeadline);
+
+impl WireShape for WorkflowDeadlineWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "of_version",
+                fields: &[],
+            },
+            WireVariant {
+                tag: "at",
+                fields: &[member::<chrono::DateTime<chrono::Utc>>("at")],
+            },
+            WireVariant {
+                tag: "after_due",
+                fields: &[member::<Span<WIRE_DURATION_MAXIMUM_MICROS>>("after")],
+            },
+        ],
+    };
+}
+
+impl ReadWire for WorkflowDeadlineWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match union_tag(from, Self::SHAPE)? {
+            "of_version" => Ok(Self(WorkflowStartDeadline::OfVersion)),
+            "at" => inner(from, "at").map(|at| Self(WorkflowStartDeadline::At(at))),
+            "after_due" => inner::<Span<WIRE_DURATION_MAXIMUM_MICROS>>(from, "after")
+                .map(|after| Self(WorkflowStartDeadline::AfterDue(after.0))),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+/// The run limit that the definition of the call declares:
+/// `{"kind": "whole", "limit": name}`,
+/// `{"kind": "input_field", "limit": name, "field": name, "value": slot}`
+/// (the plain canonical JSON of the input member that keys the limit), or
+/// `{"kind": "creating_run", "limit": name, "creating_run": uuid | null}`
+/// (`null`: a call of the app, which no run makes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLimitWire(pub DeclaredRunLimit);
+
+impl WireShape for RunLimitWire {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "whole",
+                fields: &[member::<RegisteredName>("limit")],
+            },
+            WireVariant {
+                tag: "input_field",
+                fields: &[
+                    member::<RegisteredName>("limit"),
+                    member::<Text<REGISTRY_NAME_MAX_BYTES>>("field"),
+                    member::<UserJson>("value"),
+                ],
+            },
+            WireVariant {
+                tag: "creating_run",
+                fields: &[
+                    member::<RegisteredName>("limit"),
+                    member::<Option<Uuid>>("creating_run"),
+                ],
+            },
+        ],
+    };
+}
+
+impl ReadWire for RunLimitWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let tag = union_tag(from, Self::SHAPE)?;
+        let limit: RegisteredName = inner(from, "limit")?;
+        let name = limit.as_str().to_owned();
+        let declared = match tag {
+            "whole" => DeclaredRunLimit::whole(name),
+            "input_field" => {
+                let field: Text<REGISTRY_NAME_MAX_BYTES> = inner(from, "field")?;
+                let value: UserJson = inner(from, "value")?;
+                DeclaredRunLimit::input_field(name, &field.0, &value.0)
+            }
+            "creating_run" => {
+                let creating_run: Option<Uuid> = inner(from, "creating_run")?;
+                DeclaredRunLimit::creating_run(name, creating_run)
+            }
+            _ => return Err(unknown_variant(from)),
+        };
+        Ok(Self(declared))
+    }
+}
+
+/// The trace of the caller's span: `{"trace_id": uuid, "carrier": slot}`.
+/// The carrier is UTF-8 text of at most [`TRACE_CARRIER_MAXIMUM`] bytes in a
+/// raw value slot, so the metadata bound stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceWire {
+    pub trace_id: Uuid,
+    pub carrier: String,
+}
+
+impl WireShape for TraceWire {
+    const SHAPE: WireType = WireType::Record(&[
+        member::<Uuid>("trace_id"),
+        member::<RawBytes<TRACE_CARRIER_MAXIMUM>>("carrier"),
+    ]);
+}
+
+impl ReadWire for TraceWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.only_members(&["trace_id", "carrier"])?;
+        let trace_id: Uuid = inner(from, "trace_id")?;
+        let slot = from.member("carrier")?;
+        let bytes = slot
+            .slot(TRACE_CARRIER_MAXIMUM)
+            .map_err(|failure| match failure {
+                ReadFailure::Value(_) => slot.refuse(
+                    InvalidCallCode::TextSizeOutOfRange,
+                    format!("a trace carrier is at most {TRACE_CARRIER_MAXIMUM} bytes"),
+                ),
+                ReadFailure::Shape(shape) => ReadFailure::Shape(shape),
+            })?;
+        let carrier =
+            String::from_utf8(bytes.to_vec()).map_err(|_| slot.shape(ShapeCause::SlotNotUtf8))?;
+        Ok(Self { trace_id, carrier })
+    }
+}
+
+/// The payload of a signal: a user value in a slot, as [`UserJson`], refused
+/// with the code of a payload (`PAYLOAD_REFUSED`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadWire(pub Vec<u8>);
+
+impl WireShape for PayloadWire {
+    const SHAPE: WireType = UserJson::SHAPE;
+}
+
+impl ReadWire for PayloadWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        match UserJson::read(from) {
+            Ok(value) => Ok(Self(value.0)),
+            Err(ReadFailure::Value(refused)) => {
+                let code = if refused.code == InvalidCallCode::InputRefused {
+                    InvalidCallCode::PayloadRefused
+                } else {
+                    refused.code
+                };
+                Err(ReadFailure::Value(
+                    crate::operations::wire::read::ValueRefused { code, ..refused },
+                ))
+            }
+            Err(ReadFailure::Shape(shape)) => Err(ReadFailure::Shape(shape)),
+        }
+    }
+}

@@ -1,0 +1,414 @@
+//! The builds of the creating calls: from the request of the wire to the
+//! prepared operation value. The own-pool operations and their caller
+//! transaction forms use the same builds, so one request reads one way.
+//!
+//! A build reads the registry (the retention class of each run), the location
+//! of a workflow run that the call names, and the database clock of a client
+//! whose ids come from it. It writes nothing. A prepare refusal keeps the
+//! subject that the prepare step gives it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use crate::broker::registries::RetentionFamily;
+use crate::core::history::enqueue::{TaskSendBatch, TaskSendItem, TaskSendTrace};
+use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
+use crate::operations::wire::families::sends::requests::{
+    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
+    SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest, TaskItem, TaskTarget, WorkflowItem, WorkflowTarget,
+};
+use crate::operations::wire::families::sends::resolve::{
+    build_site, id_source, mint_failure, retention_class_id, retention_class_ids, send_config,
+    start_config, workflow_location, IdSource,
+};
+use crate::operations::wire::families::sends::values::TraceWire;
+use crate::operations::wire::operation::{BuildContext, BuildFailure};
+use crate::operations::CallName;
+use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalOrStartRequest, SignalSendRequest,
+};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
+    PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem, WorkflowStartTrace,
+};
+
+/// A call and the refusals that it may answer: what a refusal of a build is
+/// checked against.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallContract {
+    pub call: CallName,
+    pub refusals: &'static [RefusalCode],
+}
+
+impl CallContract {
+    /// The refusal of `failure` on `target`, as a failure of the build.
+    pub(crate) fn refused(self, target: SubjectTarget, failure: Failure) -> BuildFailure {
+        BuildFailure::Refused(refusal_at_prepare(
+            self.call,
+            target,
+            failure,
+            self.refusals,
+        ))
+    }
+}
+
+fn task_trace(trace: &TraceWire) -> TaskSendTrace {
+    TaskSendTrace {
+        trace_id: trace.trace_id,
+        trace_carrier: trace.carrier.clone(),
+    }
+}
+
+fn workflow_trace(trace: &TraceWire) -> WorkflowStartTrace {
+    WorkflowStartTrace {
+        trace_id: trace.trace_id,
+        trace_carrier: trace.carrier.clone(),
+    }
+}
+
+/// The send item of `item` of the task `task`.
+fn task_send_item(
+    task: &TaskTarget,
+    trace: Option<&TraceWire>,
+    item: TaskItem,
+    retention_class_id: i16,
+    task_run_id: Option<Uuid>,
+) -> TaskSendItem {
+    TaskSendItem {
+        task_run_id,
+        task_name: task.name.as_str().to_owned(),
+        queue_override: task.queue.clone().map(String::from),
+        priority: narrow(item.priority.0),
+        max_attempts: narrow(task.max_attempts.0),
+        retention_class_id,
+        plain_input: item.input.0,
+        due: item.due.0,
+        deadline: item.deadline.map(|deadline| deadline.0),
+        once: item.key.map(|key| key.0),
+        declared_run_limit: item.run_limit.map(|limit| limit.0),
+        trace: trace.map(task_trace),
+        sent_at: item.sent_at,
+    }
+}
+
+/// The start item of `item` of the workflow `workflow`.
+fn workflow_start_item(
+    workflow: &WorkflowTarget,
+    trace: Option<&TraceWire>,
+    item: WorkflowItem,
+    retention_class_id: i16,
+    workflow_run_id: Option<Uuid>,
+) -> WorkflowStartItem {
+    WorkflowStartItem {
+        workflow_run_id,
+        workflow_name: workflow.name.as_str().to_owned(),
+        version: workflow.version.map(|version| narrow(version.0)),
+        priority_override: item.priority.map(|priority| narrow(priority.0)),
+        retention_class_id,
+        plain_input: item.input.0,
+        due: item.due.of_workflow(),
+        deadline: item.deadline.0,
+        once: item.key.map(|key| key.0),
+        declared_run_limit: item.run_limit.map(|limit| limit.0),
+        trace: trace.map(workflow_trace),
+        started_at: item.started_at,
+    }
+}
+
+/// A wire integer whose type bounds it inside `i16`.
+fn narrow(value: i64) -> i16 {
+    match i16::try_from(value) {
+        Ok(narrowed) => narrowed,
+        Err(_) => crate::refusal::HorsiesDefect {
+            subject: crate::refusal::DefectSubject::Component(
+                crate::refusal::CoreComponent::Dispatch,
+            ),
+            cause: crate::refusal::DefectCause::ContractBroken {
+                what: crate::refusal::ContractDefect::ConstantOutsideItsBound,
+            },
+        }
+        .raise(),
+    }
+}
+
+/// The run id of an item: the one the call names, or one from `ids`.
+fn item_id(ids: IdSource, given: Option<Uuid>, call: CallName) -> Result<Option<Uuid>, Failure> {
+    ids.item_id(given)
+        .map_err(|error| mint_failure(error, call))
+}
+
+/// The task send of `request`, prepared.
+///
+/// Errors: the refusal of the prepare step; a registry or clock read that
+/// failed.
+pub(crate) async fn task_send(
+    request: SendTaskRequest,
+    context: &BuildContext<'_>,
+) -> Result<SendTask, BuildFailure> {
+    let call = CallName::Send;
+    let ids = id_source(context, call).await?;
+    let class = retention_class_id(
+        context.connected,
+        call,
+        RetentionFamily::Task,
+        request.item.retention,
+    )
+    .await?;
+    let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
+    let item = task_send_item(
+        &request.task,
+        request.trace.as_ref(),
+        request.item,
+        class,
+        run,
+    );
+    SendTask::prepare(&item, &send_config(context)).map_err(BuildFailure::Refused)
+}
+
+/// The task send batch of `request`, prepared.
+///
+/// Errors: as [`task_send`].
+pub(crate) async fn task_send_batch(
+    request: SendTaskBatchRequest,
+    context: &BuildContext<'_>,
+) -> Result<SendTaskBatch, BuildFailure> {
+    let call = CallName::SendBatch;
+    let ids = id_source(context, call).await?;
+    let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
+    let classes =
+        retention_class_ids(context.connected, call, RetentionFamily::Task, &retentions).await?;
+    let mut items = Vec::with_capacity(classes.len());
+    for (item, class) in request.items.0.into_iter().zip(classes) {
+        let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
+        items.push(task_send_item(
+            &request.task,
+            request.trace.as_ref(),
+            item,
+            class,
+            run,
+        ));
+    }
+    SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(context))
+        .map_err(BuildFailure::Refused)
+}
+
+/// The workflow start of `request`, prepared, for the call `contract`.
+///
+/// Errors: as [`task_send`].
+pub(crate) async fn workflow_start(
+    request: StartWorkflowRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<PreparedWorkflowStart, BuildFailure> {
+    start_of(
+        request.workflow,
+        request.trace,
+        request.item,
+        context,
+        contract,
+    )
+    .await
+}
+
+/// The start of one workflow run.
+async fn start_of(
+    workflow: WorkflowTarget,
+    trace: Option<TraceWire>,
+    item: WorkflowItem,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<PreparedWorkflowStart, BuildFailure> {
+    let call = contract.call;
+    let ids = id_source(context, call).await?;
+    let class = retention_class_id(
+        context.connected,
+        call,
+        RetentionFamily::Workflow,
+        item.retention,
+    )
+    .await?;
+    let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
+    let item = workflow_start_item(&workflow, trace.as_ref(), item, class, run);
+    prepare_workflow_start(&item, &start_config(context)).map_err(|error| {
+        contract.refused(SubjectTarget::NoTarget, error.failure(&build_site(call)))
+    })
+}
+
+/// The workflow start batch of `request`, prepared, for the call `contract`.
+///
+/// Errors: as [`task_send`].
+pub(crate) async fn workflow_start_batch(
+    request: StartWorkflowBatchRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<PreparedWorkflowStartBatch, BuildFailure> {
+    let call = contract.call;
+    let ids = id_source(context, call).await?;
+    let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
+    let classes = retention_class_ids(
+        context.connected,
+        call,
+        RetentionFamily::Workflow,
+        &retentions,
+    )
+    .await?;
+    let mut items = Vec::with_capacity(classes.len());
+    for (item, class) in request.items.0.into_iter().zip(classes) {
+        let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
+        let trace = request.trace.as_ref();
+        items.push(workflow_start_item(
+            &request.workflow,
+            trace,
+            item,
+            class,
+            run,
+        ));
+    }
+    prepare_workflow_start_batch(&WorkflowStartBatch::new(items), &start_config(context)).map_err(
+        |error| contract.refused(SubjectTarget::NoTarget, error.failure(&build_site(call))),
+    )
+}
+
+/// The task rerun of `request`, prepared. The id of the new run is also the
+/// id of its operator command.
+///
+/// Errors: as [`task_send`].
+pub(crate) async fn task_rerun(
+    request: RerunTaskRunRequest,
+    context: &BuildContext<'_>,
+) -> Result<RerunTaskRun, BuildFailure> {
+    let call = CallName::Rerun;
+    let ids = id_source(context, call).await?;
+    let class = retention_class_id(
+        context.connected,
+        call,
+        RetentionFamily::Task,
+        request.retention,
+    )
+    .await?;
+    let mut rerun = TaskRerunRequest::new(request.source.uuid(), class, request.reason.0);
+    rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
+    rerun.once = request.key.map(|key| key.0);
+    rerun.declared_run_limit = request.run_limit.map(|limit| limit.0);
+    rerun.trace = request.trace.as_ref().map(task_trace);
+    RerunTaskRun::prepare(rerun).map_err(BuildFailure::Refused)
+}
+
+/// The workflow rerun request of `request`: its source located, its command
+/// id assigned.
+///
+/// Errors: the absence of the source and a failed read, as refusals of
+/// `contract` on the source run.
+pub(crate) async fn workflow_rerun(
+    request: RerunWorkflowRunRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<WorkflowRerunRequest, BuildFailure> {
+    let call = contract.call;
+    let target = SubjectTarget::Run(RunId::Workflow(request.source));
+    let source = workflow_location(context.connected, call, request.source)
+        .await
+        .map_err(|failure| contract.refused(target.clone(), failure))?;
+    let ids = id_source(context, call).await?;
+    let command_id = ids
+        .required_id(request.run.map(|run| run.uuid()))
+        .map_err(|error| mint_failure(error, call))?;
+    let key = match request.key {
+        Some(key) => RerunKey::Keyed(key.0),
+        None => RerunKey::Unkeyed,
+    };
+    Ok(WorkflowRerunRequest {
+        command_id,
+        source,
+        operator_reason: request.reason.0,
+        key,
+        trace: request.trace.as_ref().map(workflow_trace),
+    })
+}
+
+/// The match key and the dedup rule of `signal`.
+fn signal_keys(signal: &SignalWire) -> (SignalMatchKey, SignalDedup) {
+    let match_key = match &signal.match_key {
+        Some(key) => SignalMatchKey::Key(key.0.clone()),
+        None => SignalMatchKey::NoKey,
+    };
+    let dedup = match &signal.dedup_key {
+        Some(key) => SignalDedup::ByKey(key.0.clone()),
+        None => SignalDedup::ByRequestId,
+    };
+    (match_key, dedup)
+}
+
+/// The signal request of `request`: its run located, its request id
+/// assigned.
+///
+/// Errors: as [`workflow_rerun`], on the run of the signal.
+pub(crate) async fn signal(
+    request: SignalWorkflowRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<SignalSendRequest, BuildFailure> {
+    let call = contract.call;
+    let target = SubjectTarget::Run(RunId::Workflow(request.run));
+    let location = workflow_location(context.connected, call, request.run)
+        .await
+        .map_err(|failure| contract.refused(target, failure))?;
+    let ids = id_source(context, call).await?;
+    let request_id = ids
+        .required_id(request.request)
+        .map_err(|error| mint_failure(error, call))?;
+    let (match_key, dedup) = signal_keys(&request.signal);
+    Ok(SignalSendRequest {
+        target: location,
+        expected_workflow_name: request.workflow.as_str().to_owned(),
+        signal_name: request.signal.name.0,
+        payload: request.signal.payload.0,
+        match_key,
+        dedup,
+        request_id,
+    })
+}
+
+/// The signal-or-start request of `request`: its start prepared (the id of
+/// the new run is the request id of the call).
+///
+/// Errors: as [`workflow_start`].
+pub(crate) async fn signal_or_start(
+    request: SignalOrStartWorkflowRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<SignalOrStartRequest, BuildFailure> {
+    let (match_key, dedup) = signal_keys(&request.signal);
+    let start = start_of(
+        request.workflow,
+        request.trace,
+        request.item,
+        context,
+        contract,
+    )
+    .await?;
+    Ok(SignalOrStartRequest {
+        start,
+        signal_name: request.signal.name.0,
+        payload: request.signal.payload.0,
+        match_key,
+        dedup,
+    })
+}
+
+/// The id of the workflow run that the request names, for a subject.
+pub(crate) fn workflow_target(run: WorkflowRunId) -> SubjectTarget {
+    SubjectTarget::Run(RunId::Workflow(run))
+}
