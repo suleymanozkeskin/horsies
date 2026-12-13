@@ -39,7 +39,7 @@ const TRANSIENT_CODES: [RefusalCode; 15] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 34] = [
+const DEPLOY_CODES: [RefusalCode; 72] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -74,6 +74,44 @@ const DEPLOY_CODES: [RefusalCode; 34] = [
     RefusalCode::ValueCodecRefused,
     RefusalCode::EndHookTargetMaximumReached,
     RefusalCode::DatabaseConnectionSettingsUnreadable,
+    RefusalCode::RunLimitDefinitionConflict,
+    RefusalCode::TaskRunLimitConflict,
+    RefusalCode::WorkflowFormConflict,
+    RefusalCode::VersionDefinitionConflict,
+    RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::SegmentLimitOnGraphVersion,
+    RefusalCode::SegmentLimitMissing,
+    RefusalCode::WorkerHostNameInvalid,
+    RefusalCode::RegistryIdRangeExhausted,
+    RefusalCode::QueuedTaskWithoutQueueName,
+    RefusalCode::QueuedTaskWithoutExecutionMode,
+    RefusalCode::DatabaseStepTaskWithQueueOrExecutionMode,
+    RefusalCode::DatabaseStepTaskWithRunLimit,
+    RefusalCode::EndHookTargetNotQueuedTask,
+    RefusalCode::ScheduleTargetNotQueuedTask,
+    RefusalCode::TaskScheduleRetentionClassNotOfTasks,
+    RefusalCode::WorkflowScheduleRetentionClassNotOfWorkflows,
+    RefusalCode::SchedulePriorityOutOfRange,
+    RefusalCode::GraphVersionDeclaresObservedOrSentRuns,
+    RefusalCode::WorkerServesNoQueue,
+    RefusalCode::ServedQueueNameEmpty,
+    RefusalCode::ServedQueueNameTooLong,
+    RefusalCode::ServedQueueCapOfZero,
+    RefusalCode::WorkerPlacementNotOnLinux,
+    RefusalCode::WorkerAllowedCpusUnreadable,
+    RefusalCode::WorkerTooFewCoresForOwnCore,
+    RefusalCode::WorkerCpuTopologyUnreadable,
+    RefusalCode::WorkerThreadsUnlisted,
+    RefusalCode::WorkerThreadsAboveMaximum,
+    RefusalCode::WorkerThreadCpusRefused,
+    RefusalCode::ChildStartHookFailed,
+    RefusalCode::ChildBootAttemptsExhausted,
+    RefusalCode::ChildSlotDefectsRepeated,
+    RefusalCode::ChildBaselineOverLimit,
+    RefusalCode::SessionUrlKeepsNoSessionState,
+    RefusalCode::AppDatabaseRelayListenNotDelivered,
+    RefusalCode::ListenerSubscriptionLimitReached,
+    RefusalCode::WorkflowListedTwice,
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
@@ -141,9 +179,9 @@ pub(crate) const fn join<const N: usize>(
     joined
 }
 
-const SERVICE_JOINED: [RefusalCode; 49] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
+const SERVICE_JOINED: [RefusalCode; 87] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 86] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 124] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

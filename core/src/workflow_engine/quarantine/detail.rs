@@ -746,6 +746,10 @@ const fn sent_call_words(call: SentCall) -> &'static str {
 
 /// The event code of a deploy code: its position in the catalog order of
 /// `DeployCode`, written out so that a new code changes no older number. Pure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table with one arm for each member of the deploy catalog"
+)]
 pub const fn deploy_code_number(code: DeployCode) -> u8 {
     match code {
         DeployCode::DatabaseServerDiskFull => 1,
@@ -782,6 +786,44 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseSchemaVersionDiffersFromClient => 32,
         DeployCode::DatabaseOfOtherClientFamily => 33,
         DeployCode::DatabaseConnectionSettingsUnreadable => 34,
+        DeployCode::RunLimitDefinitionConflict => 35,
+        DeployCode::TaskRunLimitConflict => 36,
+        DeployCode::WorkflowFormConflict => 37,
+        DeployCode::VersionDefinitionConflict => 38,
+        DeployCode::ScheduleNameOwnedByData => 39,
+        DeployCode::SegmentLimitOnGraphVersion => 40,
+        DeployCode::SegmentLimitMissing => 41,
+        DeployCode::WorkerHostNameInvalid => 42,
+        DeployCode::RegistryIdRangeExhausted => 43,
+        DeployCode::QueuedTaskWithoutQueueName => 44,
+        DeployCode::QueuedTaskWithoutExecutionMode => 45,
+        DeployCode::DatabaseStepTaskWithQueueOrExecutionMode => 46,
+        DeployCode::DatabaseStepTaskWithRunLimit => 47,
+        DeployCode::EndHookTargetNotQueuedTask => 48,
+        DeployCode::ScheduleTargetNotQueuedTask => 49,
+        DeployCode::TaskScheduleRetentionClassNotOfTasks => 50,
+        DeployCode::WorkflowScheduleRetentionClassNotOfWorkflows => 51,
+        DeployCode::SchedulePriorityOutOfRange => 52,
+        DeployCode::GraphVersionDeclaresObservedOrSentRuns => 53,
+        DeployCode::WorkerServesNoQueue => 54,
+        DeployCode::ServedQueueNameEmpty => 55,
+        DeployCode::ServedQueueNameTooLong => 56,
+        DeployCode::ServedQueueCapOfZero => 57,
+        DeployCode::WorkerPlacementNotOnLinux => 58,
+        DeployCode::WorkerAllowedCpusUnreadable => 59,
+        DeployCode::WorkerTooFewCoresForOwnCore => 60,
+        DeployCode::WorkerCpuTopologyUnreadable => 61,
+        DeployCode::WorkerThreadsUnlisted => 62,
+        DeployCode::WorkerThreadsAboveMaximum => 63,
+        DeployCode::WorkerThreadCpusRefused => 64,
+        DeployCode::ChildStartHookFailed => 65,
+        DeployCode::ChildBootAttemptsExhausted => 66,
+        DeployCode::ChildSlotDefectsRepeated => 67,
+        DeployCode::ChildBaselineOverLimit => 68,
+        DeployCode::SessionUrlKeepsNoSessionState => 69,
+        DeployCode::AppDatabaseRelayListenNotDelivered => 70,
+        DeployCode::ListenerSubscriptionLimitReached => 71,
+        DeployCode::WorkflowListedTwice => 72,
     }
 }
 

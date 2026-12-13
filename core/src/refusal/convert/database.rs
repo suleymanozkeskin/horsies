@@ -25,7 +25,7 @@
 use crate::catalog::{DeployCode, TransientCode};
 use crate::core::history::rerun::SqlStateCode;
 use crate::db::{
-    classify_transient_or_deploy, CheckoutFailure, ConnectFailure, NotSentCause,
+    classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure, NotSentCause,
     PoolingCheckFailure, SqlStateClassification, StatementFailure, UnknownOutcomeCause,
 };
 use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
@@ -154,6 +154,36 @@ fn connect_failure(cause: &ConnectFailure, site: &CallSite, detail: &str) -> Fai
             ),
         },
     }
+}
+
+/// The failure of a connection attempt `error`, made by a listener or a
+/// relay outside any pool: the rule of a connect that a checkout made. Pure.
+pub(crate) fn connect_error_failure(error: &ConnectError, site: &CallSite) -> Failure {
+    connect_failure(&error.cause, site, &error.to_string())
+}
+
+/// The failure of a statement `error` that the driver refused before any
+/// write: a server error follows the SQLSTATE rule; any other driver error is
+/// a lost connection. Pure.
+pub(crate) fn driver_error_failure(
+    error: &tokio_postgres::Error,
+    site: &CallSite,
+    detail: &str,
+) -> Failure {
+    match error.as_db_error() {
+        Some(server) => classified(
+            Reach::NothingWritten(Some(server.code().code())),
+            site,
+            detail,
+        ),
+        None => transient(TransientCode::DatabaseConnectionLost, site, detail),
+    }
+}
+
+/// A transient refusal `code` of a call that runs no statement of the
+/// caller: its subject is the call. Pure.
+pub(crate) fn transient_refusal(code: TransientCode, detail: &str) -> Failure {
+    Failure::refused(RefusalKind::Transient(code), detail)
 }
 
 /// The failure of a classified SQLSTATE at `site`.

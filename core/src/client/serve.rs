@@ -173,3 +173,6 @@ fn worker_config_missing() -> Failure {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod code_tests;

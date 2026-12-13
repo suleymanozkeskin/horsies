@@ -116,7 +116,7 @@ impl WorkerError {
         match self {
             Self::Broker(error) => error.is_retryable(),
             Self::History(error) => error.is_retryable(),
-            Self::Registration(RegistrationError::Database(_)) => true,
+            Self::Registration(RegistrationError::Statement(_)) => true,
             Self::Registration(_) => false,
             Self::Beat(error) => error.is_retryable(),
             Self::LivenessTiming(_) => false,

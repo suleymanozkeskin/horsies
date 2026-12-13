@@ -600,7 +600,7 @@ fn one_of_each_cause() -> Vec<DefectCause> {
             what: ContractDefect::ClaimContract,
         },
         DefectCause::RefusalOutsideCallContract {
-            refusal: OutsideContract::Coded(RefusalCode::RunNotFound),
+            code: RefusalCode::RunNotFound,
         },
         DefectCause::CallShapeRefused {
             path: WirePath::new("args.items[0]"),
@@ -715,25 +715,4 @@ fn raising_a_defect_panics_with_the_defect_as_the_payload() {
     let caught =
         std::panic::catch_unwind(|| raised.clone().raise()).expect_err("raise never returns");
     assert_eq!(defect_of_panic(caught, subject()), raised);
-}
-
-#[test]
-fn each_refusal_of_serve_without_a_code_proposes_its_own_code_outside_the_catalog() {
-    let mut seen = Vec::new();
-    for cause in UncodedServeRefusal::ALL {
-        let proposed = cause.proposed_code();
-        assert!(!seen.contains(&proposed), "{proposed} is proposed twice");
-        seen.push(proposed);
-        assert!(
-            proposed
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte == b'_'),
-            "{proposed}"
-        );
-    }
-    let catalog = V9_REFUSAL_CODES.to_vec();
-    // A proposal that equals a catalog code would not be a gap.
-    for proposed in &seen {
-        assert!(!catalog.contains(proposed), "{proposed} is in the catalog");
-    }
 }

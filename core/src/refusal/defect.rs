@@ -129,6 +129,8 @@ pub enum StoredWhat {
     ExecutionClassText,
     /// A workflow node holds a status outside the closed statuses.
     WorkflowNodeStatus,
+    /// A column of the registry holds a code outside its closed set.
+    RegistryCode,
     /// The client family column does not decode.
     ClientFamilyColumn,
     /// The installation row does not decode.
@@ -168,6 +170,19 @@ pub enum ContractDefect {
     /// A service loop of a serving worker ended or panicked while the worker
     /// served.
     WorkerServiceLoopDied,
+    /// The operating system did not start the beat writer or the watchdog
+    /// thread of a starting worker. The process supervisor restarts the
+    /// worker.
+    BeatThreadsNotStarted,
+    /// The operating system did not start the spawner thread of the children
+    /// of a starting worker. The process supervisor restarts the worker.
+    ChildSpawnerNotStarted,
+    /// The registration of a starting worker met a takeover refusal: only
+    /// the takeover of the registry refresh makes one, and a worker that has
+    /// just registered is registered and live.
+    TakeoverRefusedAtRegistration,
+    /// The registration code broke one of its own invariants.
+    RegistryInvariantBroken,
     /// The URL of a pool does not keep a transaction (statement pooling).
     StatementPooledUrl,
     /// A statement ran on a transaction that an earlier statement aborted.
@@ -232,134 +247,6 @@ pub enum ContractDefect {
     AppDatabasePoolNotHeld,
 }
 
-/// A refusal that a call answered outside its v9 union.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OutsideContract {
-    /// A code of the flat catalog that the union of the call does not hold.
-    Coded(RefusalCode),
-    /// A refusal of `serve` that has no code in the catalog yet.
-    Uncoded(UncodedServeRefusal),
-}
-
-impl OutsideContract {
-    /// The refusal of a call whose refusal code is `code`. Pure.
-    pub const fn of_code(code: RefusalCode) -> Self {
-        Self::Coded(code)
-    }
-}
-
-/// The refusals of `serve` that v9 has no code for. Each variant is one
-/// cause; `proposed_code` is the sibling code that would name it. No two
-/// causes share a variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UncodedServeRefusal {
-    /// A custom queue of the manifest cannot be served (none, an empty or
-    /// long or repeated name, or a cap of 0).
-    ServedQueues,
-    /// The scheduler settings are outside the bounds of the scheduler.
-    SchedulerSettings,
-    /// The beat writer or the watchdog thread did not start.
-    BeatThreadsNotStarted,
-    /// The spawner thread of the children did not start.
-    SpawnerNotStarted,
-    /// The CPUs that the profile asks for cannot be given.
-    WorkerPlacement,
-    /// The first generation of the children did not start.
-    ChildrenNotStarted,
-    /// The threads of the worker process could not be placed.
-    WorkerThreadsNotPlaced,
-    /// A child baseline is above its memory limit.
-    ChildBaselineOverLimit,
-    /// The session URL does not keep session state.
-    SessionUrlKeepsNoSessionState,
-    /// The listener refused the subscription of a channel.
-    ListenerSubscriptionRefused,
-    /// The LISTEN of an app database relay received no NOTIFY.
-    AppRelayListenNotDelivered,
-    /// A run limit is registered with another definition.
-    RunLimitDefinitionConflict,
-    /// A task name is registered with another run limit.
-    TaskRunLimitConflict,
-    /// A run limit binding and its limit disagree on the scope.
-    RunLimitBindingScopeConflict,
-    /// A workflow is registered in the other form.
-    WorkflowFormConflict,
-    /// A workflow version is registered with another definition.
-    VersionDefinitionConflict,
-    /// A graph version declares a segment step limit.
-    SegmentLimitOnGraphVersion,
-    /// A durable function version declares no segment step limit.
-    SegmentLimitMissing,
-    /// A code schedule has the name of a data-owned schedule.
-    ScheduleNameOwnedByData,
-    /// A registration declaration is invalid.
-    InvalidRegistrationDeclaration,
-    /// A takeover came from a worker that has no row.
-    TakeoverWorkerNotRegistered,
-    /// A takeover came from a worker that was declared dead.
-    TakeoverWorkerNotLive,
-    /// A statement of the registration failed, and the registry kept only its text.
-    RegistrationStatementFailed,
-}
-
-impl UncodedServeRefusal {
-    /// Every cause, in the order of the type.
-    pub const ALL: [Self; 23] = [
-        Self::ServedQueues,
-        Self::SchedulerSettings,
-        Self::BeatThreadsNotStarted,
-        Self::SpawnerNotStarted,
-        Self::WorkerPlacement,
-        Self::ChildrenNotStarted,
-        Self::WorkerThreadsNotPlaced,
-        Self::ChildBaselineOverLimit,
-        Self::SessionUrlKeepsNoSessionState,
-        Self::ListenerSubscriptionRefused,
-        Self::AppRelayListenNotDelivered,
-        Self::RunLimitDefinitionConflict,
-        Self::TaskRunLimitConflict,
-        Self::RunLimitBindingScopeConflict,
-        Self::WorkflowFormConflict,
-        Self::VersionDefinitionConflict,
-        Self::SegmentLimitOnGraphVersion,
-        Self::SegmentLimitMissing,
-        Self::ScheduleNameOwnedByData,
-        Self::InvalidRegistrationDeclaration,
-        Self::TakeoverWorkerNotRegistered,
-        Self::TakeoverWorkerNotLive,
-        Self::RegistrationStatementFailed,
-    ];
-
-    /// The code that would name this cause, in the style of the catalog. Pure.
-    pub const fn proposed_code(self) -> &'static str {
-        match self {
-            Self::ServedQueues => "SERVED_QUEUES_REFUSED",
-            Self::SchedulerSettings => "SCHEDULER_SETTINGS_REFUSED",
-            Self::BeatThreadsNotStarted => "BEAT_THREADS_NOT_STARTED",
-            Self::SpawnerNotStarted => "CHILD_SPAWNER_NOT_STARTED",
-            Self::WorkerPlacement => "WORKER_PLACEMENT_REFUSED",
-            Self::ChildrenNotStarted => "WORKER_CHILDREN_NOT_STARTED",
-            Self::WorkerThreadsNotPlaced => "WORKER_THREADS_NOT_PLACED",
-            Self::ChildBaselineOverLimit => "CHILD_BASELINE_OVER_LIMIT",
-            Self::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
-            Self::ListenerSubscriptionRefused => "LISTENER_SUBSCRIPTION_REFUSED",
-            Self::AppRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
-            Self::RunLimitDefinitionConflict => "RUN_LIMIT_DEFINITION_CONFLICT",
-            Self::TaskRunLimitConflict => "TASK_RUN_LIMIT_CONFLICT",
-            Self::RunLimitBindingScopeConflict => "RUN_LIMIT_BINDING_SCOPE_CONFLICT",
-            Self::WorkflowFormConflict => "WORKFLOW_FORM_CONFLICT",
-            Self::VersionDefinitionConflict => "VERSION_DEFINITION_CONFLICT",
-            Self::SegmentLimitOnGraphVersion => "SEGMENT_LIMIT_ON_GRAPH_VERSION",
-            Self::SegmentLimitMissing => "SEGMENT_LIMIT_MISSING",
-            Self::ScheduleNameOwnedByData => "SCHEDULE_NAME_OWNED_BY_DATA",
-            Self::InvalidRegistrationDeclaration => "REGISTRATION_DECLARATION_INVALID",
-            Self::TakeoverWorkerNotRegistered => "TAKEOVER_WORKER_NOT_REGISTERED",
-            Self::TakeoverWorkerNotLive => "TAKEOVER_WORKER_NOT_LIVE",
-            Self::RegistrationStatementFailed => "REGISTRATION_STATEMENT_FAILED",
-        }
-    }
-}
-
 /// A programmer defect or a failure that no catalog names. Never returned:
 /// raised as a panic payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,7 +276,7 @@ pub enum DefectCause {
     ContractBroken { what: ContractDefect },
     /// A call answered a refusal that its v9 union does not hold: a code of
     /// the catalog outside the union, or a refusal that has no code yet.
-    RefusalOutsideCallContract { refusal: OutsideContract },
+    RefusalOutsideCallContract { code: RefusalCode },
     /// The call metadata does not have the shape of its operation.
     CallShapeRefused { path: WirePath },
     /// The process forked after the core started its runtime.
@@ -523,7 +410,7 @@ impl DefectCause {
             Self::UnrecognizedSqlState { sqlstate } => format!("the database answered with a SQLSTATE that horsies does not classify: {sqlstate}"),
             Self::StoredValueCorrupt { what } => format!("a stored value or a row broke the contract that the core reads it with: {what:?}"),
             Self::ContractBroken { what } => format!("a core invariant is broken: {what:?}"),
-            Self::RefusalOutsideCallContract { refusal } => format!("a call answered a refusal that its v9 union does not hold: {refusal:?}"),
+            Self::RefusalOutsideCallContract { code } => format!("a call answered a refusal that its v9 union does not hold: {code:?}"),
             Self::CallShapeRefused { path } => format!("the call metadata does not have the shape of its operation: {}", path.as_str()),
             Self::ProcessForkedAfterRuntimeStart => "the process forked after the core started its runtime".to_owned(),
             Self::ProcessRuntimeStartRefused => "the operating system refused the threads of the core runtime".to_owned(),
