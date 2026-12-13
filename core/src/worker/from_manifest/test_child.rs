@@ -50,6 +50,7 @@ use crate::workflow_engine::graph_runtime::{
 use std::collections::BTreeMap;
 
 pub(super) mod loss_bodies;
+pub(super) mod relay_bodies;
 pub(super) mod segment_bodies;
 pub(super) mod timer_bodies;
 
