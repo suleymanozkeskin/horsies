@@ -2638,10 +2638,10 @@ SELECT ddl_case('J', 'output: an end marker with data', 'REFUSE horsies_task_run
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1, 1, 1, 1, 2, '\x01')$q$);
 SELECT ddl_case('J', 'output: an empty chunk', 'REFUSE horsies_task_run_output_shape',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 0, 1, 1, 1, 1, '\x')$q$);
-SELECT ddl_case('J', 'output: a chunk of 65,536 bytes (OUTPUT_CHUNK_BYTES_MAXIMUM)', 'ACCEPT',
-    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 65536, 1, 1, 1, 1, decode(repeat('ab', 65536), 'hex'))$q$);
-SELECT ddl_case('J', 'output: a chunk of 65,537 bytes', 'REFUSE horsies_task_run_output_shape',
+SELECT ddl_case('J', 'output: a stored chunk of 65,537 bytes (OUTPUT_CHUNK_BYTES_MAXIMUM and the codec header)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 65537, 1, 1, 1, 1, decode(repeat('ab', 65537), 'hex'))$q$);
+SELECT ddl_case('J', 'output: a stored chunk of 65,538 bytes', 'REFUSE horsies_task_run_output_shape',
+    $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 65538, 1, 1, 1, 1, decode(repeat('ab', 65538), 'hex'))$q$);
 SELECT ddl_case('J', 'output: chunk 10,001 with data (10,000 chunk cap dropped)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_output VALUES (uuidv7(), now(), 1, 10001, 1, 1, 1, '\x01')$q$);
 SELECT ddl_case('J', 'output: the end marker at 10,001', 'ACCEPT',

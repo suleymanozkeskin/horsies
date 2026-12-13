@@ -89,7 +89,8 @@ async fn a_chunk_that_a_queued_attempt_writes_is_stored_under_its_number() {
 }
 
 #[tokio::test]
-async fn a_chunk_of_the_maximum_size_of_bytes_that_are_not_json_passes() {
+async fn a_chunk_of_exactly_65536_bytes_that_are_not_json_passes() {
+    assert_eq!(OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM, 65_536);
     let attempt = started_attempt("out-maximum", plain_codec()).await;
     let bytes: Vec<u8> = (0..OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM)
         .map(|index| u8::try_from(index % 251).expect("a byte") | 0x80)
@@ -100,6 +101,29 @@ async fn a_chunk_of_the_maximum_size_of_bytes_that_are_not_json_passes() {
         .await
         .expect("the largest chunk passes");
     assert_eq!(stored_chunks(&attempt).await, vec![(1, bytes)]);
+}
+
+#[test]
+fn a_chunk_of_65537_bytes_is_refused_with_its_v9_code_before_any_call() {
+    use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
+    use crate::refusal::RefusalOf;
+    let refused = OutputChunk::new(vec![0x80; 65_537]).expect_err("one byte too many");
+    let site = CallSite {
+        call: CallName::WriteOutput,
+        access: StatementAccess::Writes,
+        lost_reply: LostReplyRepair::CallAgain,
+    };
+    let failure = refused.failure(&site);
+    assert_eq!(
+        failure,
+        crate::refusal::Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::ByteSizeOutOfRange,
+                field: CallField::Chunk,
+            },
+            &refused.to_string()
+        )
+    );
 }
 
 #[tokio::test]

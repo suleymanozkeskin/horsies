@@ -9,7 +9,7 @@
 --   RETENTION_PERIOD_MAXIMUM           = 18250 days
 --   MATCH_KEY_PLAIN_MAXIMUM            = 255 bytes (stored encoded bytes <= 1024)
 --   KEY_TEXT_PLAIN_MAXIMUM             = 255 bytes (stored encoded bytes <= 1024)
---   OUTPUT_CHUNK_BYTES_MAXIMUM         = 65536 bytes
+--   OUTPUT_CHUNK_BYTES_MAXIMUM         = 65536 bytes (stored: 65537 with the codec header)
 --   BATCHES_AT_ONCE_MAXIMUM            = 10000
 --   MONITORING_LIST_CAP                = 64
 --   FEED_REASON_BYTES_MAXIMUM          = 1024 bytes
@@ -1424,12 +1424,12 @@ CREATE TABLE horsies_task_run_output (
     attempt smallint NOT NULL,
     retention_class_id smallint NOT NULL, -- the class of the task run
     kind smallint NOT NULL,               -- 1 a chunk, 2 the end of the output
-    data bytea NULL,                      -- kind 1: the chunk bytes
+    data bytea NULL,                      -- kind 1: the stored chunk: at most 65536 chunk bytes and the 1 byte codec header
     CONSTRAINT horsies_task_run_output_pkey PRIMARY KEY (task_run_id, attempt, seq, retention_class_id),
     CONSTRAINT horsies_task_run_output_shape CHECK (
         kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1
         AND (kind = 1) = (data IS NOT NULL)
-        AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536)
+        AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537)
         AND bytes_through >= 0
     )
 ) PARTITION BY LIST (retention_class_id);

@@ -391,13 +391,13 @@ ALTER TABLE horsies_task_run_output
     DROP CONSTRAINT horsies_task_run_output_shape,
     -- readable: kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1
     -- readable: AND (kind = 1) = (data IS NOT NULL)
-    -- readable: AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536)
+    -- readable: AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537)
     -- readable: AND bytes_through >= 0
     ADD CONSTRAINT horsies_task_run_output_shape CHECK (kind = ANY ('{1,2}'::smallint[]) AND attempt BETWEEN 1 AND 32767 AND seq >= 1
         AND (kind = 1) = (data IS NOT NULL)
-        AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536)
+        AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537)
         AND bytes_through >= 0);
-COMMENT ON CONSTRAINT horsies_task_run_output_shape ON horsies_task_run_output IS 'readable form: kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65536) AND bytes_through >= 0';
+COMMENT ON CONSTRAINT horsies_task_run_output_shape ON horsies_task_run_output IS 'readable form: kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0';
 
 -- horsies_task_run_superseded_attempts: 3 of 7 CHECKs in form A
 ALTER TABLE horsies_task_run_superseded_attempts

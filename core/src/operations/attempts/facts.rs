@@ -23,11 +23,9 @@ use crate::core::value_codec::{STORED_VALUE_MAXIMUM, VALUE_CODEC_HEADER_LENGTH};
 use crate::operations::CallSite;
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, TaskRunId};
 
-/// The most plain bytes of one output chunk: the stored form of a chunk, with
-/// the one byte header of the value codec, has at most
-/// [`OUTPUT_CHUNK_BYTES_MAXIMUM`] bytes.
-pub const OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM: usize =
-    OUTPUT_CHUNK_BYTES_MAXIMUM - VALUE_CODEC_HEADER_LENGTH;
+/// The most plain bytes of one output chunk, as v9 states. The stored form
+/// adds the one byte header of the value codec.
+pub const OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM: usize = OUTPUT_CHUNK_BYTES_MAXIMUM;
 
 /// The most plain bytes of one published value: the stored form, with the one
 /// byte header, has at most [`STORED_VALUE_MAXIMUM`] bytes.

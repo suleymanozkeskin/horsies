@@ -11,7 +11,6 @@
 )]
 
 use crate::catalog::InvalidCallCode;
-use crate::core::defaults::OUTPUT_CHUNK_BYTES_MAXIMUM;
 use crate::core::value_codec::{CodecRole, STORED_VALUE_MAXIMUM, VALUE_CODEC_HEADER_LENGTH};
 use crate::operations::attempts::{
     OutputChunk, OutputChunkRefused, OutputSeq, PublishedBytes, PublishedBytesRefused,
@@ -40,14 +39,12 @@ fn invalid_call(failure: Failure) -> (InvalidCallCode, CallField) {
 
 #[test]
 fn the_plain_bound_of_a_chunk_leaves_room_for_the_codec_header_in_the_stored_bound() {
+    assert_eq!(OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM, 65_536);
     assert_eq!(
         OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM + VALUE_CODEC_HEADER_LENGTH,
-        OUTPUT_CHUNK_BYTES_MAXIMUM
+        CodecRole::OutputChunk.max_stored_bytes()
     );
-    assert_eq!(
-        CodecRole::OutputChunk.max_stored_bytes(),
-        OUTPUT_CHUNK_BYTES_MAXIMUM
-    );
+    assert_eq!(CodecRole::OutputChunk.max_stored_bytes(), 65_537);
 }
 
 #[test]
