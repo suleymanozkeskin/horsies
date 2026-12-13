@@ -165,6 +165,16 @@ pub enum ContractDefect {
     ReadAnsweredOutcomeUnknown,
     /// The fault seam of a test runtime changed the type of the answer of an operation.
     FaultSeamChangedAnswer,
+    /// The caller's driver failed a statement with an error that did not come
+    /// from the server and did not lose the connection (encoding, decoding or
+    /// another failure of the driver itself).
+    CallerDriverFailedOutsideTheServer,
+    /// The core built a caller statement that does not fit its own
+    /// declaration.
+    CallerStatementRefusedByTheCore,
+    /// The driver's answer to a caller statement, or a row of it, does not fit
+    /// the shape or the columns that the statement declares.
+    CallerDriverAnswerRefused,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:

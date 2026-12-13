@@ -52,6 +52,7 @@ use crate::db::{
     CorePool, ParameterType, PooledConnection, RefusalCause, StatementFailure, TypedStatement,
     WorkDeadline,
 };
+use crate::text_forms::LostCallSubtag;
 
 /// Current binary envelope version for all 9 opaque text forms.
 pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
@@ -61,10 +62,10 @@ const CHECKSUM_LEN: usize = 4;
 const ENVELOPE_HEADER_LEN: usize = 2; // version_u8 + kind_u8
 const PREFIX_LEN: usize = 3;
 
-const OUTCOME_SUBTAG_TASK_SEND: u8 = 1;
-const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = 2;
-const OUTCOME_SUBTAG_WORKFLOW_START: u8 = 3;
-const OUTCOME_SUBTAG_WORKFLOW_START_BATCH: u8 = 4;
+const OUTCOME_SUBTAG_TASK_SEND: u8 = LostCallSubtag::TaskSend.byte();
+const OUTCOME_SUBTAG_TASK_SEND_BATCH: u8 = LostCallSubtag::TaskSendBatch.byte();
+const OUTCOME_SUBTAG_WORKFLOW_START: u8 = LostCallSubtag::WorkflowStart.byte();
+const OUTCOME_SUBTAG_WORKFLOW_START_BATCH: u8 = LostCallSubtag::WorkflowStartBatch.byte();
 
 // ---------------------------------------------------------------------------
 // Strict canonical RFC 4648 base64url (no padding)

@@ -1,0 +1,21 @@
+//! The operations of the app that create runs or send signals, on the client's own pool.
+//!
+//! Each family has its own directory:
+//! - `task_send`: `SendTask`, `SendTaskBatch`, `RerunTaskRun`.
+//! - `workflow_start`: `StartWorkflow`, `StartWorkflowBatch`, `RerunWorkflowRun`.
+//! - `signals`: `SignalWorkflow`, `SignalOrStartWorkflow`.
+//! - `keyed`: `RunForKey` and `CallAnswer`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+pub mod keyed;
+pub mod signals;
+pub mod task_send;
+pub mod workflow_start;
