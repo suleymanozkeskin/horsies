@@ -1,0 +1,222 @@
+//! The wire form of core answers that more than one family answers: the
+//! answer of a command (also `ops.drain_worker`), a listed run (also
+//! `ops.list_runs`), a feed position (also the feed calls), the states and
+//! ends of runs, and a quarantine.
+//!
+//! Each type states its shape once here, on the core type itself, so two
+//! families cannot write one fact in two forms.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use crate::broker::ops::list_runs::{RunState, RunSubject, RunSummary};
+use crate::broker::repeat::{FeedPositionText, TextFormError};
+use crate::broker::terminalization::truncate_utf8_to_bytes;
+use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+use crate::core::defaults::{
+    DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION,
+    TEXT_FORM_MAX_PAGE_CURSOR,
+};
+use crate::operations::commands::types::{CommandApplied, CommandEffect};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::scalars::{Decimal, Int, Text};
+use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::{
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, RunId, TaskRunId,
+    WorkflowRunId,
+};
+use crate::workflow_engine::quarantine::list::ListedQuarantine;
+use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
+use crate::{wire_answer, wire_union};
+
+/// The largest value of a stored `smallint` column (a registry id of a
+/// retention class, a workflow version).
+pub const INT2_MAXIMUM: i64 = i16::MAX as i64;
+
+/// The largest value of a stored `integer` column (a registry id of a name, a
+/// count of skipped fire times).
+pub const INT4_MAXIMUM: i64 = i32::MAX as i64;
+
+/// The largest value of a stored `bigint` column (a place, an arrival
+/// number, an event seq) and of a count that a row count gives.
+pub const INT8_MAXIMUM: i64 = i64::MAX;
+
+/// States a catalog enum with `ALL` and a `const fn as_str` as a closed
+/// choice of its texts: the texts come from the catalog, so they cannot
+/// drift from it.
+macro_rules! wire_catalog_choice {
+    ($ty:ty, $texts:ident, $count:expr) => {
+        const $texts: [&str; $count] = {
+            let mut texts = [""; $count];
+            let mut index = 0;
+            while index < $count {
+                texts[index] = <$ty>::ALL[index].as_str();
+                index += 1;
+            }
+            texts
+        };
+
+        impl WireShape for $ty {
+            const SHAPE: WireType = WireType::Choice(&$texts);
+        }
+
+        impl ReadWire for $ty {
+            fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+                let text = from.text()?;
+                <$ty>::ALL
+                    .iter()
+                    .copied()
+                    .find(|code| code.as_str() == text)
+                    .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))
+            }
+        }
+
+        impl WriteWire for $ty {
+            fn write(&self, _out: &mut WireOut) -> Value {
+                Value::String(self.as_str().to_owned())
+            }
+        }
+    };
+}
+
+wire_catalog_choice!(RunEndKind, RUN_END_TEXTS, 4);
+wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS, 6);
+wire_catalog_choice!(WorkflowRunStateCode, WORKFLOW_RUN_STATE_TEXTS, 7);
+wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS, 16);
+
+wire_choice!(CommandEffect {
+    CommandEffect::Applied => "APPLIED",
+    CommandEffect::AlreadyApplied => "ALREADY_APPLIED",
+    CommandEffect::AlreadyInTargetState => "ALREADY_IN_TARGET_STATE",
+});
+
+wire_answer!(CommandApplied {
+    applied_at: DateTime<Utc> = |answer| answer.applied_at,
+    effect: CommandEffect = |answer| answer.effect,
+});
+
+/// Raises the defect of an answer whose text form cannot be written: every
+/// text form that the core reads back from its own rows fits its bound.
+pub fn unwritable_text(error: &TextFormError) -> ! {
+    tracing::error!(%error, "an answer holds a text form that cannot be written");
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::Dispatch),
+        cause: DefectCause::ContractBroken {
+            what: ContractDefect::WireAnswerNotWritable,
+        },
+    }
+    .raise()
+}
+
+/// The text of a page cursor, at most [`TEXT_FORM_MAX_PAGE_CURSOR`] bytes.
+/// A cursor that does not write raises the defect of an unwritable answer.
+pub fn cursor_text(text: Result<String, TextFormError>) -> Text<TEXT_FORM_MAX_PAGE_CURSOR> {
+    match text {
+        Ok(text) => Text(text),
+        Err(error) => unwritable_text(&error),
+    }
+}
+
+impl WireShape for FeedPositionText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TEXT_FORM_MAX_FEED_POSITION,
+    };
+}
+
+impl WriteWire for FeedPositionText {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        match self.to_text() {
+            Ok(text) => Value::String(text),
+            Err(error) => unwritable_text(&error),
+        }
+    }
+}
+
+/// A quarantine id: the decimal text of the seq of its "quarantined" event,
+/// as the refusal record writes it.
+impl WireShape for QuarantineId {
+    const SHAPE: WireType = WireType::DecimalText {
+        min: 1,
+        max: INT8_MAXIMUM,
+    };
+}
+
+impl ReadWire for QuarantineId {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        Decimal::<1, INT8_MAXIMUM>::read(from).map(|seq| QuarantineId::from_event_seq(seq.0))
+    }
+}
+
+impl WriteWire for QuarantineId {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.event_seq().to_string())
+    }
+}
+
+/// The text of a quarantine detail (v9 `Quarantine.detail`), cut at
+/// [`QUARANTINE_DETAIL_MAXIMUM`] bytes.
+fn detail_text(quarantine: &ListedQuarantine) -> Text<QUARANTINE_DETAIL_MAXIMUM> {
+    let rendered = render_quarantine_detail(&quarantine.detail);
+    Text(truncate_utf8_to_bytes(&rendered, QUARANTINE_DETAIL_MAXIMUM))
+}
+
+wire_answer!(ListedQuarantine {
+    id: QuarantineId = |quarantine| quarantine.id,
+    reason: QuarantineReason = |quarantine| quarantine.detail.reason(),
+    detail: Text<QUARANTINE_DETAIL_MAXIMUM> = |quarantine| detail_text(quarantine),
+    since: DateTime<Utc> = |quarantine| quarantine.since,
+});
+
+wire_union!(RunState, "run_kind", {
+    RunState::Task(code) => "task" { state: TaskRunStateCode = *code },
+    RunState::Workflow(code) => "workflow" { state: WorkflowRunStateCode = *code },
+});
+
+/// The run of a listed subject.
+fn run_of(subject: RunSubject) -> RunId {
+    match subject {
+        RunSubject::TaskRun(id) => RunId::Task(TaskRunId::new(id)),
+        RunSubject::WorkflowRun(id) => RunId::Workflow(WorkflowRunId::new(id)),
+    }
+}
+
+wire_answer!(RunSummary {
+    run: RunId = |summary| run_of(summary.subject),
+    retention_class_id: Int<1, INT2_MAXIMUM> = |summary| Int(i64::from(summary.retention_class_id)),
+    name: Text<DEFINITION_NAME_MAX_BYTES> = |summary| Text(summary.name.clone()),
+    workflow_version: Option<Int<1, INT2_MAXIMUM>> =
+        |summary| summary.workflow_version.map(|version| Int(i64::from(version))),
+    state: RunState = |summary| summary.state,
+    sent_at: DateTime<Utc> = |summary| summary.sent_at,
+    end: Option<RunEndKind> = |summary| summary.end,
+    quarantine: Option<ListedQuarantine> = |summary| summary.quarantine.clone(),
+});
+
+/// A count that a row count gives, as decimal text: the type can pass
+/// `2^53 - 1`. A count above the `bigint` range raises the defect of an
+/// unwritable answer.
+pub fn count_text(count: u64) -> Decimal<0, INT8_MAXIMUM> {
+    match i64::try_from(count) {
+        Ok(count) => Decimal(count),
+        Err(_) => {
+            tracing::error!(count, "a count of an answer is above the bigint range");
+            HorsiesDefect {
+                subject: DefectSubject::Component(CoreComponent::Dispatch),
+                cause: DefectCause::ContractBroken {
+                    what: ContractDefect::WireAnswerNotWritable,
+                },
+            }
+            .raise()
+        }
+    }
+}
