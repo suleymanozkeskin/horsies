@@ -2500,7 +2500,7 @@ fn node_hook_refusal_detail(
         | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => {
             graph_build_refused_detail(&[GraphValidationProblem::InvalidEndHooks {
                 step_seq,
-                reason: refusal.to_string(),
+                refusal: refusal.clone(),
             }])
         }
     }

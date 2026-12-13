@@ -367,7 +367,7 @@ impl AppConfig {
         }
         lines.push(format!(
             "    pgbouncer_transaction_mode: {}",
-            self.database.pgbouncer_transaction_mode,
+            self.database.pgbouncer_transaction_mode(),
         ));
         lines.push(format!("    pool_size: {}", self.database.pool_size));
         lines.push(format!("    max_overflow: {}", self.database.max_overflow));
@@ -606,7 +606,6 @@ impl AppConfig {
             Err(
                 error @ (PostgresConfigError::InvalidUrlScheme(_)
                 | PostgresConfigError::InvalidSessionUrlScheme(_)
-                | PostgresConfigError::MissingSessionDatabase
                 | PostgresConfigError::SessionUrlIsTransactionPoolUrl),
             ) => errors.push(AppConfigError::DatabaseInvalidUrl(error.to_string())),
         }
@@ -690,7 +689,6 @@ mod tests {
         PostgresConfig {
             database_url: "postgresql://localhost/test".to_owned(),
             session_database: crate::core::config::SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
@@ -897,7 +895,6 @@ mod tests {
             database: PostgresConfig {
                 database_url: "mysql://localhost/db".to_owned(),
                 session_database: crate::core::config::SessionDatabase::SameAsDatabaseUrl,
-                pgbouncer_transaction_mode: false,
                 pool_pre_ping: true,
                 worker_pool_pre_ping: false,
                 pool_size: 30,
@@ -1038,7 +1035,6 @@ mod tests {
             database: PostgresConfig {
                 database_url: "postgresql://user:secret@localhost/db".to_owned(),
                 session_database: crate::core::config::SessionDatabase::SameAsDatabaseUrl,
-                pgbouncer_transaction_mode: false,
                 pool_pre_ping: true,
                 worker_pool_pre_ping: false,
                 pool_size: 30,
@@ -1452,19 +1448,8 @@ mod tests {
     }
 
     #[test]
-    fn transaction_pooling_without_a_session_database_is_an_invalid_database_url() {
-        let mut config = default_config();
-        config.database.pgbouncer_transaction_mode = true;
-        assert!(matches!(
-            database_refusal_of(&config),
-            AppConfigError::DatabaseInvalidUrl(_)
-        ));
-    }
-
-    #[test]
     fn a_session_url_equal_to_the_pool_url_is_an_invalid_database_url() {
         let mut config = default_config();
-        config.database.pgbouncer_transaction_mode = true;
         config.database.session_database = crate::core::config::SessionDatabase::Separate {
             url: config.database.database_url.clone(),
         };

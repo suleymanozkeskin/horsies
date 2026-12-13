@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use super::{LiveFinding, WakeUpTimeLimit};
+use super::{LiveFinding, SynchronousCommit, SynchronousReplicationGap, WakeUpTimeLimit};
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
@@ -28,7 +28,9 @@ static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
             (SELECT setting::bigint FROM pg_settings \
               WHERE name = 'idle_in_transaction_session_timeout') AS idle_timeout_ms, \
             (SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_naptime') \
-                AS naptime_seconds",
+                AS naptime_seconds, \
+            (SELECT setting FROM pg_settings WHERE name = 'synchronous_commit') \
+                AS synchronous_commit",
     &[],
 );
 
@@ -36,12 +38,49 @@ static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
 /// reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ServerSettings {
-    /// `synchronous_standby_names`; empty: no synchronous standby.
+    /// `synchronous_standby_names`; empty or blank: no synchronous standby.
     pub standby_names: String,
+    /// `synchronous_commit`.
+    pub synchronous_commit: SynchronousCommit,
     /// `idle_in_transaction_session_timeout`; zero: off.
     pub idle_timeout: Duration,
     /// `autovacuum_naptime`.
     pub naptime: Duration,
+}
+
+/// Why a commit does not wait for a synchronous standby, or none when it
+/// does. Pure.
+fn replication_gap(settings: &ServerSettings) -> Option<SynchronousReplicationGap> {
+    match (
+        settings.standby_names.trim().is_empty(),
+        settings.synchronous_commit,
+    ) {
+        (true, _) => Some(SynchronousReplicationGap::NoStandbyNames),
+        (false, commit @ (SynchronousCommit::Off | SynchronousCommit::Local)) => {
+            Some(SynchronousReplicationGap::CommitDoesNotWait { commit })
+        }
+        (
+            false,
+            SynchronousCommit::RemoteWrite | SynchronousCommit::On | SynchronousCommit::RemoteApply,
+        ) => None,
+    }
+}
+
+/// The `synchronous_commit` of the text that the server reports.
+///
+/// Errors: [`BrokerError::HistoryReadContract`] for a text that is no setting
+/// value of the server.
+fn parse_synchronous_commit(text: &str) -> Result<SynchronousCommit, BrokerError> {
+    match text {
+        "off" => Ok(SynchronousCommit::Off),
+        "local" => Ok(SynchronousCommit::Local),
+        "remote_write" => Ok(SynchronousCommit::RemoteWrite),
+        "on" => Ok(SynchronousCommit::On),
+        "remote_apply" => Ok(SynchronousCommit::RemoteApply),
+        other => Err(BrokerError::HistoryReadContract(format!(
+            "the server reports synchronous_commit {other:?}"
+        ))),
+    }
 }
 
 /// The findings that `settings` give, in the order: synchronous replication,
@@ -52,9 +91,9 @@ pub(super) fn findings_of_settings(
     wake_up_time_limit: WakeUpTimeLimit,
 ) -> Vec<LiveFinding> {
     let mut findings = Vec::new();
-    if settings.standby_names.is_empty() {
-        findings.push(LiveFinding::SynchronousReplicationOff);
-    }
+    findings.extend(
+        replication_gap(settings).map(|cause| LiveFinding::SynchronousReplicationOff { cause }),
+    );
     match (settings.idle_timeout.is_zero(), wake_up_time_limit) {
         (true, _) => findings.push(LiveFinding::IdleTransactionTimeoutOff),
         (false, WakeUpTimeLimit::OfWorker(limit)) if settings.idle_timeout >= limit => {
@@ -88,6 +127,11 @@ pub(super) async fn read_server_settings(
     let naptime_s: i64 = column(&row, &SERVER_SETTINGS, "naptime_seconds")?;
     Ok(ServerSettings {
         standby_names: column(&row, &SERVER_SETTINGS, "standby_names")?,
+        synchronous_commit: parse_synchronous_commit(&column::<String>(
+            &row,
+            &SERVER_SETTINGS,
+            "synchronous_commit",
+        )?)?,
         idle_timeout: Duration::from_millis(idle_ms.unsigned_abs()),
         naptime: Duration::from_secs(naptime_s.unsigned_abs()),
     })

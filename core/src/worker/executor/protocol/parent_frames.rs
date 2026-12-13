@@ -225,14 +225,11 @@ impl ChildConnection {
     /// Errors: the [`PostgresConfigError`] of [`PostgresConfig::validate`].
     pub fn of_config(config: &PostgresConfig) -> Result<Self, PostgresConfigError> {
         config.validate()?;
-        let server_sessions = match (config.pgbouncer_transaction_mode, &config.session_database) {
-            (false, _) => ServerSessions::Kept,
-            (true, SessionDatabase::Separate { url }) => ServerSessions::PgBouncerTransactionMode {
+        let server_sessions = match &config.session_database {
+            SessionDatabase::SameAsDatabaseUrl => ServerSessions::Kept,
+            SessionDatabase::Separate { url } => ServerSessions::PgBouncerTransactionMode {
                 session_database_url: DatabaseUrl::new(url.clone()),
             },
-            (true, SessionDatabase::SameAsDatabaseUrl) => unreachable!(
-                "PostgresConfig::validate refuses transaction mode without a separate session database"
-            ),
         };
         Ok(Self {
             tcp_keepalives: config

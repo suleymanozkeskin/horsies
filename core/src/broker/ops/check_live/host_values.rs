@@ -57,12 +57,16 @@ static WORKFLOW_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
     ],
 );
 
-static SCHEDULE_INPUT: TypedStatement = TypedStatement::new(
-    "check_live_schedule_input",
-    "SELECT d.input FROM horsies.horsies_schedule_definitions d \
+static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
+    "check_live_data_schedule_inputs",
+    "SELECT n.name AS schedule_name, t.name AS task_name, w.name AS workflow_name, d.input \
+     FROM horsies.horsies_schedule_definitions d \
      JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
-     WHERE n.name = $1::text AND d.owner = 1",
-    &[ParameterType::Text],
+     LEFT JOIN horsies.horsies_task_names t ON t.task_name_id = d.task_name_id \
+     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
+     WHERE d.owner = 2 \
+     ORDER BY d.schedule_name_id LIMIT $1::bigint",
+    &[ParameterType::Int8],
 );
 
 static PENDING_CHILD_RUNS: TypedStatement = TypedStatement::new(
@@ -194,34 +198,95 @@ fn mismatch_finding(
     })
 }
 
+/// What a data schedule starts.
+enum DataScheduleTarget {
+    Task(String),
+    Workflow(String),
+}
+
+/// The target of a stored schedule row. The row has a task name or a workflow
+/// name, never both (its shape CHECK).
+fn data_schedule_target(
+    task: Option<String>,
+    workflow: Option<String>,
+) -> Result<DataScheduleTarget, BrokerError> {
+    match (task, workflow) {
+        (Some(task), None) => Ok(DataScheduleTarget::Task(task)),
+        (None, Some(workflow)) => Ok(DataScheduleTarget::Workflow(workflow)),
+        (Some(_), Some(_)) | (None, None) => Err(BrokerError::HistoryReadContract(
+            "a schedule definition row names no target or two".to_owned(),
+        )),
+    }
+}
+
+/// The owner of the input type of `target`: the task, or the newest version
+/// of the workflow that this build declares. `None`: this build does not
+/// declare the target (the removed task or version is another finding).
+fn input_owner_of(
+    target: DataScheduleTarget,
+    inputs: &LiveCheckInputs<'_>,
+) -> Result<Option<StoredValueOwner>, BrokerError> {
+    match target {
+        DataScheduleTarget::Task(name) => {
+            let declared = inputs.declared.tasks.iter().any(|task| task.name == name);
+            Ok(match declared {
+                true => Some(StoredValueOwner::TaskInput(registered(&name)?)),
+                false => None,
+            })
+        }
+        DataScheduleTarget::Workflow(name) => {
+            let newest = inputs
+                .declared
+                .workflow_versions
+                .iter()
+                .filter(|version| version.workflow_name == name)
+                .map(|version| version.version)
+                .max();
+            let Some(version) = newest.and_then(|version| WorkflowVersionNumber::new(version).ok())
+            else {
+                return Ok(None);
+            };
+            Ok(Some(StoredValueOwner::WorkflowInput {
+                name: registered(&name)?,
+                version,
+            }))
+        }
+    }
+}
+
+/// The finding for each stored input of a data schedule that the input type of
+/// its target in this build does not accept. A schedule of code is not read:
+/// its registration writes its input again.
 async fn schedule_input_findings(
     conn: &mut PooledConnection,
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
     deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
+    let limit = bound(inputs.sample.values());
+    let read = DATA_SCHEDULE_INPUTS.bind().value(&limit).finish();
     let mut findings = Vec::new();
-    for schedule in &inputs.declared.code_schedules {
-        let owner = StoredValueOwner::ScheduleInput(registered(&schedule.name)?);
+    for row in &query_on(conn, log, &read, deadline).await? {
+        let schedule: String = column(row, &DATA_SCHEDULE_INPUTS, "schedule_name")?;
+        let task: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "task_name")?;
+        let workflow: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "workflow_name")?;
+        let Some(owner) = input_owner_of(data_schedule_target(task, workflow)?, inputs)? else {
+            continue;
+        };
         let Some(check) = inputs.host.value_type_check(&owner) else {
             continue;
         };
-        let read = SCHEDULE_INPUT.bind().value(&schedule.name).finish();
-        let rows = query_on(conn, log, &read, deadline).await?;
-        let Some(row) = rows.first() else {
-            continue;
-        };
-        let stored: Vec<u8> = column(row, &SCHEDULE_INPUT, "input")?;
+        let stored: Vec<u8> = column(row, &DATA_SCHEDULE_INPUTS, "input")?;
         let context = CodecContext::new(
             CodecRole::StoredScheduleInput,
-            schedule_codec_root(&schedule.name),
+            schedule_codec_root(&schedule),
         );
         let Ok(plain) = decode_stored_bytes(inputs.codec, &stored, &context) else {
             continue;
         };
         if let Err(mismatch) = check.check(&plain) {
             findings.push(LiveFinding::ScheduleStoredInputDoesNotFit {
-                schedule: schedule.name.clone(),
+                schedule,
                 detail: mismatch.detail,
             });
         }

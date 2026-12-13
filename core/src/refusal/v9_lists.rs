@@ -158,7 +158,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 142] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 121] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 125] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -280,6 +280,10 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 121] = [
     "APP_DATABASE_IS_HORSIES_DATABASE",
     "APP_DATABASE_UNREADABLE",
     "SERVER_CONNECTION_LIMIT_UNREADABLE",
+    "NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR",
+    "QUORUM_NOT_ABOVE_ZERO",
+    "POOLER_SESSION_URL_EQUALS_DATABASE_URL",
+    "DURATION_NOT_WHOLE_MICROSECONDS",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.

@@ -342,7 +342,9 @@ async fn a_transaction_pooler_reads_no_connection_limit_at_boot() {
         "postgresql://postgres:none@127.0.0.1:1/none",
         crate::test_support::TEST_KEY_HORIZON,
     );
-    config.database.pgbouncer_transaction_mode = true;
+    config.database.session_database = crate::core::config::SessionDatabase::Separate {
+        url: "postgresql://postgres:none@127.0.0.1:2/none".to_owned(),
+    };
     let boot = boot_connection_fit_on(
         &isolated_only(1),
         WorkerWorkloadKind::TasksOnly,

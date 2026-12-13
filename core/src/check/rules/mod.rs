@@ -19,13 +19,17 @@ mod found;
 mod graphs;
 mod names;
 mod references;
+mod scans;
+mod tasks;
 mod values;
 
 pub(crate) use found::Found;
 pub(crate) use graphs::{route_of, BlueprintProblemRoute};
 
 use crate::broker::client_family::ClientFamily;
-use crate::check::{BuiltBlueprint, CheckProblem};
+use crate::check::{
+    BuiltBlueprint, CheckProblem, DurableBodyScan, TaskCheckDeclaration, WakeUpTimeLimit,
+};
 use crate::client::{ClientConfigData, ConnectInputs};
 use crate::host::AppCode;
 use crate::worker::from_manifest::AppDefinitions;
@@ -36,6 +40,11 @@ pub(crate) struct DefinitionsUnderCheck<'a> {
     pub definitions: &'a AppDefinitions,
     pub code: &'a AppCode,
     pub blueprints: &'a [BuiltBlueprint],
+    pub task_checks: &'a [TaskCheckDeclaration],
+    pub body_scans: &'a [DurableBodyScan],
+    /// The wake-up time limit of the worker of the config; none for a check of
+    /// definitions alone.
+    pub wake_up_time_limit: WakeUpTimeLimit,
 }
 
 /// The problems of the definitions, in the order of the rule groups: names,
@@ -50,7 +59,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<Chec
     values::bound_problems(defs, &mut found);
     values::duration_problems(defs, &mut found);
     values::size_and_count_problems(defs, &mut found);
-    values::retry_code_problems(defs, &mut found);
+    tasks::retry_code_problems(defs, input.task_checks, &mut found);
     references::listed_problems(defs, &mut found);
     references::signal_problems(defs, &mut found);
     references::run_limit_scope_problems(defs, &mut found);
@@ -58,6 +67,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<Chec
     references::run_limit_wait_cycle_problems(defs, &mut found);
     references::execution_mode_problems(defs, input.code, input.family, &mut found);
     references::implementation_problems(defs, input.code, &mut found);
+    scans::scan_problems(input, &mut found);
     graphs::blueprint_problems(defs, input.blueprints, &mut found);
     found.into_problems()
 }

@@ -803,11 +803,11 @@ fn the_connection_of_a_config_is_its_tcp_settings_and_server_sessions() {
 
 #[test]
 fn a_config_that_does_not_validate_has_no_child_connection() {
-    let mut config = PostgresConfig::from_database_url("postgresql://u@pooler/db");
-    config.pgbouncer_transaction_mode = true;
+    let config =
+        PostgresConfig::from_pgbouncer_urls("postgresql://u@pooler/db", "postgresql://u@pooler/db");
     assert_eq!(
         ChildConnection::of_config(&config),
-        Err(PostgresConfigError::MissingSessionDatabase),
+        Err(PostgresConfigError::SessionUrlIsTransactionPoolUrl),
     );
 }
 

@@ -82,7 +82,7 @@ pub fn worker_beat_pool(
     config: &PostgresConfig,
     environment: &ConnectionEnvironment,
 ) -> Result<CorePool, PoolSettingsError> {
-    let protocol = if config.pgbouncer_transaction_mode {
+    let protocol = if config.pgbouncer_transaction_mode() {
         StatementProtocol::UnnamedOnly
     } else {
         StatementProtocol::PreparedPerConnection

@@ -11,14 +11,16 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use crate::broker::client_family::ClientFamily;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
-    BuiltBlueprint, CheckPassed, CheckProblem, CheckedClient, ClientInputs, InvalidConfig,
-    ProblemList,
+    BuiltBlueprint, CheckPassed, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
+    InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
 };
-use crate::client::ClientConfig;
+use crate::client::{ClientConfig, ClientConfigData, WorkerChoice};
 use crate::host::AppCode;
 use crate::worker::from_manifest::AppDefinitions;
 
@@ -29,6 +31,10 @@ pub struct DefinitionInputs<'a> {
     pub code: &'a AppCode,
     /// The graphs that the builders gave for their check inputs.
     pub blueprints: &'a [BuiltBlueprint],
+    /// The retry, timeout and error codes of each task.
+    pub task_checks: &'a [TaskCheckDeclaration],
+    /// The scan of the body of each durable function version.
+    pub body_scans: &'a [DurableBodyScan],
     /// The problems of the checks that only the host can run.
     pub host_problems: &'a [CheckProblem],
 }
@@ -39,6 +45,16 @@ fn invalid_config_of(problems: Vec<CheckProblem>) -> Option<InvalidConfig> {
     ProblemList::first_of(problems)
         .ok()
         .map(|(list, _omitted)| InvalidConfig { problems: list })
+}
+
+/// The wake-up time limit of the worker of `config`, or none without a worker.
+fn wake_up_time_limit_of(config: &ClientConfigData) -> WakeUpTimeLimit {
+    match &config.worker {
+        WorkerChoice::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
+            u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
+        )),
+        WorkerChoice::NoWorker => WakeUpTimeLimit::NoWorker,
+    }
 }
 
 fn count_of(len: usize) -> u32 {
@@ -62,6 +78,9 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         definitions: input.definitions,
         code: input.code,
         blueprints: input.blueprints,
+        task_checks: input.task_checks,
+        body_scans: input.body_scans,
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     });
     let merged = merge_problems(core, input.host_problems.to_vec());
     match invalid_config_of(merged) {
@@ -96,6 +115,8 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         code,
         host_problems,
         blueprints,
+        task_checks,
+        body_scans,
     } = inputs;
     let (connect, mut problems) = config_problems(&config, &definitions);
     problems.extend(definition_problems(&DefinitionsUnderCheck {
@@ -103,6 +124,9 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         definitions: &definitions,
         code: &code,
         blueprints: &blueprints,
+        task_checks: &task_checks,
+        body_scans: &body_scans,
+        wake_up_time_limit: wake_up_time_limit_of(&config),
     }));
     let merged = merge_problems(problems, host_problems);
     if let Some(invalid) = invalid_config_of(merged) {

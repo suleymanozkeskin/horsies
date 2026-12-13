@@ -677,7 +677,7 @@ pub async fn boot_connection_fit_on(
     pool: &CorePool,
     log: StatementLog,
 ) -> BootConnectionFit {
-    match broker_config.pgbouncer_transaction_mode {
+    match broker_config.pgbouncer_transaction_mode() {
         true => BootConnectionFit::NotComparedThroughPooler,
         false => match read_connection_limit_on(pool, log).await {
             Ok(limit) => BootConnectionFit::Compared(compare_connections_for_workload(

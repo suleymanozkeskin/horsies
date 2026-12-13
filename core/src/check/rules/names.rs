@@ -17,7 +17,7 @@ use crate::broker::registries::{
     SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::CheckProblemCode;
-use crate::core::task::error::{BuiltInTaskCode, CustomCode, CustomCodeRefused};
+use crate::core::task::error::{CustomCode, CustomCodeRefused};
 use crate::worker::from_manifest::AppDefinitions;
 
 /// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
@@ -243,9 +243,4 @@ pub(crate) fn error_code_problems(defs: &AppDefinitions, found: &mut Found) {
             code,
         );
     }
-}
-
-/// Whether `text` names a built-in task code. Pure.
-pub(crate) fn is_built_in_code(text: &str) -> bool {
-    BuiltInTaskCode::parse(text).is_some()
 }

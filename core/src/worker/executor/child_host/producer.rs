@@ -82,7 +82,6 @@ pub(crate) fn test_producer_manifest() -> ProducerManifest {
             "database": {
                 "database_url": "postgresql://user:secret@127.0.0.1:1/none",
                 "session_database": {"kind": "SAME_AS_DATABASE_URL"},
-                "pgbouncer_transaction_mode": false,
                 "pool_pre_ping": true,
                 "pool_size": 5,
                 "max_overflow": 10,

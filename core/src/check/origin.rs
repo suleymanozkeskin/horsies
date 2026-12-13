@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 121 codes of the closed catalog"
+        reason = "one arm for each of the 125 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -45,7 +45,7 @@ impl CheckProblemCode {
             CheckProblemCode::RunLimitWaitCycle => CheckOrigin::CoreStatic,
             CheckProblemCode::LimitedWorkflowWithoutDeadline => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalNameReserved => CheckOrigin::CoreStatic,
-            CheckProblemCode::SignalReplyOnGraph => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalReplyOnGraph => CheckOrigin::Client,
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
@@ -61,6 +61,9 @@ impl CheckProblemCode {
             CheckProblemCode::WorkerHasNoChildProcesses => CheckOrigin::CoreStatic,
             CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit => CheckOrigin::CoreStatic,
             CheckProblemCode::SelfStopNotAboveBeatInterval => CheckOrigin::CoreStatic,
+            // No rule produces it: the definitions of an app are shared by
+            // processes that run no scheduler, so a scheduler that is not
+            // configured is never a problem of the definitions or the config.
             CheckProblemCode::SchedulerConfigMissing => CheckOrigin::CoreStatic,
             CheckProblemCode::ClusterCapWithPrefetch => CheckOrigin::CoreStatic,
             CheckProblemCode::TaskNameRepeated => CheckOrigin::CoreStatic,
@@ -78,7 +81,7 @@ impl CheckProblemCode {
             CheckProblemCode::ExecutionModeNotSupportedByClient => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeDefinitionNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphNestsItselfWithoutWaitsFor => CheckOrigin::CoreStatic,
-            CheckProblemCode::ChildNestingCannotEnd => CheckOrigin::CoreStatic,
+            CheckProblemCode::ChildNestingCannotEnd => CheckOrigin::Client,
             CheckProblemCode::RunLimitScopeInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::RunLimitKeyIsNodeReference => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeInputTooLarge => CheckOrigin::CoreStatic,
@@ -90,7 +93,7 @@ impl CheckProblemCode {
             CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepOfLimitedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::DatabaseStepConnectionsAbovePoolSize => CheckOrigin::CoreStatic,
-            CheckProblemCode::WorkerProfileNameRepeated => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkerProfileNameRepeated => CheckOrigin::Client,
             CheckProblemCode::StepCallNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepIsolationRefused => CheckOrigin::CoreStatic,
             CheckProblemCode::ObservedRunNotInDefinitions => CheckOrigin::CoreStatic,
@@ -98,7 +101,7 @@ impl CheckProblemCode {
             CheckProblemCode::EndHookCycle => CheckOrigin::CoreStatic,
             CheckProblemCode::RunLimitKeyOnEndHookTarget => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepTaskPublishesValue => CheckOrigin::CoreStatic,
-            CheckProblemCode::SignalPayloadIsEndRequest => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalPayloadIsEndRequest => CheckOrigin::Client,
             CheckProblemCode::NodeInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::NodeValueUsedOutsideInput => CheckOrigin::Client,
             CheckProblemCode::NodeOfAnotherBuilder => CheckOrigin::Client,
@@ -156,6 +159,10 @@ impl CheckProblemCode {
             CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseUnreadable => CheckOrigin::Live,
             CheckProblemCode::ServerConnectionLimitUnreadable => CheckOrigin::Live,
+            CheckProblemCode::NodeValueNotRequiredByWaitsFor => CheckOrigin::CoreStatic,
+            CheckProblemCode::QuorumNotAboveZero => CheckOrigin::CoreStatic,
+            CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => CheckOrigin::CoreStatic,
+            CheckProblemCode::DurationNotWholeMicroseconds => CheckOrigin::CoreStatic,
         }
     }
 }

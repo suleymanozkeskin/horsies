@@ -17,5 +17,8 @@ use crate::workflow_engine::graph_runtime::GraphBlueprint;
 pub struct BuiltBlueprint {
     pub workflow_name: String,
     pub version: i16,
+    /// The check input that the builder ran with, in the stored form that a
+    /// child start of this graph holds as its static input.
+    pub check_input: Vec<u8>,
     pub blueprint: GraphBlueprint,
 }

@@ -89,13 +89,51 @@ fn the_four_new_live_check_codes_of_the_live_check_are_members() {
 }
 
 #[test]
+fn the_four_sibling_codes_are_members_with_a_core_origin() {
+    use crate::catalog::CodeEnum;
+    let wanted = [
+        "NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR",
+        "QUORUM_NOT_ABOVE_ZERO",
+        "POOLER_SESSION_URL_EQUALS_DATABASE_URL",
+        "DURATION_NOT_WHOLE_MICROSECONDS",
+    ];
+    for text in wanted {
+        let code = CheckProblemCode::VARIANTS
+            .iter()
+            .find(|code| CodeEnum::wire_value(*code) == text)
+            .unwrap_or_else(|| panic!("{text} is a member"));
+        assert_eq!(code.origin(), CheckOrigin::CoreStatic, "{text}");
+    }
+}
+
+#[test]
+fn the_nesting_walk_depth_is_the_depth_that_a_run_can_reach() {
+    assert_eq!(
+        i64::from(CHILD_NESTING_WALK_DEPTH_MAXIMUM),
+        i64::from(crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH)
+    );
+}
+
+#[test]
+fn the_codes_with_a_host_language_fact_are_client_rules() {
+    for code in [
+        CheckProblemCode::ChildNestingCannotEnd,
+        CheckProblemCode::SignalPayloadIsEndRequest,
+        CheckProblemCode::SignalReplyOnGraph,
+        CheckProblemCode::WorkerProfileNameRepeated,
+    ] {
+        assert_eq!(code.origin(), CheckOrigin::Client, "{code:?}");
+    }
+}
+
+#[test]
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 121);
+    assert_eq!(all.len(), 125);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 64);
-    assert_eq!(count(CheckOrigin::Client), 26);
+    assert_eq!(count(CheckOrigin::Client), 30);
     // 27 live codes of the first design and the 4 codes of the live check that were added.
     assert_eq!(count(CheckOrigin::Live), 31);
     assert_eq!(
@@ -105,7 +143,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 121);
+    assert_eq!(wire.len(), 125);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {

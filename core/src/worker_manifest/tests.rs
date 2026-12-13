@@ -67,7 +67,6 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
         "database": {
             "database_url": "postgresql://user:secret@localhost:5432/db",
             "session_database": {"kind": "SAME_AS_DATABASE_URL"},
-            "pgbouncer_transaction_mode": false,
             "pool_pre_ping": true,
             "worker_pool_pre_ping": false,
             "pool_timeout_seconds": 30,

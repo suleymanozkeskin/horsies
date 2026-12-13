@@ -1,7 +1,7 @@
 //! The checks of the live check that read the facts of the workers: a live
 //! worker that registered other task or cluster facts than this build
-//! declares, a child process whose exit no worker saw, and task runs of a dead
-//! worker.
+//! declares, a child process whose exit no worker saw, and waiting task runs
+//! of a task whose registering worker is dead.
 
 #![deny(
     clippy::too_many_lines,
@@ -43,13 +43,14 @@ static CLUSTER_REGISTRATION: TypedStatement = TypedStatement::new(
     &[],
 );
 
-static DEAD_WORKER_ATTEMPTS: TypedStatement = TypedStatement::new(
-    "check_live_dead_worker_attempts",
-    "SELECT q.worker_id, count(*) AS task_runs \
+static WAITING_RUNS_OF_DEAD_REGISTRANTS: TypedStatement = TypedStatement::new(
+    "check_live_waiting_runs_of_dead_registrants",
+    "SELECT t.name AS task_name, count(*) AS task_runs \
      FROM horsies.horsies_attempt_queue q \
-     JOIN horsies.horsies_workers w ON w.worker_id = q.worker_id \
-     WHERE q.state IN (2, 3, 5) AND w.dead_at IS NOT NULL \
-     GROUP BY q.worker_id ORDER BY q.worker_id LIMIT $1::bigint",
+     JOIN horsies.horsies_task_names t ON t.task_name_id = q.task_name_id \
+     JOIN horsies.horsies_workers w ON w.worker_id = t.registered_by \
+     WHERE q.state = 1 AND w.dead_at IS NOT NULL \
+     GROUP BY t.name ORDER BY t.name LIMIT $1::bigint",
     &[ParameterType::Int8],
 );
 
@@ -230,22 +231,27 @@ pub(super) async fn child_exit_findings(
     Ok(findings)
 }
 
-/// One finding for each worker that was declared dead and still holds claimed
-/// or begun task runs.
+/// One finding for each task that has waiting task runs and whose newest
+/// registration was written by a worker that is declared dead. A live worker
+/// that registered the same facts before is not seen: the row of a task name
+/// keeps its newest writer only.
 pub(super) async fn orphaned_task_run_findings(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &DEAD_WORKER_ATTEMPTS, deadline).await?;
+    let mut conn = checkout_batch(pool, &WAITING_RUNS_OF_DEAD_REGISTRANTS, deadline).await?;
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
-    let read = DEAD_WORKER_ATTEMPTS.bind().value(&limit).finish();
+    let read = WAITING_RUNS_OF_DEAD_REGISTRANTS
+        .bind()
+        .value(&limit)
+        .finish();
     let rows = query_on(&mut conn, log, &read, deadline).await?;
     let mut findings = Vec::with_capacity(rows.len());
     for row in &rows {
-        let task_runs: i64 = column(row, &DEAD_WORKER_ATTEMPTS, "task_runs")?;
+        let task_runs: i64 = column(row, &WAITING_RUNS_OF_DEAD_REGISTRANTS, "task_runs")?;
         findings.push(LiveFinding::TaskRunsWithoutLiveWorker {
-            worker_id: column(row, &DEAD_WORKER_ATTEMPTS, "worker_id")?,
+            task: column(row, &WAITING_RUNS_OF_DEAD_REGISTRANTS, "task_name")?,
             task_runs: count_of(task_runs),
         });
     }
