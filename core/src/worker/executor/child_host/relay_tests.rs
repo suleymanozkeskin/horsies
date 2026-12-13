@@ -304,17 +304,139 @@ async fn a_call_that_waits_when_the_link_ends_and_a_call_after_it_raise_the_link
     }
 }
 
-#[tokio::test]
-async fn a_typed_operation_on_a_relayed_attempt_raises_the_typed_call_over_relay_defect() {
-    let (relay, _queued) = relay();
-    let handle = relay.attempt_of(occupant());
-    let op = WriteOutput {
+fn write_output() -> WriteOutput {
+    WriteOutput {
         run: AttemptRun {
             run: TaskRunId::new(Uuid::from_u128(1)),
             retention_class: RetentionClassId::new(1).unwrap(),
         },
         seq: OutputSeq::new(1).unwrap(),
         chunk: OutputChunk::new(vec![1]).unwrap(),
+    }
+}
+
+/// The reply that the parent writes for the answer `answer` of a call.
+fn answer_reply(answer: &serde_json::Value, values: Vec<u8>) -> WireReply {
+    WireReply::Answered {
+        meta: serde_json::to_vec(&serde_json::json!({ "answer": answer })).expect("writes"),
+        values,
+    }
+}
+
+/// A typed attempt operation on a relayed attempt leaves as its own request,
+/// in the wire form that the app reads, and its answer is read from the reply
+/// that names its call.
+#[tokio::test]
+async fn a_typed_attempt_operation_on_a_relayed_attempt_leaves_as_its_request_and_reads_its_answer()
+{
+    let (relay, mut queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let op = write_output();
+    let call = {
+        let handle = handle.clone();
+        let op = op.clone();
+        tokio::spawn(async move { handle.run(op).await })
+    };
+
+    let taken = tokio::time::timeout(WAIT, queued.take())
+        .await
+        .expect("a call frame is queued");
+    let ChildFrame::AttemptCall(frame) = taken else {
+        panic!("the lanes hold a call frame");
+    };
+    assert_eq!(
+        frame.into_call(),
+        crate::operations::wire::run::wire_call_of::<WriteOutput>(&op),
+        "the call is the request of the value, written by the writer of its request"
+    );
+    relay.deliver(reply_to(
+        AttemptCallId::new(1).unwrap(),
+        answer_reply(&serde_json::json!({}), Vec::new()),
+    ));
+    assert_eq!(
+        tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
+        Ok(())
+    );
+}
+
+/// The answer of `attempt.read_published` is read with its value bytes.
+#[tokio::test]
+async fn a_typed_published_read_on_a_relayed_attempt_reads_the_published_value() {
+    use crate::operations::attempts::{
+        PublishedBytes, PublishedRead, PublishedValueName, ReadPublishedFromAttempt,
+    };
+    let (relay, _queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let op = ReadPublishedFromAttempt {
+        run: write_output().run,
+        name: PublishedValueName::new("progress".to_owned()).unwrap(),
+    };
+    let call = tokio::spawn(async move { handle.run(op).await });
+    while relay.waiting() == 0 {
+        tokio::task::yield_now().await;
+    }
+    relay.deliver(reply_to(
+        AttemptCallId::new(1).unwrap(),
+        answer_reply(
+            &serde_json::json!({"kind": "published", "value": {"offset": 0, "length": 2}}),
+            b"40".to_vec(),
+        ),
+    ));
+    assert_eq!(
+        tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
+        Ok(PublishedRead::Value(
+            PublishedBytes::new(b"40".to_vec()).unwrap()
+        ))
+    );
+}
+
+/// A refusal of the parent is read back as the refusal that the parent made:
+/// its class, its subject, its detail.
+#[tokio::test]
+async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the_parent() {
+    use crate::operations::CallName;
+    use crate::refusal::{
+        Refusal, RefusalDetail, RefusalKind, RefusalSubject, RunId, SubjectTarget,
+    };
+    let (relay, _queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let op = write_output();
+    let refusal = Refusal::new(
+        RefusalKind::AttemptLostClaim,
+        RefusalSubject {
+            call: CallName::WriteOutput,
+            target: SubjectTarget::Run(RunId::Task(op.run.run)),
+        },
+        RefusalDetail::new("the claim moved"),
+    );
+    let call = tokio::spawn(async move { handle.run(op).await });
+    while relay.waiting() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let record =
+        crate::operations::wire::refusal_record::refusal_record(&refusal, ClientFamily::Rust);
+    relay.deliver(reply_to(
+        AttemptCallId::new(1).unwrap(),
+        WireReply::Refused {
+            meta: serde_json::to_vec(&record).expect("writes"),
+        },
+    ));
+    assert_eq!(
+        tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
+        Err(refusal)
+    );
+}
+
+/// An operation value that was built from a request holds no request: it
+/// cannot cross the relay as a value.
+#[tokio::test]
+async fn a_built_operation_value_on_a_relayed_attempt_raises_the_built_operation_defect() {
+    use crate::operations::reads::{ExpectedDefinition, ReadTaskState};
+    let (relay, _queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let op = ReadTaskState {
+        run: TaskRunId::new(Uuid::from_u128(1)),
+        expected: ExpectedDefinition::Any,
     };
     let outcome = AssertUnwindSafe(handle.run(op)).catch_unwind().await;
     let Err(payload) = outcome else {
@@ -326,7 +448,7 @@ async fn a_typed_operation_on_a_relayed_attempt_raises_the_typed_call_over_relay
     assert_eq!(
         defect.cause,
         DefectCause::ContractBroken {
-            what: ContractDefect::TypedCallOverRelay
+            what: ContractDefect::BuiltOperationOverRelay
         }
     );
 }

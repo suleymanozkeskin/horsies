@@ -19,8 +19,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::client::Connected;
+use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallMode, CallName, LostReplyRepair};
-use crate::refusal::{Failure, RefusalCode, SubjectTarget};
+use crate::refusal::{Failure, Refusal, RefusalCode, SubjectTarget};
 
 /// The seal of the operation traits: only the core implements them.
 pub(crate) mod sealed {
@@ -59,4 +60,30 @@ pub trait CoreOperation: sealed::Sealed + Send + Sized + 'static {
 /// An operation that waits for nothing: the operations of `attempt.app` and
 /// the attempt writes. Only these run through an
 /// [`AttemptHandle`](crate::client::AttemptHandle).
-pub trait NoWaitOperation: CoreOperation {}
+pub trait NoWaitOperation: CoreOperation {
+    /// How this value reaches the worker parent when the attempt that runs it
+    /// is in a task child. It only describes the value: it sends nothing.
+    fn relay_form(&self) -> RelayForm<Self::Answer>;
+}
+
+/// How a no-wait operation value travels over the attempt relay.
+pub enum RelayForm<A> {
+    /// The value is its own request: `call` is its wire form, and `read`
+    /// reads its answer, or its refusal, from the reply of the parent.
+    OwnRequest {
+        call: WireCall,
+        read: RelayAnswerReader<A>,
+    },
+    /// The value was built from a request that it no longer holds (a send, a
+    /// start, a command, a read that the core reads no answer of over the
+    /// relay). Its request travels in its wire form
+    /// ([`AttemptHandle::run_wire`](crate::client::AttemptHandle::run_wire)):
+    /// the value itself cannot.
+    BuiltFromRequest,
+}
+
+/// Reads the answer of a relayed call from the reply of the worker parent.
+///
+/// Errors: the refusal of the call. An answer that does not read is a
+/// defect, raised.
+pub type RelayAnswerReader<A> = fn(WireReply) -> Result<A, Refusal>;

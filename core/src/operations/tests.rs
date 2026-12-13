@@ -132,7 +132,11 @@ impl CoreOperation for ScriptedOp {
     }
 }
 
-impl NoWaitOperation for ScriptedOp {}
+impl NoWaitOperation for ScriptedOp {
+    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
+        crate::operations::RelayForm::BuiltFromRequest
+    }
+}
 
 /// The hooks of a scripted test runtime.
 #[derive(Default)]

@@ -20,7 +20,7 @@ use crate::operations::attempts::facts::{
     AttemptRun, PublishedBytes, PublishedBytesRefused, PublishedValueName,
 };
 use crate::operations::attempts::refusals::READ_PUBLISHED_REFUSALS;
-use crate::operations::attempts::scope::own_run;
+use crate::operations::attempts::scope::{carried_tree_root, own_run};
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, NoWaitOperation,
     OperationFuture, StatementAccess,
@@ -74,7 +74,14 @@ impl CoreOperation for ReadPublishedFromAttempt {
     }
 }
 
-impl NoWaitOperation for ReadPublishedFromAttempt {}
+impl NoWaitOperation for ReadPublishedFromAttempt {
+    fn relay_form(&self) -> crate::operations::RelayForm<PublishedRead> {
+        crate::operations::wire::families::attempts::relayed::own_request_form(
+            self,
+            crate::operations::wire::families::attempts::relayed::read_published_value,
+        )
+    }
+}
 
 /// The read of the value of `operation`. Writes nothing.
 async fn read_value(
@@ -111,7 +118,7 @@ async fn read_value(
         class,
         value_name_id,
         Some(on.codec().as_ref()),
-        None,
+        carried_tree_root(mode.origin),
     )
     .await
     .map_err(|error| error.failure(&SITE))?;

@@ -257,6 +257,22 @@ impl CallField {
         }
     }
 
+    /// The field that the text `text` names in the language of any family.
+    /// The snake text of a field and its camel text are the same text for a
+    /// field of one word, and the camel text of a field never equals the snake
+    /// text of another, so one text names one field. Pure.
+    pub fn of_text(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| {
+            [
+                ClientFamily::Python,
+                ClientFamily::Rust,
+                ClientFamily::TypeScript,
+            ]
+            .into_iter()
+            .any(|family| field.text(family) == text)
+        })
+    }
+
     /// The text of the field in the language of `family`: the snake text for
     /// Python and Rust, the camel case of each dotted part for TypeScript
     /// (`maxWait`, `key.keep`). Pure.
