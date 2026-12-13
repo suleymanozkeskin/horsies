@@ -245,6 +245,15 @@ pub enum ContractDefect {
     /// A call needs a pool on a separate app database (the answer of a call
     /// deferred into its outbox), and the connected client holds none.
     AppDatabasePoolNotHeld,
+    /// A typed operation value ran on an attempt whose calls travel to the
+    /// worker parent: only a call in its wire form crosses the relay.
+    TypedCallOverRelay,
+    /// The link of the attempt relay ended while a call waited for its
+    /// reply: the process is ending.
+    RelayLinkEnded,
+    /// The worker parent could not run a relayed call; it logged the defect
+    /// with its subject and cause.
+    RelayedCallFailedInParent,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:
