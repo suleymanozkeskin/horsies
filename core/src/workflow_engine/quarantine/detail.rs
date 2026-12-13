@@ -121,6 +121,8 @@ pub enum CodePlace {
     DurableFunctionBody,
     /// The graph builder of a graph run's first wake-up.
     GraphBuilder,
+    /// The compute function of a `record` call of a durable function body.
+    RecordedFunction,
 }
 
 /// Why a step's definition is outside the version's `step_definitions`
@@ -527,6 +529,7 @@ pub const fn place_code(place: CodePlace) -> u8 {
     match place {
         CodePlace::DurableFunctionBody => 1,
         CodePlace::GraphBuilder => 2,
+        CodePlace::RecordedFunction => 3,
     }
 }
 
@@ -687,6 +690,7 @@ const fn place_words(place: CodePlace) -> &'static str {
     match place {
         CodePlace::DurableFunctionBody => "the durable function body",
         CodePlace::GraphBuilder => "the graph builder",
+        CodePlace::RecordedFunction => "the compute function of a recorded value",
     }
 }
 

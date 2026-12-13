@@ -60,13 +60,15 @@ use crate::core::value_codec::{
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::host::{DurableBody, DurableContextHandle};
+use crate::refusal::BoundedText;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
     SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::durable::body_panic::CaughtBody;
+use crate::workflow_engine::durable::body_panic::{settle_raw_body_end, CaughtBody};
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
     DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
@@ -83,7 +85,7 @@ use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
     DurableReplayOp, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision, ReplayMismatch, PATCH_MARKER_PAYLOAD,
+    ReplayDecision, ReplayMismatch, PATCH_MARKER_PAYLOAD, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
@@ -816,6 +818,35 @@ impl DurableSleepRequest {
     }
 }
 
+/// The slot of one `record_begin`: the step that its `record_finish` stores.
+/// It is not `Clone`, so one begin has one finish.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecordSlot {
+    step_seq: i32,
+}
+
+/// What `record_begin` answers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecordBegun {
+    /// The value was recorded in an earlier wake-up. The host computes nothing.
+    Recorded(DurableStepOutcome),
+    /// A new step: the host runs its compute function and ends the call with
+    /// `record_finish`.
+    ComputeNow(RecordSlot),
+}
+
+/// What the host's compute function did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordComputed {
+    /// The plain bytes of the computed value.
+    Value(Vec<u8>),
+    /// The compute function raised.
+    Raised {
+        error_type: BoundedText,
+        message: BoundedText,
+    },
+}
+
 /// Report returned by [`run_durable_wake_up`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableWakeUpReport {
@@ -1057,6 +1088,8 @@ pub struct DurableContext {
     /// first call that would write a new step ends the replay (a suspend),
     /// and nothing is written.
     pub(super) dry_replay: bool,
+    /// The step of a `record_begin` that awaits its `record_finish`.
+    pub(super) pending_record: Option<i32>,
     /// Who made the run.
     origin: WorkflowRunOrigin,
     /// Who made the root run of the run's tree (the run's own origin for a
@@ -3130,20 +3163,15 @@ impl DurableContext {
         }
     }
 
-    /// Deterministically records an arbitrary side-effect-free value once
-    /// (`kind = 9`, `RECORDED_VALUE_MAXIMUM` = 1 MiB) and replays the stored
-    /// bytes verbatim on subsequent wake-ups without calling `compute`.
-    pub async fn record<F>(
-        &mut self,
-        name: &str,
-        compute: F,
-    ) -> Result<DurableStepOutcome, DurableBodyError>
-    where
-        F: FnOnce() -> Vec<u8>,
-    {
-        let op = DurableReplayOp::Record {
-            name: name.to_owned(),
-        };
+    /// Begins a recorded value (`kind = 9`): a replay answers the stored
+    /// value and never asks for a compute; a new step answers the slot that
+    /// [`Self::record_finish`] ends. One begin has one finish: no other call
+    /// is allowed between them.
+    ///
+    /// Errors: [`DurableBodyError::InvalidCall`] when another begin awaits its
+    /// finish; the quarantine, claim and statement errors of any recorded call.
+    pub async fn record_begin(&mut self) -> Result<RecordBegun, DurableBodyError> {
+        let op = DurableReplayOp::Record;
         let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
@@ -3155,16 +3183,62 @@ impl DurableContext {
                         CodecRole::RecordedValue,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded.unwrap_or(DurableStepOutcome::Succeeded(Vec::new())));
+                return Ok(RecordBegun::Recorded(
+                    decoded.unwrap_or(DurableStepOutcome::Succeeded(Vec::new())),
+                ));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
+        self.pending_record = Some(step_seq);
+        Ok(RecordBegun::ComputeNow(RecordSlot { step_seq }))
+    }
 
-        let plain_bytes = compute();
+    /// Ends a recorded value with what the host computed. A value is stored
+    /// (`RECORDED_VALUE_MAXIMUM` = 1 MiB); a raised compute quarantines the
+    /// run with the code raised in the compute function.
+    ///
+    /// Errors: the quarantine of a raised compute; the errors of storing the
+    /// value as in any recorded call.
+    pub async fn record_finish(
+        &mut self,
+        slot: RecordSlot,
+        computed: RecordComputed,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        self.pending_record = None;
+        let plain_bytes = match computed {
+            RecordComputed::Value(bytes) => bytes,
+            RecordComputed::Raised {
+                error_type,
+                message,
+            } => {
+                return Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                    CodePlace::RecordedFunction,
+                    &format!("{}: {}", error_type.as_str(), message.as_str()),
+                )))
+            }
+        };
         let max_recorded = RECORDED_VALUE_MAXIMUM.min(self.stored_value_limit);
-        let meta = DurableStepMetadata::for_record(name, DurableRecordSubtype::UserRecord);
-        self.persist_recorded_value(step_seq, meta, &plain_bytes, max_recorded)
+        let meta =
+            DurableStepMetadata::for_record(USER_RECORD_NAME, DurableRecordSubtype::UserRecord);
+        self.persist_recorded_value(slot.step_seq, meta, &plain_bytes, max_recorded)
             .await
+    }
+
+    /// Deterministically records an arbitrary side-effect-free value once and
+    /// replays the stored bytes verbatim on subsequent wake-ups without
+    /// calling `compute`: [`Self::record_begin`] and [`Self::record_finish`]
+    /// for a compute function that runs in this process.
+    pub async fn record<F>(&mut self, compute: F) -> Result<DurableStepOutcome, DurableBodyError>
+    where
+        F: FnOnce() -> Vec<u8>,
+    {
+        match self.record_begin().await? {
+            RecordBegun::Recorded(outcome) => Ok(outcome),
+            RecordBegun::ComputeNow(slot) => {
+                self.record_finish(slot, RecordComputed::Value(compute()))
+                    .await
+            }
+        }
     }
 
     /// Whether the patch `patch_id` applies to this run (`patch_applies`).
@@ -3915,7 +3989,9 @@ impl DurableContext {
     /// Validates pre-conditions for transitioning to a new segment:
     /// - Refuses with [`NewSegmentError::NewSegmentWithOpenSteps`] if any step,
     ///   child, or open wait remains open in the active segment.
-    /// - Validates carried state size against `stored_value_limit`.
+    /// - Calls no codec: the encode of the carry and its size check run at the
+    ///   commit of the body end (`commit_new_segment`), which quarantines the
+    ///   run with the code raised in the body when the carry does not fit.
     /// - Returns `Ok(DurableBodyResult::NewSegment { carry_bytes, target_version })`
     ///   for the wake-up driver to commit atomically after body exit.
     pub fn new_segment(
@@ -3937,31 +4013,10 @@ impl DurableContext {
                 },
             ));
         }
-        match encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &carry_bytes,
-            &CodecContext {
-                root: self.root_workflow_run_id,
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        ) {
-            Ok(_) => Ok(DurableBodyResult::NewSegment {
-                carry_bytes,
-                target_version,
-            }),
-            Err(ValueCodecError::StoredSizeExceeded {
-                actual: stored_bytes,
-                limit: limit_bytes,
-                ..
-            }) => Err(DurableBodyError::NewSegment(
-                NewSegmentError::CarryValueTooLarge {
-                    stored_bytes,
-                    limit_bytes,
-                },
-            )),
-            Err(err) => Err(DurableBodyError::NewSegment(NewSegmentError::Codec(err))),
-        }
+        Ok(DurableBodyResult::NewSegment {
+            carry_bytes,
+            target_version,
+        })
     }
 
     // --- internal context helpers ---
@@ -3993,6 +4048,11 @@ impl DurableContext {
         &mut self,
         op: &DurableReplayOp,
     ) -> Result<ReplayDecision, DurableBodyError> {
+        if self.pending_record.is_some() {
+            return Err(DurableBodyError::InvalidCall(
+                "a context call began between record_begin and its record_finish".to_owned(),
+            ));
+        }
         let advanced = self.cursor.advance(op);
         if self.dry_replay {
             return self.advance_dry_replay(advanced);
@@ -4474,6 +4534,47 @@ where
         Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>,
     >,
 {
+    run_driven_wake_up(
+        pool,
+        log,
+        begun,
+        options,
+        move |handle: DurableContextHandle| async move {
+            let mut context = handle.context().lock().await;
+            body(&mut context).await
+        },
+    )
+    .await
+}
+
+/// Runs the wake-up of `begun` over the body of the host code `body`: the body
+/// gets the handle of the wake-up's context, and its end is settled by the
+/// one rule of the engine (`settle_body_end`).
+///
+/// Errors: as [`run_durable_wake_up`].
+pub(crate) async fn run_hosted_wake_up(
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    options: &DurableRunOptions,
+    body: &dyn DurableBody,
+) -> Result<DurableWakeUpReport, BrokerError> {
+    run_driven_wake_up(pool, log, begun, options, |handle| body.run(handle)).await
+}
+
+/// The wake-up driver: everything of a wake-up except the way that the body
+/// runs. `drive` starts the body over the handle of the wake-up's context.
+async fn run_driven_wake_up<F, Body>(
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    options: &DurableRunOptions,
+    drive: F,
+) -> Result<DurableWakeUpReport, BrokerError>
+where
+    F: FnOnce(DurableContextHandle) -> Body,
+    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
+{
     let turn_started = Instant::now();
     let wake_up_deadline = turn_started + options.wake_up_time_limit;
     let deadline = pool.worker_parent_work_deadline();
@@ -4792,7 +4893,7 @@ where
         outcomes,
     );
 
-    let mut ctx = DurableContext {
+    let context = DurableContext {
         pool: Arc::clone(&pool),
         log,
         codec: Arc::clone(&options.codec),
@@ -4816,15 +4917,19 @@ where
         hook_targets: Arc::clone(&options.hook_targets),
         version_move: MoveReplay::of_begun(begun),
         dry_replay: false,
+        pending_record: None,
         origin,
         root_origin,
     };
 
     // Phase 2: execute user durable function body over the deterministic replay cursor.
-    let body_res = {
+    let handle = DurableContextHandle::new(context);
+    let raw_end = {
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
-        CaughtBody::new(body(&mut ctx)).await
+        CaughtBody::watching(drive(handle.clone()), handle.clone()).await
     };
+    let body_res = settle_raw_body_end(&handle, raw_end).await;
+    let mut ctx = handle.context().lock().await;
     // A wake-up that replays a pending version settles the move first.
     let body_res = settle_move_replay(&mut ctx, body_res).await;
     let body_res = refuse_undeclarable_end_code(body_res);

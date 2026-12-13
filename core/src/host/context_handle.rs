@@ -15,12 +15,16 @@
 )]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError};
 
 use tokio::sync::Mutex;
 
+use crate::host::body_end::{settle_by_seal, BodySeal, HostBodyEnd};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
-use crate::workflow_engine::durable::DurableContext;
+use crate::workflow_engine::durable::{
+    DurableBodyError, DurableBodyResult, DurableContext, WorkflowRunOrigin,
+};
+use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 
 /// A context call began while another call of the same body runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -35,6 +39,15 @@ impl CallWhileAnotherRuns {
             subject: DefectSubject::Component(CoreComponent::DurableContext),
             cause: DefectCause::DurableContextCallWhileAnotherRuns,
         }
+    }
+
+    /// The error that a typed context method answers: the run quarantines
+    /// with `WORKFLOW_CODE_RAISED` and the text of the defect. Pure.
+    pub fn body_error(self) -> DurableBodyError {
+        DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+            CodePlace::DurableFunctionBody,
+            &self.defect().cause.text(),
+        ))
     }
 }
 
@@ -108,11 +121,66 @@ impl SuspendFlag {
     }
 }
 
+/// What the calls of a body made of the seal of its context.
+#[derive(Debug, Default)]
+struct SealRecord {
+    /// The step at which a stop (the time limit or a cancel) ended a call.
+    stopped_at: Option<i32>,
+    /// The detail of the first call after the suspend, when the body made one.
+    swallowed: Option<QuarantineDetail>,
+}
+
+/// The facts of the wake-up that the body gets at its start. Frozen: no call
+/// reaches the core to read them.
+#[derive(Debug, Clone)]
+pub struct BodyFacts {
+    /// The plain input of the active segment.
+    pub input: Vec<u8>,
+    /// Who made the run.
+    pub origin: WorkflowRunOrigin,
+    /// Who made the root run of the run's tree.
+    pub root_origin: WorkflowRunOrigin,
+}
+
 /// The shared state of the context of one wake-up.
 pub struct ContextCell {
+    facts: BodyFacts,
     context: Mutex<DurableContext>,
     latch: Arc<CallLatch>,
     suspend: SuspendFlag,
+    seal: StdMutex<SealRecord>,
+}
+
+impl ContextCell {
+    fn seal_record(&self) -> StdMutexGuard<'_, SealRecord> {
+        // A poisoned lock means a panic while it was held; the record is still
+        // a valid value.
+        self.seal.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes what a finished call says of the seal of the context. A suspend,
+    /// a call after the suspend and a stop arm the flag that the engine reads
+    /// after a pending poll of the body.
+    fn observe<R>(&self, result: &Result<R, DurableBodyError>) {
+        match result {
+            Err(DurableBodyError::Suspend(_)) => self.suspend.arm(),
+            Err(DurableBodyError::Quarantine(
+                detail @ QuarantineDetail::DurableSuspendSwallowed { .. },
+            )) => {
+                let mut record = self.seal_record();
+                if record.swallowed.is_none() {
+                    record.swallowed = Some(detail.clone());
+                }
+                drop(record);
+                self.suspend.arm();
+            }
+            Err(DurableBodyError::WakeUpTimeLimit { step_seq }) => {
+                self.seal_record().stopped_at = Some(*step_seq);
+                self.suspend.arm();
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
 }
 
 /// The context of one durable wake-up. Cloning shares it.
@@ -126,11 +194,22 @@ impl DurableContextHandle {
     pub fn new(context: DurableContext) -> DurableContextHandle {
         DurableContextHandle {
             inner: Arc::new(ContextCell {
+                facts: BodyFacts {
+                    input: context.input().to_vec(),
+                    origin: context.origin().clone(),
+                    root_origin: context.root_origin().clone(),
+                },
                 context: Mutex::new(context),
                 latch: CallLatch::new(),
                 suspend: SuspendFlag::new(),
+                seal: StdMutex::new(SealRecord::default()),
             }),
         }
+    }
+
+    /// The facts of the wake-up at its start.
+    pub fn facts(&self) -> &BodyFacts {
+        &self.inner.facts
     }
 
     /// Takes the latch of a context call.
@@ -156,8 +235,145 @@ impl DurableContextHandle {
         self.inner.suspend.is_armed()
     }
 
+    /// Whether the context is sealed (a suspend or a stop) and no call is in
+    /// flight. A body that is pending then waits for nothing: the engine drops
+    /// it.
+    pub(crate) fn is_sealed_and_idle(&self) -> bool {
+        self.suspend_is_armed() && !self.call_is_in_flight()
+    }
+
     /// The context, behind its lock. The methods of the context calls use it.
     pub(crate) fn context(&self) -> &Mutex<DurableContext> {
         &self.inner.context
     }
+
+    /// The seal of the context, read under its lock. Waits for a call that
+    /// still runs after its awaitable was dropped.
+    async fn seal(&self) -> BodySeal {
+        let context = self.inner.context.lock().await;
+        let record = self.inner.seal_record();
+        match (record.stopped_at, context.cursor().armed_suspend()) {
+            (Some(step_seq), _) => BodySeal::Stopped { step_seq },
+            (None, Some(signal)) => BodySeal::Suspended {
+                signal: signal.clone(),
+                swallowed: record.swallowed.clone(),
+            },
+            (None, None) => BodySeal::Open,
+        }
+    }
+
+    /// The one rule of a body end: what the end of the body means, from how
+    /// the host's body ended and the seal of the context. It waits for a call
+    /// that still runs.
+    ///
+    /// Raises the defect `SuspendTokenWithoutSuspend` for a suspend end with
+    /// no suspend armed and no stop.
+    pub async fn settle_body_end(
+        &self,
+        end: HostBodyEnd,
+    ) -> Result<DurableBodyResult, DurableBodyError> {
+        settle_by_seal(end, self.seal().await)
+    }
+
+    /// The steps that the segment can still record. A synchronous read: no I/O
+    /// and no codec.
+    ///
+    /// Errors: the defect text as a quarantine when a call is in flight.
+    pub fn segment_steps_left(&self) -> Result<u32, DurableBodyError> {
+        let _in_flight = self
+            .begin_call()
+            .map_err(CallWhileAnotherRuns::body_error)?;
+        let context = self
+            .inner
+            .context
+            .try_lock()
+            .map_err(|_| CallWhileAnotherRuns.body_error())?;
+        Ok(u32::try_from(context.segment_steps_left()).unwrap_or(0))
+    }
+
+    /// Ends the segment with `carry` as the input of the next one. A
+    /// synchronous check: no I/O and no codec; the encode of the carry and its
+    /// size check run at the commit of the body end.
+    ///
+    /// Errors: `NewSegmentWithOpenSteps` while a step is open; the defect text
+    /// as a quarantine when a call is in flight.
+    pub fn new_segment(
+        &self,
+        carry: Vec<u8>,
+        target_version: Option<i16>,
+    ) -> Result<DurableBodyResult, DurableBodyError> {
+        let _in_flight = self
+            .begin_call()
+            .map_err(CallWhileAnotherRuns::body_error)?;
+        let context = self
+            .inner
+            .context
+            .try_lock()
+            .map_err(|_| CallWhileAnotherRuns.body_error())?;
+        let outcome = context.new_segment(carry, target_version);
+        self.inner.observe(&outcome);
+        outcome
+    }
+
+    /// Runs one context call to its end on a task of the wake-up, not on the
+    /// caller's future. A caller that drops its awaitable loses the answer
+    /// only: the call commits or fails as a whole, and the latch releases at
+    /// its end.
+    ///
+    /// Errors: the call's own, or the defect text as a quarantine when another
+    /// call is in flight.
+    pub(crate) async fn run_call<R, F>(&self, call: F) -> Result<R, CallError>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a mut DurableContext) -> CallFuture<'a, R> + Send + 'static,
+    {
+        let in_flight = self.begin_call()?;
+        let cell = Arc::clone(&self.inner);
+        let task = tokio::spawn(async move {
+            let _in_flight = in_flight;
+            let mut context = cell.context.lock().await;
+            let result = call(&mut context).await;
+            cell.observe(&result);
+            result
+        });
+        match task.await {
+            Ok(result) => result.map_err(CallError::Body),
+            Err(failed) => match failed.try_into_panic() {
+                Ok(payload) => std::panic::resume_unwind(payload),
+                Err(_cancelled) => Err(CallError::Body(DurableBodyError::InvalidCall(
+                    "the context call was cancelled with its runtime".to_owned(),
+                ))),
+            },
+        }
+    }
 }
+
+/// Why a context call did not answer.
+#[derive(Debug)]
+pub(crate) enum CallError {
+    /// Another call of the body was in flight: the defect of the latch.
+    AnotherCallRuns,
+    /// The call ran and failed, or the context sealed.
+    Body(DurableBodyError),
+}
+
+impl From<CallWhileAnotherRuns> for CallError {
+    fn from(_: CallWhileAnotherRuns) -> Self {
+        CallError::AnotherCallRuns
+    }
+}
+
+impl CallError {
+    /// The error that a typed method gives the body: the latch defect as a
+    /// quarantine with the text of the defect.
+    pub(crate) fn into_body_error(self) -> DurableBodyError {
+        match self {
+            CallError::AnotherCallRuns => CallWhileAnotherRuns.body_error(),
+            CallError::Body(error) => error,
+        }
+    }
+}
+
+/// The future of one context call, over the context behind its lock.
+pub(crate) type CallFuture<'a, R> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<R, DurableBodyError>> + Send + 'a>>;
