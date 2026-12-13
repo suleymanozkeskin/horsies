@@ -119,9 +119,9 @@ CREATE FUNCTION ddl_seed() RETURNS void LANGUAGE sql AS $$
     INSERT INTO horsies_retention_classes VALUES (1, 1, 1, 30, 2), (3, 2, 1, 30, 2) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_task_names VALUES (1, 1, 7, NULL, 1, 1, 2, NULL, 'ddl.seed.task') ON CONFLICT DO NOTHING;
     -- the run limits that a binding of scope 2 and of scope 3 names: a binding carries the scope of its limit
-    INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope)
-        VALUES (9301, 5, NULL, 1, 'ddl.seed.limit.field', 'tenant', 2),
-               (9302, 5, NULL, 1, 'ddl.seed.limit.creating_run', NULL, 3) ON CONFLICT DO NOTHING;
+    INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open)
+        VALUES (9301, 5, NULL, 1, 'ddl.seed.limit.field', 'tenant', 2, 1),
+               (9302, 5, NULL, 1, 'ddl.seed.limit.creating_run', NULL, 3, 1) ON CONFLICT DO NOTHING;
     INSERT INTO horsies_schedule_names SELECT k, 'ddl.seed.schedule.' || k
         FROM (SELECT generate_series(2, 13) AS k UNION ALL SELECT 40 UNION ALL SELECT 41) s ON CONFLICT DO NOTHING;
 $$;
@@ -1787,23 +1787,23 @@ $$;
 
 -- (52): run limits by key
 SELECT ddl_case('I', 'run limit: 5 places, no reuse delay', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (1, 5, NULL, 1, 'vendor-x')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (1, 5, NULL, 1, 'vendor-x', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: 0 places', 'REFUSE horsies_run_limits_max_open_range',
-    $q$INSERT INTO horsies_run_limits VALUES (2, 0, NULL, 1, 'zero')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (2, 0, NULL, 1, 'zero', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: 10,001 places (RUN_LIMIT_MAXIMUM 10,000 here)', 'REFUSE horsies_run_limits_max_open_range',
-    $q$INSERT INTO horsies_run_limits VALUES (3, 10001, NULL, 1, 'too-many')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (3, 10001, NULL, 1, 'too-many', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: 10,000 places', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (4, 10000, NULL, 1, 'many')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (4, 10000, NULL, 1, 'many', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 0', 'REFUSE horsies_run_limits_reuse_range',
-    $q$INSERT INTO horsies_run_limits VALUES (5, 5, interval '0', 1, 'reuse-zero')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (5, 5, interval '0', 1, 'reuse-zero', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 1 day', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (6, 5, interval '1 day', 1, 'rate')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (6, 5, interval '1 day', 1, 'rate', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 1 day and 1 microsecond (1-day cap dropped)', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (7, 5, interval '1 day 0.000001 seconds', 1, 'rate-over')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (7, 5, interval '1 day 0.000001 seconds', 1, 'rate-over', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: an empty name', 'REFUSE horsies_run_limits_name_length',
-    $q$INSERT INTO horsies_run_limits VALUES (8, 5, NULL, 1, '')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (8, 5, NULL, 1, '', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a second limit with the same name', 'REFUSE horsies_run_limits_name_key',
-    $q$INSERT INTO horsies_run_limits VALUES (9, 5, NULL, 1, 'vendor-x')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9, 5, NULL, 1, 'vendor-x', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'task name: a queued task that names a limit per input field', 'ACCEPT',
     $q$INSERT INTO horsies_task_names VALUES (701, 1, 7, 9301, 1, 1, 2, 2, 'limited.task')$q$);
 SELECT ddl_case('I', 'task name: a limit with no scope', 'REFUSE horsies_task_names_run_limit_shape',
@@ -3046,12 +3046,15 @@ SELECT ddl_case('L', 'L1 retention class 9001: 31 days, 2-day leaves', 'ACCEPT',
     $q$INSERT INTO horsies_retention_classes VALUES (9001, 1, 1, 31, 2)$q$);
 
 -- L2 a run limit declares WAIT (1) or REFUSE (2)
-SELECT ddl_case('L', 'L2 run limit: WAIT', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9001, 5, NULL, 1, 'l.wait')$q$);
-SELECT ddl_case('L', 'L2 run limit: REFUSE', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9002, 5, NULL, 2, 'l.refuse')$q$);
+SELECT ddl_case('L', 'L2 run limit: WAIT', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9001, 5, NULL, 1, 'l.wait', NULL, 1, 1)$q$);
+SELECT ddl_case('L', 'L2 run limit: REFUSE', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9002, 5, NULL, 2, 'l.refuse', NULL, 1, 1)$q$);
 SELECT ddl_case('L', 'L2 run limit: when_full 3', 'REFUSE horsies_run_limits_when_full_known',
-    $q$INSERT INTO horsies_run_limits VALUES (9003, 5, NULL, 3, 'l.three')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9003, 5, NULL, 3, 'l.three', NULL, 1, 1)$q$);
 SELECT ddl_case('L', 'L2 run limit: no when_full', 'REFUSE not_null:when_full',
-    $q$INSERT INTO horsies_run_limits VALUES (9004, 5, NULL, NULL, 'l.none')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9004, 5, NULL, NULL, 'l.none', NULL, 1, 1)$q$);
+SELECT ddl_case('L', 'L2 run limit: no initial_max_open', 'REFUSE not_null:initial_max_open',
+    $q$INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name)
+        VALUES (9005, 5, NULL, 1, 'l.no.seed')$q$);
 
 -- L3 the workflow versions of part L (registry foreign keys: workflow, run limit, queue)
 SELECT ddl_case('L', 'L3 version 9001 of workflow 9001', 'ACCEPT',
@@ -3524,8 +3527,8 @@ SELECT ddl_case('L', 'L18 wait edge: kind 1 to a workflow, lowest target version
 -- L19: horsies_limit_wait_cycle follows the edges of the source versions only (the newest version of each
 -- workflow and the versions that a worker serves); an edge of kind 1 to a workflow reaches the versions at or above its
 -- lowest target version. Each check looks for one named pair in the result (other rows of this check can add pairs).
-SELECT ddl_case('L', 'L19 run limit 9201 (l.cycle.own)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9201, 5, NULL, 1, 'l.cycle.own')$q$);
-SELECT ddl_case('L', 'L19 run limit 9202 (l.cycle.lowest)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9202, 5, NULL, 1, 'l.cycle.lowest')$q$);
+SELECT ddl_case('L', 'L19 run limit 9201 (l.cycle.own)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9201, 5, NULL, 1, 'l.cycle.own', NULL, 1, 1)$q$);
+SELECT ddl_case('L', 'L19 run limit 9202 (l.cycle.lowest)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9202, 5, NULL, 1, 'l.cycle.lowest', NULL, 1, 1)$q$);
 SELECT ddl_case('L', 'L19 workflow 9201', 'ACCEPT', $q$INSERT INTO horsies_workflows VALUES (9201, 2, 'l.cycle.own.workflow')$q$);
 SELECT ddl_case('L', 'L19 workflow 9202 (the parent)', 'ACCEPT', $q$INSERT INTO horsies_workflows VALUES (9202, 2, 'l.cycle.parent')$q$);
 SELECT ddl_case('L', 'L19 workflow 9203 (the child)', 'ACCEPT', $q$INSERT INTO horsies_workflows VALUES (9203, 2, 'l.cycle.child')$q$);
@@ -3621,9 +3624,9 @@ SELECT ddl_case('L', 'L20 superseded_attempts: attempt 0 refused', 'REFUSE horsi
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 4, NULL, 0, 1, 19, NULL, 1, 1, NULL, NULL)$q$);
 -- place_reuse_after > 0 (1-day cap dropped)
 SELECT ddl_case('L', 'L20 run_limits: place_reuse_after 7 days', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (9250, 5, interval '7 days', 1, 'l20.weekly')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9250, 5, interval '7 days', 1, 'l20.weekly', NULL, 1, 1)$q$);
 SELECT ddl_case('L', 'L20 run_limits: negative place_reuse_after refused', 'REFUSE horsies_run_limits_reuse_range',
-    $q$INSERT INTO horsies_run_limits VALUES (9251, 5, interval '-1 second', 1, 'l20.neg')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9251, 5, interval '-1 second', 1, 'l20.neg', NULL, 1, 1)$q$);
 -- Once.keep >= 0 + Once.forever (keep NULL, expires_at = 'infinity' on end)
 SELECT ddl_case('L', 'L20 key: Once.forever open (keep NULL, expires_at NULL)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, NULL, 1, 1, NULL)$q$);
@@ -3889,7 +3892,7 @@ SELECT ddl_case('W', 'w34 queue entry: wake-up in state 6 with its run''s next t
                     p_deadline => $x$now() + interval '1 day'$x$));
 SELECT ddl_width('wake-up entry: waiting for a limit place (state 6, its run''s next timer in deadline)', 'horsies_wake_up_queue');
 SELECT ddl_case('W', 'w35 run limit: 8-byte name, a reuse delay', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (1, 5, interval '1 second', 1, 'vendor-x')$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (1, 5, interval '1 second', 1, 'vendor-x', NULL, 1, 1)$q$);
 SELECT ddl_width('run limit: the registry row, an 8-byte name, a reuse delay', 'horsies_run_limits');
 SELECT ddl_case('W', 'w36 limit key: full, 3 waiters', 'ACCEPT',
     $q$INSERT INTO horsies_run_limit_keys VALUES (uuidv7(), NULL, 1, 5, 5, 3)$q$);
@@ -4028,7 +4031,7 @@ SELECT ddl_case('W', 'w75a wait answer: one answered member of an open wait for 
 SELECT ddl_width('wait answer: one answered member of an open wait for all, a 100-byte answer', 'horsies_workflow_run_wait_answers');
 -- the registry seed rows and run limit 1 again (the registry foreign keys of w76 to w82)
 SELECT ddl_seed();
-INSERT INTO horsies_run_limits VALUES (1, 5, NULL, 1, 'ddl.seed.limit') ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits VALUES (1, 5, NULL, 1, 'ddl.seed.limit', NULL, 1, 1) ON CONFLICT DO NOTHING;
 SELECT ddl_case('W', 'w76 queue pause', 'ACCEPT', $q$INSERT INTO horsies_queue_pauses VALUES (uuidv7(), now(), 1)$q$);
 SELECT ddl_width('queue pause: one paused queue #2', 'horsies_queue_pauses');
 SELECT ddl_case('W', 'w77 run limit growth', 'ACCEPT', $q$INSERT INTO horsies_run_limit_growths VALUES (1, uuidv7(), uuidv7())$q$);

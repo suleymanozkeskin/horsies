@@ -16,8 +16,8 @@ INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, nam
 ON CONFLICT DO NOTHING;
 INSERT INTO horsies_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) VALUES
     (1, NULL, 1, 1, 'progress'), (2, 2, NULL, 2, 'progress') ON CONFLICT DO NOTHING;
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope) VALUES
-    (1, 1, NULL, 2, 'refuse.one', 'tenant', 2), (2, 1, NULL, 1, 'wait.one', 'tenant', 2) ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open) VALUES
+    (1, 1, NULL, 2, 'refuse.one', 'tenant', 2, 1), (2, 1, NULL, 1, 'wait.one', 'tenant', 2, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name)
 VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.refused'), (5, 1, 1, 2, 1, 1, 1, 2, 'bench.waited') ON CONFLICT DO NOTHING;
@@ -374,7 +374,7 @@ DECLARE l horsies_run_limits%ROWTYPE;
 BEGIN
     SELECT * INTO l FROM horsies_run_limits WHERE name = p_name;
     IF NOT FOUND THEN
-        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope);
+        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope, p_seed);
         RETURN 'registered';
     END IF;
     IF l.place_reuse_after IS DISTINCT FROM p_reuse OR l.when_full <> p_when_full THEN
@@ -893,7 +893,7 @@ $$;
 -- edge of kind 1 to workflow A with lowest_target_version 1. A gets its edge to workflow B by the case: kind 1 with lowest_target_version 2 (B was the newest
 -- version of B when A registered), or kind 2 (no lowest version: an observed run can be of any version).
 CREATE FUNCTION z57_cycle_base(p_edge_kind smallint) RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_run_limits VALUES (11, 1, NULL, 1, 'L1'), (12, 1, NULL, 1, 'L2');
+INSERT INTO horsies_run_limits VALUES (11, 1, NULL, 1, 'L1', NULL, 1, 1), (12, 1, NULL, 1, 'L2', NULL, 1, 1);
 INSERT INTO horsies_workflows VALUES (10, 2, 'cycle.A'), (11, 2, 'cycle.B');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,

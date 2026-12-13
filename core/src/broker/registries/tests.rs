@@ -2560,8 +2560,8 @@ async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field
             client
                 .execute(
                     "INSERT INTO horsies.horsies_run_limits \
-                     (run_limit_id, max_open, when_full, name, key_field, scope) \
-                     VALUES ($1, 1, 1, $2, $3, $4)",
+                     (run_limit_id, max_open, initial_max_open, when_full, name, key_field, scope) \
+                     VALUES ($1, 1, 1, 1, $2, $3, $4)",
                     &[&id, &format!("lim.{id}"), &key_field, &scope],
                 )
                 .await

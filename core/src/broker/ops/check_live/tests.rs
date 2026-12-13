@@ -413,8 +413,9 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_run_limits (run_limit_id, max_open, when_full, name) \
-             VALUES (1, 9, 1, 'wf_limit')",
+            "INSERT INTO horsies.horsies_run_limits \
+             (run_limit_id, max_open, initial_max_open, when_full, name) \
+             VALUES (1, 9, 9, 1, 'wf_limit')",
             &[],
         )
         .await

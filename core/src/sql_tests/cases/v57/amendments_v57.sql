@@ -164,7 +164,7 @@ SELECT z57_check('L9b a registration with the same definition is accepted (the s
     z57_register_limit(1, 5, NULL, 2::smallint, 'refuse.one')
     = 'same definition; finding RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_SEED');
 SELECT z57_check('L9c the CHECK refuses a when_full outside 1 and 2',
-    z57_try($q$INSERT INTO horsies_run_limits VALUES (90, 1, NULL, 3, 'bad.when_full')$q$)
+    z57_try($q$INSERT INTO horsies_run_limits VALUES (90, 1, NULL, 3, 'bad.when_full', NULL, 1, 1)$q$)
     = 'REFUSE horsies_run_limits_when_full_known');
 
 -- L11: a place is free only when it has no holder and its reuse time has passed. REFUSE

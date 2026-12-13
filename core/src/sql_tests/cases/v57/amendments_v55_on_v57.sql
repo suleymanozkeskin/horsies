@@ -50,8 +50,8 @@ CREATE FUNCTION r_setup() RETURNS void LANGUAGE sql AS $f$
 -- the workflows of the versions 501 to 505 (the registry foreign keys)
 INSERT INTO horsies_workflows (workflow_id, form, name) VALUES (51, 2, 'r.flow_51'), (52, 2, 'r.flow_52'),
     (53, 2, 'r.flow_53'), (54, 2, 'r.flow_54'), (55, 2, 'r.flow_55');
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full) VALUES (101, 1, NULL, 'A', 1), (102, 1, NULL, 'B', 1);
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope) VALUES (103, 3, NULL, 'P', 1, NULL, 3);
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (101, 1, NULL, 'A', 1, 1), (102, 1, NULL, 'B', 1, 1);
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (103, 3, NULL, 'P', 1, NULL, 3, 1);
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name) VALUES (501, 1, 1, 101, 1, 1, 1, 1, 'r.task_a'), (502, 1, 1, 102, 1, 1, 1, 1, 'r.task_b'),
     (503, 1, 1, NULL, 1, 1, 1, NULL, 'r.task_free');
