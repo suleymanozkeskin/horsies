@@ -23,7 +23,8 @@ pub mod context_calls;
 pub mod context_handle;
 
 pub use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
+    GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
+    GraphBuilder,
 };
 pub use body_end::{settle_by_seal, BodySeal, DurableSuspendToken, HostBodyEnd};
 pub use callback_bound::{
