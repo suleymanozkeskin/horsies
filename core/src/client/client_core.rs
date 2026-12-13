@@ -111,11 +111,7 @@ impl ClientCore {
     /// refusal of a creating call on a client that turned off sends and
     /// starts; the lazy connect; [`dispatch`]. A refusal is a value. A defect
     /// panics with a [`HorsiesDefect`] payload.
-    pub async fn run<O: CoreOperation>(
-        &self,
-        op: O,
-        form: CallForm,
-    ) -> Result<O::Answer, Refusal> {
+    pub async fn run<O: CoreOperation>(&self, op: O, form: CallForm) -> Result<O::Answer, Refusal> {
         self.run_waiting(op, form, ConnectWait::ForConnectBound)
             .await
     }
@@ -144,12 +140,7 @@ impl ClientCore {
     ) -> Result<O::Answer, Refusal> {
         let subject = self.guarded_subject(O::CALL, op.target(), form)?;
         let connected = self
-            .connected(
-                O::CALL,
-                &subject,
-                O::REFUSALS,
-                ConnectWait::ForConnectBound,
-            )
+            .connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
             .await?;
         dispatch_caller(&connected, op, caller, &self.faults).await
     }
@@ -178,9 +169,8 @@ impl ClientCore {
                 subject,
                 RefusalDetail::new("this client turned off sends and starts"),
             )),
-            (SendsAndStarts::Allowed, _) | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => {
-                Ok(subject)
-            }
+            (SendsAndStarts::Allowed, _)
+            | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => Ok(subject),
         }
     }
 
@@ -209,13 +199,16 @@ impl ClientCore {
                 subject.clone(),
                 allowed,
             )),
-            Err(NotConnected::Closed) => {
-                raise_defect(DefectSubject::Call(call), DefectCause::ClientClosedDuringCall)
-            }
+            Err(NotConnected::Closed) => raise_defect(
+                DefectSubject::Call(call),
+                DefectCause::ClientClosedDuringCall,
+            ),
             Err(NotConnected::AttemptLost) => raise_defect(
                 DefectSubject::Component(CoreComponent::ClientHandle),
                 DefectCause::CorePanicked {
-                    message: BoundedText::new("the connect task of the client ended with no result"),
+                    message: BoundedText::new(
+                        "the connect task of the client ended with no result",
+                    ),
                 },
             ),
         }

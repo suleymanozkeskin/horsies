@@ -200,7 +200,7 @@ mod tests {
             ..broker("postgres://app@pool.example/horsies")
         };
         let manifest = producer_manifest(&config, &AppDatabases::none())
-        .expect("the settings are inside the bounds");
+            .expect("the settings are inside the bounds");
         let database = &manifest.database;
         assert_eq!(
             database.database_url.expose(),
@@ -250,11 +250,8 @@ mod tests {
                 "max_overflow",
             ),
         ] {
-            let refused = producer_manifest(
-                &config,
-                    &AppDatabases::none(),
-            )
-            .expect_err("the value is outside the bounds");
+            let refused = producer_manifest(&config, &AppDatabases::none())
+                .expect_err("the value is outside the bounds");
             assert_eq!(refused.len(), 1);
             assert_eq!(refused[0].field(), field);
             assert_eq!(
@@ -273,11 +270,8 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
             ..broker("postgresql://db/horsies")
         };
-        let refused = producer_manifest(
-            &config,
-            &AppDatabases::none(),
-        )
-        .expect_err("zero milliseconds are outside the bound");
+        let refused = producer_manifest(&config, &AppDatabases::none())
+            .expect_err("zero milliseconds are outside the bound");
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].field(), "tcp_user_timeout.milliseconds");
         assert_eq!(refused[0].code(), HorsiesErrorCode::ConfigInvalidKeepalive);
@@ -291,11 +285,8 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
             ..broker("postgresql://db/horsies")
         };
-        let refused = producer_manifest(
-            &config,
-            &AppDatabases::none(),
-        )
-        .expect_err("three values are outside their bounds");
+        let refused = producer_manifest(&config, &AppDatabases::none())
+            .expect_err("three values are outside their bounds");
         let fields: Vec<&str> = refused.iter().map(DatabaseSettingRefused::field).collect();
         assert_eq!(
             fields,
@@ -309,11 +300,8 @@ mod tests {
             pool_size: 123_456,
             ..broker("postgresql://db/horsies")
         };
-        let refused = producer_manifest(
-            &config,
-            &AppDatabases::none(),
-        )
-        .expect_err("the value is outside the bounds");
+        let refused = producer_manifest(&config, &AppDatabases::none())
+            .expect_err("the value is outside the bounds");
         assert!(!refused[0].cause().contains("123456"));
     }
 }

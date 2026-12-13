@@ -14,10 +14,11 @@ use futures::FutureExt;
 
 use super::*;
 use crate::broker::migrations::install_lock_key;
+use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::client::{
-    ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread, LogFormat,
-    MetricsPort, OtlpEndpoint, TelemetrySettings,
+    ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
+    LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::rerun::{CallerResult, CallerStatement, SqlStateOf};
@@ -25,7 +26,6 @@ use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use crate::operations::{sealed, CallCopy, CallOrigin, LostReplyRepair, OperationFuture};
 use crate::refusal::{RefusalCode, SubjectTarget};
-use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
@@ -86,7 +86,11 @@ pub(crate) fn app_code() -> AppCode {
     })
 }
 
-pub(crate) fn checked_on(config: PostgresConfig, sends: SendsAndStarts, worker: WorkerChoice) -> CheckedClient {
+pub(crate) fn checked_on(
+    config: PostgresConfig,
+    sends: SendsAndStarts,
+    worker: WorkerChoice,
+) -> CheckedClient {
     let data = ClientConfigData {
         database: config.clone(),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
@@ -362,7 +366,10 @@ async fn a_first_call_connects_and_a_later_call_runs_on_the_same_connection() {
     let client = client_on(database.url());
     assert!(is_not_connected(&client));
 
-    let first = client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    let first = client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
     let second = client.run(ProbeWait, CallForm::Async).await.expect("runs");
 
     assert_eq!(first, second);
@@ -581,7 +588,10 @@ async fn a_call_after_close_is_the_client_used_after_close_defect() {
 async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
     let database = TestDatabase::create().await;
     let client = client_on(database.url());
-    client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
 
     let outcome = client.close().await;
 
@@ -606,7 +616,10 @@ async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
 async fn a_write_in_flight_ends_before_the_pools_close() {
     let database = TestDatabase::create().await;
     let client = Arc::new(client_on(database.url()));
-    client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
     let ended = Arc::new(AtomicBool::new(false));
     let write = tokio::spawn({
         let client = Arc::clone(&client);
@@ -639,7 +652,10 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
 async fn a_wait_in_flight_at_close_ends_with_the_client_closed_during_call_defect() {
     let database = TestDatabase::create().await;
     let client = Arc::new(client_on(database.url()));
-    client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
     let waiting = tokio::spawn({
         let client = Arc::clone(&client);
         async move { defect_of(client.run(WaitsForClose, CallForm::Async)).await }
@@ -710,16 +726,16 @@ async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect
     let database = TestDatabase::create().await;
     let client = client_on(database.url());
 
-    let defect = defect_of(client.run(
-        ProbeWait,
-        CallForm::Blocking(HostLoopOnThread::LoopRuns),
-    ))
-    .await
-    .expect("the guard raises");
+    let defect = defect_of(client.run(ProbeWait, CallForm::Blocking(HostLoopOnThread::LoopRuns)))
+        .await
+        .expect("the guard raises");
 
     assert_eq!(defect.cause, DefectCause::BlockingClientOnEventLoop);
     assert_eq!(defect.subject, DefectSubject::Call(CallName::Wait));
-    assert!(is_not_connected(&client), "the guard ran before the connect");
+    assert!(
+        is_not_connected(&client),
+        "the guard ran before the connect"
+    );
     database.drop().await;
 }
 
@@ -848,10 +864,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
     let database = TestDatabase::create().await;
     let client = client_on(database.url());
 
-    let (origin, copy) = client
-        .run(ReadsMode, CallForm::Async)
-        .await
-        .expect("runs");
+    let (origin, copy) = client.run(ReadsMode, CallForm::Async).await.expect("runs");
 
     assert_eq!(origin, CallOrigin::App);
     assert_eq!(copy, CallCopy::First);
@@ -885,11 +898,9 @@ async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
     let database = TestDatabase::create().await;
     let client = client_on(database.url());
 
-    let defect = defect_of(async {
-        client.register_notice_handler(|_set| Ok(()))
-    })
-    .await
-    .expect("the registration raises");
+    let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
+        .await
+        .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerWithoutWorker);
     database.drop().await;
@@ -910,11 +921,9 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
     let taken = client.take_notice_handlers().expect("the set is open");
     assert_eq!(taken.len(), 1);
 
-    let defect = defect_of(async {
-        client.register_notice_handler(|_set| Ok(()))
-    })
-    .await
-    .expect("the registration raises");
+    let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
+        .await
+        .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerAfterServeStarted);
     assert!(client.take_notice_handlers().is_none());

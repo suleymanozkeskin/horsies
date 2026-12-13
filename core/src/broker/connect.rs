@@ -41,18 +41,16 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::client_family::{
     admit_family_on, ClientFamily, FamilyCheckError, FamilyCheckFailure, FamilyMismatch,
 };
-use crate::broker::migrations::chain::{ChainRefusal, ShippedChain};
-use crate::broker::migrations::{shipped_chain, SchemaContent};
-use crate::client::ConnectInputs;
 use crate::broker::core_rows::StatementLog;
-use crate::core::PostgresConfig;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
     READ_INSTALLATION,
 };
+use crate::broker::migrations::chain::{ChainRefusal, ShippedChain};
 use crate::broker::migrations::{
     install_schema_on, InstallLockPlan, InstallRan, SchemaInstallError,
 };
+use crate::broker::migrations::{shipped_chain, SchemaContent};
 use crate::broker::pools::{
     CloseOutcome, CoreHandle, OpenPools, PoolProfile, PoolSettingsError, SessionPool,
 };
@@ -60,6 +58,8 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
+use crate::client::ConnectInputs;
+use crate::core::PostgresConfig;
 use crate::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
     TypedStatement,
@@ -348,9 +348,11 @@ const fn is_transient(transience: Transience) -> bool {
 /// the caller's environment. Pure.
 fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
     match error {
-        PoolSettingsError::Environment(cause) => ProcessConnectError::ConnectionSettingsUnreadable {
-            source: ConnectionSettingsSource::Environment(cause),
-        },
+        PoolSettingsError::Environment(cause) => {
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::Environment(cause),
+            }
+        }
         PoolSettingsError::Plan { role, cause } => {
             ProcessConnectError::ConnectionSettingsUnreadable {
                 source: ConnectionSettingsSource::Plan { role, cause },
@@ -368,9 +370,7 @@ fn chain_error(refusal: ChainRefusal) -> ProcessConnectError {
         ChainRefusal::Older { stored, own } => ProcessConnectError::SchemaOlder { stored, own },
         ChainRefusal::Newer { stored, own } => ProcessConnectError::SchemaNewer { stored, own },
         ChainRefusal::Edited { version, .. } => ProcessConnectError::SchemaEdited { version },
-        ChainRefusal::NotOwnChain { content } => {
-            ProcessConnectError::SchemaNotOwnChain { content }
-        }
+        ChainRefusal::NotOwnChain { content } => ProcessConnectError::SchemaNotOwnChain { content },
     }
 }
 
@@ -466,13 +466,15 @@ pub(crate) async fn connect_until_stopped(
         None => Ok(ConnectEnd::Stopped {
             pools: core.close().await,
         }),
-        Some(Ok((installation, schema))) => Ok(ConnectEnd::Connected(Box::new(ProcessConnection {
-            core,
-            listener,
-            installation,
-            schema,
-            log,
-        }))),
+        Some(Ok((installation, schema))) => {
+            Ok(ConnectEnd::Connected(Box::new(ProcessConnection {
+                core,
+                listener,
+                installation,
+                schema,
+                log,
+            })))
+        }
         Some(Err(error)) => {
             let _closed: CloseOutcome = core.close().await;
             Err(error)

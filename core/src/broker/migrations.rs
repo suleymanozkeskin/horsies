@@ -70,8 +70,8 @@ pub(crate) mod chain;
 pub(crate) mod proof;
 mod schema_refusal;
 
-use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigration};
 pub(crate) use chain::StoredMigration;
+use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigration};
 use proof::{InstallLockHeld, SchemaChange};
 pub use schema_refusal::{SchemaContent, SchemaRefusal};
 

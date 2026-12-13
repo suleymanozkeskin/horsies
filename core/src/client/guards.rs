@@ -14,9 +14,7 @@
 use crate::client::{CallForm, HostLoopOnThread};
 use crate::host::in_host_callback;
 use crate::refusal::DefectCause;
-use crate::worker::executor::child_host::{
-    process_role, thread_role, ProcessRole, ThreadRole,
-};
+use crate::worker::executor::child_host::{process_role, thread_role, ProcessRole, ThreadRole};
 
 /// Whether a tokio runtime is current on the calling thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

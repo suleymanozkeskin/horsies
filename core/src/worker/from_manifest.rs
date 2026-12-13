@@ -144,10 +144,10 @@ use crate::broker::registries::{
     RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
     WorkflowVersionDeclaration,
 };
+use crate::client::ConnectInputsRefused;
 use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::core::history::errors::HistoryError;
 use crate::core::value_codec::ValueCodec;
-use crate::client::ConnectInputsRefused;
 use crate::core::PostgresConfigError;
 use crate::db::CheckoutFailure;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};

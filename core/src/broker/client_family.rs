@@ -321,11 +321,9 @@ enum ChainRead {
 /// The admission of the chain `chain` for a build that ships `shipped`. Pure.
 fn admit_chain(chain: ChainRead, shipped: &ShippedChain) -> Result<(), FamilyCheckError> {
     match chain {
-        ChainRead::NoChainTable => Err(FamilyCheckError::ChainRefused(
-            ChainRefusal::NotOwnChain {
-                content: SchemaContent::NoChainTable,
-            },
-        )),
+        ChainRead::NoChainTable => Err(FamilyCheckError::ChainRefused(ChainRefusal::NotOwnChain {
+            content: SchemaContent::NoChainTable,
+        })),
         ChainRead::Rows(rows) => match classify_chain(&rows, shipped) {
             ChainState::Current => Ok(()),
             ChainState::Refused(refusal) => Err(FamilyCheckError::ChainRefused(refusal)),

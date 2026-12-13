@@ -47,7 +47,10 @@ fn a_stored_prefix_of_the_shipped_chain_is_older() {
 
 #[test]
 fn a_stored_version_above_the_newest_shipped_version_is_newer() {
-    let state = classify_chain(&[stored(1, 10), stored(2, 20), stored(3, 30)], &two_versions());
+    let state = classify_chain(
+        &[stored(1, 10), stored(2, 20), stored(3, 30)],
+        &two_versions(),
+    );
     assert_eq!(
         state,
         ChainState::Refused(ChainRefusal::Newer { stored: 3, own: 2 })

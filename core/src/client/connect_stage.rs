@@ -185,12 +185,7 @@ pub(crate) struct ClientShared {
 fn start_attempt(shared: &Arc<ClientShared>, call: CallName) -> ConnectAttempt {
     let (sender, receiver) = watch::channel(ConnectResult::Pending);
     let stop = CancellationToken::new();
-    let task = tokio::spawn(run_attempt(
-        Arc::clone(shared),
-        call,
-        stop.clone(),
-        sender,
-    ));
+    let task = tokio::spawn(run_attempt(Arc::clone(shared), call, stop.clone(), sender));
     ConnectAttempt {
         stop,
         task,
@@ -255,7 +250,9 @@ async fn settle_connected(
             let closed = connected.close_own_pools().await;
             let pools = match closed {
                 crate::client::connected::OwnPoolsClosed::Closed(outcome) => outcome,
-                crate::client::connected::OwnPoolsClosed::NoneOwned => PoolsCloseOutcome::AlreadyIdle,
+                crate::client::connected::OwnPoolsClosed::NoneOwned => {
+                    PoolsCloseOutcome::AlreadyIdle
+                }
             };
             (
                 ConnectResult::StoppedByClose,

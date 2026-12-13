@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::catalog::InvalidCallCode;
 use crate::client::client_core::raise_defect;
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, ClientCore, WorkerChoice};
@@ -24,7 +25,6 @@ use crate::refusal::{
     CallField, DefectCause, DefectSubject, Refusal, RefusalDetail, RefusalKind, RefusalSubject,
     SubjectTarget,
 };
-use crate::catalog::InvalidCallCode;
 use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
 

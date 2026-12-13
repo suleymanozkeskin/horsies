@@ -56,10 +56,10 @@ fn deploy_code_of(error: ProcessConnectError) -> Option<DeployCode> {
 /// The deploy code of the install refusal inside `error`: the installing
 /// connect is a worker connect, so the app conversion does not apply to it.
 fn install_deploy_code_of(error: &ProcessConnectError) -> Option<DeployCode> {
-    match error {
-        ProcessConnectError::SchemaInstall(install) => install.deploy_code(),
-        other => panic!("not an install refusal: {other:?}"),
-    }
+    let ProcessConnectError::SchemaInstall(install) = error else {
+        panic!("not an install refusal: {error:?}");
+    };
+    install.deploy_code()
 }
 
 async fn connect_worker(url: &str) -> Result<ProcessConnection, ProcessConnectError> {
@@ -191,6 +191,27 @@ fn each_process_kind_plans_its_pools_schema_step_and_listener() {
     );
 }
 
+/// The settings and the chain refusals of an app never clear.
+#[test]
+fn an_unreadable_setting_and_each_chain_refusal_of_an_app_are_not_retryable() {
+    let cases = [
+        ProcessConnectError::ConnectionSettingsUnreadable {
+            source: ConnectionSettingsSource::Environment(EnvironmentError::NotUnicode {
+                name: "PGPASSWORD",
+            }),
+        },
+        ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
+        ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+        ProcessConnectError::SchemaEdited { version: 1 },
+        ProcessConnectError::SchemaNotOwnChain {
+            content: SchemaContent::NoChainTable,
+        },
+    ];
+    for error in cases {
+        assert!(!error.is_retryable(), "{error}");
+    }
+}
+
 /// Each step error keeps the retry rule of its cause: settings, a family
 /// refusal and a missing installation never clear; a held install lock and
 /// an interrupted check do; a newer chain and another family at the install
@@ -198,27 +219,6 @@ fn each_process_kind_plans_its_pools_schema_step_and_listener() {
 #[test]
 fn each_step_error_keeps_the_retry_rule_of_its_cause() {
     let cases = [
-        (
-            ProcessConnectError::ConnectionSettingsUnreadable {
-                source: ConnectionSettingsSource::Environment(EnvironmentError::NotUnicode { name: "PGPASSWORD" }),
-            },
-            false,
-        ),
-        (
-            ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
-            false,
-        ),
-        (
-            ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
-            false,
-        ),
-        (ProcessConnectError::SchemaEdited { version: 1 }, false),
-        (
-            ProcessConnectError::SchemaNotOwnChain {
-                content: SchemaContent::NoChainTable,
-            },
-            false,
-        ),
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
                 SchemaRefusal::SchemaNewer {
@@ -334,6 +334,11 @@ fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
         let text = error.to_string();
         assert_eq!(deploy_code_of(error), code, "{text}");
     }
+}
+
+/// The refusals of the install of a worker connect have their deploy codes.
+#[test]
+fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
     let installs = [
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
@@ -643,7 +648,10 @@ async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str)
         matches!(&reading, ProcessConnectError::NoClientFamily),
         "{state}: {reading:?}"
     );
-    assert!(!installing.is_retryable() && !reading.is_retryable(), "{state}");
+    assert!(
+        !installing.is_retryable() && !reading.is_retryable(),
+        "{state}"
+    );
     assert_eq!(
         install_deploy_code_of(&installing),
         Some(DeployCode::DatabaseSchemaNotOwnChain),
@@ -703,12 +711,7 @@ async fn a_stored_family_that_its_check_refuses_fails_each_connect_loud() {
         async move { connect_worker(&url).await.map(|_connected| ()) }
     })
     .await;
-    let reading = tokio::spawn(async move {
-        connect_app(&url)
-            .await
-            .map(|_connected| ())
-    })
-    .await;
+    let reading = tokio::spawn(async move { connect_app(&url).await.map(|_connected| ()) }).await;
     for (connect, joined) in [("installing", installing), ("reading", reading)] {
         match joined {
             Err(failure) if failure.is_panic() => {}
@@ -805,9 +808,7 @@ async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_li
     let database = TestDatabase::create().await;
     let before = baseline_rows(&database).await;
 
-    let connection = connect_app(database.url())
-        .await
-        .expect("the app connects");
+    let connection = connect_app(database.url()).await.expect("the app connects");
 
     assert_eq!(connection.schema(), SchemaStepOutcome::NotRun);
     assert_eq!(

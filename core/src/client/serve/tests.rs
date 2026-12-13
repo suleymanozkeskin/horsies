@@ -12,9 +12,7 @@ use super::*;
 use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
-use crate::client::client_core::tests::{
-    app_code, checked_on, empty_definitions, small_config,
-};
+use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts};
 use crate::events::FeedNotice;
 use crate::refusal::RefusalCode;
@@ -67,10 +65,7 @@ fn worker_manifest_on(url: &str, command: &ChildCommand) -> crate::worker_manife
     parsed(&document)
 }
 
-fn client_with_worker(
-    url: &str,
-    command: &ChildCommand,
-) -> ClientCore {
+fn client_with_worker(url: &str, command: &ChildCommand) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
         database: config.clone(),
@@ -176,10 +171,7 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         loop {
             let rows = database
                 .client()
-                .query_opt(
-                    "SELECT version FROM horsies.horsies_migrations",
-                    &[],
-                )
+                .query_opt("SELECT version FROM horsies.horsies_migrations", &[])
                 .await;
             if let Ok(Some(row)) = rows {
                 break row.get::<_, i64>(0);
@@ -197,9 +189,15 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         .expect("the serve task ends")
         .expect("the worker started");
     assert!(
-        matches!(ended, WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_)),
+        matches!(
+            ended,
+            WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_)
+        ),
         "{ended:?}"
     );
-    assert!(client.take_notice_handlers().is_none(), "serve took the set");
+    assert!(
+        client.take_notice_handlers().is_none(),
+        "serve took the set"
+    );
     database.drop().await;
 }

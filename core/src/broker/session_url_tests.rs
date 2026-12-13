@@ -13,8 +13,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::broker::connect::{connect_process, ConnectingProcess, ProcessConnectError};
-use crate::broker::SessionCheckFailure;
 use crate::broker::PoolProfile;
+use crate::broker::SessionCheckFailure;
 use crate::client::ConnectInputs;
 use crate::core::config::PostgresConfig;
 use crate::db::LoopWork;

@@ -45,14 +45,14 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::PoolProfile;
-use crate::client::ConnectInputs;
 use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
     register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::broker::PoolProfile;
 use crate::catalog::engine_written_error_codes;
+use crate::client::ConnectInputs;
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
