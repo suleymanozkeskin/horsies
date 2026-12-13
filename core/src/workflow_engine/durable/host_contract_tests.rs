@@ -316,8 +316,8 @@ async fn a_select_that_drops_a_pending_call_and_calls_again_is_quarantined_befor
                 _ = or_pend(first) => {}
                 () = std::future::ready(()) => {}
             }
-            let second = ctx.now().await;
-            or_pend(second).await?;
+            let _second = ctx.now().await;
+            std::future::pending::<()>().await;
             Ok(DurableBodyResult::Completed(b"not reached".to_vec()))
         })
     };
@@ -569,32 +569,38 @@ async fn an_oversized_carry_quarantines_as_raised_at_the_commit() {
 async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
-        Box::pin(async move {
-            let handle = DurableHandle {
-                step_seq: 1,
-                kind: DurableStepKind::QueuedTask,
-                task_run_id: None,
-                child_workflow_run_id: None,
-            };
-            let none = ctx.stop_steps(Vec::new()).await;
-            assert!(
-                matches!(none, Err(DurableBodyError::InvalidCall(_))),
-                "{none:?}"
-            );
-            let many = ctx.stop_steps(vec![handle; 1_001]).await;
-            assert!(
-                matches!(many, Err(DurableBodyError::InvalidCall(_))),
-                "{many:?}"
-            );
-            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
-        })
+    let refusals = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let refusals = Arc::clone(&refusals);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let refusals = Arc::clone(&refusals);
+            Box::pin(async move {
+                let handle = DurableHandle {
+                    step_seq: 1,
+                    kind: DurableStepKind::QueuedTask,
+                    task_run_id: None,
+                    child_workflow_run_id: None,
+                };
+                let none = ctx.stop_steps(Vec::new()).await;
+                let many = ctx.stop_steps(vec![handle; 1_001]).await;
+                *refusals.lock().expect("the refusal lock") = vec![none, many];
+                Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+            })
+        }
     };
     let report = run_hosted(&fx, &begin(&fx).await, &body).await;
     assert!(matches!(
         report.outcome,
         DurableTurnOutcome::Completed { .. }
     ));
+    for refusal in refusals.lock().expect("the refusal lock").iter() {
+        match refusal {
+            Err(DurableBodyError::InvalidCall(text)) => {
+                assert!(text.contains("1..=1000"), "{text}");
+            }
+            other => panic!("the call is refused as invalid: {other:?}"),
+        }
+    }
     assert!(journal(&fx, run).await.is_empty());
     assert_eq!(crate::core::defaults::STOP_STEPS_MAXIMUM, 1_000);
 }
@@ -671,18 +677,31 @@ async fn the_wire_entry_gives_the_same_journal_as_the_typed_methods() {
 async fn the_wire_entry_replies_suspended_then_stopped_after_a_suspend() {
     let fx = DurableFixture::new().await;
     let _run = fx.start_parent(b"{}").await;
-    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
-        Box::pin(async move {
-            let first = ctx
-                .dispatch_wire(ContextCall::RunStep(echo_request()))
-                .await;
-            assert!(matches!(first, ContextReply::Suspended), "{first:?}");
-            let after = ctx.dispatch_wire(ContextCall::Now).await;
-            assert!(matches!(after, ContextReply::Stopped), "{after:?}");
-            std::future::pending().await
-        })
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let replies = Arc::clone(&replies);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let replies = Arc::clone(&replies);
+            Box::pin(async move {
+                let first = ctx
+                    .dispatch_wire(ContextCall::RunStep(echo_request()))
+                    .await;
+                let after = ctx.dispatch_wire(ContextCall::Now).await;
+                *replies.lock().expect("the reply lock") = vec![first, after];
+                std::future::pending().await
+            })
+        }
     };
     let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    let seen = replies.lock().expect("the reply lock");
+    assert!(
+        matches!(seen[0], ContextReply::Suspended),
+        "the call that suspends: {seen:?}"
+    );
+    assert!(
+        matches!(seen[1], ContextReply::Stopped),
+        "the call after the suspend: {seen:?}"
+    );
     assert!(matches!(
         report.outcome,
         DurableTurnOutcome::Quarantined {
