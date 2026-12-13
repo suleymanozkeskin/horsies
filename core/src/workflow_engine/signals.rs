@@ -49,12 +49,14 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::value_codec::{digest_plain_bytes, ValueCodec, ValueCodecError};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
 };
+use crate::refusal::CallField;
 
 pub(crate) use apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome, StoredSignalRequest,
@@ -262,6 +264,24 @@ pub enum SignalValidationError {
     DedupKeyLength { bytes: usize },
     #[error("request id {request_id} is not a client UUIDv7")]
     RequestIdNotUuid7 { request_id: Uuid },
+}
+
+impl SignalValidationError {
+    /// The v9 code and the argument of the refusal. Pure.
+    pub fn invalid_call(&self) -> (InvalidCallCode, CallField) {
+        match self {
+            Self::SignalNameLength { .. } | Self::SignalNameReserved => {
+                (InvalidCallCode::NameInvalid, CallField::Payload)
+            }
+            Self::MatchKeyLength { .. } => {
+                (InvalidCallCode::TextSizeOutOfRange, CallField::MatchKey)
+            }
+            Self::DedupKeyLength { .. } => {
+                (InvalidCallCode::TextSizeOutOfRange, CallField::DedupKey)
+            }
+            Self::RequestIdNotUuid7 { .. } => (InvalidCallCode::TextFormMalformed, CallField::Run),
+        }
+    }
 }
 
 /// Validates one signal request and computes its digests. Pure.

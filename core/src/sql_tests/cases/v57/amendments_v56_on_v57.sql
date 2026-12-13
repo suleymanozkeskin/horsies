@@ -392,8 +392,8 @@ SELECT y56_check('Q1 the route of an attempt names a paused queue: the sibling c
 DELETE FROM horsies_queue_pauses WHERE queue_id = 1;
 
 \echo '== R: the run limit order with the three lists'
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full) VALUES (12, 1, NULL, 'L', 1);
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope) VALUES (11, 1, NULL, 'P', 1, NULL, 3);
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (12, 1, NULL, 'L', 1, 1);
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (11, 1, NULL, 'P', 1, NULL, 3, 1);
 INSERT INTO horsies_workflows VALUES (10, 2, 'r.self'), (11, 2, 'r.sender'), (12, 2, 'r.sent'), (13, 2, 'r.replier'),
     (14, 2, 'r.signal_waiter');
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,

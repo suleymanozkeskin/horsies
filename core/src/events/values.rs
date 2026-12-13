@@ -2,7 +2,7 @@
 //!
 //! Each closed type derives `EventSchema`. The core's own closed types that
 //! events hold as they are derive it where they are defined: `Execution`,
-//! `StopReason`, `ShortageErrno`, and the metric label sets that an event
+//! `ShortageErrno`, and the metric label sets that an event
 //! field shares (`ReleaseReason`, `ReplaceReason`, `RecoveryAction` of
 //! `telemetry::labels`). Pure: no I/O.
 

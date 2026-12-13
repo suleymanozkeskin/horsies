@@ -53,6 +53,7 @@ fn default_cluster_settings() -> ClusterSettingsDeclaration {
         incident_record_days: 30,
         request_record_days: 30,
         batches_at_once: 4,
+        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 
@@ -504,6 +505,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             incident_record_days: 21,
             request_record_days: 7,
             batches_at_once: 16,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
 
@@ -2558,8 +2560,8 @@ async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field
             client
                 .execute(
                     "INSERT INTO horsies.horsies_run_limits \
-                     (run_limit_id, max_open, when_full, name, key_field, scope) \
-                     VALUES ($1, 1, 1, $2, $3, $4)",
+                     (run_limit_id, max_open, initial_max_open, when_full, name, key_field, scope) \
+                     VALUES ($1, 1, 1, 1, $2, $3, $4)",
                     &[&id, &format!("lim.{id}"), &key_field, &scope],
                 )
                 .await

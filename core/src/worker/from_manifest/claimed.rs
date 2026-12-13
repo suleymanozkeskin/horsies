@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 
 use crate::broker::registries::ExecutionMode;
+use crate::core::task::fencing::operation_chain_root;
 use crate::events::{RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::claim_pass::PreparedBegunAttempt;
@@ -125,6 +126,10 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
             None => StoredTraceId::NoTraceId,
         },
         tree_root: attempt.tree_root,
+        operation_chain_root: operation_chain_root(
+            attempt.rerun_root_task_run_id,
+            attempt.task_run_id,
+        ),
     }
 }
 

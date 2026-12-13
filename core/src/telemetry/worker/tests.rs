@@ -193,6 +193,7 @@ fn claimed_task(execution: Execution) -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(7),
         tree_root: uuid::Uuid::from_u128(7),
+        operation_chain_root: uuid::Uuid::from_u128(7),
         task_name: "app.tasks.send_email".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),

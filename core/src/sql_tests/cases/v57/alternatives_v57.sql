@@ -383,7 +383,7 @@ ALTER TABLE horsies_operator_commands DROP CONSTRAINT horsies_operator_commands_
         OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 20) AND answer = 1));  -- kinds
 SELECT alt_case('no run limit change command (kind 19)', 'REFUSE horsies_operator_commands_answer_by_kind',
     $q$INSERT INTO horsies_operator_commands VALUES (uuidv7(), NULL, NULL, now(), 1, NULL, 19, 1, NULL, 'r')$q$);
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name) VALUES (1, 1, NULL, 1, 'alt.limit');  -- the run limit of the growth row (registry foreign key)
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, initial_max_open) VALUES (1, 1, NULL, 1, 'alt.limit', 1);  -- the run limit of the growth row (registry foreign key)
 SELECT alt_case('the growth row of a registration that raises max_open stays', 'ACCEPT',
     $q$INSERT INTO horsies_run_limit_growths VALUES (1, uuidv7(), NULL)$q$);
 ROLLBACK;

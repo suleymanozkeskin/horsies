@@ -17,9 +17,9 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
-use crate::catalog::InvalidCallCode;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 
 /// The deadline of a step's task run, resolved at the step's due time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +47,11 @@ impl ResolvedStepDeadline {
 
 /// The deadline of a step due at `due_at`. Errors: a deadline at or before
 /// the due time, the refusal of the send's rule
-/// (`DEADLINE_NOT_AFTER_DUE_TIME`), with its text. Pure.
+/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
 pub(super) fn resolve_step_deadline(
     deadline: Option<TaskSendDeadline>,
     due_at: DateTime<Utc>,
-) -> Result<ResolvedStepDeadline, String> {
+) -> Result<ResolvedStepDeadline, InvalidDurableCall> {
     let (instant, scope) = match deadline {
         None => return Ok(ResolvedStepDeadline::NoDeadline),
         Some(TaskSendDeadline::At { instant, scope }) => (Some(instant), scope),
@@ -67,10 +67,7 @@ pub(super) fn resolve_step_deadline(
     };
     match instant {
         Some(instant) if instant > due_at => Ok(ResolvedStepDeadline::At { instant, scope }),
-        Some(_) | None => Err(format!(
-            "{}: the step deadline is not after its due time {due_at}",
-            InvalidCallCode::DeadlineNotAfterDueTime.as_str()
-        )),
+        Some(_) | None => Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
     }
 }
 
@@ -123,9 +120,9 @@ mod tests {
             })
         );
         let refused = at(due).expect_err("a deadline at the due time");
-        assert!(
-            refused.starts_with("DEADLINE_NOT_AFTER_DUE_TIME"),
-            "{refused}"
+        assert_eq!(
+            refused,
+            InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due }
         );
         assert!(resolve_step_deadline(
             Some(TaskSendDeadline::AfterDue {

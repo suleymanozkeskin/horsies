@@ -188,3 +188,55 @@ async fn a_version_of_zero_or_above_the_signed_sixteen_bit_maximum_is_refused_on
         assert_eq!(invalid_call_of(&record), ("COUNT_OUT_OF_RANGE", "version"));
     }
 }
+
+#[tokio::test]
+async fn a_cancel_that_names_another_task_than_the_run_is_refused_with_the_task_found_and_cancels_nothing(
+) {
+    let fixture = WireFixture::new().await;
+    let run = fixture.send_task_run("plain_task", b"{}").await;
+    let args = |expected: &str| json!({"run": run.uuid().to_string(), "expected": expected, "scope": "STOP_IF_RUNNING", "reason": REASON});
+    let record = refused(
+        fixture
+            .call("cancel_task_run", args("another_task"), &[])
+            .await,
+    );
+    assert_eq!(record["class"], "RunOfAnotherDefinition");
+    assert_eq!(record["found"]["name"], "plain_task");
+    assert_eq!(record["found"]["name_kind"], "TASK");
+    let (answer, _) = answered(
+        fixture
+            .call("cancel_task_run", args("plain_task"), &[])
+            .await,
+    );
+    assert_eq!(answer["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn a_command_on_a_workflow_run_that_names_another_workflow_is_refused_and_writes_nothing() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let args =
+        |expected: &str| json!({"run": run.to_string(), "expected": expected, "reason": REASON});
+    let record = refused(call(&client, "pause_workflow_run", args("wf.other"), &[]).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition");
+    assert_eq!(record["found"]["name"], "wf.main");
+    assert_eq!(record["found"]["name_kind"], "WORKFLOW");
+    let (paused, _) = answered(call(&client, "pause_workflow_run", args("wf.main"), &[]).await);
+    assert_eq!(paused["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn an_end_request_that_names_another_workflow_is_refused_and_one_that_names_its_workflow_applies(
+) {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    let args = |expected: &str| json!({"run": run.to_string(), "expected": expected, "window": MINUTE_MICROS, "reason": REASON});
+    let record = refused(call(&client, "request_workflow_end", args("dur.other"), &[]).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition");
+    assert_eq!(record["found"]["name"], "dur.wire");
+    let (recorded, _) =
+        answered(call(&client, "request_workflow_end", args("dur.wire"), &[]).await);
+    assert_eq!(recorded["effect"], "APPLIED");
+}

@@ -18,6 +18,7 @@ use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
 use crate::client::Connected;
 use crate::operations::commands::support::{issuer_of, no_op_time, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
+use crate::operations::reads::check_workflow_run_target;
 use crate::operations::{CallMode, CallSite};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, Failure, RefusalOf, RunId};
@@ -49,6 +50,7 @@ pub(super) async fn run_lifecycle(request: LifecycleRequest<'_>) -> Result<Comma
         facts,
         action,
     } = request;
+    check_workflow_run_target(on, site.call, facts.run, &facts.expected).await?;
     let pools = open_pools(on, site)?;
     let log = on.statement_log();
     let target = match locate_workflow_run(pools.main(), log, facts.run.uuid()).await {

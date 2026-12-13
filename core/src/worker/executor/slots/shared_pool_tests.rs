@@ -20,8 +20,7 @@ use crate::worker::executor::protocol::{
     ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
     PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, RssReading, RunEnd,
     RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
-    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskSendPool, TaskTimeoutMs,
-    ThreadSeats,
+    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskTimeoutMs, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
@@ -130,6 +129,7 @@ fn claimed(execution: ExecutionClass) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
         tree_root: Uuid::parse_str(TASK).unwrap(),
+        operation_chain_root: Uuid::parse_str(TASK).unwrap(),
         task_name: "app.tasks.shared".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -163,7 +163,6 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
             seats: AsyncSeats::new(2).unwrap(),
             pool: child_pool(),
             executor_threads: ExecutorThreads::new(2).unwrap(),
-            task_send_pool: TaskSendPool::new(1).unwrap(),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
                 super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
             )
@@ -175,7 +174,6 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
         SharedChildKindOfTest::Thread => ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(2).unwrap(),
             pool: child_pool(),
-            task_send_pool: TaskSendPool::new(1).unwrap(),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
                 super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
             )
@@ -265,6 +263,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             begun_at: task.begun_at,
             retention_class_id: task.retention_class_id,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: task.origin,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),

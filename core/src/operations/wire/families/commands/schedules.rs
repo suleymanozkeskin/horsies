@@ -29,7 +29,9 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     RetentionFamily, RetentionKind, MAX_PRIORITY, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM,
 };
-use crate::broker::schedules::{ScheduleFiringState, ScheduleOwner, ScheduleTarget};
+use crate::broker::schedules::{
+    ScheduleFireTime, ScheduleFiringState, ScheduleOwner, ScheduleTarget,
+};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
 use crate::core::config::schedule::SchedulePattern;
@@ -321,13 +323,13 @@ wire_request!(DefinitionArgs {
 /// The arguments of `fire`.
 pub struct FireArgs {
     name: RegisteredName,
-    fire_time: DateTime<Utc>,
+    fire_time: ScheduleFireTime,
     reason: OperatorReason,
 }
 
 wire_request!(FireArgs {
     name: RegisteredName => CallField::Name,
-    fire_time: DateTime<Utc> => CallField::FireTime,
+    fire_time: ScheduleFireTime => CallField::FireTime,
     reason: OperatorReason => CallField::Reason,
 });
 

@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::operations::reads::ExpectedDefinition;
 use std::time::Duration;
 
 use chrono::NaiveTime;
@@ -42,6 +43,7 @@ fn name(text: &str) -> RegisteredName {
 fn facts() -> WorkflowCommandFacts {
     WorkflowCommandFacts {
         run: WorkflowRunId::new(Uuid::from_u128(1)),
+        expected: ExpectedDefinition::Any,
         command_id: command_id(),
         reason: reason(),
     }
@@ -50,6 +52,7 @@ fn facts() -> WorkflowCommandFacts {
 fn cancel_task_run() -> CancelTaskRun {
     CancelTaskRun {
         run: TaskRunId::new(Uuid::from_u128(2)),
+        expected: ExpectedDefinition::Any,
         scope: CancelScope::StopIfRunning,
         command_id: command_id(),
         reason: reason(),
@@ -100,7 +103,10 @@ fn task_definition() -> ScheduleDefinition {
         target: ScheduleTarget::Task {
             task_name: "report".to_owned(),
             priority: Some(5),
-            deadline_after: Some(Duration::from_secs(30)),
+            deadline_after: Some(
+                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(30))
+                    .expect("a deadline in whole microseconds"),
+            ),
         },
         plain_input: b"{}".to_vec(),
         retention_class_id: 1,
@@ -168,8 +174,10 @@ fn resume_schedule() -> ResumeSchedule {
 fn fire_schedule() -> FireSchedule {
     FireSchedule {
         name: name("nightly"),
-        fire_time: DateTime::<Utc>::from_timestamp_micros(1_700_000_000_123_456)
-            .expect("an instant"),
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(
+            DateTime::<Utc>::from_timestamp_micros(1_700_000_000_123_456).expect("an instant"),
+        )
+        .expect("a fire time in whole microseconds"),
         command_id: command_id(),
         reason: reason(),
     }

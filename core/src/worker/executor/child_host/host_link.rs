@@ -130,7 +130,7 @@ impl LinkIntake {
             ChildKind::Isolated(_) | ChildKind::SharedAsync(_) | ChildKind::SharedThread(_) => {
                 Self::Record
             }
-            ChildKind::Handler(_) => Self::HandOnAll,
+            ChildKind::Handler => Self::HandOnAll,
         }
     }
 }

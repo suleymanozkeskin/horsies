@@ -29,7 +29,6 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: false,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     });
@@ -52,6 +51,7 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
             begun_at: begun,
             retention_class_id: 3,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 4,
             work: IsolatedWork::Run,
             trace: crate::events::RunTrace::NoCarrier,
@@ -77,6 +77,7 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
             begun_at: begun,
             retention_class_id: 2,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: SharedWork::AsyncTask {
                 timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
@@ -114,7 +115,7 @@ fn cancel_run_round_trips_all_five_causes() {
 #[test]
 fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() {
     let v10_init = framed(
-        r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","database":null,"process_name":"c","child_kind":{"kind":"handler","task_send_pool":1}}"#,
+        r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","database":null,"process_name":"c","child_kind":{"kind":"handler"}}"#,
         b"",
     );
     assert_eq!(
@@ -136,6 +137,7 @@ fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() 
         "begun_at": "2026-11-16T09:30:00Z",
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
+        "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 8,
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},
@@ -160,6 +162,7 @@ fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() 
         "begun_at": "2026-11-16T09:30:00Z",
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
+        "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},

@@ -291,7 +291,8 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
         .expect("created");
     let op = FireSchedule {
         name: name("data.fire"),
-        fire_time: created.first_fire_at,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(created.first_fire_at)
+            .expect("a fire time in whole microseconds"),
         command_id: CommandId::mint().expect("an id"),
         reason: reason(),
     };
@@ -312,7 +313,10 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
     assert!(matched.already_fired);
     assert_eq!(matched.run, fired.run);
     let off = FireSchedule {
-        fire_time: created.first_fire_at + chrono::Duration::seconds(1),
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(
+            created.first_fire_at + chrono::Duration::seconds(1),
+        )
+        .expect("a fire time in whole microseconds"),
         command_id: CommandId::mint().expect("an id"),
         ..op
     };
@@ -345,7 +349,8 @@ async fn the_fires_of_a_schedule_list_its_fired_run() {
         &on,
         FireSchedule {
             name: name("data.history"),
-            fire_time: created.first_fire_at,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(created.first_fire_at)
+                .expect("a fire time in whole microseconds"),
             command_id: CommandId::mint().expect("an id"),
             reason: reason(),
         },

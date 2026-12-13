@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::*;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-    DatabaseUrl, IsolatedChild, PoolMaxSize, PoolMinSize, TaskSendPool,
+    DatabaseUrl, IsolatedChild, PoolMaxSize, PoolMinSize,
 };
 use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
 use crate::worker::executor::supervisor::spawner::{wait_for_exit, Spawner, SpawnerStopReport};
@@ -35,7 +35,6 @@ fn init() -> InitFrame {
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: false,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }

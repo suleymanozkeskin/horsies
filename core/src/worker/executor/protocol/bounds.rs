@@ -86,8 +86,6 @@ pub type ExecutorThreads = BoundedCount<1, MAX_EXECUTOR_THREADS>;
 pub type PoolMinSize = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;
 /// The most connections of a child pool.
 pub type PoolMaxSize = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
-/// The connections of the pool that task code opens when it sends.
-pub type TaskSendPool = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
 /// The connections of the pool of a shared child for the bodies of its
 /// database steps; 0 opens no such pool.
 pub type DatabaseStepConnections = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;

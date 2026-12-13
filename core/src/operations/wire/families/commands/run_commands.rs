@@ -27,11 +27,12 @@ use crate::operations::commands::{
     NoWait, PauseWorkflowRun, RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
     VersionMoveRecorded, WorkflowCommandFacts,
 };
+use crate::operations::reads::ExpectedDefinition;
 use crate::operations::wire::operation::{
     AttemptRunFuture, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
 };
 use crate::operations::{CoreOperation, NoWaitOperation};
-use crate::refusal::{CallField, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
+use crate::refusal::{CallField, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::{wire_answer_rw, wire_request};
 
@@ -51,12 +52,14 @@ const _: fn() = || {
 /// The arguments of the cancel of a task run.
 pub struct CancelTaskRunArgs {
     run: TaskRunId,
+    expected: ExpectedDefinition,
     scope: CancelScope,
     reason: OperatorReason,
 }
 
 wire_request!(CancelTaskRunArgs {
     run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
     scope: CancelScope => CallField::Scope,
     reason: OperatorReason => CallField::Reason,
 });
@@ -65,23 +68,27 @@ wire_request!(CancelTaskRunArgs {
 /// own: `pause`, `resume`.
 pub struct WorkflowRunArgs {
     run: WorkflowRunId,
+    expected: ExpectedDefinition,
     reason: OperatorReason,
 }
 
 wire_request!(WorkflowRunArgs {
     run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
     reason: OperatorReason => CallField::Reason,
 });
 
 /// The arguments of a command that ends a workflow run: `cancel`, `fail`.
 pub struct EndingArgs {
     run: WorkflowRunId,
+    expected: ExpectedDefinition,
     running_steps: RunningSteps,
     reason: OperatorReason,
 }
 
 wire_request!(EndingArgs {
     run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
     running_steps: RunningSteps => CallField::RunningSteps,
     reason: OperatorReason => CallField::Reason,
 });
@@ -89,12 +96,14 @@ wire_request!(EndingArgs {
 /// The arguments of `unblock`.
 pub struct UnblockArgs {
     run: WorkflowRunId,
+    expected: ExpectedDefinition,
     quarantine: QuarantineId,
     reason: OperatorReason,
 }
 
 wire_request!(UnblockArgs {
     run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
     quarantine: QuarantineId => CallField::Quarantine,
     reason: OperatorReason => CallField::Reason,
 });
@@ -102,12 +111,14 @@ wire_request!(UnblockArgs {
 /// The arguments of `request_end`.
 pub struct RequestEndArgs {
     run: WorkflowRunId,
+    expected: ExpectedDefinition,
     window: EndWindow,
     reason: OperatorReason,
 }
 
 wire_request!(RequestEndArgs {
     run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
     window: EndWindow => CallField::Window,
     reason: OperatorReason => CallField::Reason,
 });
@@ -115,12 +126,14 @@ wire_request!(RequestEndArgs {
 /// The arguments of `move_to_version`.
 pub struct MoveToVersionArgs {
     run: WorkflowRunId,
+    expected: ExpectedDefinition,
     version: VersionNumber,
     reason: OperatorReason,
 }
 
 wire_request!(MoveToVersionArgs {
     run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
     version: VersionNumber => CallField::Version,
     reason: OperatorReason => CallField::Reason,
 });
@@ -142,6 +155,7 @@ wire_answer_rw!(VersionMoveRecorded {
 /// Errors: the refusal of the command id (see [`new_command_id`]).
 async fn workflow_facts<O: CoreOperation>(
     run: WorkflowRunId,
+    expected: ExpectedDefinition,
     reason: OperatorReason,
     context: &BuildContext<'_>,
 ) -> Result<WorkflowCommandFacts, BuildFailure> {
@@ -149,6 +163,7 @@ async fn workflow_facts<O: CoreOperation>(
     let command_id = new_command_id::<O>(&target, context).await?;
     Ok(WorkflowCommandFacts {
         run,
+        expected,
         command_id,
         reason,
     })
@@ -175,6 +190,7 @@ impl WireOperation for CancelTaskRun {
             let command_id = new_command_id::<Self>(&target, context).await?;
             Ok(CancelTaskRun {
                 run: request.run,
+                expected: request.expected,
                 scope: request.scope,
                 command_id,
                 reason: request.reason,
@@ -198,7 +214,13 @@ impl WireOperation for CancelWorkflowRun {
     fn build<'a>(request: EndingArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(CancelWorkflowRun {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
                 running_steps: request.running_steps.into(),
             })
         })
@@ -220,7 +242,13 @@ impl WireOperation for PauseWorkflowRun {
     fn build<'a>(request: WorkflowRunArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(PauseWorkflowRun {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
             })
         })
     }
@@ -241,7 +269,13 @@ impl WireOperation for ResumeWorkflowRun {
     fn build<'a>(request: WorkflowRunArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(ResumeWorkflowRun {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
             })
         })
     }
@@ -262,7 +296,13 @@ impl WireOperation for UnblockWorkflowRun {
     fn build<'a>(request: UnblockArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(UnblockWorkflowRun {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
                 quarantine: request.quarantine,
             })
         })
@@ -284,7 +324,13 @@ impl WireOperation for FailWorkflowRun {
     fn build<'a>(request: EndingArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(FailWorkflowRun {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
                 running_steps: request.running_steps.into(),
             })
         })
@@ -306,7 +352,13 @@ impl WireOperation for RequestWorkflowEnd {
     fn build<'a>(request: RequestEndArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(RequestWorkflowEnd {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
                 window: request.window,
             })
         })
@@ -331,7 +383,13 @@ impl WireOperation for MoveWorkflowToVersion {
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(MoveWorkflowToVersion {
-                facts: workflow_facts::<Self>(request.run, request.reason, context).await?,
+                facts: workflow_facts::<Self>(
+                    request.run,
+                    request.expected,
+                    request.reason,
+                    context,
+                )
+                .await?,
                 version: request.version,
             })
         })

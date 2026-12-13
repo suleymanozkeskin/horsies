@@ -147,3 +147,44 @@ pub(super) async fn check_workflow_definition(
             .map(drop),
     }
 }
+
+/// Checks, before a command on a task run writes, that the run is a run of
+/// the definition that the ref of the call names. Reads nothing when the ref
+/// names no definition.
+///
+/// Errors: the absence of the run, `RunOfAnotherDefinition`, or the failure of
+/// the read. The read writes nothing, so a lost reply is a transient refusal.
+pub(crate) async fn check_task_run_target(
+    on: &Connected,
+    call: CallName,
+    run: TaskRunId,
+    expected: &ExpectedDefinition,
+) -> Result<(), Failure> {
+    match expected {
+        ExpectedDefinition::Any => Ok(()),
+        ExpectedDefinition::Named(_) => {
+            let ctx = ReadContext::open(on, call)?;
+            check_task_definition(on, &ctx, call, run, expected).await
+        }
+    }
+}
+
+/// Checks, before a command on a workflow run writes, that the run is a run
+/// of the definition that the ref of the call names. Reads nothing when the
+/// ref names no definition.
+///
+/// Errors: as [`check_task_run_target`].
+pub(crate) async fn check_workflow_run_target(
+    on: &Connected,
+    call: CallName,
+    run: WorkflowRunId,
+    expected: &ExpectedDefinition,
+) -> Result<(), Failure> {
+    match expected {
+        ExpectedDefinition::Any => Ok(()),
+        ExpectedDefinition::Named(_) => {
+            let ctx = ReadContext::open(on, call)?;
+            check_workflow_definition(on, &ctx, call, run, expected).await
+        }
+    }
+}

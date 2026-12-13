@@ -29,6 +29,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -189,8 +190,9 @@ impl DurableContext {
             },
             action,
         };
-        validate_command(&command)
-            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded command: {err}")))?;
+        validate_command(&command).map_err(|err| {
+            DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
+        })?;
         self.apply_recorded_command(&command, step_seq, digest)
             .await
     }
@@ -407,7 +409,7 @@ impl DurableContext {
             },
         };
         validate_task_run_cancel(&cancel)
-            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded cancel: {err}")))?;
+            .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err)))?;
         self.apply_recorded_task_cancel(&cancel, (step_seq, digest))
             .await
     }

@@ -32,11 +32,11 @@ use crate::worker::children::ChildLaunch;
 use crate::worker::executor::handler_child::{
     start_notice_forwarder, HandlerChildBounds, HandlerChildConfig, HandlerChildRun,
     HandlerChildState, HandlerChildStopped, HandlerChildView, NoticeDecoder, NoticeForwarder,
-    ParentTap, HANDLER_CHILD_PROCESS_NAME, HANDLER_TASK_SEND_CONNECTIONS,
+    ParentTap, HANDLER_CHILD_PROCESS_NAME,
 };
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    ChildKind, HandlerChild, InitFrame, NoticeForwarding, StoredValueLimitBytes, TaskSendPool,
+    ChildKind, InitFrame, NoticeForwarding, StoredValueLimitBytes,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{SpawnerHandle, CHILD_KILL_WAIT};
@@ -143,8 +143,7 @@ pub enum HandlerChildEnd {
     Stopped(HandlerChildStopped),
 }
 
-/// The first frame of the handler child: the launch of the host and the
-/// connections of the pool through which a handler sends tasks. The child
+/// The first frame of the handler child: the launch of the host. The child
 /// forwards no feed events: it commits none of a workflow.
 fn handler_init(launch: &ChildLaunch, stored_value_limit: StoredValueLimitBytes) -> InitFrame {
     InitFrame {
@@ -152,19 +151,10 @@ fn handler_init(launch: &ChildLaunch, stored_value_limit: StoredValueLimitBytes)
         log_level: launch.log_level,
         database: Some(launch.database.clone()),
         process_name: HANDLER_CHILD_PROCESS_NAME.to_owned(),
-        child_kind: ChildKind::Handler(HandlerChild {
-            task_send_pool: task_send_pool(),
-        }),
+        child_kind: ChildKind::Handler,
         start_hook: launch.start_hook,
         stored_value_limit,
         notice_forwarding: NoticeForwarding::NotForwarded,
-    }
-}
-
-fn task_send_pool() -> TaskSendPool {
-    match TaskSendPool::new(HANDLER_TASK_SEND_CONNECTIONS) {
-        Some(pool) => pool,
-        None => panic!("the handler child task send pool of one connection is inside its bounds"),
     }
 }
 

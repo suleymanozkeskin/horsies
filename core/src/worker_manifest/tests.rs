@@ -19,8 +19,7 @@ pub(crate) fn full_profile() -> Value {
                 "after": {"kind": "TASKS", "tasks": 50},
                 "above": {"kind": "MEGABYTES", "mb": 512}
             },
-            "pool": {"min_size": 0, "max_size": 3, "pre_ping": true},
-            "task_send_pool": 2
+            "pool": {"min_size": 0, "max_size": 3, "pre_ping": true}
         },
         "shared_async": {
             "kind": "CHILDREN",
@@ -32,7 +31,6 @@ pub(crate) fn full_profile() -> Value {
             },
             "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 4},
-            "task_send_pool": 3,
             "max_drain_time_ms": 15000,
             "database_step_connections": 0
         },
@@ -232,7 +230,6 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
                 max_size: PoolSize::new(bounded(3)),
                 pre_ping: true,
             },
-            task_send_pool: PoolSize::new(bounded(2)),
         }),
         shared_async: SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
             count: bounded(1),
@@ -249,7 +246,6 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             executor: ExecutorThreadsSetting::ExecutorThreads {
                 threads: bounded(4),
             },
-            task_send_pool: PoolSize::new(bounded(3)),
             max_drain_time_ms: std::num::NonZeroU64::new(15_000).expect("15 s"),
             database_step_connections: bounded(0),
         }),

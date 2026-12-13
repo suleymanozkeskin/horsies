@@ -205,7 +205,8 @@ async fn a_fire_time_fired_before_the_change_is_held(before: Target, after: Targ
     change_target(&h, after).await;
     let manual = FireScheduleNowRequest {
         name: SCHEDULE.to_owned(),
-        fire_time,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(fire_time)
+            .expect("a fire time in whole microseconds"),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire the held fire time".to_owned(),
     };

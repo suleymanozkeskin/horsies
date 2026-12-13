@@ -36,8 +36,8 @@ pub(super) fn init_bytes(kind: &str) -> Vec<u8> {
 }
 
 pub(super) const ISOLATED_KIND: &str =
-    r#"{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true},"task_send_pool":1}"#;
-const HANDLER_KIND: &str = r#"{"kind":"handler","task_send_pool":1}"#;
+    r#"{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}}"#;
+const HANDLER_KIND: &str = r#"{"kind":"handler"}"#;
 
 /// A frame with metadata `meta` and no body.
 fn framed(meta: &[u8]) -> Vec<u8> {

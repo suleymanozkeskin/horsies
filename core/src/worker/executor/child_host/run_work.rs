@@ -208,7 +208,8 @@ pub struct TestRunFacts {
 
 impl TestRunFacts {
     /// The facts of attempt `attempt` of task `task_id`, whose retry budget
-    /// is `max_retries`, with no cancel requested.
+    /// is `max_retries`, with no cancel requested. The run is the first of its
+    /// operation chain: its operation key is `task_id`.
     pub fn new(task_id: uuid::Uuid, attempt: AttemptNumber, max_retries: MaxRetries) -> Self {
         Self {
             task_id,
@@ -225,6 +226,7 @@ impl TestRunFacts {
 
     fn scope(&self) -> RunScope {
         let scope = RunScope::new(TaskAttempt::new(
+            self.task_id,
             self.task_id,
             self.attempt,
             self.max_retries,
@@ -1687,8 +1689,10 @@ mod tests {
 
     /// The token of a run of attempt 1 of a new task.
     fn test_token() -> TaskAttempt {
+        let task_id = uuid::Uuid::new_v4();
         TaskAttempt::new(
-            uuid::Uuid::new_v4(),
+            task_id,
+            task_id,
             AttemptNumber::SMALLEST,
             MaxRetries::SMALLEST,
         )
@@ -1991,8 +1995,10 @@ mod tests {
     /// that the body started with `spawn_in_run`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_body_and_its_work_read_the_token_of_the_run() {
+        let task_id = uuid::Uuid::new_v4();
         let attempt = TaskAttempt::new(
-            uuid::Uuid::new_v4(),
+            task_id,
+            task_id,
             AttemptNumber::try_from(2).expect("2 is an attempt"),
             MaxRetries::try_from(3).expect("3 is a retry budget"),
         );
@@ -2017,8 +2023,10 @@ mod tests {
     /// number and the retry budget of its frame.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_body_and_its_work_read_the_attempt_facts_of_the_run() {
+        let task_id = uuid::Uuid::new_v4();
         let attempt = TaskAttempt::new(
-            uuid::Uuid::new_v4(),
+            task_id,
+            task_id,
             AttemptNumber::try_from(2).expect("2 is an attempt"),
             MaxRetries::try_from(3).expect("3 is a retry budget"),
         );

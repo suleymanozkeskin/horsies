@@ -367,7 +367,8 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     };
     let fire = FireScheduleNowRequest {
         name: "claimed.schedule".to_owned(),
-        fire_time: next_fire_at,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+            .expect("a fire time in whole microseconds"),
         command_id: fx.mint_id_at_db_now().await,
         operator_reason: "fire by hand".to_owned(),
     };

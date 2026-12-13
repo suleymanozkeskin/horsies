@@ -34,6 +34,7 @@ use crate::host::{
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
+use crate::workflow_engine::durable::InvalidDurableCall;
 use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
@@ -158,7 +159,11 @@ async fn a_body_that_suspends_replays_to_the_same_frontier() {
     let body = record_then_echo(Arc::clone(&computed));
 
     let first = run_hosted(&fx, &begin(&fx).await, &body).await;
-    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        first.outcome
+    );
     let at_suspend = journal(&fx, run).await;
     let record = DurableStepKind::RecordedValue.to_db_code();
     let queued = DurableStepKind::QueuedTask.to_db_code();
@@ -266,7 +271,11 @@ async fn a_dropped_context_awaitable_still_commits_and_the_replay_gives_the_same
         })
     };
     let first = run_hosted(&fx, &begin(&fx).await, &body).await;
-    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        first.outcome
+    );
     let at_suspend = journal(&fx, run).await;
     let recorded = DurableStepKind::RecordedValue.to_db_code();
     let queued = DurableStepKind::QueuedTask.to_db_code();
@@ -367,7 +376,11 @@ async fn a_suspend_token_unwind_suspends_and_another_panic_quarantines_as_raised
         })
     };
     let first = run_hosted(&fx, &begin(&fx).await, &token_body).await;
-    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        first.outcome
+    );
 
     let second_run = fx.start_parent(b"{}").await;
     let panic_body = |_ctx: DurableContextHandle| -> DurableBodyFuture {
@@ -406,7 +419,7 @@ async fn a_suspend_token_with_no_suspend_armed_raises_the_defect() {
 }
 
 /// `record_begin` answers the stored value on a replay and never asks for a
-/// compute; a second call between a begin and its finish is refused.
+/// compute.
 #[tokio::test]
 async fn record_begin_replays_a_recorded_value_and_asks_for_no_compute() {
     let fx = DurableFixture::new().await;
@@ -423,8 +436,6 @@ async fn record_begin_replays_a_recorded_value_and_asks_for_no_compute() {
                     }
                     RecordBegun::ComputeNow(slot) => {
                         computes.fetch_add(1, Ordering::SeqCst);
-                        let between = ctx.now().await;
-                        assert!(matches!(between, Err(DurableBodyError::InvalidCall(_))));
                         let _stored = ctx
                             .record_finish(slot, RecordComputed::Value(b"\"v\"".to_vec()))
                             .await?;
@@ -436,7 +447,11 @@ async fn record_begin_replays_a_recorded_value_and_asks_for_no_compute() {
         }
     };
     let first = run_hosted(&fx, &begin(&fx).await, &body).await;
-    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        first.outcome
+    );
     fx.complete_one_queued_task(b"\"echoed\"").await;
     let second = run_hosted(&fx, &begin(&fx).await, &body).await;
     assert!(matches!(
@@ -612,10 +627,18 @@ async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
         report.outcome,
         DurableTurnOutcome::Completed { .. }
     ));
-    for refusal in refusals.lock().expect("the refusal lock").iter() {
+    for (refusal, given) in refusals
+        .lock()
+        .expect("the refusal lock")
+        .iter()
+        .zip([0, 1_001])
+    {
         match refusal {
-            Err(DurableBodyError::InvalidCall(text)) => {
-                assert!(text.contains("1..=1000"), "{text}");
+            Err(DurableBodyError::InvalidCall(cause)) => {
+                assert_eq!(
+                    cause,
+                    &InvalidDurableCall::StopStepsCountOutOfRange { given },
+                );
             }
             other => panic!("the call is refused as invalid: {other:?}"),
         }
@@ -783,5 +806,39 @@ async fn a_body_that_stays_pending_after_a_broker_failure_ends_the_wake_up_at_on
         *seen.lock().expect("the lock"),
         Some(true),
         "the call of the body saw a database failure"
+    );
+}
+
+/// A call between a record begin and its finish is the defect of the one-call
+/// latch: the call answers the quarantine of that defect and the run ends
+/// quarantined.
+#[tokio::test]
+async fn a_call_between_a_record_begin_and_its_finish_quarantines_the_run() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let seen = Arc::new(Mutex::new(None));
+    let body = {
+        let seen = Arc::clone(&seen);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                if let RecordBegun::ComputeNow(slot) = ctx.record_begin().await? {
+                    let between = ctx.now().await;
+                    *seen.lock().expect("lock") =
+                        Some(matches!(between, Err(DurableBodyError::Quarantine(_))));
+                    let _stored = ctx
+                        .record_finish(slot, RecordComputed::Value(b"\"v\"".to_vec()))
+                        .await;
+                }
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert_eq!(*seen.lock().expect("lock"), Some(true));
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        report.outcome
     );
 }

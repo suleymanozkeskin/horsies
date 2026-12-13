@@ -96,7 +96,8 @@ async fn fired_task_run(fx: &TaskSendFixture, codec: &RecordingCodec) -> Uuid {
     };
     let fire = FireScheduleNowRequest {
         name: SCHEDULE.to_owned(),
-        fire_time: next_fire_at,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+            .expect("a fire time in whole microseconds"),
         command_id: fx.mint_id_at_db_now().await,
         operator_reason: "fire by hand".to_owned(),
     };

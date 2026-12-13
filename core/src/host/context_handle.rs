@@ -482,9 +482,7 @@ impl DurableContextHandle {
             Ok(result) => result.map_err(CallError::Body),
             Err(failed) => match failed.try_into_panic() {
                 Ok(payload) => std::panic::resume_unwind(payload),
-                Err(_cancelled) => Err(CallError::Body(DurableBodyError::InvalidCall(
-                    "the context call was cancelled with its runtime".to_owned(),
-                ))),
+                Err(_cancelled) => Err(CallError::ClientClosed),
             },
         }
     }
@@ -497,6 +495,8 @@ pub(crate) enum CallError {
     AnotherCallRuns,
     /// The call ran and failed, or the context sealed.
     Body(DurableBodyError),
+    /// The call was cancelled with its runtime: the client closed under it.
+    ClientClosed,
 }
 
 impl From<CallWhileAnotherRuns> for CallError {
@@ -511,6 +511,10 @@ impl CallError {
     pub(crate) fn into_body_error(self) -> DurableBodyError {
         match self {
             CallError::AnotherCallRuns => CallWhileAnotherRuns.body_error(),
+            CallError::ClientClosed => DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                CodePlace::DurableFunctionBody,
+                &DefectCause::ClientClosedDuringCall.text(),
+            )),
             CallError::Body(error) => error,
         }
     }

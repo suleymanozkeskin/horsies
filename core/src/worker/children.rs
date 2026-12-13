@@ -53,7 +53,7 @@ use crate::worker::executor::protocol::{
     AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
     DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMs,
     NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
-    StartHookLimit, StoredValueLimitBytes, TaskSendPool, ThreadSeats, WakeUpFrame,
+    StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
 };
 use crate::worker::executor::slots::board::DrainingChild;
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
@@ -340,11 +340,6 @@ fn isolated_kind(profile: &WorkerProfile) -> Option<ChildKind> {
     };
     Some(ChildKind::Isolated(IsolatedChild {
         pool: child_pool(children.resolved_pool()),
-        task_send_pool: protocol_count(
-            children.task_send_pool.connections.get(),
-            TaskSendPool::new,
-            "isolated task_send_pool",
-        ),
     }))
 }
 
@@ -361,11 +356,6 @@ fn shared_async_kind(profile: &WorkerProfile) -> Option<ChildKind> {
             children.resolved_executor_threads().get(),
             ExecutorThreads::new,
             "shared async executor threads",
-        ),
-        task_send_pool: protocol_count(
-            children.task_send_pool.connections.get(),
-            TaskSendPool::new,
-            "shared async task_send_pool",
         ),
         max_drain_time: drain_time_of(children.max_drain_time_ms),
         database_step_connections: protocol_count(
@@ -389,11 +379,6 @@ fn shared_thread_kind(profile: &WorkerProfile) -> Option<ChildKind> {
             "shared thread seats",
         ),
         pool: child_pool(children.resolved_pool()),
-        task_send_pool: protocol_count(
-            children.task_send_pool.connections.get(),
-            TaskSendPool::new,
-            "shared thread task_send_pool",
-        ),
         recycle_above: memory_limit(children.recycle.above),
         max_drain_time: drain_time_of(children.max_drain_time_ms),
         database_step_connections: protocol_count(

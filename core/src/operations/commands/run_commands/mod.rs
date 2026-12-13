@@ -36,6 +36,7 @@ use crate::operations::commands::support::{command_record, command_site, issuer_
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason,
 };
+use crate::operations::reads::{check_task_run_target, ExpectedDefinition};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
@@ -52,6 +53,9 @@ pub use workflow::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowCommandFacts {
     pub run: WorkflowRunId,
+    /// The definition that the ref of the call names for the run. The
+    /// command refuses `RunOfAnotherDefinition` for a run of another one.
+    pub expected: ExpectedDefinition,
     pub command_id: CommandId,
     pub reason: OperatorReason,
 }
@@ -94,6 +98,9 @@ impl<O: RunCommand> NoWaitOperation for NoWait<O> {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CancelTaskRun {
     pub run: TaskRunId,
+    /// The definition that the ref of the call names for the run. The
+    /// command refuses `RunOfAnotherDefinition` for a run of another one.
+    pub expected: ExpectedDefinition,
     pub scope: CancelScope,
     pub command_id: CommandId,
     pub reason: OperatorReason,
@@ -145,6 +152,7 @@ impl CancelTaskRun {
     /// Runs the cancel in one transaction and reads its outcome.
     async fn cancel(self, on: &Connected, mode: CallMode) -> Result<CommandApplied, Failure> {
         let site = command_site(Self::CALL, self.lost_reply());
+        check_task_run_target(on, Self::CALL, self.run, &self.expected).await?;
         let pools = open_pools(on, &site)?;
         let cancel = TaskRunCancel {
             task_run_id: self.run.uuid(),

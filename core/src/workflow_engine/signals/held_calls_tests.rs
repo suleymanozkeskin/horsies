@@ -1002,3 +1002,137 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
         "every outbox row is deleted after its horsies commit"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A held signal to a run that the call does not find
+// ---------------------------------------------------------------------------
+
+/// The advisory lock namespace of the shared admission of an id range.
+const LOCK_NS_ID_RANGE: i32 = 1_213_354_825;
+
+/// A harness whose workflow class has a higher id than a period class and a
+/// forever class: the class of the run is not the lowest.
+async fn fixture_with_classes_below() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable("dur.sig").with_signal("approval", 2))
+        .with_workflow_class_below(crate::broker::registries::RetentionKind::Period { days: 7 })
+        .with_workflow_class_below(crate::broker::registries::RetentionKind::Forever)
+        .observing_all_definitions();
+    GraphTestHarness::new(cfg).await
+}
+
+/// The ranges that open transactions hold by the shared admission lock.
+async fn admitted_ranges(h: &GraphTestHarness) -> Vec<i32> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query(
+            "SELECT objid::integer FROM pg_locks \
+             WHERE locktype = 'advisory' AND classid = $1::oid AND mode = 'ShareLock' AND granted \
+             ORDER BY objid",
+            &[&LOCK_NS_ID_RANGE.cast_unsigned()],
+        )
+        .await
+        .expect("the admission locks")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// The held signal to a run that the call did not find, for the run `run`.
+fn signal_not_yet_located(h: &GraphTestHarness, run: Uuid, holding_class: i16) -> PreparedSignal {
+    prepared(request(h, run, "dur.sig", "approval", b"\"yes\""))
+        .for_run_not_yet_located(holding_class)
+}
+
+#[tokio::test]
+async fn a_held_signal_to_a_run_that_the_call_does_not_find_admits_the_range_of_every_workflow_class_with_a_period(
+) {
+    let h = fixture_with_classes_below().await;
+    let classes: Vec<i16> = crate::test_support::connect(h.db.url())
+        .await
+        .query(
+            "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+             WHERE family = 2 ORDER BY retention_class_id",
+            &[],
+        )
+        .await
+        .expect("the workflow classes")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        classes.len(),
+        3,
+        "a period class, a forever class and the harness class"
+    );
+    assert_eq!(classes.last().copied(), Some(h.workflow_class_id));
+    let run = h.start_graph("dur.sig", 1, b"{}").await;
+    let signal = signal_not_yet_located(&h, run, classes[0]);
+
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let held = signal_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        main_database(),
+        None,
+        &signal,
+        deadline,
+    )
+    .await
+    .expect("held");
+    let admitted = admitted_ranges(&h).await;
+    assert_eq!(
+        admitted.len(),
+        2,
+        "the two period classes are admitted, the forever class has no range: {admitted:?}"
+    );
+    let entries: Vec<i16> = held
+        .call
+        .run_entries
+        .iter()
+        .map(|(_, class)| *class)
+        .collect();
+    assert_eq!(
+        entries, classes,
+        "every workflow class has an entry of the call"
+    );
+    roll_back(tx, deadline).await.expect("rollback");
+    assert!(
+        admitted_ranges(&h).await.is_empty(),
+        "the rollback releases the admission"
+    );
+}
+
+#[tokio::test]
+async fn a_held_signal_to_a_run_of_a_class_that_is_not_the_lowest_applies() {
+    let h = fixture_with_classes_below().await;
+    let run = h.start_graph("dur.sig", 1, b"{}").await;
+    let lowest: i16 = crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT min(retention_class_id) FROM horsies.horsies_retention_classes WHERE family = 2",
+            &[],
+        )
+        .await
+        .expect("the lowest workflow class")
+        .get(0);
+    assert_ne!(lowest, h.workflow_class_id);
+    let call = hold_signal(&h, None, &signal_not_yet_located(&h, run, lowest)).await;
+    assert_eq!(answer_of(&h, &call).await, CallAnswerOutcome::NotYetApplied);
+    let report = relay(&h, None).await;
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let signals =
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    assert_eq!(
+        count(&h, signals, run).await,
+        1,
+        "the run of the higher class got the signal"
+    );
+}

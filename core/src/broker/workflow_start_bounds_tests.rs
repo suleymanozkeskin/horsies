@@ -259,6 +259,7 @@ fn minimal_request(
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

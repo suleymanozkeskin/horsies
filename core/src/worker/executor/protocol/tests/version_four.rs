@@ -48,7 +48,7 @@ fn a_version_three_init_frame_is_a_protocol_mismatch() {
             r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
             r#""process_name":"horsies-child","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2}}"#,
+            r#""check":true}}}"#,
         ),
         b"",
     );

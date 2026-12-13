@@ -179,26 +179,8 @@ impl RefusalOf for SignalWorkflowError {
 
 impl RefusalOf for SignalValidationError {
     fn failure(self, _site: &CallSite) -> Failure {
-        let detail = self.to_string();
-        match self {
-            SignalValidationError::SignalNameLength { .. }
-            | SignalValidationError::SignalNameReserved => {
-                invalid(InvalidCallCode::NameInvalid, CallField::Payload, &detail)
-            }
-            SignalValidationError::MatchKeyLength { .. } => invalid(
-                InvalidCallCode::TextSizeOutOfRange,
-                CallField::MatchKey,
-                &detail,
-            ),
-            SignalValidationError::DedupKeyLength { .. } => invalid(
-                InvalidCallCode::TextSizeOutOfRange,
-                CallField::DedupKey,
-                &detail,
-            ),
-            SignalValidationError::RequestIdNotUuid7 { .. } => {
-                invalid(InvalidCallCode::TextFormMalformed, CallField::Run, &detail)
-            }
-        }
+        let (code, field) = self.invalid_call();
+        invalid(code, field, &self.to_string())
     }
 }
 

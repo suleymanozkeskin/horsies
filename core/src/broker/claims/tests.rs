@@ -240,6 +240,8 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
                 incident_record_days: 30,
                 request_record_days: 1,
                 batches_at_once: 4,
+                lock_entries_for_other_apps:
+                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         },
     )
@@ -508,6 +510,8 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                 incident_record_days: 30,
                 request_record_days: 1,
                 batches_at_once: 4,
+                lock_entries_for_other_apps:
+                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         },
     )
@@ -1210,6 +1214,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 incident_record_days: 30,
                 request_record_days: 1,
                 batches_at_once: 4,
+                lock_entries_for_other_apps:
+                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         },
     )
@@ -1732,6 +1738,7 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

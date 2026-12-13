@@ -79,7 +79,7 @@ fn a_version_two_init_frame_is_a_protocol_mismatch() {
             r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
             r#""process_name":"horsies-child","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2},"#,
+            r#""check":true}},"#,
             r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
         ),
         b"",
@@ -111,6 +111,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: IsolatedWork::Run,
                 trace: carrier_trace(),
@@ -123,7 +124,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
                 r#""work":{"kind":"run"},"#,
                 r#""trace":{"kind":"carrier","text":"#,
                 r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
@@ -145,6 +146,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: SharedWork::ThreadTask {
                     timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
@@ -160,7 +162,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"carrier","text":"#,
                 r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
@@ -185,6 +187,7 @@ fn run_meta_without_trace() -> Value {
         "begun_at": "2026-11-16T09:30:00Z",
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
+        "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "work": {"kind": "run"},
         "run_lease": {"kind": "not_enforced"},
@@ -293,6 +296,7 @@ fn a_shared_run_frame_without_its_trace_is_refused() {
         "begun_at": "2026-11-16T09:30:00Z",
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
+        "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
     });
@@ -323,6 +327,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: IsolatedWork::Run,
                 trace: RunTrace::NoCarrier,
@@ -335,7 +340,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"emails","attempt":3,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
                 r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
@@ -355,6 +360,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: SharedWork::ThreadTask {
                     timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
@@ -370,7 +376,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.fetch","queue_name":"emails","attempt":2,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
-                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
+                r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -396,6 +402,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             begun_at: claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,
@@ -416,6 +423,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             begun_at: claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 1,
             work: SharedWork::ThreadTask {
                 timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
@@ -455,6 +463,7 @@ fn shared_run_meta() -> Value {
         "begun_at": "2026-11-16T09:30:00Z",
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
+        "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
         "trace": {"kind": "no_carrier"},
@@ -758,9 +767,7 @@ pub(super) fn handler_init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        child_kind: ChildKind::Handler(HandlerChild {
-            task_send_pool: TaskSendPool::new(2).unwrap(),
-        }),
+        child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
@@ -777,7 +784,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
-                r#""child_kind":{"kind":"handler","task_send_pool":2},"#,
+                r#""child_kind":{"kind":"handler"},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
             b"",
@@ -786,32 +793,18 @@ fn the_init_frame_of_a_handler_child() {
 }
 
 #[test]
-fn each_malformed_handler_kind_is_refused_with_its_field() {
+fn a_handler_kind_with_a_field_is_refused_with_its_name() {
     let bytes = encode_parent_frame(&ParentFrame::Init(handler_init()))
         .unwrap()
         .to_bytes();
     let (meta, _) = split(&bytes);
     let meta: Value = serde_json::from_slice(&meta).unwrap();
-    let cases: Vec<(Value, MalformedFrame)> = vec![
-        (
-            json!({"kind": "handler"}),
-            MalformedFrame::MissingField {
-                field: "child_kind.task_send_pool".to_owned(),
-            },
-        ),
-        (
-            json!({"kind": "handler", "task_send_pool": 0}),
-            MalformedFrame::OutOfBounds {
-                field: "child_kind.task_send_pool".to_owned(),
-            },
-        ),
-        (
-            json!({"kind": "handler", "task_send_pool": 1, "seats": 4}),
-            MalformedFrame::UnknownField {
-                field: "child_kind.seats".to_owned(),
-            },
-        ),
-    ];
+    let cases: Vec<(Value, MalformedFrame)> = vec![(
+        json!({"kind": "handler", "seats": 4}),
+        MalformedFrame::UnknownField {
+            field: "child_kind.seats".to_owned(),
+        },
+    )];
     for (kind, expected) in cases {
         let changed = with_field(&meta, "child_kind", Some(kind.clone()));
         assert_eq!(malformed_parent_meta(&changed, b""), expected, "{kind}");

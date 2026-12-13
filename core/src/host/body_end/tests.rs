@@ -6,7 +6,9 @@ use super::*;
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::catalog::QuarantineReason;
 use crate::refusal::DefectCause;
-use crate::workflow_engine::durable::{DeferredCallCause, DurableSuspendReason};
+use crate::workflow_engine::durable::{
+    DeferredCallCause, DurableSuspendReason, InvalidDurableCall,
+};
 use crate::workflow_engine::wake_up::is_transient_wake_up_db_error;
 
 fn signal() -> DurableSuspendSignal {
@@ -228,7 +230,9 @@ fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
         "a swallowed suspend is kept as a swallow, not as a failure"
     );
     assert!(matches!(
-        EndingFailure::keep(DurableBodyError::InvalidCall("x".to_owned())),
+        EndingFailure::keep(DurableBodyError::InvalidCall(
+            InvalidDurableCall::SleepNotAboveZero
+        )),
         Keeping::NotKept(DurableBodyError::InvalidCall(_))
     ));
     assert!(matches!(

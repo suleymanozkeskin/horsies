@@ -37,7 +37,7 @@ use self::read::{
     NotOfForm, RecordMembers,
 };
 use crate::broker::repeat::WorkerIdText;
-use crate::broker::schedules::ScheduleTarget;
+use crate::broker::schedules::{ScheduleDeadline, ScheduleFireTime, ScheduleTarget};
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::EndingTaskPolicy;
 use crate::core::codec::StrictJsonError;
@@ -50,6 +50,7 @@ use crate::operations::commands::{
     VersionNumber, WorkflowCommandFacts,
 };
 use crate::operations::ops::DrainWorker;
+use crate::operations::reads::ExpectedDefinition;
 use crate::operations::CallName;
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
@@ -456,10 +457,12 @@ fn registered_name(
 }
 
 /// What every command on one workflow run names: the run, the command id
-/// and the reason.
+/// and the reason. The record keeps no definition: the first copy checked it
+/// before it wrote, so a repeat names none.
 fn facts(members: &mut RecordMembers) -> Result<WorkflowCommandFacts, LostCommandRefused> {
     Ok(WorkflowCommandFacts {
         run: members.read(member::RUN, |value| uuid_of(&value).map(WorkflowRunId::new))?,
+        expected: ExpectedDefinition::Any,
         command_id: command_id(members)?,
         reason: reason(members)?,
     })
@@ -479,6 +482,7 @@ fn running_steps(members: &mut RecordMembers) -> Result<EndingTaskPolicy, LostCo
 fn cancel_task_run(members: &mut RecordMembers) -> Result<CancelTaskRun, LostCommandRefused> {
     Ok(CancelTaskRun {
         run: members.read(member::RUN, |value| uuid_of(&value).map(TaskRunId::new))?,
+        expected: ExpectedDefinition::Any,
         scope: members.read(member::SCOPE, |value| {
             let text = value.as_str().ok_or(NotOfForm)?;
             CANCEL_SCOPES
@@ -598,7 +602,9 @@ fn schedule_target(members: &mut RecordMembers) -> Result<ScheduleTarget, LostCo
             })?,
             deadline_after: target.read(member::DEADLINE_AFTER_MICROSECONDS, |value| {
                 optional_of(value, |present| {
-                    decimal_text_of::<u128>(&present).and_then(duration_of_micros)
+                    decimal_text_of::<u128>(&present)
+                        .and_then(duration_of_micros)
+                        .and_then(|after| ScheduleDeadline::new(after).map_err(|_| NotOfForm))
                 })
             })?,
         },
@@ -647,6 +653,7 @@ fn fire_schedule(members: &mut RecordMembers) -> Result<FireSchedule, LostComman
         fire_time: members.read(member::FIRE_TIME_MICROSECONDS, |value| {
             decimal_text_of::<i64>(&value)
                 .and_then(|micros| DateTime::<Utc>::from_timestamp_micros(micros).ok_or(NotOfForm))
+                .and_then(|time| ScheduleFireTime::new(time).map_err(|_| NotOfForm))
         })?,
     })
 }

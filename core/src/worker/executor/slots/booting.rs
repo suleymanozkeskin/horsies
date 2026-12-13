@@ -358,7 +358,7 @@ pub(super) fn init_for_slot(template: &InitFrame, index: usize) -> InitFrame {
         ChildKind::Isolated(_) => format!("{name}-{index}"),
         ChildKind::SharedAsync(_) => format!("{name}-shared-{index}"),
         ChildKind::SharedThread(_) => format!("{name}-thread-{index}"),
-        ChildKind::Handler(_) => panic!("a slot was given the init frame of a handler child"),
+        ChildKind::Handler => panic!("a slot was given the init frame of a handler child"),
     };
     InitFrame {
         process_name,

@@ -82,7 +82,7 @@ fn shared_kind_of(init: &InitFrame) -> (SharedChildKind, ExecutionClass, NonZero
             child.seats.get(),
         ),
         ChildKind::Isolated(_) => panic!("a shared pool was given an isolated init frame"),
-        ChildKind::Handler(_) => panic!("a shared pool was given a handler init frame"),
+        ChildKind::Handler => panic!("a shared pool was given a handler init frame"),
     };
     let seats = usize::try_from(seats)
         .ok()
@@ -332,7 +332,7 @@ impl SharedPoolShared {
         match self.config.init.child_kind {
             ChildKind::SharedAsync(child) => Duration::from_millis(child.max_drain_time.get()),
             ChildKind::SharedThread(child) => Duration::from_millis(child.max_drain_time.get()),
-            ChildKind::Isolated(_) | ChildKind::Handler(_) => {
+            ChildKind::Isolated(_) | ChildKind::Handler => {
                 panic!("a shared pool has the init frame of a shared child")
             }
         }
@@ -730,6 +730,7 @@ impl SharedPool {
                         begun_at: task.begun_at,
                         retention_class_id: task.retention_class_id,
                         tree_root: task.tree_root,
+                        operation_chain_root: task.operation_chain_root,
                         origin: task.origin,
                         work,
                         trace: task.trace.clone(),

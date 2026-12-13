@@ -308,6 +308,99 @@ impl fmt::Display for ScheduleRefusalCause {
     }
 }
 
+/// Why a schedule deadline is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ScheduleDeadlineRefused {
+    /// The deadline is zero.
+    #[error("a schedule deadline is above 0")]
+    AtOrBelowZero,
+    /// The deadline has a part below one microsecond: the database keeps
+    /// whole microseconds, and the digest of a send holds them.
+    #[error("a schedule deadline is a whole number of microseconds; {deadline:?} is not")]
+    PartBelowOneMicrosecond { deadline: Duration },
+    /// The deadline passes the microseconds that the database holds.
+    #[error("a schedule deadline of {deadline:?} passes the representable time")]
+    PastTheDatabaseRange { deadline: Duration },
+}
+
+/// The deadline of the runs of a task schedule after each fire time: above
+/// 0, in whole microseconds, with no maximum below the time that the database
+/// holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleDeadline {
+    deadline: Duration,
+    micros: i64,
+}
+
+impl ScheduleDeadline {
+    /// The deadline `deadline`.
+    ///
+    /// Errors: [`ScheduleDeadlineRefused`] for zero, a deadline with a part
+    /// below one microsecond, or a deadline above `i64::MAX` microseconds.
+    pub fn new(deadline: Duration) -> Result<Self, ScheduleDeadlineRefused> {
+        if deadline.is_zero() {
+            return Err(ScheduleDeadlineRefused::AtOrBelowZero);
+        }
+        if !deadline
+            .subsec_nanos()
+            .is_multiple_of(NANOSECONDS_PER_MICROSECOND)
+        {
+            return Err(ScheduleDeadlineRefused::PartBelowOneMicrosecond { deadline });
+        }
+        match i64::try_from(deadline.as_micros()) {
+            Ok(micros) => Ok(Self { deadline, micros }),
+            Err(_) => Err(ScheduleDeadlineRefused::PastTheDatabaseRange { deadline }),
+        }
+    }
+
+    /// The deadline.
+    pub const fn get(self) -> Duration {
+        self.deadline
+    }
+
+    /// The deadline in microseconds: at least 1.
+    pub const fn micros(self) -> i64 {
+        self.micros
+    }
+}
+
+/// Why a fire time is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ScheduleFireTimeRefused {
+    /// The fire time has a part below one microsecond: the database and the
+    /// id of the fire hold whole microseconds.
+    #[error("a fire time is a whole number of microseconds; {fire_time} is not")]
+    NotWholeMicroseconds { fire_time: DateTime<Utc> },
+}
+
+/// A fire time of a schedule, in whole microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleFireTime(DateTime<Utc>);
+
+impl ScheduleFireTime {
+    /// The fire time `fire_time`.
+    ///
+    /// Errors: [`ScheduleFireTimeRefused`] for a time with a part below one
+    /// microsecond.
+    pub fn new(fire_time: DateTime<Utc>) -> Result<Self, ScheduleFireTimeRefused> {
+        match fire_time
+            .timestamp_subsec_nanos()
+            .is_multiple_of(NANOSECONDS_PER_MICROSECOND)
+        {
+            true => Ok(Self(fire_time)),
+            false => Err(ScheduleFireTimeRefused::NotWholeMicroseconds { fire_time }),
+        }
+    }
+
+    /// The fire time.
+    pub const fn get(self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+/// Nanoseconds in one microsecond.
+const NANOSECONDS_PER_MICROSECOND: u32 = 1_000;
+
 /// Target invoked whenever a schedule fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleTarget {
@@ -315,8 +408,8 @@ pub enum ScheduleTarget {
         task_name: String,
         /// Optional priority override (`1..=100`); defaults to the target queue's priority.
         priority: Option<i16>,
-        /// Optional positive duration after each fire time (`deadline_after > 0`, no upper cap).
-        deadline_after: Option<Duration>,
+        /// Optional deadline after each fire time.
+        deadline_after: Option<ScheduleDeadline>,
     },
     Workflow {
         workflow_name: String,
@@ -740,7 +833,7 @@ pub enum FireScheduleSlotOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FireScheduleNowRequest {
     pub name: String,
-    pub fire_time: DateTime<Utc>,
+    pub fire_time: ScheduleFireTime,
     pub command_id: Uuid,
     pub operator_reason: String,
 }
@@ -802,11 +895,6 @@ pub enum ScheduleError {
 
     #[error("schedule priority {priority} must be within 1..=100")]
     InvalidPriority { priority: i16 },
-
-    #[error(
-        "schedule deadline_after must be strictly greater than zero and fit PostgreSQL interval"
-    )]
-    InvalidDeadlineAfter,
 
     #[error("retention_class_id {retention_class_id} must be positive")]
     InvalidRetentionClassId { retention_class_id: i16 },
@@ -1561,20 +1649,6 @@ fn validate_operator_command_fields(
     Ok(())
 }
 
-fn duration_to_positive_micros(d: Duration) -> Result<i64, ScheduleError> {
-    if d.is_zero() {
-        return Err(ScheduleError::InvalidDeadlineAfter);
-    }
-    let micros = d.as_micros();
-    let Ok(micros_i64) = i64::try_from(micros) else {
-        return Err(ScheduleError::InvalidDeadlineAfter);
-    };
-    if micros_i64 <= 0 {
-        return Err(ScheduleError::InvalidDeadlineAfter);
-    }
-    Ok(micros_i64)
-}
-
 struct PreparedScheduleDef {
     name: String,
     pattern: SchedulePattern,
@@ -1640,10 +1714,7 @@ fn prepare_schedule_definition(
                     return Err(ScheduleError::InvalidPriority { priority: p });
                 }
             }
-            let deadline_us = match *deadline_after {
-                Some(d) => Some(duration_to_positive_micros(d)?),
-                None => None,
-            };
+            let deadline_us = deadline_after.map(ScheduleDeadline::micros);
             let digest = schedule_task_request_digest(
                 task_name,
                 plain_input,
@@ -1981,14 +2052,19 @@ fn decode_schedule_record(
                 column(row, stmt, "deadline_after_us").map_err(BrokerError::from)?;
             let deadline_after = match deadline_after_us {
                 None => None,
-                Some(us) if us > 0 => Some(Duration::from_micros(us as u64)),
-                Some(us) => {
-                    return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                        statement: stmt.name(),
-                        reason: format!("non-positive deadline_after_us {us}"),
-                    })
-                    .into());
-                }
+                Some(us) => match u64::try_from(us)
+                    .ok()
+                    .and_then(|us| ScheduleDeadline::new(Duration::from_micros(us)).ok())
+                {
+                    Some(deadline) => Some(deadline),
+                    None => {
+                        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                            statement: stmt.name(),
+                            reason: format!("non-positive deadline_after_us {us}"),
+                        })
+                        .into());
+                    }
+                },
             };
             ScheduleTarget::Task {
                 task_name,
@@ -4347,7 +4423,7 @@ async fn fire_schedule_now_in_tx(
     let valid_slot = is_fire_time_of_pattern(
         &def.pattern,
         &def.time_zone,
-        request.fire_time,
+        request.fire_time.get(),
         Some(current_next_fire_at),
     )
     .map_err(|err| ScheduleError::InvalidTimezone {
@@ -4357,27 +4433,28 @@ async fn fire_schedule_now_in_tx(
     if !valid_slot {
         return Err(ScheduleError::NotAFireTimeOfPattern {
             name: request.name.clone(),
-            fire_time: request.fire_time,
+            fire_time: request.fire_time.get(),
         });
     }
 
-    let fire_id = try_mint_schedule_fire_id(&def.name, request.fire_time).map_err(|err| {
+    let fire_id = try_mint_schedule_fire_id(&def.name, request.fire_time.get()).map_err(|err| {
         BrokerError::HistoryReadContract(format!(
             "cannot mint fire_id for schedule {:?} at {}: {err}",
-            def.name, request.fire_time
+            def.name,
+            request.fire_time.get()
         ))
     })?;
     let slot = fire_targets::SlotToFire {
         schedule_name_id,
         fire_id,
-        fire_time: request.fire_time,
+        fire_time: request.fire_time.get(),
         db_now,
         lineage: ScheduleFireLineage {
             schedule_name_id,
             fired_by: SCHEDULE_FIRED_BY_COMMAND,
             fire_command_id: Some(request.command_id),
             skipped_before: 0,
-            fire_time: request.fire_time,
+            fire_time: request.fire_time.get(),
         },
     };
     let (run, route_id, should_poke_notice) =
@@ -4391,7 +4468,7 @@ async fn fire_schedule_now_in_tx(
                 return Ok((
                     FireScheduleNowOutcome::AlreadyFired {
                         schedule_name_id,
-                        fire_time: request.fire_time,
+                        fire_time: request.fire_time.get(),
                         run,
                     },
                     false,
@@ -4422,7 +4499,7 @@ async fn fire_schedule_now_in_tx(
     Ok((
         FireScheduleNowOutcome::Fired {
             schedule_name_id,
-            fire_time: request.fire_time,
+            fire_time: request.fire_time.get(),
             run,
             route_id,
         },

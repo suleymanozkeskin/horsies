@@ -19,8 +19,8 @@ use crate::broker::schedules::{
     CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
     PauseScheduleOutcome, PauseScheduleRequest, RemoveDataScheduleOutcome,
     RemoveDataScheduleRequest, ResumeScheduleOutcome, ResumeScheduleRequest, ScheduleError,
-    ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleOwner,
-    ScheduleTarget, UpdateDataScheduleOutcome, UpdateDataScheduleRequest,
+    ScheduleFireTime, ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleFiringState,
+    ScheduleOwner, ScheduleTarget, UpdateDataScheduleOutcome, UpdateDataScheduleRequest,
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
@@ -129,11 +129,6 @@ impl RefusalOf for ScheduleError {
             ScheduleError::InvalidPriority { .. } => invalid_call(
                 InvalidCallCode::CountOutOfRange,
                 CallField::Priority,
-                &detail,
-            ),
-            ScheduleError::InvalidDeadlineAfter => invalid_call(
-                InvalidCallCode::DurationOutOfRange,
-                CallField::DeadlineAfter,
                 &detail,
             ),
             ScheduleError::InvalidRetentionClassId { .. } => invalid_call(
@@ -260,7 +255,7 @@ impl ScheduleDefinition {
             } => json!({
                 member::TASK: task_name,
                 member::PRIORITY: priority,
-                member::DEADLINE_AFTER_MICROSECONDS: deadline_after.map(|after| after.as_micros().to_string()),
+                member::DEADLINE_AFTER_MICROSECONDS: deadline_after.map(|after| after.micros().to_string()),
             }),
             ScheduleTarget::Workflow { workflow_name } => {
                 json!({ member::WORKFLOW: workflow_name })
@@ -625,7 +620,7 @@ pub struct ScheduleFired {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FireSchedule {
     pub name: RegisteredName,
-    pub fire_time: DateTime<Utc>,
+    pub fire_time: ScheduleFireTime,
     pub command_id: CommandId,
     pub reason: OperatorReason,
 }
@@ -647,7 +642,7 @@ impl CoreOperation for FireSchedule {
     fn lost_reply(&self) -> LostReplyRepair {
         let mut fields = name_fields(&self.name, self.command_id, &self.reason);
         fields[member::FIRE_TIME_MICROSECONDS] =
-            json!(self.fire_time.timestamp_micros().to_string());
+            json!(self.fire_time.get().timestamp_micros().to_string());
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
             LostCommandName::FireSchedule.as_str(),
@@ -670,7 +665,7 @@ impl CoreOperation for FireSchedule {
                     .await
                     .map_err(|error| error.failure(&site))?;
             let fired = |run, already_fired, effect| ScheduleFired {
-                fire_time: self.fire_time,
+                fire_time: self.fire_time.get(),
                 run: run_of(run),
                 skipped_before: 0,
                 already_fired,

@@ -189,8 +189,9 @@ async fn store_run_limit_that_waits(database: &TestDatabase) {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_run_limits \
-                 (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope) \
-             VALUES (1, 5, NULL, 1, 'l', NULL, 1)",
+                 (run_limit_id, max_open, initial_max_open, place_reuse_after, when_full, name, \
+                  key_field, scope) \
+             VALUES (1, 5, 5, NULL, 1, 'l', NULL, 1)",
             &[],
         )
         .await

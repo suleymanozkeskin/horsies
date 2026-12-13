@@ -46,7 +46,7 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath,
 };
-use crate::workflow_engine::durable::{DurableBodyError, RecordBegun};
+use crate::workflow_engine::durable::{DurableBodyError, InvalidDurableCall, RecordBegun};
 
 /// The path of the whole metadata in a shape failure.
 const META_PATH: &str = "meta";
@@ -178,11 +178,13 @@ fn reply_of_unread(unread: CallUnread) -> ContextReply {
             meta_path(&shape.path),
             shape.cause.words()
         ))),
-        CallUnread::Value(refused) => ContextReply::Failed(DurableBodyError::InvalidCall(format!(
-            "{} ({})",
-            meta_path(&refused.detail),
-            refused.code.as_str()
-        ))),
+        CallUnread::Value(refused) => ContextReply::Failed(DurableBodyError::InvalidCall(
+            InvalidDurableCall::WireValueRefused {
+                code: refused.code,
+                field: refused.field,
+                detail: meta_path(&refused.detail),
+            },
+        )),
         CallUnread::RecordSlotNotHeld { number } => ContextReply::Defect(shape_defect(&format!(
             "{META_PATH}.slot (no record begin of this body holds the slot {number})"
         ))),
@@ -277,4 +279,37 @@ fn raise_unwritable() -> ! {
         },
     }
     .raise()
+}
+
+#[cfg(test)]
+mod meta_bound_tests {
+    use super::*;
+
+    fn shape_of(unread: CallUnread) -> ShapeRefused {
+        match unread {
+            CallUnread::Shape(shape) => shape,
+            CallUnread::Value(_) | CallUnread::RecordSlotNotHeld { .. } => {
+                panic!("a metadata that cannot parse is a shape failure")
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_above_the_bound_is_refused_by_its_size_before_it_is_parsed() {
+        let refused = parse_meta(&vec![b' '; CONTEXT_WIRE_META_MAXIMUM + 1])
+            .map(drop)
+            .expect_err("the metadata is above the bound");
+        let shape = shape_of(refused);
+        assert_eq!(shape.path, META_PATH);
+        assert_eq!(shape.cause, ShapeCause::CountAboveShape);
+    }
+
+    #[test]
+    fn metadata_at_the_bound_is_parsed_and_one_that_is_not_json_is_refused_as_such() {
+        let mut at_the_bound = b"{}".to_vec();
+        at_the_bound.resize(CONTEXT_WIRE_META_MAXIMUM, b' ');
+        assert_eq!(parse_meta(&at_the_bound).ok(), Some(json!({})));
+        let shape = shape_of(parse_meta(b"{").map(drop).expect_err("not JSON"));
+        assert_eq!(shape.cause, ShapeCause::NotJson);
+    }
 }

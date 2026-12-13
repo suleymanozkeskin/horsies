@@ -13,8 +13,8 @@
 -- (max_open 1, whole limit, task 6), 7 'per-creator' (max_open 2, the creating run, task 7).
 \set ON_ERROR_STOP on
 
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full) VALUES (5, 1, NULL, 'grow-test', 1), (6, 1, NULL, 'arrival-test', 1) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope) VALUES (7, 2, NULL, 'per-creator', 1, NULL, 3) ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (5, 1, NULL, 'grow-test', 1, 1), (6, 1, NULL, 'arrival-test', 1, 1) ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (7, 2, NULL, 'per-creator', 1, NULL, 3, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name)
 VALUES (5, 1, 1, 5, 1, 1, 1, 1, 'bench.grow'), (6, 1, 1, 6, 1, 1, 1, 1, 'bench.arrive'),

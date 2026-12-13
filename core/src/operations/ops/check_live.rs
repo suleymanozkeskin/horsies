@@ -36,7 +36,7 @@ use crate::broker::pools::app_outbox_relay_pool;
 use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
 use crate::catalog::DeployCode;
 use crate::check::{CheckPassed, CheckedClient, LiveCheckProblems};
-use crate::client::{Connected, WorkerChoice, CLIENT_DEFAULTS};
+use crate::client::{Connected, WorkerChoice};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::core::{AppConfig, PostgresConfig};
@@ -256,7 +256,7 @@ fn app_config_of(
     config.database = settings.database.clone();
     config.worker_profiles = profiles;
     config.batches_at_once = batches_at_once;
-    config.lock_entries_for_other_apps = CLIENT_DEFAULTS.cluster.lock_entries_for_other_apps;
+    config.lock_entries_for_other_apps = definitions.cluster_settings.lock_entries_for_other_apps;
     Ok(config)
 }
 
@@ -396,6 +396,42 @@ mod tests {
                 builders_run: LIVE_CHECK_BUILDERS_RUN,
             })
         );
+    }
+
+    fn definitions_keeping_free(lock_entries_for_other_apps: u32) -> AppDefinitions {
+        AppDefinitions {
+            retention_classes: Vec::new(),
+            error_codes: Vec::new(),
+            run_limits: Vec::new(),
+            tasks: Vec::new(),
+            workflows: Vec::new(),
+            workflow_versions: Vec::new(),
+            code_schedules: Vec::new(),
+            cluster_settings: crate::broker::registries::ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 6,
+                lock_entries_for_other_apps,
+            },
+        }
+    }
+
+    #[test]
+    fn the_app_config_of_the_live_check_keeps_the_lock_entries_that_the_definitions_declare() {
+        let settings = LiveCheckSettings {
+            database: PostgresConfig::from_database_url("postgresql://u@h/d"),
+            worker: WorkerChoice::NoWorker,
+            app_databases: AppDatabases::default(),
+        };
+        for declared in [0, 250, 4_000] {
+            let config = app_config_of(&settings, &definitions_keeping_free(declared))
+                .expect("a config of valid definitions");
+            assert_eq!(config.lock_entries_for_other_apps, declared);
+            assert_eq!(config.batches_at_once, 6);
+        }
     }
 
     #[test]

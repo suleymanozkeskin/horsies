@@ -122,7 +122,10 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
         target: ScheduleTarget::Task {
             task_name: "plain_task".to_owned(),
             priority: Some(25),
-            deadline_after: Some(Duration::from_secs(120)),
+            deadline_after: Some(
+                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(120))
+                    .expect("a deadline in whole microseconds"),
+            ),
         },
         plain_input: br#"{"k":"alpha"}"#.to_vec(),
         retention_class_id: fx.period_14d_class,
@@ -155,7 +158,10 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
         ScheduleTarget::Task {
             task_name: "plain_task".to_owned(),
             priority: Some(25),
-            deadline_after: Some(Duration::from_secs(120)),
+            deadline_after: Some(
+                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(120))
+                    .expect("a deadline in whole microseconds")
+            ),
         }
     );
 
@@ -884,7 +890,10 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         None,
         &FireScheduleNowRequest {
             name: "manual.sched".to_owned(),
-            fire_time: slot1 + ChronoDuration::seconds(17),
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(
+                slot1 + ChronoDuration::seconds(17),
+            )
+            .expect("a fire time in whole microseconds"),
             command_id: bad_cmd,
             operator_reason: "invalid slot".to_owned(),
         },
@@ -904,7 +913,8 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         None,
         &FireScheduleNowRequest {
             name: "manual.sched".to_owned(),
-            fire_time: slot1,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(slot1)
+                .expect("a fire time in whole microseconds"),
             command_id: fire_cmd,
             operator_reason: "manual backfill".to_owned(),
         },
@@ -978,7 +988,8 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         None,
         &FireScheduleNowRequest {
             name: "manual.sched".to_owned(),
-            fire_time: slot1,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(slot1)
+                .expect("a fire time in whole microseconds"),
             command_id: fire_cmd,
             operator_reason: "manual backfill".to_owned(),
         },
@@ -1008,7 +1019,8 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         None,
         &FireScheduleNowRequest {
             name: "manual.sched".to_owned(),
-            fire_time: slot1,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(slot1)
+                .expect("a fire time in whole microseconds"),
             command_id: fire_cmd2,
             operator_reason: "duplicate manual fire".to_owned(),
         },
@@ -1178,7 +1190,8 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         None,
         &FireScheduleNowRequest {
             name: "refusal.multi".to_owned(),
-            fire_time: slot_c2,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(slot_c2)
+                .expect("a fire time in whole microseconds"),
             command_id: manual_after_refusal_cmd,
             operator_reason: "manual retry after limit cleared".to_owned(),
         },
@@ -1287,7 +1300,8 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         None,
         &FireScheduleNowRequest {
             name: "refusal.multi".to_owned(),
-            fire_time: slot_c5,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(slot_c5)
+                .expect("a fire time in whole microseconds"),
             command_id: pre_fire_cmd,
             operator_reason: "pre-occupy slot_c5 with old input".to_owned(),
         },
@@ -1325,7 +1339,8 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             None,
             &FireScheduleNowRequest {
                 name: "refusal.multi".to_owned(),
-                fire_time: slot_c5,
+                fire_time: crate::broker::schedules::ScheduleFireTime::new(slot_c5)
+                    .expect("a fire time in whole microseconds"),
                 command_id: bad_manual_c5,
                 operator_reason: "expect held refusal".to_owned(),
             },
@@ -1505,7 +1520,10 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
             target: ScheduleTarget::Task {
                 task_name: "plain_task".to_owned(),
                 priority: Some(15),
-                deadline_after: Some(deadline_400d),
+                deadline_after: Some(
+                    crate::broker::schedules::ScheduleDeadline::new(deadline_400d)
+                        .expect("a deadline in whole microseconds"),
+                ),
             },
             plain_input: plain_payload.clone(),
             retention_class_id: fx.forever_class,
@@ -1531,7 +1549,10 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         ScheduleTarget::Task {
             task_name: "plain_task".to_owned(),
             priority: Some(15),
-            deadline_after: Some(deadline_400d),
+            deadline_after: Some(
+                crate::broker::schedules::ScheduleDeadline::new(deadline_400d)
+                    .expect("a deadline in whole microseconds")
+            ),
         }
     );
 
@@ -1658,4 +1679,39 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         .unwrap();
     assert_eq!(daily_rec.timezone, "America/New_York");
     assert_eq!(daily_rec.next_fire_at.second(), 0);
+}
+
+#[test]
+fn a_schedule_deadline_is_above_zero_in_whole_microseconds_and_inside_the_database_time() {
+    let whole = ScheduleDeadline::new(Duration::new(2, 3_000)).expect("whole microseconds");
+    assert_eq!(whole.micros(), 2_000_003);
+    assert_eq!(whole.get(), Duration::new(2, 3_000));
+    assert_eq!(
+        ScheduleDeadline::new(Duration::ZERO),
+        Err(ScheduleDeadlineRefused::AtOrBelowZero)
+    );
+    let split = Duration::new(2, 3_001);
+    assert_eq!(
+        ScheduleDeadline::new(split),
+        Err(ScheduleDeadlineRefused::PartBelowOneMicrosecond { deadline: split })
+    );
+    let longest = Duration::new(u64::MAX, 0);
+    assert_eq!(
+        ScheduleDeadline::new(longest),
+        Err(ScheduleDeadlineRefused::PastTheDatabaseRange { deadline: longest })
+    );
+}
+
+#[test]
+fn a_fire_time_with_a_part_below_one_microsecond_is_refused() {
+    let whole = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_123_456).expect("an instant");
+    assert_eq!(
+        ScheduleFireTime::new(whole).map(ScheduleFireTime::get),
+        Ok(whole)
+    );
+    let split = whole + ChronoDuration::nanoseconds(1);
+    assert_eq!(
+        ScheduleFireTime::new(split),
+        Err(ScheduleFireTimeRefused::NotWholeMicroseconds { fire_time: split })
+    );
 }

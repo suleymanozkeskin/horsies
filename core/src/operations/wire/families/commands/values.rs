@@ -16,8 +16,10 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
+use crate::broker::schedules::{ScheduleDeadline, ScheduleFireTime};
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::{EndingTaskPolicy, InvalidCallCode};
 use crate::client::{Connected, IdClock};
@@ -29,7 +31,7 @@ use crate::operations::commands::types::{
     VersionNumberRefused,
 };
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueRefused};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueRefused};
 use crate::operations::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{prepare::refusal_at_prepare, CoreOperation};
@@ -185,7 +187,7 @@ impl WriteWire for EndWindow {
 /// The deadline of the runs of a task schedule after each fire time: above 0,
 /// with no maximum below [`DURATION_MICROS_MAXIMUM`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeadlineAfter(pub Duration);
+pub struct DeadlineAfter(pub ScheduleDeadline);
 
 impl WireShape for DeadlineAfter {
     const SHAPE: WireType = WireType::Micros {
@@ -201,15 +203,36 @@ impl ReadWire for DeadlineAfter {
             CallField::DeadlineAfter,
         );
         match micros_at(from)? {
-            Ok(after) if !after.is_zero() => Ok(Self(after)),
-            Ok(_) | Err(_) => Err(refused_as(from, refusal, "a deadline after is above 0")),
+            Ok(after) => ScheduleDeadline::new(after)
+                .map(Self)
+                .map_err(|refused| refused_as(from, refusal, refused)),
+            Err(_) => Err(refused_as(from, refusal, "a deadline after is above 0")),
         }
     }
 }
 
 impl WriteWire for DeadlineAfter {
     fn write(&self, _out: &mut WireOut) -> Value {
-        micros_json(self.0)
+        micros_json(self.0.get())
+    }
+}
+
+impl WireShape for ScheduleFireTime {
+    const SHAPE: WireType = WireType::EpochMicros;
+}
+
+impl ReadWire for ScheduleFireTime {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let time = DateTime::<Utc>::read(from)?;
+        // The wire holds whole microseconds, so the refusal for a part below
+        // one microsecond cannot occur here.
+        ScheduleFireTime::new(time).map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+    }
+}
+
+impl WriteWire for ScheduleFireTime {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.get().write(out)
     }
 }
 

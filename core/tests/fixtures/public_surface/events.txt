@@ -84,7 +84,6 @@ use SpanEndState
 use StateField
 use StepField
 use StepNumber
-use StopReason
 use SuspectGroupList
 use SuspectGroupNotice
 use SuspectRunIds

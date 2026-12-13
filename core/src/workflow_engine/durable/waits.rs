@@ -31,12 +31,14 @@ mod frontier_record;
 pub(super) mod phase1;
 mod store;
 
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, ObservedFact, SeenToken, WatchedFact,
 };
@@ -243,12 +245,10 @@ pub(super) enum StoredWaitKind {
 }
 
 impl StoredMembers {
-    pub(super) fn encode(&self) -> Result<Vec<u8>, DurableBodyError> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = STORED_MEMBERS_MAGIC.to_vec();
-        serde_json::to_writer(&mut out, self).map_err(|err| {
-            DurableBodyError::InvalidCall(format!("wait members did not encode: {err}"))
-        })?;
-        Ok(out)
+        serde_json::to_writer(&mut out, self).unwrap_or_else(|_| raise_wait_state_not_writable());
+        out
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -351,7 +351,7 @@ impl WaitPlan {
         let mut members = main.to_vec();
         members.extend(early.iter().cloned().map(WaitMember::Signal));
         validate_members(kind, &members, main.len(), until)?;
-        let input_digest = digest_of(kind, &members, main.len(), until)?;
+        let input_digest = digest_of(kind, &members, main.len(), until);
         Ok(Self {
             kind,
             members,
@@ -389,14 +389,15 @@ fn validate_members(
     until: WaitUntil,
 ) -> Result<(), DurableBodyError> {
     if members.is_empty() || members.len() > WAIT_MEMBER_MAXIMUM {
-        return Err(DurableBodyError::InvalidCall(format!(
-            "a wait takes 1..={WAIT_MEMBER_MAXIMUM} members, got {}",
-            members.len()
-        )));
+        return Err(DurableBodyError::InvalidCall(
+            InvalidDurableCall::WaitMemberCountOutOfRange {
+                given: members.len(),
+            },
+        ));
     }
     if kind == StoredWaitKind::All && main_members == 0 {
         return Err(DurableBodyError::InvalidCall(
-            "a wait for all needs at least one step or other-run member".to_owned(),
+            InvalidDurableCall::WaitAllWithoutMainMember,
         ));
     }
     let outside = members.iter().any(|member| match member {
@@ -405,13 +406,13 @@ fn validate_members(
     });
     match until {
         WaitUntil::NoTimeBound if outside => Err(DurableBodyError::InvalidCall(
-            "a wait with a signal or other-run member needs until".to_owned(),
+            InvalidDurableCall::WaitOutsideMemberWithoutUntil,
         )),
         WaitUntil::Bound(GraphTimerTarget::AfterDuration { duration_micros })
             if duration_micros <= 0 =>
         {
             Err(DurableBodyError::InvalidCall(
-                "until must be above 0".to_owned(),
+                InvalidDurableCall::WaitUntilNotAboveZero,
             ))
         }
         WaitUntil::NoTimeBound | WaitUntil::Bound(_) => Ok(()),
@@ -421,7 +422,7 @@ fn validate_members(
         .any(|member| matches!(member, WaitMember::Signal(_)));
     if kind == StoredWaitKind::All && main_signal {
         return Err(DurableBodyError::InvalidCall(
-            "a wait for all takes signals only as early members".to_owned(),
+            InvalidDurableCall::WaitAllSignalNotEarly,
         ));
     }
     let targets = members
@@ -429,9 +430,9 @@ fn validate_members(
         .filter(|member| matches!(member, WaitMember::Change(_)))
         .count();
     if targets > FRONTIER_TARGETS_MAXIMUM {
-        return Err(DurableBodyError::InvalidCall(format!(
-            "a wait names {targets} other runs; one frontier locks at most {FRONTIER_TARGETS_MAXIMUM}"
-        )));
+        return Err(DurableBodyError::InvalidCall(
+            InvalidDurableCall::WaitOtherRunsAboveFrontier { targets },
+        ));
     }
     Ok(())
 }
@@ -441,7 +442,7 @@ fn digest_of(
     members: &[WaitMember],
     main_members: usize,
     until: WaitUntil,
-) -> Result<Uuid, DurableBodyError> {
+) -> Uuid {
     let digest_members = members.iter().map(digest_member).collect();
     let (after, at) = match until {
         WaitUntil::NoTimeBound => (None, None),
@@ -457,13 +458,12 @@ fn digest_of(
         until_after_micros: after,
         until_at_micros: at,
     };
-    let canonical = serde_json::to_vec(&form)
-        .map_err(|err| DurableBodyError::InvalidCall(format!("wait did not digest: {err}")))?;
+    let canonical = serde_json::to_vec(&form).unwrap_or_else(|_| raise_wait_state_not_writable());
     let step_kind = match kind {
         StoredWaitKind::First => DurableStepKind::WaitFirst,
         StoredWaitKind::All => DurableStepKind::WaitAll,
     };
-    Ok(compute_durable_input_digest(step_kind, "wait", &canonical))
+    compute_durable_input_digest(step_kind, "wait", &canonical)
 }
 
 fn digest_member(member: &WaitMember) -> DigestMember<'_> {
@@ -487,6 +487,18 @@ fn digest_member(member: &WaitMember) -> DigestMember<'_> {
             DigestMember::Reply(sent.receiver.workflow_run_id, sent.dedup_digest)
         }
     }
+}
+
+/// Raises the defect of a wait state that does not write as JSON: the state
+/// holds numbers, texts and lists that the core builds, so it always writes.
+fn raise_wait_state_not_writable() -> ! {
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::DurableContext),
+        cause: DefectCause::ContractBroken {
+            what: ContractDefect::DurableWaitStateNotWritable,
+        },
+    }
+    .raise()
 }
 
 #[cfg(test)]
@@ -580,7 +592,7 @@ mod pure_tests {
             main_members: 2,
         };
         assert_eq!(
-            StoredMembers::decode(&stored.encode().expect("encode")).expect("decode"),
+            StoredMembers::decode(&stored.encode()).expect("decode"),
             stored
         );
         let answer = RecordedWaitAnswer::Changed {

@@ -49,6 +49,17 @@ impl FencingToken {
     }
 }
 
+/// The first task run of the operation chain of a task run: the run that its
+/// rerun chain starts at when it is a rerun, and the run itself otherwise.
+/// The reads and the attempt facts of a body give the id of this run as the
+/// operation key. Pure.
+pub const fn operation_chain_root(rerun_root: Option<Uuid>, task_run_id: Uuid) -> Uuid {
+    match rerun_root {
+        Some(root) => root,
+        None => task_run_id,
+    }
+}
+
 /// The facts of one attempt of a task that its body reads: the task id, the
 /// attempt number, and the retry budget of the task row.
 ///
@@ -61,16 +72,24 @@ impl FencingToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TaskAttempt {
     task_id: Uuid,
+    operation_chain_root: Uuid,
     attempt: AttemptNumber,
     max_retries: MaxRetries,
 }
 
 impl TaskAttempt {
     /// The facts of attempt `attempt` of task `task_id`, whose row holds the
-    /// retry budget `max_retries`.
-    pub(crate) fn new(task_id: Uuid, attempt: AttemptNumber, max_retries: MaxRetries) -> Self {
+    /// retry budget `max_retries`, and whose operation chain starts at the
+    /// task run `operation_chain_root` (see [`operation_chain_root`]).
+    pub(crate) fn new(
+        task_id: Uuid,
+        operation_chain_root: Uuid,
+        attempt: AttemptNumber,
+        max_retries: MaxRetries,
+    ) -> Self {
         Self {
             task_id,
+            operation_chain_root,
             attempt,
             max_retries,
         }
@@ -109,13 +128,16 @@ impl TaskAttempt {
         FencingToken::new(self.task_id, self.attempt)
     }
 
-    /// Stable equality idempotency key for this task run across every attempt.
+    /// Stable equality idempotency key for the operation of this task run: the
+    /// id of the first task run of its chain, as text. It is the key that a
+    /// read of the run gives (`TaskRunRecord::operation_key`).
     ///
     /// Pass alone to an outside system that checks idempotency keys for
-    /// equality; every retry of the same task run observes the same key, while
-    /// distinct task runs and reruns receive distinct keys.
+    /// equality; every retry of the task run and every rerun of its chain
+    /// observes the same key, while the runs of other chains receive other
+    /// keys.
     pub fn operation_key(&self) -> String {
-        self.task_id.to_string()
+        self.operation_chain_root.to_string()
     }
 }
 
@@ -173,6 +195,7 @@ mod tests {
     fn facts(attempt_number: u32, max_retries: u32) -> TaskAttempt {
         TaskAttempt::new(
             Uuid::new_v4(),
+            Uuid::new_v4(),
             attempt(attempt_number),
             MaxRetries::try_from(max_retries).expect("a retry budget"),
         )
@@ -227,17 +250,24 @@ mod tests {
     }
 
     #[test]
-    fn operation_key_is_stable_across_retries_and_distinct_per_task_run() {
+    fn the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain() {
         let task_id = Uuid::new_v4();
-        let other_task_id = Uuid::new_v4();
+        let rerun_id = Uuid::new_v4();
+        let other_chain = Uuid::new_v4();
         let budget = MaxRetries::try_from(3).expect("a retry budget");
-        let attempt_1 = TaskAttempt::new(task_id, attempt(1), budget);
-        let attempt_2 = TaskAttempt::new(task_id, attempt(2), budget);
-        let rerun = TaskAttempt::new(other_task_id, attempt(1), budget);
+        let first_root = operation_chain_root(None, task_id);
+        let rerun_root = operation_chain_root(Some(task_id), rerun_id);
+        assert_eq!(first_root, task_id);
+        assert_eq!(rerun_root, task_id);
+        let attempt_1 = TaskAttempt::new(task_id, first_root, attempt(1), budget);
+        let attempt_2 = TaskAttempt::new(task_id, first_root, attempt(2), budget);
+        let rerun = TaskAttempt::new(rerun_id, rerun_root, attempt(1), budget);
+        let other = TaskAttempt::new(other_chain, other_chain, attempt(1), budget);
 
-        assert_eq!(attempt_1.operation_key(), attempt_1.operation_key());
+        assert_eq!(attempt_1.operation_key(), task_id.to_string());
         assert_eq!(attempt_1.operation_key(), attempt_2.operation_key());
+        assert_eq!(attempt_1.operation_key(), rerun.operation_key());
         assert!(attempt_2.fencing_token().value() > attempt_1.fencing_token().value());
-        assert_ne!(attempt_1.operation_key(), rerun.operation_key());
+        assert_ne!(attempt_1.operation_key(), other.operation_key());
     }
 }

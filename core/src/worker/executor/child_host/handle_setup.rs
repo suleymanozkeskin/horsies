@@ -98,8 +98,8 @@ mod tests {
     use crate::db::KeptOpen;
     use crate::worker::executor::protocol::{
         ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-        DatabaseUrl as InitUrl, HandlerChild, IsolatedChild, MemoryLimit, PoolMaxSize, PoolMinSize,
-        SharedThreadChild, TaskSendPool, ThreadSeats,
+        DatabaseUrl as InitUrl, IsolatedChild, MemoryLimit, PoolMaxSize, PoolMinSize,
+        SharedThreadChild, ThreadSeats,
     };
 
     fn init(child_kind: ChildKind, database: Option<ChildDatabaseInit>) -> InitFrame {
@@ -138,7 +138,6 @@ mod tests {
         let setup = child_handle_setup(&init(
             ChildKind::Isolated(IsolatedChild {
                 pool: pool(1, 3, true),
-                task_send_pool: TaskSendPool::new(2).expect("a task-send pool"),
             }),
             Some(db(ChildConnection::default())),
         ))
@@ -186,7 +185,6 @@ mod tests {
             ChildKind::SharedThread(SharedThreadChild {
                 seats: ThreadSeats::new(4).expect("thread seats"),
                 pool: pool(0, 2, false),
-                task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
                 max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                     .expect("15 s is a drain time"),
                 database_step_connections:
@@ -224,7 +222,6 @@ mod tests {
         let refused = child_handle_setup(&init(
             ChildKind::Isolated(IsolatedChild {
                 pool: pool(0, 1, false),
-                task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
             }),
             None,
         ));
@@ -233,12 +230,7 @@ mod tests {
 
     #[test]
     fn a_handler_child_has_no_core_handle() {
-        let refused = child_handle_setup(&init(
-            ChildKind::Handler(HandlerChild {
-                task_send_pool: TaskSendPool::new(1).expect("a task-send pool"),
-            }),
-            None,
-        ));
+        let refused = child_handle_setup(&init(ChildKind::Handler, None));
         assert_eq!(refused, Err(ChildHandleRefused::HandlerChild));
     }
 }

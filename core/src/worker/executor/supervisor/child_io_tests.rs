@@ -108,6 +108,7 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
                 begun_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
+                operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 origin: 1,
                 work: IsolatedWork::Run,
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),

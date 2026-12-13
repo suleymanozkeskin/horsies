@@ -19,6 +19,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -522,7 +523,7 @@ impl DurableContext {
             step_seq,
         };
         let prepared = prepare_signal(request, sender)
-            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded signal: {err}")))?;
+            .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err)))?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -687,7 +688,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(format!("reply value: {err}")))?;
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_reply_value(&err)))?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -986,8 +987,9 @@ impl DurableContext {
                 step_seq,
             },
         };
-        crate::workflow_engine::signals::validate_end_request(&command)
-            .map_err(|err| DurableBodyError::InvalidCall(format!("recorded end request: {err}")))?;
+        crate::workflow_engine::signals::validate_end_request(&command).map_err(|err| {
+            DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
+        })?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;

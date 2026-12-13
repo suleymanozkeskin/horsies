@@ -16,6 +16,8 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -27,15 +29,17 @@ use crate::broker::outbox::{
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::{
-    CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, RowShape,
+    CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, RowBound,
+    RowShape,
 };
 use crate::core::value_codec::{ValueCodec, STORED_VALUE_MAXIMUM};
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::operations::caller::values::{param, read, read_opt};
-use crate::workflow_engine::signals::PreparedSignal;
+use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
 
 static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
     "signal_held_read_clock",
@@ -80,6 +84,36 @@ const RANGE_COLUMNS: &[CallerColumn] = &[
     },
     CallerColumn {
         name: "family",
+        value_type: CallerType::Int2,
+    },
+    CallerColumn {
+        name: "kind",
+        value_type: CallerType::Int2,
+    },
+    CallerColumn {
+        name: "range_id",
+        value_type: CallerType::Int4,
+    },
+];
+
+/// The workflow classes, each with the period range that covers a call id.
+static RESOLVE_WORKFLOW_CLASS_RANGES: TypedStatement = TypedStatement::new(
+    "signal_held_resolve_class_ranges",
+    "SELECT c.retention_class_id, c.kind, p.range_id \
+     FROM horsies.horsies_retention_classes c \
+     LEFT JOIN horsies.horsies_partition_ranges p \
+       ON p.retention_class_id = c.retention_class_id \
+      AND p.lower_id <= $1 \
+      AND p.upper_id > $1 \
+      AND p.state = 1 \
+     WHERE c.family = $2 \
+     ORDER BY c.retention_class_id",
+    &[ParameterType::Uuid, ParameterType::Int2],
+);
+
+const CLASS_RANGE_COLUMNS: &[CallerColumn] = &[
+    CallerColumn {
+        name: "retention_class_id",
         value_type: CallerType::Int2,
     },
     CallerColumn {
@@ -203,19 +237,118 @@ async fn resolve_range<T: CallerTransaction>(
     }
 }
 
-/// Admits the range and inserts the held row with its relay notice, in one
+/// What a held signal admits: the entries of the call (the call id in each
+/// class that the run may have) and the open period ranges that cover them.
+struct Admission {
+    command_id: Uuid,
+    /// The class that the error of a range that is not open names.
+    named_class_id: i16,
+    entries: Vec<(Uuid, i16)>,
+    ranges: Vec<i32>,
+}
+
+/// The admission of a held signal.
+///
+/// A signal to a run that the call found admits the range of the call id in
+/// the class of the run. A signal to a run that the call did not find has no
+/// class to name: the run may start in the caller's own transaction, in any
+/// workflow class. It admits the range of the call id in every registered
+/// workflow class that has one open; a forever class has no range and adds
+/// only its entry, so the answer of a lost call stays unknowable while a run
+/// of a forever class may hold it.
+async fn admission_of<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    prepared: &PreparedSignal,
+) -> Result<Admission, SignalCallerError> {
+    let command_id = prepared.request_id;
+    let holding_class_id = prepared.target.retention_class_id;
+    match prepared.target_knowledge {
+        SignalTargetKnowledge::Located => {
+            let entry = (command_id, holding_class_id);
+            let range = resolve_range(run, entry).await?;
+            Ok(Admission {
+                command_id,
+                named_class_id: holding_class_id,
+                entries: vec![entry],
+                ranges: range.into_iter().collect(),
+            })
+        }
+        SignalTargetKnowledge::NotYetLocated => {
+            admission_of_every_workflow_class(run, command_id, holding_class_id).await
+        }
+    }
+}
+
+/// The admission of a call id in every registered workflow class.
+async fn admission_of_every_workflow_class<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    command_id: Uuid,
+    holding_class_id: i16,
+) -> Result<Admission, SignalCallerError> {
+    let statement = CallerStatement::with_shape(
+        &RESOLVE_WORKFLOW_CLASS_RANGES,
+        vec![param(command_id), param(RetentionFamily::Workflow.as_i16())],
+        CLASS_RANGE_COLUMNS,
+        // The most entries of a deferred call bound the classes that one held
+        // signal takes an entry of.
+        RowShape::AtMost(RowBound::new(BATCH_ITEM_MAXIMUM).map_err(CallerTxError::from)?),
+    )?;
+    let rows = run.rows(&statement).await?;
+    let mut entries = Vec::new();
+    let mut ranges = BTreeSet::new();
+    for row in rows.rows() {
+        let class_id: i16 = read(row, &statement, "retention_class_id")?;
+        let kind: i16 = read(row, &statement, "kind")?;
+        let range_id: Option<i32> = read_opt(row, &statement, "range_id")?;
+        match (kind, range_id) {
+            (KIND_PERIOD, Some(range)) => {
+                entries.push((command_id, class_id));
+                let _new = ranges.insert(range);
+            }
+            // A period class with no open range over the call id holds no run
+            // of this id: a run is created inside an open range of its class.
+            (KIND_PERIOD, None) => {}
+            (KIND_FOREVER, _) => entries.push((command_id, class_id)),
+            (_, _) => {
+                return Err(HeldSignalCallError::RetentionClassNotRegistered {
+                    retention_class_id: class_id,
+                }
+                .into())
+            }
+        }
+    }
+    if entries.is_empty() {
+        return Err(HeldSignalCallError::IdRangeNotOpen {
+            command_id,
+            retention_class_id: holding_class_id,
+            range_id: None,
+        }
+        .into());
+    }
+    Ok(Admission {
+        command_id,
+        named_class_id: holding_class_id,
+        entries,
+        ranges: ranges.into_iter().collect(),
+    })
+}
+
+/// Admits the ranges and inserts the held row with its relay notice, in one
 /// statement.
 async fn insert_held_row<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    entry: (Uuid, i16),
-    range: Option<i32>,
+    admission: &Admission,
     payload: Vec<u8>,
 ) -> Result<CallerTransactionId, SignalCallerError> {
-    let (command_id, retention_class_id) = entry;
-    let ranges: Vec<i32> = range.into_iter().collect();
-    let statement =
-        held_caller_command_statement(command_id, CallerCommandKind::Signal, payload, &ranges)
-            .map_err(held_statement_error)?;
+    let command_id = admission.command_id;
+    let retention_class_id = admission.named_class_id;
+    let statement = held_caller_command_statement(
+        command_id,
+        CallerCommandKind::Signal,
+        payload,
+        &admission.ranges,
+    )
+    .map_err(held_statement_error)?;
     let row = run.one(&statement).await?;
     let inserted: Option<Uuid> = read_opt(&row, &statement, "command_id")?;
     if inserted.is_some() {
@@ -290,16 +423,15 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
         expected_workflow_name,
         &values,
     )?;
-    let entry = (command_id, prepared.target.retention_class_id);
-    let range = resolve_range(run, entry).await?;
-    let caller_transaction = insert_held_row(run, entry, range, payload).await?;
+    let admission = admission_of(run, prepared).await?;
+    let caller_transaction = insert_held_row(run, &admission, payload).await?;
     Ok(HeldSignal {
         call: DeferredCallRecord {
             app_database,
             storage: DeferredCallStorage::SameDbHeld,
             kind: CallerCommandKind::Signal,
             command_id,
-            run_entries: vec![entry],
+            run_entries: admission.entries,
         },
         caller_transaction,
     })

@@ -38,6 +38,7 @@ use crate::operations::commands::{
     VersionNumber, WorkflowCommandFacts,
 };
 use crate::operations::ops::DrainWorker;
+use crate::operations::reads::ExpectedDefinition;
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -199,6 +200,7 @@ async fn task_cancel(
     let answer = state
         .run(CancelTaskRun {
             run,
+            expected: ExpectedDefinition::Any,
             scope,
             command_id: head.command_id,
             reason: head.reason,
@@ -375,6 +377,7 @@ async fn workflow_command(
     })?;
     let facts = WorkflowCommandFacts {
         run,
+        expected: ExpectedDefinition::Any,
         command_id: head.command_id,
         reason: head.reason,
     };

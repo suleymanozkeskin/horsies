@@ -297,10 +297,10 @@ CREATE TABLE horsies_run_limits (
                                           -- limit's definition: a registration that finds another value is refused
                                           -- (RUN_LIMIT_DEFINITION_CONFLICT), and so is a binding of another scope. The
                                           -- default is for a row inserted by hand; the registration writes it
-    initial_max_open integer NOT NULL DEFAULT 1, -- the value of max_open that the first registration wrote: the seed of
+    initial_max_open integer NOT NULL, -- the value of max_open that the first registration wrote: the seed of
                                           -- the limit. Written once and never changed (set_max_open changes max_open
-                                          -- only), so every reader of the limit sees the one seed. The default is for
-                                          -- a row inserted by hand; the registration writes it
+                                          -- only), so every reader of the limit sees the one seed. It has no default:
+                                          -- every writer of a row names the seed
     CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
     -- the target of the composite keys of the bindings: a binding stores a copy of its limit's scope, and the key
     -- makes a copy that differs from the limit's scope unrepresentable

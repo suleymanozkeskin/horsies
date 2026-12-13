@@ -1501,6 +1501,7 @@ mod tests {
                 let task = ClaimedTask {
                     task_id: attempt.task_run_id,
                     tree_root: attempt.task_run_id,
+                    operation_chain_root: attempt.task_run_id,
                     task_name: attempt.task_name.clone(),
                     queue_name: "default".to_owned(),
                     claimed_at: attempt.claimed_at,
@@ -1668,6 +1669,8 @@ mod tests {
                     incident_record_days: 30,
                     request_record_days: 1,
                     batches_at_once: 4,
+                    lock_entries_for_other_apps:
+                        crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
                 },
             },
         )

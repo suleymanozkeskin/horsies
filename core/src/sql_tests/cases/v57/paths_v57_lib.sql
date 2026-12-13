@@ -431,8 +431,8 @@ $$;
 
 -- Limits of the cases: 1: max_open 1, a place is free at its holder's end; 2: max_open 2, a reuse delay of 2 s. Task 4
 -- names limit 1 by an input field (scope 2).
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full) VALUES (2, 2, interval '2 seconds', 'two-per-2s', 1) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope) VALUES (1, 1, NULL, 'one-at-a-time', 1, 'tenant', 2) ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, initial_max_open) VALUES (2, 2, interval '2 seconds', 'two-per-2s', 1, 1) ON CONFLICT DO NOTHING;
+INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, name, when_full, key_field, scope, initial_max_open) VALUES (1, 1, NULL, 'one-at-a-time', 1, 'tenant', 2, 1) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name)
 VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.limited') ON CONFLICT DO NOTHING;

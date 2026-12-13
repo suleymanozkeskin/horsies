@@ -37,8 +37,8 @@ use crate::events::{
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
     decode_child_frame, BoundedText, ChildFrame, ChildKind, ChildLogLevel, ChildProgram,
-    EventBatch, EventsFrame, FrameReader, HandlerChild, HandlerCounts, InitFrame, ParentFrame,
-    TaskSendPool, WireEvent, MAX_EVENT_HANDLERS,
+    EventBatch, EventsFrame, FrameReader, HandlerCounts, InitFrame, ParentFrame, WireEvent,
+    MAX_EVENT_HANDLERS,
 };
 use crate::worker_manifest::EventHandlers;
 
@@ -518,9 +518,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        child_kind: ChildKind::Handler(HandlerChild {
-            task_send_pool: TaskSendPool::new(1).unwrap(),
-        }),
+        child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     };
     parent.send(ParentFrame::Init(init)).await.unwrap();

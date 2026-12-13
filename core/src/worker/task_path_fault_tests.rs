@@ -2388,7 +2388,8 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     let manual_cmd_id = fx.mint_id_at_db_now().await;
     let manual_req = FireScheduleNowRequest {
         name: "fault.every_minute".to_owned(),
-        fire_time: manual_slot,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(manual_slot)
+            .expect("a fire time in whole microseconds"),
         command_id: manual_cmd_id,
         operator_reason: "manual backfill after outage".to_owned(),
     };
@@ -2417,7 +2418,8 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
 
     let other_op_req = FireScheduleNowRequest {
         name: "fault.every_minute".to_owned(),
-        fire_time: manual_slot,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(manual_slot)
+            .expect("a fire time in whole microseconds"),
         command_id: fx.mint_id_at_db_now().await,
         operator_reason: "second operator trying same slot".to_owned(),
     };

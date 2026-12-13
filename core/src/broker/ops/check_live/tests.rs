@@ -121,6 +121,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -412,8 +413,9 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_run_limits (run_limit_id, max_open, when_full, name) \
-             VALUES (1, 9, 1, 'wf_limit')",
+            "INSERT INTO horsies.horsies_run_limits \
+             (run_limit_id, max_open, initial_max_open, when_full, name) \
+             VALUES (1, 9, 9, 1, 'wf_limit')",
             &[],
         )
         .await

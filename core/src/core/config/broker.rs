@@ -69,8 +69,7 @@ pub struct PostgresConfig {
     /// The persistent connections of the general broker pool: the pool of
     /// a producer, a web process, a scheduler or an app API. Default
     /// [`BROKER_POOL_SIZE_DEFAULT`]. It does not size the pools of a
-    /// worker: the worker process opens `WorkerProfile.pool`, and task code
-    /// in a worker child opens the `task_send_pool` of its child kind.
+    /// worker: the worker process opens `WorkerProfile.pool`.
     #[serde(default = "default_pool_size")]
     pub pool_size: u32,
 
@@ -336,17 +335,11 @@ fn child_pool_refusal(refusal: HorsiesError, pool_argument: &str) -> HorsiesErro
 /// The notes and help of a removed worker pool field: the pool of the
 /// worker process in the worker profile replaces it.
 fn parent_pool_refusal(refusal: HorsiesError, note: &str) -> HorsiesError {
-    refusal
-        .with_note(note)
-        .with_note(
-            "task code in a worker child that sends opens the task_send_pool of its \
-             child kind, not this pool",
-        )
-        .with_help(
-            "set the pool of the worker process in AppConfig.worker_profiles: \
+    refusal.with_note(note).with_help(
+        "set the pool of the worker process in AppConfig.worker_profiles: \
              WorkerProfile(pool=ParentPool(max_size=PoolSize(connections=N))); the \
              default, PoolSizeFromSeats(), derives it from the seats of the profile",
-        )
+    )
 }
 
 /// Refuse the removed pool fields that `fields` names, every one in one
@@ -475,8 +468,7 @@ impl PostgresConfig {
 
     /// A copy whose pool holds up to `connections` connections with no
     /// overflow: `pool_size = connections`, `max_overflow = 0`. Every other
-    /// field is kept, `pool_pre_ping` included. Task code in a worker child
-    /// sends through a pool of this form (the `task_send_pool` of its kind).
+    /// field is kept, `pool_pre_ping` included.
     pub fn with_exact_pool(&self, connections: NonZeroU32) -> Self {
         Self {
             pool_size: connections.get(),
@@ -775,9 +767,9 @@ mod tests {
 
         assert!(!config.worker_pool_pre_ping);
         assert!(config.pool_pre_ping);
-        let task_send = config.with_exact_pool(connections(2));
-        assert!(task_send.pool_pre_ping);
-        assert_eq!((task_send.pool_size, task_send.max_overflow), (2, 0));
+        let exact = config.with_exact_pool(connections(2));
+        assert!(exact.pool_pre_ping);
+        assert_eq!((exact.pool_size, exact.max_overflow), (2, 0));
         let worker = config.worker_process_config(connections(7));
         assert!(!worker.pool_pre_ping);
         assert_eq!((worker.pool_size, worker.max_overflow), (7, 0));
@@ -834,14 +826,7 @@ mod tests {
                 refusal.message,
                 format!("{} was removed in 0.7.0", field.key())
             );
-            assert_eq!(
-                refusal.notes,
-                [
-                    note,
-                    "task code in a worker child that sends opens the task_send_pool of its \
-                     child kind, not this pool",
-                ],
-            );
+            assert_eq!(refusal.notes, [note],);
             let help = refusal.help_text.unwrap_or_default();
             assert!(
                 help.contains("WorkerProfile(pool=ParentPool(max_size=PoolSize(connections=N)))"),

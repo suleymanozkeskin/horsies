@@ -46,9 +46,8 @@ use super::bounded::BoundedU32;
 use super::child_sizing::{
     parent_pool_connections, shared_async_executor_threads, shared_async_pool_connections,
     shared_thread_pool_connections, validate_database_step_connections,
-    DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS,
-    DEFAULT_TASK_SEND_POOL_CONNECTIONS, FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS,
-    PARENT_POOL_MIN_CONNECTIONS, PARENT_POOL_RESERVE,
+    DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS, FINALIZE_BATCH_FLUSHERS,
+    PARENT_POOL_CLAIM_CONNECTIONS, PARENT_POOL_MIN_CONNECTIONS, PARENT_POOL_RESERVE,
 };
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 
@@ -397,9 +396,7 @@ impl Default for SharedRecycle {
 }
 
 /// `count` isolated children: each runs one task at a time in its own
-/// process and opens the pool `pool`. Task code that sends opens a pool of up
-/// to `task_send_pool` connections in its child, with no overflow, for each
-/// event loop that it sends from.
+/// process and opens the pool `pool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedChildren {
@@ -408,8 +405,6 @@ pub struct IsolatedChildren {
     pub recycle: IsolatedRecycle,
     #[serde(default)]
     pub pool: IsolatedPool,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
 }
 
 impl IsolatedChildren {
@@ -419,7 +414,6 @@ impl IsolatedChildren {
             count,
             recycle: IsolatedRecycle::default(),
             pool: IsolatedPool::default(),
-            task_send_pool: default_task_send_pool(),
         }
     }
 
@@ -432,8 +426,7 @@ impl IsolatedChildren {
 /// `count` shared async children, each with `seats` seats: a child runs up to
 /// `seats` async tasks at once on one event loop. Each child opens the pool
 /// `pool`, which its seats share. `executor` sizes the default executor of
-/// its event loop. Task code that sends opens a pool of up to
-/// `task_send_pool` connections in its child, which its seats share.
+/// its event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedAsyncChildren {
@@ -445,8 +438,6 @@ pub struct SharedAsyncChildren {
     pub pool: SharedPool,
     #[serde(default = "executor_threads_from_seats")]
     pub executor: ExecutorThreadsSetting,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
     /// The most time in milliseconds that a draining shared async child
     /// runs before the worker kills it (required, `> 0`, no built-in value).
     pub max_drain_time_ms: NonZeroU64,
@@ -470,7 +461,6 @@ impl SharedAsyncChildren {
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
-            task_send_pool: default_task_send_pool(),
             max_drain_time_ms,
             database_step_connections: default_database_step_connections(),
         }
@@ -501,8 +491,7 @@ impl SharedAsyncChildren {
 
 /// `count` shared thread children, each with `seats` seats: a child runs up
 /// to `seats` blocking tasks at once, each on a thread of its own. Each child
-/// opens the pool `pool`, which its seat threads share. Task code that sends
-/// opens a pool of up to `task_send_pool` connections in its child.
+/// opens the pool `pool`, which its seat threads share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedThreadChildren {
@@ -512,8 +501,6 @@ pub struct SharedThreadChildren {
     pub recycle: SharedRecycle,
     #[serde(default)]
     pub pool: SharedPool,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
     /// The most time in milliseconds that a draining shared thread child
     /// runs before the worker kills it (required, `> 0`, no built-in value).
     pub max_drain_time_ms: NonZeroU64,
@@ -536,7 +523,6 @@ impl SharedThreadChildren {
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
-            task_send_pool: default_task_send_pool(),
             max_drain_time_ms,
             database_step_connections: default_database_step_connections(),
         }
@@ -663,8 +649,9 @@ impl Default for ClaimLimits {
 /// (`PostgresConfig::worker_process_config`). By default its size follows
 /// the seats of the profile (`core::config::child_sizing::PARENT_POOL_RULE`).
 /// AppConfig validation refuses a set size below
-/// [`PARENT_POOL_MIN_CONNECTIONS`], which is also the floor of a derived
-/// size.
+/// [`PARENT_POOL_MIN_CONNECTIONS`]. A derived size is at least
+/// [`PARENT_POOL_CONNECTIONS_FLOOR`](super::child_sizing::PARENT_POOL_CONNECTIONS_FLOOR),
+/// which adds the connections of the relayed attempt calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParentPool {
@@ -891,8 +878,6 @@ const DEFAULT_RECYCLE_AFTER_PER_SEAT_LIMIT: TaskCount =
     TaskCount::from_constant(DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT);
 const DEFAULT_ISOLATED_POOL: PoolConnectionCount =
     PoolConnectionCount::from_constant(DEFAULT_ISOLATED_POOL_CONNECTIONS);
-const DEFAULT_TASK_SEND_POOL: PoolConnectionCount =
-    PoolConnectionCount::from_constant(DEFAULT_TASK_SEND_POOL_CONNECTIONS);
 const DEFAULT_DATABASE_STEP_POOL: DatabaseStepConnectionCount =
     DatabaseStepConnectionCount::from_constant(DEFAULT_DATABASE_STEP_CONNECTIONS);
 
@@ -922,10 +907,6 @@ fn no_open_connections() -> PoolMinSize {
 
 fn default_isolated_pool_size() -> PoolSize {
     PoolSize::new(DEFAULT_ISOLATED_POOL)
-}
-
-fn default_task_send_pool() -> PoolSize {
-    PoolSize::new(DEFAULT_TASK_SEND_POOL)
 }
 
 fn default_database_step_connections() -> DatabaseStepConnectionCount {
@@ -1020,17 +1001,10 @@ fn describe_pool(
     )
 }
 
-fn describe_task_send_pool(task_send_pool: PoolSize) -> String {
-    format!(
-        "task_send_pool {} connections",
-        task_send_pool.connections.get()
-    )
-}
-
 fn describe_isolated(isolated: IsolatedSetting) -> String {
     match isolated {
         IsolatedSetting::IsolatedChildren(children) => format!(
-            "isolated={} (recycle after {}, above {}; {}; {})",
+            "isolated={} (recycle after {}, above {}; {})",
             children.count.get(),
             describe_task_limit(children.recycle.after),
             describe_memory_limit(children.recycle.above),
@@ -1040,7 +1014,6 @@ fn describe_isolated(isolated: IsolatedSetting) -> String {
                 children.pool.pre_ping,
                 SizeOrigin::Profile,
             ),
-            describe_task_send_pool(children.task_send_pool),
         ),
         IsolatedSetting::NoIsolatedChildren {} => "isolated=none".to_owned(),
     }
@@ -1050,7 +1023,7 @@ fn describe_shared_async(shared_async: SharedAsyncSetting) -> String {
     match shared_async {
         SharedAsyncSetting::SharedAsyncChildren(children) => format!(
             "shared_async={}x{} seats (recycle after {} per seat, above {}; {}; executor {} \
-             threads{}; {})",
+             threads{})",
             children.count.get(),
             children.seats.get(),
             describe_task_limit(children.recycle.after_per_seat),
@@ -1063,7 +1036,6 @@ fn describe_shared_async(shared_async: SharedAsyncSetting) -> String {
             ),
             children.resolved_executor_threads().get(),
             SizeOrigin::of_executor(children.executor).text(),
-            describe_task_send_pool(children.task_send_pool),
         ),
         SharedAsyncSetting::NoSharedAsyncChildren {} => "shared_async=none".to_owned(),
     }
@@ -1072,7 +1044,7 @@ fn describe_shared_async(shared_async: SharedAsyncSetting) -> String {
 fn describe_shared_thread(shared_thread: SharedThreadSetting) -> String {
     match shared_thread {
         SharedThreadSetting::SharedThreadChildren(children) => format!(
-            "shared_thread={}x{} seats (recycle after {} per seat, above {}; {}; {})",
+            "shared_thread={}x{} seats (recycle after {} per seat, above {}; {})",
             children.count.get(),
             children.seats.get(),
             describe_task_limit(children.recycle.after_per_seat),
@@ -1083,7 +1055,6 @@ fn describe_shared_thread(shared_thread: SharedThreadSetting) -> String {
                 children.pool.pre_ping,
                 SizeOrigin::of_pool_size(children.pool.max_size),
             ),
-            describe_task_send_pool(children.task_send_pool),
         ),
         SharedThreadSetting::NoSharedThreadChildren {} => "shared_thread=none".to_owned(),
     }
@@ -1263,8 +1234,8 @@ fn profile_pool_errors(name: &str, profile: &WorkerProfile) -> Vec<HorsiesError>
 }
 
 /// Refuse a set pool of the worker process below
-/// [`PARENT_POOL_MIN_CONNECTIONS`]. A size derived from the seats is at
-/// least that minimum.
+/// [`PARENT_POOL_MIN_CONNECTIONS`]. A size derived from the seats is above
+/// that minimum.
 fn profile_parent_pool_error(name: &str, profile: &WorkerProfile) -> Option<HorsiesError> {
     match profile.pool.max_size {
         PoolSizeSetting::PoolSize { connections }
@@ -1735,7 +1706,7 @@ mod tests {
         /// A bounded value: name, lowest, highest, and the profile that
         /// carries a value.
         type BoundCase = (&'static str, i64, i64, fn(i64) -> Value);
-        let cases: [BoundCase; 12] = [
+        let cases: [BoundCase; 11] = [
             (
                 "isolated count",
                 1,
@@ -1783,10 +1754,6 @@ mod tests {
             ("child pool min size", 0, 1000, |value| {
                 json!({"isolated": {"kind": "isolated_children", "count": 1,
                     "pool": {"min_size": value}}})
-            }),
-            ("task-send pool size", 1, 1000, |value| {
-                json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1,
-                    "task_send_pool": {"connections": value}}})
             }),
             ("executor threads", 1, 256, |value| {
                 json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1,
@@ -1877,8 +1844,8 @@ mod tests {
         assert_eq!(profile.parent_cpu, ParentCpu::Shared);
     }
 
-    /// Python `test_worker_profile.py::TestDefaults`, `::TestChildPoolDefaults`
-    /// and `::TestTaskSendPool::test_each_kind_defaults_to_the_fixed_size`.
+    /// Python `test_worker_profile.py::TestDefaults` and
+    /// `::TestChildPoolDefaults`.
     #[test]
     fn each_child_kind_has_python_defaults() {
         let isolated_children = IsolatedChildren::new(bounded(1));
@@ -1890,7 +1857,6 @@ mod tests {
         assert_eq!(isolated_children.pool.min_size.get(), 0);
         assert_eq!(isolated_children.pool.max_size.connections.get(), 1);
         assert!(!isolated_children.pool.pre_ping);
-        assert_eq!(isolated_children.task_send_pool.connections.get(), 2);
         assert_eq!(
             parsed(json!({"isolated": {"kind": "isolated_children", "count": 1}})).isolated,
             IsolatedSetting::IsolatedChildren(isolated_children),
@@ -1915,7 +1881,6 @@ mod tests {
             async_children.executor,
             ExecutorThreadsSetting::ExecutorThreadsFromSeats {}
         );
-        assert_eq!(async_children.task_send_pool.connections.get(), 2);
 
         let thread_children = SharedThreadChildren::new(
             bounded(1),
@@ -1924,19 +1889,17 @@ mod tests {
         );
         assert_eq!(thread_children.recycle, SharedRecycle::default());
         assert_eq!(thread_children.pool, SharedPool::default());
-        assert_eq!(thread_children.task_send_pool.connections.get(), 2);
     }
 
     /// Python `test_worker_profile.py::TestNamedVariants`,
-    /// `::TestChildPoolVariants`, `::TestParentPool::test_the_size_parses_by_kind`
-    /// and `::TestTaskSendPool::test_a_set_size_parses_from_a_dict`.
+    /// `::TestChildPoolVariants` and
+    /// `::TestParentPool::test_the_size_parses_by_kind`.
     #[test]
     fn each_choice_parses_by_kind() {
         let profile = parsed(json!({
             "isolated": {"kind": "isolated_children", "count": 2,
                 "recycle": {"after": {"kind": "no_task_limit"},
-                            "above": {"kind": "memory_limit", "mb": 512}},
-                "task_send_pool": {"kind": "pool_size", "connections": 6}},
+                            "above": {"kind": "memory_limit", "mb": 512}}},
             "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                 "pool": {"max_size": {"kind": "pool_size", "connections": 3}},
                 "executor": {"kind": "executor_threads", "threads": 8}},
@@ -1958,7 +1921,6 @@ mod tests {
             isolated_children.recycle.above,
             MemoryLimitSetting::MemoryLimit { mb: bounded(512) },
         );
-        assert_eq!(isolated_children.task_send_pool.connections.get(), 6);
         let SharedAsyncSetting::SharedAsyncChildren(async_children) = profile.shared_async else {
             panic!("shared async children parse by kind");
         };
@@ -1991,8 +1953,7 @@ mod tests {
     /// Python `test_config_models_forbid_extra.py` for the profile models,
     /// `test_worker_profile.py::TestParentPool::test_an_unknown_field_is_refused`,
     /// `::TestChildPoolVariants::test_an_isolated_pool_has_no_size_from_seats`,
-    /// `::test_a_shared_thread_child_has_no_executor_field` and
-    /// `::TestTaskSendPool::test_a_size_from_seats_is_refused`.
+    /// and `::test_a_shared_thread_child_has_no_executor_field`.
     #[test]
     fn an_unknown_key_or_kind_is_refused_at_every_level() {
         let refused = [
@@ -2004,8 +1965,6 @@ mod tests {
             json!({"pool": {"max_overflow": 2}}),
             json!({"isolated": {"kind": "isolated_children", "count": 1,
                 "pool": {"max_size": {"kind": "pool_size_from_seats"}}}}),
-            json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
-                "task_send_pool": {"kind": "pool_size_from_seats"}}}),
             json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                 "executor": {"kind": "executor_threads", "threads": 8}}}),
             json!({"isolated": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1}}),
@@ -2170,7 +2129,7 @@ mod tests {
         .iter()
         .map(|profile| profile.resolved_parent_pool().get())
         .collect();
-        assert_eq!(derived, [7, 10, 20, 20]);
+        assert_eq!(derived, [13, 13, 20, 20]);
         assert_eq!(
             WorkerProfile::default().resolved_parent_pool().get(),
             PARENT_POOL_CONNECTIONS_FLOOR,
@@ -2185,7 +2144,7 @@ mod tests {
         }
         assert_eq!(
             NonZeroU32::from(isolated_profile(8).resolved_parent_pool()).get(),
-            5,
+            PARENT_POOL_CONNECTIONS_FLOOR,
         );
     }
 
@@ -2578,8 +2537,8 @@ mod tests {
         assert_eq!(
             describe_worker_profile(&profile),
             "isolated=8 (recycle after no limit, above 1024 MB; pool 0 to 1 connections, \
-             pre_ping off; task_send_pool 2 connections), shared_async=none, shared_thread=none, \
-             pool=5 \
+             pre_ping off), shared_async=none, shared_thread=none, \
+             pool=13 \
              connections (derived from 8 seats), claim per queue per pass: 4 tasks, claimed per \
              worker: no limit, drain_timeout=90s, preload=app, parent_cpu=OWN_CORE",
         );
@@ -2609,7 +2568,7 @@ mod tests {
             described.contains(
                 "shared_async=3x25 seats (recycle after 40 tasks per seat, above 2048 MB; pool 0 \
                  to 3 connections, derived from seats, pre_ping off; executor 25 threads, derived \
-                 from seats; task_send_pool 2 connections), "
+                 from seats), "
             ),
             "{described}",
         );
@@ -2631,8 +2590,7 @@ mod tests {
         assert!(
             described.contains(
                 "shared_thread=2x8 seats (recycle after no limit per seat, above 1024 MB; pool 0 \
-                 to 2 connections, derived from seats, pre_ping off; task_send_pool 2 \
-                 connections), "
+                 to 2 connections, derived from seats, pre_ping off), "
             ),
             "{described}",
         );
@@ -2661,7 +2619,6 @@ mod tests {
             max_size: PoolSize::new(bounded(4)),
             pre_ping: false,
         };
-        isolated_children.task_send_pool = PoolSize::new(bounded(3));
         let mut async_children = SharedAsyncChildren::new(
             bounded(1),
             bounded(50),
@@ -2677,7 +2634,6 @@ mod tests {
         async_children.executor = ExecutorThreadsSetting::ExecutorThreads {
             threads: bounded(7),
         };
-        async_children.task_send_pool = PoolSize::new(bounded(5));
         let mut thread_children = SharedThreadChildren::new(
             bounded(1),
             bounded(6),
@@ -2686,7 +2642,6 @@ mod tests {
         thread_children.pool.max_size = PoolSizeSetting::PoolSize {
             connections: bounded(3),
         };
-        thread_children.task_send_pool = PoolSize::new(bounded(1));
         let mut profile = WorkerProfile {
             isolated: IsolatedSetting::IsolatedChildren(isolated_children),
             shared_async: SharedAsyncSetting::SharedAsyncChildren(async_children),
@@ -2701,11 +2656,11 @@ mod tests {
 
         for part in [
             "isolated=1 (recycle after 100 tasks, above no limit; pool 1 to 4 connections, \
-             pre_ping off; task_send_pool 3 connections), ",
+             pre_ping off), ",
             "shared_async=1x50 seats (recycle after 100 tasks per seat, above no limit; pool 2 \
-             to 9 connections, pre_ping on; executor 7 threads; task_send_pool 5 connections), ",
+             to 9 connections, pre_ping on; executor 7 threads), ",
             "shared_thread=1x6 seats (recycle after 100 tasks per seat, above no limit; pool 0 \
-             to 3 connections, pre_ping off; task_send_pool 1 connections), ",
+             to 3 connections, pre_ping off), ",
             ", pool=11 connections, claim per queue per pass: ",
         ] {
             assert!(described.contains(part), "{described}");

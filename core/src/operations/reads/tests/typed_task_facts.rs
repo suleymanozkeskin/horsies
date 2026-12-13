@@ -177,7 +177,8 @@ async fn a_scheduled_fire_reads_back_its_schedule_its_fire_time_and_its_source()
         None,
         &FireScheduleNowRequest {
             name: "typed.sched".to_owned(),
-            fire_time: next_fire_at,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+                .expect("a fire time in whole microseconds"),
             command_id: fx.mint_id_at_db_now().await,
             operator_reason: "typed fire".to_owned(),
         },

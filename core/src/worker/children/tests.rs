@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use super::*;
 use crate::core::config::child_sizing::{
     shared_async_executor_threads, shared_async_pool_connections, shared_thread_pool_connections,
-    DEFAULT_TASK_SEND_POOL_CONNECTIONS,
 };
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{ChildConnection, DatabaseUrl, PythonProgram};
@@ -76,10 +75,6 @@ fn pool(min_size: u64, max_size: u64, check: bool) -> ChildPool {
     }
 }
 
-fn task_send(connections: u64) -> TaskSendPool {
-    TaskSendPool::new(connections).expect("a test task_send_pool")
-}
-
 fn seats(seats: u32) -> NonZeroU32 {
     NonZeroU32::new(seats).expect("test seats above 0")
 }
@@ -120,7 +115,6 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
         isolated.child_kind,
         ChildKind::Isolated(IsolatedChild {
             pool: pool(1, 3, false),
-            task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
         })
     );
     assert_eq!(
@@ -133,7 +127,6 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
                 false
             ),
             executor_threads: ExecutorThreads::new(6).expect("6 threads"),
-            task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -150,7 +143,6 @@ fn each_kind_gets_the_resolved_pool_of_its_setting() {
                 u64::from(shared_thread_pool_connections(seats(8)).get()),
                 false
             ),
-            task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -188,7 +180,6 @@ fn every_child_of_a_kind_gets_the_same_pool() {
                 shared_async_executor_threads(seats(40)).get()
             ))
             .expect("derived threads"),
-            task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -201,7 +192,6 @@ fn every_child_of_a_kind_gets_the_same_pool() {
         ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).expect("4 seats"),
             pool: pool(0, 7, false),
-            task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -230,28 +220,9 @@ fn the_isolated_default_is_a_pool_of_one_without_a_check() {
         isolated.init.child_kind,
         ChildKind::Isolated(IsolatedChild {
             pool: pool(0, 1, false),
-            task_send_pool: task_send(u64::from(DEFAULT_TASK_SEND_POOL_CONNECTIONS)),
         })
     );
     assert_eq!(child_layout(&profile).isolated, 2);
-}
-
-#[test]
-fn each_kind_gets_the_task_send_pool_of_its_setting() {
-    let profile = profile(serde_json::json!({
-        "isolated": {"kind": "isolated_children", "count": 1, "task_send_pool": {"connections": 3}},
-        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
-                         "task_send_pool": {"connections": 5}},
-        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2,
-                          "task_send_pool": {"connections": 7}}
-    }));
-    let sends = init_frames(&profile, &facts(8)).map(|init| match init.child_kind {
-        ChildKind::Isolated(child) => child.task_send_pool.get(),
-        ChildKind::SharedAsync(child) => child.task_send_pool.get(),
-        ChildKind::SharedThread(child) => child.task_send_pool.get(),
-        ChildKind::Handler(_) => panic!("a slot pool builds a task child"),
-    });
-    assert_eq!(sends, [3, 5, 7]);
 }
 
 /// A child of a worker that serves workflows gets the database of the
@@ -514,8 +485,7 @@ fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
             .child_kind
         {
             ChildKind::SharedThread(child) => child.recycle_above,
-            other
-            @ (ChildKind::Isolated(_) | ChildKind::SharedAsync(_) | ChildKind::Handler(_)) => {
+            other @ (ChildKind::Isolated(_) | ChildKind::SharedAsync(_) | ChildKind::Handler) => {
                 panic!("a shared thread pool builds a shared thread kind: {other:?}")
             }
         };

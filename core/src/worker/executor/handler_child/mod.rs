@@ -105,10 +105,6 @@ pub const HANDLER_CHILD_STABLE: Duration = SLOT_DOWN_MAX_DELAY;
 /// The process name of the handler child.
 pub const HANDLER_CHILD_PROCESS_NAME: &str = "horsies-child-handler";
 
-/// The connections of the pool through which the handlers of the child send
-/// tasks. A handler that sends while another one sends waits for it.
-pub const HANDLER_TASK_SEND_CONNECTIONS: u64 = 1;
-
 /// The most passes of the writer over the queue at the stop: the passes
 /// that a full queue takes in batches of [`EVENT_BATCH_MAX`], and one.
 const STOP_FLUSH_PASSES: usize = EVENT_QUEUE_CAPACITY.get() / EVENT_BATCH_MAX.get() + 1;

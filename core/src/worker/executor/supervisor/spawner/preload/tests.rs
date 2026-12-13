@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, IsolatedChild,
-    PoolMaxSize, PoolMinSize, TaskSendPool,
+    PoolMaxSize, PoolMinSize,
 };
 use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
 use crate::worker::executor::supervisor::spawner::{
@@ -224,7 +224,6 @@ fn init() -> InitFrame {
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: false,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
     }
 }
