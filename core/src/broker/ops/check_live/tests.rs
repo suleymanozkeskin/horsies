@@ -599,6 +599,15 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
         .await
         .expect("mark the task run as a rerun");
     assert_eq!(marked, 1);
+    let stored = connection
+        .execute(
+            "UPDATE horsies.horsies_task_run_ends SET result = E'\\\\x01aa'::bytea \
+             WHERE task_run_id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("store a custom-encoded result");
+    assert_eq!(stored, 1);
     let own_root = RootCodec(chain_root);
     assert_eq!(
         codec_findings_of(&fixture, Some(&own_root), 10).await,
