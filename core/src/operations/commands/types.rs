@@ -194,7 +194,10 @@ impl EndWindow {
         if window.is_zero() {
             return Err(EndWindowRefused::NotAboveZero);
         }
-        if window.subsec_nanos() % NANOSECONDS_PER_MICROSECOND != 0 {
+        if !window
+            .subsec_nanos()
+            .is_multiple_of(NANOSECONDS_PER_MICROSECOND)
+        {
             return Err(EndWindowRefused::NotWholeMicroseconds { window });
         }
         match chrono::Duration::from_std(window) {

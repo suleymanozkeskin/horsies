@@ -142,10 +142,6 @@ pub(crate) mod own_transaction_calls {
 
     /// One task rerun in the open transaction `caller_tx` on the horsies
     /// database.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the test helpers keep the call shape that the tests were written for"
-    )]
     pub(crate) async fn rerun_task_in_caller_tx(
         horsies_pool: &CorePool,
         caller_tx: &mut Transaction<'_>,

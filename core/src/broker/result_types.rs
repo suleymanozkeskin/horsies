@@ -74,6 +74,10 @@ impl std::fmt::Display for DatabaseErrorCode {
 /// [`DatabaseOperationError::OperationFailed`], that keeps the code
 /// (`DatabaseOperationFailedCode`, a subset of `DatabaseErrorCode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant is the name of a 0.8 database error code that a client reads"
+)]
 pub enum DatabaseOperationFailedCode {
     SchemaInitFailed,
     TaskInfoQueryFailed,

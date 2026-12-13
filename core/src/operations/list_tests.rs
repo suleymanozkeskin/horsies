@@ -168,7 +168,20 @@ fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
         for member in members_named(&schema.request, "max_wait") {
             let inner = match member {
                 WireType::Optional(inner) => *inner,
-                other => other,
+                WireType::Bool
+                | WireType::Text { .. }
+                | WireType::Integer { .. }
+                | WireType::DecimalText { .. }
+                | WireType::Uuid
+                | WireType::EpochMicros
+                | WireType::Micros { .. }
+                | WireType::Slot { .. }
+                | WireType::List { .. }
+                | WireType::Map { .. }
+                | WireType::Record(_)
+                | WireType::Tagged { .. }
+                | WireType::Choice(_)
+                | WireType::Document { .. } => member,
             };
             assert!(
                 matches!(inner, WireType::Micros { min: 1, .. }),

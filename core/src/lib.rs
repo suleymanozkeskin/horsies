@@ -167,7 +167,9 @@ pub(crate) use crate::core::history::enqueue::SendPart;
 pub(crate) use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
 
 // The fencing token of a run and the attempt facts.
-pub(crate) use crate::core::task::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
+pub(crate) use crate::core::task::{
+    FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+};
 
 // The parent-child frame codec, for the Python child program and the
 // preload process: they speak it through `horsies._core`.
@@ -207,7 +209,9 @@ pub(crate) use crate::broker::migrations::{
     SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION, MIGRATIONS_TABLE,
     READABLE_BASELINE_SQL_FILE_TEXTS,
 };
-pub(crate) use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
+pub(crate) use crate::broker::repeat::{
+    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
+};
 pub(crate) use crate::broker::workflow_reads::{
     KeyedWorkflowRunRead, LiveWakeUpFacts, WorkflowAbsenceReason, WorkflowListCursor,
     WorkflowListEntry, WorkflowListPage, WorkflowListPageRequest, WorkflowReadError,
@@ -279,11 +283,13 @@ pub(crate) use crate::failure_cause::{FailureCause, ServerErrorFacts};
 // The worker entry: one worker process from its manifest and the app's
 // definitions. The client bridges and the CLI call it.
 pub(crate) use crate::worker::from_manifest::{
-    AppCodec, AppDefinitions, BootStep, RegistrationRefused, ServiceLoop,
-    ServiceLoopCause, ServiceLoopDeath, StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd,
-    WorkerStart, WorkerStartRefused, WorkerStopped, WORKER_BOOT,
+    AppCodec, AppDefinitions, BootStep, RegistrationRefused, ServiceLoop, ServiceLoopCause,
+    ServiceLoopDeath, StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd, WorkerStart,
+    WorkerStartRefused, WorkerStopped, WORKER_BOOT,
 };
-pub(crate) use crate::worker::runner_beats::{ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger};
+pub(crate) use crate::worker::runner_beats::{
+    ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger,
+};
 // The registration input of the worker entry (`AppDefinitions`).
 pub(crate) use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,

@@ -730,6 +730,24 @@ fn start_answer(
     }
 }
 
+/// The recorded refusal of an input that the core refused before any
+/// statement: a deployment cause quarantines the run, any other cause is
+/// recorded as the refusal of the input. Pure.
+fn validation_refusal<E: RefusalOf + std::fmt::Display>(
+    step_seq: i32,
+    step_call: StepCallKind,
+    call: CallName,
+    refused: E,
+) -> Result<RecordedRunRefusal, DurableBodyError> {
+    let cause = refused.to_string();
+    match recorded_call_refusal_of(refused, call) {
+        RecordedCallRefusal::DeploymentCause(code) => {
+            Err(deployment_quarantine(step_seq, step_call, code))
+        }
+        RecordedCallRefusal::InputRefused => Ok(RecordedRunRefusal::InputRefused { cause }),
+    }
+}
+
 /// The recorded refusal of a send, or the error that ends the call unrecorded:
 /// a deployment cause quarantines the run, a range that is not open defers the
 /// call, and a failure of the database or a defect ends the wake-up.
@@ -769,13 +787,7 @@ fn send_refusal(
             },
         }),
         SendTaskError::Validation(refused) => {
-            let cause = refused.to_string();
-            match recorded_call_refusal_of(refused, CallName::Send) {
-                RecordedCallRefusal::DeploymentCause(code) => {
-                    Err(deployment_quarantine(step_seq, StepCallKind::Send, code))
-                }
-                RecordedCallRefusal::InputRefused => Ok(RecordedRunRefusal::InputRefused { cause }),
-            }
+            validation_refusal(step_seq, StepCallKind::Send, CallName::Send, refused)
         }
         refused @ (SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }) => Ok(RecordedRunRefusal::InputRefused {
@@ -886,15 +898,7 @@ pub(super) fn start_refusal(
             },
         }),
         StartWorkflowError::Validation(refused) => {
-            let cause = refused.to_string();
-            match recorded_call_refusal_of(refused, CallName::Start) {
-                RecordedCallRefusal::DeploymentCause(code) => {
-                    Err(deployment_quarantine(step_seq, step_call_of(call), code))
-                }
-                RecordedCallRefusal::InputRefused => {
-                    Ok(RecordedRunRefusal::InputRefused { cause })
-                }
-            }
+            validation_refusal(step_seq, step_call_of(call), CallName::Start, refused)
         }
         refused @ StartWorkflowError::DeadlineNotAfterDueTime { .. } => {
             Ok(RecordedRunRefusal::InputRefused {

@@ -1062,7 +1062,7 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
             classify_outbox_failure(error, backend_cancelled)
         }
         Err(DatabaseStepBodyError::CallerStatement(error)) => {
-            classify_caller_statement_failure(error, bound, backend_cancelled)
+            classify_caller_statement_failure(&error, bound, backend_cancelled)
         }
     }
 }
@@ -1105,11 +1105,11 @@ fn caller_statement_effect(sqlstate: &SqlStateOf) -> CallerStatementEffect {
 /// A failed statement of a caller-transaction send of the body, by the
 /// SQLSTATE that the driver gave (as [`classify_sql_failure`]). Pure.
 fn classify_caller_statement_failure(
-    error: CallerTxError,
+    error: &CallerTxError,
     bound: StepBound,
     backend_cancelled: bool,
 ) -> BodyEnd {
-    let effect = match &error {
+    let effect = match error {
         CallerTxError::Driver { sqlstate, .. } => caller_statement_effect(sqlstate),
         CallerTxError::StatementBuild(_)
         | CallerTxError::Row(_)

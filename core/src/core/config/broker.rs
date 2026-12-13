@@ -255,6 +255,10 @@ impl<'de> Deserialize<'de> for PostgresConfig {
 /// with the field that replaces it, never ignored. The refusal reads no
 /// stored data; it refuses input only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant is the name of the pool field that the setting replaced"
+)]
 pub enum RemovedPoolField {
     /// Replaced by `min_size` of the pool of each child kind.
     WorkerChildPoolMinSize,
