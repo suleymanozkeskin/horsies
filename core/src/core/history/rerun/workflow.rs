@@ -45,6 +45,7 @@ use crate::catalog::{WorkflowOrigin, WorkflowRunState};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::history::enqueue::DeclaredRunLimit;
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
+use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::task::send_types::SendOnce;
 use crate::core::value_codec::{decode_stored_bytes, ValueCodec};
@@ -235,6 +236,17 @@ struct RerunSource {
     /// The name of the schedule that fired the source (origin 2).
     schedule_name: Option<String>,
     run_limit: SourceRunLimit,
+}
+
+/// The key of the run limit of a rerun, from the scope of its limit and the
+/// key of its source: a whole-limit and an input-field limit keep the key of
+/// the source; a per-creating-run limit counts the issuer of the rerun, which
+/// is no run, so the rerun is created by no run. Pure.
+fn rerun_limit_key(scope: RunLimitScope, source_key: Uuid) -> Uuid {
+    match scope {
+        RunLimitScope::WholeLimit | RunLimitScope::InputField => source_key,
+        RunLimitScope::CreatingRun => no_creating_run_limit_key_digest(),
+    }
 }
 
 /// The run limit place of the source: its limit and key.
@@ -540,7 +552,7 @@ fn prepare_rerun_start(
         } => Some(DeclaredRunLimit {
             limit_name: limit_name.clone(),
             scope: *scope,
-            limit_key_digest: *limit_key_digest,
+            limit_key_digest: rerun_limit_key(*scope, *limit_key_digest),
         }),
     };
     let item = WorkflowStartItem {
