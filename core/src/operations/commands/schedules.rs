@@ -26,6 +26,7 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::value_codec::ValueCodecError;
+use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
     command_record, command_site, invalid_call, open_pools, page_field, read_site,
@@ -253,31 +254,33 @@ impl ScheduleDefinition {
                 priority,
                 deadline_after,
             } => json!({
-                "task": task_name,
-                "priority": priority,
-                "deadline_after_microseconds": deadline_after.map(|after| after.as_micros().to_string()),
+                member::TASK: task_name,
+                member::PRIORITY: priority,
+                member::DEADLINE_AFTER_MICROSECONDS: deadline_after.map(|after| after.as_micros().to_string()),
             }),
-            ScheduleTarget::Workflow { workflow_name } => json!({ "workflow": workflow_name }),
+            ScheduleTarget::Workflow { workflow_name } => {
+                json!({ member::WORKFLOW: workflow_name })
+            }
         };
         json!({
-            "name": name.as_str(),
-            "command_id": command_id.uuid(),
-            "reason": reason.as_str(),
-            "pattern": serde_json::to_value(&self.pattern).unwrap_or(Value::Null),
-            "timezone": self.timezone,
-            "target": target,
-            "input_hex": input,
-            "retention_class_id": self.retention_class_id,
-            "catch_up": self.catch_up,
+            member::NAME: name.as_str(),
+            member::COMMAND_ID: command_id.uuid(),
+            member::REASON: reason.as_str(),
+            member::PATTERN: serde_json::to_value(&self.pattern).unwrap_or(Value::Null),
+            member::TIMEZONE: self.timezone,
+            member::TARGET: target,
+            member::INPUT_HEX: input,
+            member::RETENTION_CLASS_ID: self.retention_class_id,
+            member::CATCH_UP: self.catch_up,
         })
     }
 }
 
 fn name_fields(name: &RegisteredName, command_id: CommandId, reason: &OperatorReason) -> Value {
     json!({
-        "name": name.as_str(),
-        "command_id": command_id.uuid(),
-        "reason": reason.as_str(),
+        member::NAME: name.as_str(),
+        member::COMMAND_ID: command_id.uuid(),
+        member::REASON: reason.as_str(),
     })
 }
 
@@ -312,7 +315,7 @@ impl CoreOperation for CreateSchedule {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "create_schedule",
+            LostCommandName::CreateSchedule.as_str(),
             self.definition
                 .fields(&self.name, self.command_id, &self.reason),
         ))
@@ -397,7 +400,7 @@ impl CoreOperation for ChangeSchedule {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "change_schedule",
+            LostCommandName::ChangeSchedule.as_str(),
             self.definition
                 .fields(&self.name, self.command_id, &self.reason),
         ))
@@ -461,7 +464,7 @@ impl CoreOperation for RemoveSchedule {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "remove_schedule",
+            LostCommandName::RemoveSchedule.as_str(),
             name_fields(&self.name, self.command_id, &self.reason),
         ))
     }
@@ -513,7 +516,7 @@ impl CoreOperation for PauseSchedule {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "pause_schedule",
+            LostCommandName::PauseSchedule.as_str(),
             name_fields(&self.name, self.command_id, &self.reason),
         ))
     }
@@ -568,7 +571,7 @@ impl CoreOperation for ResumeSchedule {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "resume_schedule",
+            LostCommandName::ResumeSchedule.as_str(),
             name_fields(&self.name, self.command_id, &self.reason),
         ))
     }
@@ -639,8 +642,13 @@ impl CoreOperation for FireSchedule {
 
     fn lost_reply(&self) -> LostReplyRepair {
         let mut fields = name_fields(&self.name, self.command_id, &self.reason);
-        fields["fire_time_microseconds"] = json!(self.fire_time.timestamp_micros().to_string());
-        LostReplyRepair::Repeat(command_record(Self::CALL, "fire_schedule", fields))
+        fields[member::FIRE_TIME_MICROSECONDS] =
+            json!(self.fire_time.timestamp_micros().to_string());
+        LostReplyRepair::Repeat(command_record(
+            Self::CALL,
+            LostCommandName::FireSchedule.as_str(),
+            fields,
+        ))
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ScheduleFired> {

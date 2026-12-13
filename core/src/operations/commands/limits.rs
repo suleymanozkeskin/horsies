@@ -22,6 +22,7 @@ use crate::broker::run_limits::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
+use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
     command_record, command_site, invalid_call, open_pools, read_site, record_lost_to_retention,
@@ -125,12 +126,12 @@ impl CoreOperation for SetMaxOpen {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "set_max_open",
+            LostCommandName::SetMaxOpen.as_str(),
             json!({
-                "limit": self.limit.as_str(),
-                "max_open": self.max_open.get(),
-                "command_id": self.command_id.uuid(),
-                "reason": self.reason.as_str(),
+                member::LIMIT: self.limit.as_str(),
+                member::MAX_OPEN: self.max_open.get(),
+                member::COMMAND_ID: self.command_id.uuid(),
+                member::REASON: self.reason.as_str(),
             }),
         ))
     }

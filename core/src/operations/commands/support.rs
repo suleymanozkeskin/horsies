@@ -20,6 +20,7 @@ use crate::broker::pools::OpenPools;
 use crate::broker::repeat::{encode_text_form, TextFormKind};
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
+use crate::operations::commands::lost::member;
 use crate::operations::{
     CallName, CallOrigin, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
 };
@@ -102,7 +103,7 @@ pub(crate) fn command_record(call: CallName, op: &'static str, fields: Value) ->
         }
         list @ Value::Array(_) => wrapped("fields", list),
     };
-    members.insert("op".to_owned(), Value::String(op.to_owned()));
+    members.insert(member::OP.to_owned(), Value::String(op.to_owned()));
     let full = text_of_payload(&Value::Object(members).to_string());
     let text = match full {
         Some(text) => text,
@@ -129,7 +130,7 @@ fn text_of_payload(payload: &str) -> Option<LostCallText> {
 
 /// The text of a record that names only its operation: a few dozen bytes.
 pub(super) fn named_text(op: &'static str) -> LostCallText {
-    match text_of_payload(&format!("{{\"op\":\"{op}\"}}")) {
+    match text_of_payload(&format!("{{\"{key}\":\"{op}\"}}", key = member::OP)) {
         Some(text) => text,
         None => constant_outside_bound(),
     }
