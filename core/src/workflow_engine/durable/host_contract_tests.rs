@@ -79,13 +79,8 @@ async fn run_hosted(
     begun: &BegunWakeUp,
     body: &dyn DurableBody,
 ) -> DurableWakeUpReport {
-    let run = run_hosted_wake_up(
-        Arc::clone(&fx.pool),
-        StatementLog::Off,
-        begun,
-        &DurableRunOptions::for_test_url(fx.db.url()),
-        body,
-    );
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let run = run_hosted_wake_up(Arc::clone(&fx.pool), StatementLog::Off, begun, &options, body);
     tokio::time::timeout(WAKE_UP_WAIT, run)
         .await
         .expect("the wake-up ends within the wait of the test")
