@@ -4,6 +4,8 @@ use chrono::TimeZone;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::catalog::InvalidCallCode;
+use crate::refusal::CallField;
 use crate::workflow_engine::graph_runtime::validate_graph_blueprint;
 
 fn node(step_seq: i32, node_id: &str, dependencies: Value, join: Value, body: Value) -> Value {
@@ -369,4 +371,44 @@ fn a_text_above_the_bound_is_refused() {
             maximum: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
         })
     );
+}
+
+/// A refused text is `InvalidCall GRAPH_BUILD_REFUSED` on the field
+/// `Workflow`, and the detail names the field path of the parse.
+#[test]
+fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_field_path() {
+    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+    use crate::refusal::{Failure, RefusalKind, RefusalOf};
+
+    let refused = parse_graph_blueprint_data(
+        &json!({
+            "data_version": 1,
+            "nodes": [node(0, "a", json!([]), json!("ALL_OF"), json!({"UNNAMED": {}}))],
+        })
+        .to_string(),
+    )
+    .expect_err("an unnamed kind is refused");
+    let path = refused.field_path().to_owned();
+    let site = CallSite {
+        call: CallName::ReplayTest,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    };
+    match refused.failure(&site) {
+        Failure::Refused { kind, detail } => {
+            assert_eq!(
+                kind,
+                RefusalKind::InvalidCall {
+                    code: InvalidCallCode::GraphBuildRefused,
+                    field: CallField::Workflow,
+                }
+            );
+            assert!(
+                detail.as_str().contains(&path),
+                "the detail {:?} names the path {path}",
+                detail.as_str()
+            );
+        }
+        Failure::Defect(defect) => panic!("a refused text is no defect: {defect:?}"),
+    }
 }

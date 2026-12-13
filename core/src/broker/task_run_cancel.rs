@@ -521,6 +521,14 @@ async fn no_entry_answer(
     if let Some(answer) = probe_answer(tx, log, cancel, deadline).await? {
         return Ok((answer, CancelWrites::Nothing));
     }
+    // An inline step has a task run and no queue entry: its body that names
+    // its own run is refused for that, not answered as absent.
+    if issued_by_target(cancel) {
+        return Ok((
+            CancelTaskRunOutcome::CommandOnOwnRun,
+            CancelWrites::Nothing,
+        ));
+    }
     let ended = probe_ended_outcome(
         tx,
         log,

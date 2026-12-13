@@ -46,7 +46,10 @@ use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
+use crate::catalog::InvalidCallCode;
 use crate::core::config::bounded::BoundedU32;
+use crate::operations::CallSite;
+use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture,
@@ -88,6 +91,21 @@ impl GraphBlueprintDataRefused {
             Self::TextTooLong { .. } => ".",
             Self::FieldRefused { field_path, .. } => field_path,
         }
+    }
+}
+
+/// The refusal of a call that carries a graph blueprint text the parse refused:
+/// `InvalidCall GRAPH_BUILD_REFUSED` on the field `Workflow`. The detail holds
+/// the field path and the cause, never a value.
+impl RefusalOf for GraphBlueprintDataRefused {
+    fn failure(self, _site: &CallSite) -> Failure {
+        Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::GraphBuildRefused,
+                field: CallField::Workflow,
+            },
+            &self.to_string(),
+        )
     }
 }
 

@@ -217,8 +217,12 @@ async fn the_runs_over_max_runs_are_not_tested_and_a_max_outside_its_bounds_is_r
         let refusal = replay(&fx, code_with(None), refused)
             .await
             .expect_err("a count outside the bounds is refused");
-        assert!(
-            matches!(refusal.kind, RefusalKind::InvalidCall { .. }),
+        assert_eq!(
+            refusal.kind,
+            RefusalKind::InvalidCall {
+                code: crate::catalog::InvalidCallCode::CountOutOfRange,
+                field: crate::refusal::CallField::MaxRuns,
+            },
             "{refusal:?}"
         );
     }

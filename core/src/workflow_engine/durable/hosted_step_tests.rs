@@ -238,6 +238,9 @@ async fn an_inline_step_runs_the_registered_body_with_its_fenced_attempt_and_rep
     // The inline step's own task run, the body's send and the queued step.
     assert_eq!(after - before, 3, "the send of the attempt committed");
 
+    // Two tasks are queued: the one that the body of the inline step sent, and
+    // the step of the durable body. The wake-up waits for the second.
+    fx.complete_one_queued_task(b"\"echoed\"").await;
     fx.complete_one_queued_task(b"\"echoed\"").await;
     let second = run_with(
         &fx,
