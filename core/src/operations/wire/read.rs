@@ -53,6 +53,9 @@ pub enum ShapeCause {
     CountAboveShape,
     /// The text of a lost call that no repeatable call wrote.
     LostCallUnreadable,
+    /// A text that the type of the member does not accept (a code text of
+    /// another form than the type holds).
+    TextNotOfItsType,
 }
 
 impl ShapeCause {
@@ -75,6 +78,7 @@ impl ShapeCause {
             Self::SlotNotUtf8 => "the slot is not UTF-8 text",
             Self::CountAboveShape => "more items than the shape allows",
             Self::LostCallUnreadable => "the text is no lost call that a repeat can run",
+            Self::TextNotOfItsType => "the text is not a value of the type of the member",
         }
     }
 }

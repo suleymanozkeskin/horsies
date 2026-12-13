@@ -24,7 +24,8 @@ use crate::broker::workflow_reads::{
     WorkflowRunFailureCause, WorkflowRunLocation, WorkflowStepOutcomeRead,
 };
 use crate::catalog::{
-    CancelCause, EndingTaskPolicy, RunEndKind, WorkflowRunState, WorkflowRunStateCode,
+    CancelCause, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowRunState,
+    WorkflowRunStateCode,
 };
 use crate::core::history::reads::RunKeyText;
 use crate::operations::reads::paging::PageAsked;
@@ -36,7 +37,6 @@ use crate::workflow_engine::hooks::end_cause::ResolvedEndCause;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
-use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
 
 fn state_of(id: Uuid) -> ReadWorkflowState {
@@ -171,10 +171,12 @@ async fn a_quarantined_run_reads_back_its_quarantine_with_its_detail() {
     durable_turn(&h, raises).await;
     let detail = run(&on, state_of(id)).await.expect("the quarantined run");
     let quarantine = detail.run.quarantine.expect("a quarantine");
-    assert!(matches!(
-        quarantine.detail,
-        QuarantineDetail::WorkflowCodeRaised { .. }
-    ));
+    assert_eq!(quarantine.reason, QuarantineReason::WorkflowCodeRaised);
+    assert!(
+        quarantine.detail.contains("raised"),
+        "{}",
+        quarantine.detail
+    );
     h.teardown().await;
 }
 

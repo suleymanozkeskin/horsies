@@ -18,7 +18,12 @@ use crate::catalog::InvalidCallCode;
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::{AttemptApp, ClientCore, SendsAndStarts, WorkerChoice};
 use crate::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
-use crate::operations::reads::{ExpectedDefinition, PublishedRead, ReadTaskPublished};
+use crate::operations::reads::{
+    ExpectedDefinition, PublicTaskRunLifecycle, PublishedRead, ReadTaskPublished, ReadTaskState,
+};
+use crate::operations::wire::families::attempts::relayed::read_reply;
+use crate::operations::wire::run::encode_answer;
+use crate::operations::wire::WireReply;
 use crate::refusal::{ContractDefect, DefectCause, RefusalKind, RegisteredName};
 
 fn codec() -> Arc<XorCodec> {
@@ -103,4 +108,33 @@ async fn an_attempt_that_no_client_serves_raises_the_defect_for_an_app_operation
             what: ContractDefect::AttemptServesNoApp
         }
     );
+}
+
+/// The value that a relayed attempt reads is the answer that the parent wrote
+/// from the value that a direct attempt gets: the same value.
+#[tokio::test]
+async fn a_state_read_gives_one_value_through_a_direct_attempt_and_a_relayed_attempt() {
+    let attempt = started_attempt("app-entry-state", codec()).await;
+    let app = client_of(&attempt).attempt_app();
+    let handle = attempt.handle().serving_app(app);
+    let direct = handle
+        .run_app::<ReadTaskState>(ReadTaskState {
+            run: attempt.run.run,
+            expected: ExpectedDefinition::Any,
+        })
+        .await
+        .expect("the state read answers");
+    assert_eq!(direct.run.task_run_id, attempt.run.run.uuid());
+    assert!(
+        matches!(direct.state, PublicTaskRunLifecycle::Live(_)),
+        "{direct:?}"
+    );
+    let written = encode_answer(&direct);
+    let reply = WireReply::Answered {
+        meta: serde_json::to_vec(&serde_json::json!({ "answer": written.json })).expect("writes"),
+        values: written.values,
+    };
+    let relayed = read_reply::<crate::operations::reads::PublicTaskRunState>(reply)
+        .expect("the relayed reply reads");
+    assert_eq!(relayed, direct);
 }

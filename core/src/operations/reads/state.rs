@@ -1,8 +1,10 @@
 //! `state`: the facts of one run now.
 //!
-//! One operation for each kind of run, so each answers its own record. An
-//! erased value stays inside the record: a state read has no `ValueErased`
-//! refusal.
+//! One operation for each kind of run, so each answers its own public state
+//! ([`PublicTaskRunState`], [`PublicWorkflowRunState`]). The stored record
+//! (with its database-only facts) is read by [`task_detail`] and
+//! [`workflow_detail`], which internal callers use. An erased value stays
+//! inside the answer: a state read has no `ValueErased` refusal.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,10 +15,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_reads::WorkflowRunDetail;
 use crate::client::Connected;
-use crate::core::history::reads::TaskRunDetail;
 use crate::operations::reads::context::{until_closed, ReadContext};
+use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::reads::refusals::READ_REFUSAL_CODES;
 use crate::operations::reads::target::{task_detail, workflow_detail, ExpectedDefinition};
 use crate::operations::{
@@ -38,17 +39,19 @@ pub struct ReadWorkflowState {
     pub expected: ExpectedDefinition,
 }
 
-async fn read_task_state(on: &Connected, op: ReadTaskState) -> Result<TaskRunDetail, Failure> {
+async fn read_task_state(on: &Connected, op: ReadTaskState) -> Result<PublicTaskRunState, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
-    task_detail(on, &ctx, CallName::State, op.run, &op.expected).await
+    let detail = task_detail(on, &ctx, CallName::State, op.run, &op.expected).await?;
+    Ok(PublicTaskRunState::from(&detail))
 }
 
 async fn read_workflow_state(
     on: &Connected,
     op: ReadWorkflowState,
-) -> Result<WorkflowRunDetail, Failure> {
+) -> Result<PublicWorkflowRunState, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
-    workflow_detail(on, &ctx, CallName::State, op.run, &op.expected).await
+    let detail = workflow_detail(on, &ctx, CallName::State, op.run, &op.expected).await?;
+    Ok(PublicWorkflowRunState::from(&detail))
 }
 
 impl sealed::Sealed for ReadTaskState {}
@@ -56,7 +59,7 @@ impl sealed::Sealed for ReadTaskState {}
 impl CoreOperation for ReadTaskState {
     const CALL: CallName = CallName::State;
     const REFUSALS: &'static [RefusalCode] = &READ_REFUSAL_CODES;
-    type Answer = TaskRunDetail;
+    type Answer = PublicTaskRunState;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(self.run))
@@ -66,7 +69,11 @@ impl CoreOperation for ReadTaskState {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, TaskRunDetail> {
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, PublicTaskRunState> {
         Box::pin(until_closed(on, Self::CALL, read_task_state(on, self)))
     }
 }
@@ -78,7 +85,7 @@ impl sealed::Sealed for ReadWorkflowState {}
 impl CoreOperation for ReadWorkflowState {
     const CALL: CallName = CallName::State;
     const REFUSALS: &'static [RefusalCode] = &READ_REFUSAL_CODES;
-    type Answer = WorkflowRunDetail;
+    type Answer = PublicWorkflowRunState;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Workflow(self.run))
@@ -92,7 +99,7 @@ impl CoreOperation for ReadWorkflowState {
         self,
         on: &'a Connected,
         _mode: CallMode,
-    ) -> OperationFuture<'a, WorkflowRunDetail> {
+    ) -> OperationFuture<'a, PublicWorkflowRunState> {
         Box::pin(until_closed(on, Self::CALL, read_workflow_state(on, self)))
     }
 }

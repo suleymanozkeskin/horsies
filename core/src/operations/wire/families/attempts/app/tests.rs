@@ -34,11 +34,6 @@ use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowItemOutcome,
 };
 
-/// The reads of a state: the one operations of `attempt.app` that have no
-/// typed entry. Their answers hold facts that exist only inside the database,
-/// which the wire answer does not carry.
-const STATE_READS: [&str; 2] = ["read_task_state", "read_workflow_state"];
-
 /// The wire names of the operations of the attempt itself.
 const OWN_OPERATIONS: [&str; 3] = [
     "write_output",
@@ -47,10 +42,10 @@ const OWN_OPERATIONS: [&str; 3] = [
 ];
 
 /// Each operation that `attempt.app` reaches has a typed entry, except the
-/// two reads of a state. A new operation with `AppAndAttempt` fails this test
-/// until it is added to the list or to the exceptions.
+/// operations of the attempt itself. A new operation with `AppAndAttempt` fails
+/// this test until it is added to the list or to the operations of the attempt.
 #[test]
-fn every_operation_that_attempt_app_reaches_has_a_typed_entry_or_is_a_state_read() {
+fn every_operation_that_attempt_app_reaches_has_a_typed_entry_or_is_an_operation_of_the_attempt() {
     let mut reached: Vec<&str> = OPERATION_SCHEMAS
         .iter()
         .filter(|schema| {
@@ -61,7 +56,7 @@ fn every_operation_that_attempt_app_reaches_has_a_typed_entry_or_is_a_state_read
         .map(|schema| schema.name)
         .collect();
     reached.sort_unstable();
-    let mut offered: Vec<&str> = [ATTEMPT_APP_NAMES, &STATE_READS].concat();
+    let mut offered: Vec<&str> = ATTEMPT_APP_NAMES.to_vec();
     offered.sort_unstable();
     assert_eq!(reached, offered);
 }

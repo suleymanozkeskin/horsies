@@ -265,3 +265,28 @@ macro_rules! wire_choice {
         }
     };
 }
+
+/// A core type that crosses the wire as its public form `$public`: the shape
+/// and the writer are those of `$public`, which is built from the core type by
+/// `From<&$ty>`. One list of members states both forms.
+#[macro_export]
+macro_rules! wire_through {
+    ($ty:ty => $public:ty) => {
+        impl $crate::operations::wire::shape::WireShape for $ty {
+            const SHAPE: $crate::operations::wire::shape::WireType =
+                <$public as $crate::operations::wire::shape::WireShape>::SHAPE;
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $ty {
+            fn write(
+                &self,
+                out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                $crate::operations::wire::write::WriteWire::write(
+                    &<$public as ::std::convert::From<&$ty>>::from(self),
+                    out,
+                )
+            }
+        }
+    };
+}

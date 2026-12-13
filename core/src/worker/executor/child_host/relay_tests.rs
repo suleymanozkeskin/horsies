@@ -512,3 +512,43 @@ async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_par
         Err(refusal)
     );
 }
+
+/// A state read enters with its typed request and reads back the public state
+/// that the parent wrote: the value of a direct attempt.
+#[tokio::test]
+async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_parent_wrote() {
+    use crate::operations::reads::public_state::tests::{
+        task_facts_with_every_fact, task_state_live_with_every_fact,
+    };
+    use crate::operations::reads::{ExpectedDefinition, ReadTaskState};
+    let (relay, mut queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let request = ReadTaskState {
+        run: TaskRunId::new(task_facts_with_every_fact().task_run_id),
+        expected: ExpectedDefinition::Any,
+    };
+    let state = task_state_live_with_every_fact();
+    let call = {
+        let request = request.clone();
+        tokio::spawn(async move { handle.run_app::<ReadTaskState>(request).await })
+    };
+    let taken = tokio::time::timeout(WAIT, queued.take())
+        .await
+        .expect("a call frame is queued");
+    let ChildFrame::AttemptCall(frame) = taken else {
+        panic!("the lanes hold a call frame");
+    };
+    assert_eq!(
+        frame.into_call(),
+        crate::operations::wire::run::wire_call_of::<ReadTaskState>(&request),
+    );
+    let written = crate::operations::wire::run::encode_answer(&state);
+    relay.deliver(reply_to(
+        AttemptCallId::new(1).unwrap(),
+        answer_reply(&written.json, written.values),
+    ));
+    assert_eq!(
+        tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
+        Ok(state)
+    );
+}

@@ -1,15 +1,19 @@
 //! The records of a workflow run on the wire: the run, its live wake-up, its
 //! failure, its steps and the events of its history.
 //!
-//! Each record writes the fields of its core record one for one, except the
-//! facts that exist only inside the database: the registry row ids
-//! (`workflow_version_id`, `shape_id`, `pending_version_id`, `run_limit_id`,
-//! `route_id`, `error_code_id`), the retention class id, the digests
-//! (`limit_key_digest`, `request_digest`, `key_digest`), the transaction id of
-//! the end (`ended_xact_id`), the fences of a wake-up (`wake_up_state`,
-//! `wake_up_generation`, `wake_up_placement`, `claim_generation`), the place in
-//! the wait line of a run limit (`limit_wait_seq`), the next rank of an ended
-//! step (`next_ended_rank`) and the trace carrier.
+//! The state of a workflow run crosses as its public state
+//! ([`PublicWorkflowRunState`]): each record writes the fields of its public
+//! record one for one, and reads them back. The stored records hold more: the
+//! registry row ids (`workflow_version_id`, `shape_id`, `pending_version_id`,
+//! `run_limit_id`, `route_id`, `error_code_id`), the retention class id, the
+//! digests (`limit_key_digest`, `request_digest`, `key_digest`), the
+//! transaction id of the end (`ended_xact_id`), the fences of a wake-up
+//! (`wake_up_state`, `wake_up_generation`, `wake_up_placement`,
+//! `claim_generation`), the place in the wait line of a run limit
+//! (`limit_wait_seq`), the next rank of an ended step (`next_ended_rank`) and
+//! the trace carrier. The public records do not have them. The stored detail of
+//! a workflow run crosses as its public form ([`wire_through!`]), for the waits
+//! that answer it.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,29 +30,31 @@ use uuid::Uuid;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{
-    LiveWakeUpFacts, StepFailureCode, WorkflowRunDetail, WorkflowRunFailureCause,
-    WorkflowRunFailureRead, WorkflowRunRecord, WorkflowStepKind, WorkflowStepOutcomeRead,
-    WorkflowStepRecord, WorkflowStepState,
+    StepFailureCode, WorkflowRunDetail, WorkflowRunFailureCause, WorkflowRunFailureRead,
+    WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepRecord, WorkflowStepState,
 };
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
-    PauseReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowFailureCause,
-    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
+    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, KEY_TEXT_PLAIN_MAXIMUM};
+use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::feed::event::DeclaredErrorCode;
+use crate::operations::reads::public_state::{
+    PublicLiveWakeUp, PublicQuarantine, PublicWorkflowRunFacts, PublicWorkflowRunState,
+};
 use crate::operations::wire::scalars::Int;
 use crate::operations::wire::scalars::{Items, Text};
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
-use crate::workflow_engine::quarantine::list::ListedQuarantine;
-use crate::{wire_answer, wire_union};
+use crate::workflow_engine::quarantine::QuarantineId;
+use crate::{wire_answer, wire_answer_rw, wire_through, wire_union, wire_union_rw};
 
 use super::codes::{
-    bigint, integer, smallint, unsigned, Code, StoredBigint, StoredInteger, StoredSmallint,
-    UnsignedCount,
+    bigint, count_of, int_of, integer, small_of, smallint, unsigned, Code, StoredBigint,
+    StoredInteger, StoredSmallint, UnsignedCount,
 };
 use super::task_records::{text, DefinitionNameText, ErrorCodeText, ErrorMessageText};
 
@@ -63,35 +69,40 @@ type OperatorReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 /// The most node ids of an unmet end join that a read lists.
 const END_JOIN_NODES_MAXIMUM: usize = END_JOIN_NOT_MET_CAP;
 
-wire_union!(ResolvedEndCause, "kind", {
-    ResolvedEndCause::NoCause => "no_cause" {},
-    ResolvedEndCause::StoredError => "stored_error" {},
+wire_union_rw!(ResolvedEndCause, "kind", {
+    ResolvedEndCause::NoCause => "no_cause" {} => ResolvedEndCause::NoCause,
+    ResolvedEndCause::StoredError => "stored_error" {} => ResolvedEndCause::StoredError,
     ResolvedEndCause::FailedByCommand { issuer, reason } => "failed_by_command" {
         issuer: Code<FailCommandIssuer> = Code(*issuer),
         reason: OperatorReasonText = text(reason),
-    },
+    } => ResolvedEndCause::FailedByCommand { issuer: issuer.0, reason: reason.0 },
     ResolvedEndCause::Cancel(cause) => "cancel" {
         cause: Code<CancelCause> = Code(*cause),
-    },
+    } => ResolvedEndCause::Cancel(cause.0),
     ResolvedEndCause::Deadline(cause) => "deadline" {
         cause: Code<DeadlineCause> = Code(*cause),
-    },
+    } => ResolvedEndCause::Deadline(cause.0),
 });
 
-wire_union!(WorkflowRunFailureCause, "kind", {
+wire_union_rw!(WorkflowRunFailureCause, "kind", {
     WorkflowRunFailureCause::Declared(declared) => "declared_error" {
         error: DeclaredErrorCode = declared.clone(),
-    },
+    } => WorkflowRunFailureCause::Declared(error),
     WorkflowRunFailureCause::BuiltIn(code) => "built_in" {
         code: Code<BuiltInCode> = Code(*code),
-    },
-    WorkflowRunFailureCause::FailedByOperator => "failed_by_operator" {},
-    WorkflowRunFailureCause::FailedByRun => "failed_by_run" {},
+    } => WorkflowRunFailureCause::BuiltIn(code.0),
+    WorkflowRunFailureCause::FailedByOperator => "failed_by_operator" {}
+        => WorkflowRunFailureCause::FailedByOperator,
+    WorkflowRunFailureCause::FailedByRun => "failed_by_run" {}
+        => WorkflowRunFailureCause::FailedByRun,
     WorkflowRunFailureCause::EndJoinNotMet { not_completed, total } => "end_join_not_met" {
         not_completed: Items<NodeIdText, END_JOIN_NODES_MAXIMUM> = Items(
             not_completed.iter().map(|node| text(node)).collect(),
         ),
         total: UnsignedCount = unsigned(*total),
+    } => WorkflowRunFailureCause::EndJoinNotMet {
+        not_completed: not_completed.0.into_iter().map(|node| node.0).collect(),
+        total: count_of(total),
     },
 });
 
@@ -104,7 +115,7 @@ wire_union!(StepFailureCode, "kind", {
     },
 });
 
-wire_answer!(WorkflowRunRecord {
+wire_answer_rw!(PublicWorkflowRunFacts {
     workflow_run_id: Uuid = |run| run.workflow_run_id,
     root_workflow_run_id: Uuid = |run| run.root_workflow_run_id,
     parent_workflow_run_id: Option<Uuid> = |run| run.parent_workflow_run_id,
@@ -138,7 +149,7 @@ wire_answer!(WorkflowRunRecord {
     failed_steps: StoredInteger = |run| integer(run.failed_steps),
     pause_reason: Option<Code<PauseReason>> = |run| run.pause_reason.map(Code),
     pause_event_seq: Option<StoredBigint> = |run| run.pause_event_seq.map(bigint),
-    quarantine: Option<ListedQuarantine> = |run| run.quarantine.clone(),
+    quarantine: Option<PublicQuarantine> = |run| run.quarantine.clone(),
     pending_version: Option<StoredSmallint> = |run| run.pending_version.map(smallint),
     end_requested_at: Option<DateTime<Utc>> = |run| run.end_requested_at,
     intended_end: Option<Code<WorkflowRunState>> = |run| run.intended_end.map(Code),
@@ -154,9 +165,64 @@ wire_answer!(WorkflowRunRecord {
     wake_up_worker_id: Option<StoredInteger> = |run| run.wake_up_worker_id.map(integer),
     wake_up_crash_count: StoredSmallint = |run| smallint(run.wake_up_crash_count),
     wake_up_suspect_count: StoredSmallint = |run| smallint(run.wake_up_suspect_count),
+} reads PublicWorkflowRunFacts {
+    workflow_run_id,
+    root_workflow_run_id,
+    parent_workflow_run_id,
+    parent_step_seq: parent_step_seq.map(int_of),
+    workflow_name: workflow_name.0,
+    version: small_of(version),
+    form: form.0,
+    origin: origin.0,
+    schedule_name: schedule_name.map(|text| text.0),
+    fire_time,
+    fired_by: fired_by.map(|code| code.0),
+    skipped_before: skipped_before.map(int_of),
+    rerun_of_workflow_run_id,
+    started_by_workflow_run_id,
+    started_by_step_seq: started_by_step_seq.map(int_of),
+    hook_of_workflow_run_id,
+    hook_of_step_seq: hook_of_step_seq.map(int_of),
+    idempotency_key,
+    depth: small_of(depth),
+    state: state.0,
+    state_code: state_code.0,
+    allowed_commands: allowed_commands.0.into_iter().map(|code| code.0).collect(),
+    end_kind: end_kind.map(|code| code.0),
+    limit_place: limit_place.0,
+    build_stage: build_stage.map(|code| code.0),
+    segment: segment.map(int_of),
+    segment_first_seq: segment_first_seq.map(int_of),
+    open_steps: int_of(open_steps),
+    failed_steps: int_of(failed_steps),
+    pause_reason: pause_reason.map(|code| code.0),
+    pause_event_seq: pause_event_seq.map(|value| value.0),
+    quarantine,
+    pending_version: pending_version.map(small_of),
+    end_requested_at,
+    intended_end: intended_end.map(|code| code.0),
+    ending_task_policy: ending_task_policy.map(|code| code.0),
+    trace_id,
+    started_at,
+    due_at,
+    ended_at,
+    ending_started_at,
+    deadline,
+    end_window_ends_at,
+    wake_up_began_at,
+    wake_up_worker_id: wake_up_worker_id.map(int_of),
+    wake_up_crash_count: small_of(wake_up_crash_count),
+    wake_up_suspect_count: small_of(wake_up_suspect_count),
 });
 
-wire_answer!(LiveWakeUpFacts {
+wire_answer_rw!(PublicQuarantine {
+    id: QuarantineId = |quarantine| quarantine.id,
+    reason: QuarantineReason = |quarantine| quarantine.reason,
+    detail: Text<QUARANTINE_DETAIL_MAXIMUM> = |quarantine| text(&quarantine.detail),
+    since: DateTime<Utc> = |quarantine| quarantine.since,
+} reads PublicQuarantine { id, reason, detail: detail.0, since });
+
+wire_answer_rw!(PublicLiveWakeUp {
     state: Code<WakeUpQueueState> = |live| Code(live.state),
     due_at: DateTime<Utc> = |live| live.due_at,
     arrives_at: Option<DateTime<Utc>> = |live| live.arrives_at,
@@ -165,22 +231,38 @@ wire_answer!(LiveWakeUpFacts {
     deadline: Option<DateTime<Utc>> = |live| live.deadline,
     worker_id: Option<StoredInteger> = |live| live.worker_id.map(integer),
     priority: StoredSmallint = |live| smallint(live.priority),
+} reads PublicLiveWakeUp {
+    state: state.0,
+    due_at,
+    arrives_at,
+    claimed_at,
+    parked_at,
+    deadline,
+    worker_id: worker_id.map(int_of),
+    priority: small_of(priority),
 });
 
-wire_answer!(WorkflowRunFailureRead {
+wire_answer_rw!(WorkflowRunFailureRead {
     code: ErrorCodeText = |failure| text(&failure.code),
     cause: WorkflowRunFailureCause = |failure| failure.cause.clone(),
     message: Option<ErrorMessageText> = |failure| failure.message.as_deref().map(text),
     data: Option<DecodedValue> = |failure| failure.data.clone(),
+} reads WorkflowRunFailureRead {
+    code: code.0,
+    cause,
+    message: message.map(|message| message.0),
+    data,
 });
 
-wire_answer!(WorkflowRunDetail {
-    run: WorkflowRunRecord = |detail| detail.run.clone(),
-    live_wake_up: Option<LiveWakeUpFacts> = |detail| detail.live_wake_up.clone(),
+wire_answer_rw!(PublicWorkflowRunState {
+    run: PublicWorkflowRunFacts = |detail| detail.run.clone(),
+    live_wake_up: Option<PublicLiveWakeUp> = |detail| detail.live_wake_up.clone(),
     result_or_error: Option<DecodedValue> = |detail| detail.result_or_error.clone(),
     failure: Option<WorkflowRunFailureRead> = |detail| detail.failure.clone(),
     end_cause: Option<ResolvedEndCause> = |detail| detail.end_cause.clone(),
-});
+} reads PublicWorkflowRunState { run, live_wake_up, result_or_error, failure, end_cause });
+
+wire_through!(WorkflowRunDetail => PublicWorkflowRunState);
 
 wire_union!(WorkflowStepOutcomeRead, "kind", {
     WorkflowStepOutcomeRead::Succeeded { value } => "succeeded" {
