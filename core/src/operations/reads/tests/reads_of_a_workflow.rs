@@ -9,11 +9,14 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use super::support::{connect_app, refusal_of, run, ErasableCodec, NO_RUN};
 use super::workflow_world::{durable_turn, name_of, named, publishes_one, run_id, world, yields};
 use crate::broker::workflow_reads::StepSelector;
 use crate::catalog::{InvalidCallCode, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::paging::{cursor_at, ListKind};
 use crate::operations::reads::*;
 use crate::refusal::{CallField, NameKind, NamedTarget, RefusalKind};
@@ -40,13 +43,12 @@ async fn a_state_read_of_a_workflow_run_answers_its_detail_and_checks_the_defini
     assert_eq!(detail.run.workflow_name, "dur.w");
     assert_eq!(detail.run.state, WorkflowRunState::Active);
     assert!(run(&on, state(named("dur.w"))).await.is_ok());
-    match refusal_of(&on, state(named("wf.main"))).await {
-        RefusalKind::RunOfAnotherDefinition { found } => {
-            assert_eq!(found.kind, NameKind::Workflow);
-            assert_eq!(found.name.as_str(), "dur.w");
-        }
-        other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
-    }
+    let kind = refusal_of(&on, state(named("wf.main"))).await;
+    let RefusalKind::RunOfAnotherDefinition { found } = kind else {
+        panic!("expected RunOfAnotherDefinition, got {kind:?}");
+    };
+    assert_eq!(found.kind, NameKind::Workflow);
+    assert_eq!(found.name.as_str(), "dur.w");
     h.teardown().await;
 }
 
@@ -76,7 +78,7 @@ async fn an_input_read_answers_the_plain_bytes_and_refuses_an_erased_key_and_an_
     let id = h
         .start_graph_with_codec("dur.w", 1, b"{\"n\":3}", Some(codec.as_ref()))
         .await;
-    let on = connect_app(h.db.url(), codec.clone()).await;
+    let on = connect_app(h.db.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     let input = |id| ReadWorkflowInput {
         run: run_id(id),
         expected: ExpectedDefinition::Any,

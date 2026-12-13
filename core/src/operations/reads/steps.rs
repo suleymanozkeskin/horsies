@@ -142,7 +142,7 @@ async fn check_step_definition(
             CallField::Step,
             detail.as_str(),
         ),
-        other => other,
+        other @ (Failure::Refused { .. } | Failure::Defect(_)) => other,
     };
     match (
         record.task_run_id,

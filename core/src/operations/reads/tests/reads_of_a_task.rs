@@ -9,6 +9,7 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::support::{
@@ -20,6 +21,7 @@ use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_r
 use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::reads::TaskRunLifecycleState;
+use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
 use crate::refusal::{NameKind, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -45,7 +47,7 @@ async fn a_state_read_of_a_waiting_task_run_answers_its_detail_with_the_live_sta
     assert_eq!(detail.run.task_run_id, id.uuid());
     match detail.state {
         TaskRunLifecycleState::Live(live) => {
-            assert_eq!(live.state_code, TaskRunStateCode::Waiting)
+            assert_eq!(live.state_code, TaskRunStateCode::Waiting);
         }
         TaskRunLifecycleState::Ended(_) => panic!("a sent run is open"),
     }
@@ -110,13 +112,12 @@ async fn a_state_read_of_a_run_of_another_definition_names_the_definition_found(
         run: id,
         expected: named("shared_task"),
     };
-    match refusal_of(&on, wrong).await {
-        RefusalKind::RunOfAnotherDefinition { found } => {
-            assert_eq!(found.kind, NameKind::Task);
-            assert_eq!(found.name.as_str(), "plain_task");
-        }
-        other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
-    }
+    let kind = refusal_of(&on, wrong).await;
+    let RefusalKind::RunOfAnotherDefinition { found } = kind else {
+        panic!("expected RunOfAnotherDefinition, got {kind:?}");
+    };
+    assert_eq!(found.kind, NameKind::Task);
+    assert_eq!(found.name.as_str(), "plain_task");
     let right = ReadTaskState {
         run: id,
         expected: named("plain_task"),
@@ -142,7 +143,7 @@ async fn an_input_read_of_a_value_whose_key_is_erased_is_value_erased() {
     let fx = TaskSendFixture::new().await;
     let codec = ErasableCodec::new();
     let id = send_task_run_with(&fx, "plain_task", b"{\"n\":7}", Some(codec.as_ref())).await;
-    let on = connect_app(fx.pool.url(), codec.clone()).await;
+    let on = connect_app(fx.pool.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     let input = || ReadTaskInput {
         run: id,
         expected: ExpectedDefinition::Any,

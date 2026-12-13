@@ -25,6 +25,7 @@ use crate::broker::output_chunks::{
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
 use crate::core::lifecycle::AttemptFence;
+use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
 use crate::refusal::{CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -297,7 +298,7 @@ async fn a_published_wait_of_a_name_the_task_does_not_declare_is_published_value
 async fn a_published_wait_of_a_value_whose_key_is_erased_is_value_erased() {
     let fx = TaskSendFixture::new().await;
     let codec = ErasableCodec::new();
-    let on = connect_app(fx.pool.url(), codec.clone()).await;
+    let on = connect_app(fx.pool.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     let id = send_task_run_with(&fx, "plain_task", b"{}", None).await;
     register_progress(&fx).await;
     let generation = begin_attempt(&fx, id).await;
@@ -388,16 +389,14 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
         .expect("the wait reads the chunk at its next slice")
         .expect("the wait task")
         .expect("the wait");
-    match answer {
-        OutputWaitAnswer::Chunks { chunks, .. } => {
-            assert_eq!(chunks[0].seq, 1);
-            assert_eq!(
-                chunks[0].data,
-                OutputChunkData::Decoded(b"chunk-one".to_vec())
-            );
-        }
-        other => panic!("expected chunks, got {other:?}"),
-    }
+    let OutputWaitAnswer::Chunks { chunks, .. } = answer else {
+        panic!("expected chunks, got {answer:?}");
+    };
+    assert_eq!(chunks[0].seq, 1);
+    assert_eq!(
+        chunks[0].data,
+        OutputChunkData::Decoded(b"chunk-one".to_vec())
+    );
     append_output_end_marker(
         &fx.core,
         StatementLog::Off,

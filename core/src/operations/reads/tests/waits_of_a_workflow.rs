@@ -23,6 +23,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::{InvalidCallCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
 use crate::refusal::{CallField, DefectCause, NameKind, RefusalKind, WorkflowRunId};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
@@ -97,7 +98,7 @@ async fn a_wait_for_the_end_wakes_at_the_run_done_notice_before_its_repoll_slice
     assert!(elapsed < NOTICE_ANSWER_BOUND, "answered after {elapsed:?}");
     match answer.expect("the wait") {
         WorkflowWaitAnswer::Ended(detail) => {
-            assert_eq!(detail.run.state, WorkflowRunState::Completed)
+            assert_eq!(detail.run.state, WorkflowRunState::Completed);
         }
         WorkflowWaitAnswer::TimedOut { .. } => panic!("the run ended"),
     }
@@ -141,8 +142,8 @@ async fn a_wait_for_the_end_of_a_run_whose_result_key_is_erased_is_value_erased(
     let (h, _plain) = world().await;
     let codec = ErasableCodec::new();
     let id = h.start_graph("dur.w", 1, b"{}").await;
-    durable_turn_with_codec(&h, codec.clone(), completes).await;
-    let on = connect_app(h.db.url(), codec.clone()).await;
+    durable_turn_with_codec(&h, Arc::clone(&codec) as Arc<dyn ValueCodec>, completes).await;
+    let on = connect_app(h.db.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     let wait = || wait_for_end(run_id(id), LONG_WAIT);
     assert!(matches!(
         run(&on, wait()).await.expect("the wait"),
@@ -404,8 +405,8 @@ async fn a_published_wait_of_a_value_whose_key_is_erased_is_value_erased() {
     let (h, _plain) = world().await;
     let codec = ErasableCodec::new();
     let id = h.start_graph("dur.w", 1, b"{}").await;
-    durable_turn_with_codec(&h, codec.clone(), publishes_one).await;
-    let on = connect_app(h.db.url(), codec.clone()).await;
+    durable_turn_with_codec(&h, Arc::clone(&codec) as Arc<dyn ValueCodec>, publishes_one).await;
+    let on = connect_app(h.db.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     codec.erase();
     let wait = wait_status(run_id(id), ChangeAfter::NotSeenYet, LONG_WAIT);
     assert_eq!(refusal_of(&on, wait).await, RefusalKind::ValueErased);
