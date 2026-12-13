@@ -159,6 +159,45 @@ async fn a_failed_statement_on_the_callers_transaction_is_a_failed_caller_transa
     );
 }
 
+#[tokio::test]
+async fn a_classification_has_its_own_form_for_each_statement_access() {
+    let accesses = [
+        StatementAccess::ReadOnly,
+        StatementAccess::Writes,
+        StatementAccess::CallerTransaction,
+    ];
+    let transient = TransientCode::DatabaseTransactionConflict;
+    let deploy_code = DeployCode::DatabasePermissionDenied;
+    for access in accesses {
+        let at = site(access, LostReplyRepair::CallAgain);
+        let on_caller = access == StatementAccess::CallerTransaction;
+        let answer = database_failure(&refused("40001").await, &at);
+        let expected = match on_caller {
+            true => RefusalKind::CallerTransactionFailed {
+                cause: CallerStatementCause::Transient(transient),
+            },
+            false => RefusalKind::Transient(transient),
+        };
+        assert_eq!(kind_of(&answer), &expected, "{access:?}");
+        let answer = database_failure(&refused("42501").await, &at);
+        let expected = match on_caller {
+            true => RefusalKind::CallerTransactionFailed {
+                cause: CallerStatementCause::Deploy(deploy_code),
+            },
+            false => RefusalKind::Deploy(deploy_code),
+        };
+        assert_eq!(kind_of(&answer), &expected, "{access:?}");
+        let answer = database_failure(&refused("P0001").await, &at);
+        assert!(
+            matches!(
+                defect_cause(answer),
+                DefectCause::UnrecognizedSqlState { .. }
+            ),
+            "{access:?}"
+        );
+    }
+}
+
 #[test]
 fn a_lost_reply_of_a_write_is_answered_by_how_the_call_is_repaired() {
     let repeat = database_failure(&reply_lost(), &write_site());
