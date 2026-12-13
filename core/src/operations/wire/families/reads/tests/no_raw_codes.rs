@@ -1,0 +1,108 @@
+//! No answer of a read carries a stored smallint code: every code of a record
+//! crosses as a text of a closed set.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::operations::list::OPERATION_SCHEMAS;
+use crate::operations::wire::shape::{WireField, WireType};
+
+/// The member names that hold a code of the stored smallint lists: the sources
+/// of a schedule fire, a stop, an attempt end, a child process exit, an event
+/// code and an ended-by.
+const CODE_MEMBERS: [&str; 6] = [
+    "fired_by",
+    "stop_cause",
+    "ended_how",
+    "exit_kind",
+    "code",
+    "ended_by",
+];
+
+/// Whether `ty` is a number, or an optional number.
+fn is_number(ty: &WireType) -> bool {
+    match ty {
+        WireType::Integer { .. } | WireType::DecimalText { .. } => true,
+        WireType::Optional(inner) => is_number(inner),
+        WireType::Bool
+        | WireType::Text { .. }
+        | WireType::Uuid
+        | WireType::EpochMicros
+        | WireType::Micros { .. }
+        | WireType::Slot { .. }
+        | WireType::List { .. }
+        | WireType::Map { .. }
+        | WireType::Record(_)
+        | WireType::Choice(_)
+        | WireType::Tagged { .. }
+        | WireType::Document { .. } => false,
+    }
+}
+
+/// The paths of the code members of `ty` that are numbers.
+fn raw_codes_in(path: &str, ty: &WireType, found: &mut Vec<String>) {
+    match ty {
+        WireType::Record(fields) => raw_codes_of_fields(path, fields, found),
+        WireType::Tagged { variants, .. } => {
+            for variant in *variants {
+                raw_codes_of_fields(&format!("{path}/{}", variant.tag), variant.fields, found);
+            }
+        }
+        WireType::List { item, .. } => raw_codes_in(&format!("{path}[]"), item, found),
+        WireType::Optional(inner) => raw_codes_in(path, inner, found),
+        WireType::Map { value, .. } => raw_codes_in(&format!("{path}{{}}"), value, found),
+        WireType::Bool
+        | WireType::Text { .. }
+        | WireType::Integer { .. }
+        | WireType::DecimalText { .. }
+        | WireType::Uuid
+        | WireType::EpochMicros
+        | WireType::Micros { .. }
+        | WireType::Slot { .. }
+        | WireType::Choice(_)
+        | WireType::Document { .. } => {}
+    }
+}
+
+fn raw_codes_of_fields(path: &str, fields: &[WireField], found: &mut Vec<String>) {
+    for field in fields {
+        let here = format!("{path}.{}", field.name);
+        if CODE_MEMBERS.contains(&field.name) && is_number(&field.ty) {
+            found.push(here.clone());
+        }
+        raw_codes_in(&here, &field.ty, found);
+    }
+}
+
+#[test]
+fn no_answer_of_a_read_carries_a_stored_code_as_a_number() {
+    let reads = OPERATION_SCHEMAS
+        .iter()
+        .filter(|schema| schema.name.starts_with("read_") || schema.name.starts_with("wait_"));
+    let mut found = Vec::new();
+    let mut checked = 0;
+    for schema in reads {
+        checked += 1;
+        raw_codes_in(schema.name, &schema.answer, &mut found);
+    }
+    assert_eq!(checked, 20, "the twenty reads and waits");
+    assert!(found.is_empty(), "stored codes as numbers: {found:?}");
+}
+
+#[test]
+fn the_walk_finds_a_code_member_that_is_a_number() {
+    static RAW: [WireField; 1] = [WireField {
+        name: "ended_how",
+        ty: WireType::Integer { min: 0, max: 25 },
+        presence: crate::operations::wire::shape::Presence::Required,
+    }];
+    let mut found = Vec::new();
+    raw_codes_in("probe", &WireType::Record(&RAW), &mut found);
+    assert_eq!(found, vec!["probe.ended_how".to_owned()]);
+}
