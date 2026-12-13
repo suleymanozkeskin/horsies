@@ -63,6 +63,36 @@ impl CrashPoint {
     ];
 }
 
+impl CrashPoint {
+    /// The text of the point in the clients: the v9 `CrashPoint` value. Pure.
+    pub const fn wire_text(self) -> &'static str {
+        match self {
+            CrashPoint::AfterSendCommit => "AFTER_SEND_COMMIT",
+            CrashPoint::AfterClaimCommit => "AFTER_CLAIM_COMMIT",
+            CrashPoint::AfterBeginCommit => "AFTER_BEGIN_COMMIT",
+            CrashPoint::ChildProcessDiesInBody => "CHILD_PROCESS_DIES_IN_BODY",
+            CrashPoint::BeforeEndCommit => "BEFORE_END_COMMIT",
+            CrashPoint::AfterEndCommit => "AFTER_END_COMMIT",
+            CrashPoint::AfterWakeUpClaimCommit => "AFTER_WAKE_UP_CLAIM_COMMIT",
+            CrashPoint::AfterWakeUpBeginCommit => "AFTER_WAKE_UP_BEGIN_COMMIT",
+            CrashPoint::BeforeWakeUpSliceCommit => "BEFORE_WAKE_UP_SLICE_COMMIT",
+            CrashPoint::AfterWakeUpSliceCommit => "AFTER_WAKE_UP_SLICE_COMMIT",
+            CrashPoint::AfterFrontierCommit => "AFTER_FRONTIER_COMMIT",
+            CrashPoint::BeforeDatabaseStepCommit => "BEFORE_DATABASE_STEP_COMMIT",
+            CrashPoint::AfterQuarantineCommit => "AFTER_QUARANTINE_COMMIT",
+            CrashPoint::AfterRunEndBeforeNotice => "AFTER_RUN_END_BEFORE_NOTICE",
+        }
+    }
+
+    /// The point of the text `text`, when it is one. Pure.
+    pub fn of_wire_text(text: &str) -> Option<CrashPoint> {
+        CrashPoint::ALL
+            .iter()
+            .copied()
+            .find(|point| point.wire_text() == text)
+    }
+}
+
 /// The payload of the unwind that a crash raises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrashUnwind {
@@ -93,7 +123,7 @@ impl CrashPlan {
     }
 
     /// Disarms the plan when `point` is armed; true when it was.
-    fn take_if(&self, point: CrashPoint) -> bool {
+    pub(crate) fn take_if(&self, point: CrashPoint) -> bool {
         let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
         match *armed == Some(point) {
             true => {
@@ -128,6 +158,23 @@ pub(crate) fn crash_pending(point: CrashPoint) -> bool {
     CRASH_PLAN
         .try_with(|plan| plan.take_if(point))
         .unwrap_or(false)
+}
+
+/// The crash plan of the running task, when a test runtime runs it. A task
+/// that the engine starts for a call (a context call of a wake-up) takes this
+/// plan along with [`with_crash_plan`], so its sites fire as the sites of the
+/// task that started it.
+pub(crate) fn current_crash_plan() -> Option<CrashPlan> {
+    CRASH_PLAN.try_with(CrashPlan::clone).ok()
+}
+
+/// Runs `future` with `plan` as the crash plan of its task, when there is a
+/// plan; with none, it runs `future` as it is.
+pub(crate) async fn with_crash_plan<F: Future>(plan: Option<CrashPlan>, future: F) -> F::Output {
+    match plan {
+        Some(plan) => CRASH_PLAN.scope(plan, future).await,
+        None => future.await,
+    }
 }
 
 /// Runs `future` with `plan` as the crash plan of its task. A crash ends it

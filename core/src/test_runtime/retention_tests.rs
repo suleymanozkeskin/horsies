@@ -17,15 +17,16 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::tests::{class_of, idle, runtime_on, workflow_state, SEGMENT_FLOW, TASK_FLOW};
+use serde_json::json;
+
+use super::tests::{app_call, idle, runtime_on, workflow_state, SEGMENT_FLOW, TASK_FLOW};
 use super::*;
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::broker::registries::RetentionFamily;
-use crate::broker::workflow_start::StartWorkflowItemOutcome;
 use crate::catalog::WorkflowRunState;
 use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::outcomes::RangeDropOutcome;
-use crate::core::task::SendOnce;
+use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
+use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
 
 const DAY: Duration = Duration::from_secs(86_400);
@@ -34,6 +35,16 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// of the class plus its leaf, so the leaf drops while the key lives.
 const KEEP_DAYS: u64 = 20;
 
+/// What a keyed start answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyedStart {
+    /// The call made a run.
+    Started { run: Uuid },
+    /// The key named a run that exists: its end (when it ended) and whether
+    /// the key still has a kept-until time.
+    Replayed { run: Uuid, ended: bool, kept: bool },
+}
+
 /// A start of `flow` with the key `key` kept for `keep_days` days.
 async fn keyed_start(
     runtime: &TestRuntime,
@@ -41,22 +52,31 @@ async fn keyed_start(
     input: &[u8],
     key: &str,
     keep_days: u64,
-) -> StartWorkflowItemOutcome {
-    let class = class_of(runtime, RetentionFamily::Workflow).await;
-    let mut item = WorkflowStartItem::new(flow, Some(1), class, input.to_vec());
-    item.once = Some(SendOnce::new(key, keep_days * 86_400).expect("a key"));
-    match runtime.start_workflow(&item, StartMode::Fresh).await {
-        Ok(answer) => answer.item,
-        Err(refused) => panic!("the keyed start failed: {refused}"),
+) -> KeyedStart {
+    let mut item = workflow_item(whole(input));
+    item["key"] = json!({
+        "key": key,
+        "keep": { "kind": "window", "keep": keep_days * 86_400 * 1_000_000 },
+    });
+    let args = json!({ "workflow": { "name": flow, "version": 1 }, "item": item });
+    let (answer, _) = answered(app_call(runtime, "start_workflow", args, input).await);
+    let item = &answer["answer"]["item"];
+    let run = run_of(item);
+    match item["kind"].as_str() {
+        Some("started") => KeyedStart::Started { run },
+        Some("replayed") => KeyedStart::Replayed {
+            run,
+            ended: !item["end"].is_null(),
+            kept: !item["kept_until"].is_null(),
+        },
+        other => panic!("the keyed start answered the kind {other:?}"),
     }
 }
 
-fn started_id(outcome: &StartWorkflowItemOutcome) -> Uuid {
+fn started_id(outcome: &KeyedStart) -> Uuid {
     match outcome {
-        StartWorkflowItemOutcome::Started {
-            workflow_run_id, ..
-        } => *workflow_run_id,
-        other @ StartWorkflowItemOutcome::Replayed { .. } => {
+        KeyedStart::Started { run } => *run,
+        other @ KeyedStart::Replayed { .. } => {
             panic!("the start did not make a run: {other:?}")
         }
     }
@@ -65,7 +85,7 @@ fn started_id(outcome: &StartWorkflowItemOutcome) -> Uuid {
 /// The close pass, a 15 day move and the drop pass: the fact leaves of a
 /// period of 14 days are dropped. Returns whether a range was dropped.
 async fn close_and_drop_the_leaves(runtime: &TestRuntime) -> bool {
-    let pools = runtime.control_pools(CallName::Start).expect("pools");
+    let pools = runtime.control_pools().expect("pools");
     let pool = pools.pools().main();
     runtime.clock().advance(2 * DAY).await.expect("advance");
     let closed = close_eligible_ranges(pool, StatementLog::Off, &CloseOptions::default())
@@ -124,11 +144,7 @@ async fn replay_after_fact_leaf_dropped() {
     assert!(
         matches!(
             replay,
-            StartWorkflowItemOutcome::Replayed {
-                workflow_run_id,
-                end_kind: Some(_),
-                kept_until: Some(_),
-            } if workflow_run_id == run
+            KeyedStart::Replayed { run: replayed, ended: true, kept: true } if replayed == run
         ),
         "{replay:?}"
     );
@@ -147,8 +163,7 @@ async fn workflow_key_lifetime_and_post_drop_replay() {
     assert!(
         matches!(
             while_open,
-            StartWorkflowItemOutcome::Replayed { workflow_run_id, end_kind: None, .. }
-                if workflow_run_id == run
+            KeyedStart::Replayed { run: replayed, ended: false, .. } if replayed == run
         ),
         "an open run answers its key with no end: {while_open:?}"
     );
@@ -158,8 +173,7 @@ async fn workflow_key_lifetime_and_post_drop_replay() {
     assert!(
         matches!(
             after_end,
-            StartWorkflowItemOutcome::Replayed { workflow_run_id, end_kind: Some(_), .. }
-                if workflow_run_id == run
+            KeyedStart::Replayed { run: replayed, ended: true, .. } if replayed == run
         ),
         "an ended run answers its key inside the window: {after_end:?}"
     );
@@ -169,8 +183,7 @@ async fn workflow_key_lifetime_and_post_drop_replay() {
     assert!(
         matches!(
             after_drop,
-            StartWorkflowItemOutcome::Replayed { workflow_run_id, end_kind: Some(_), .. }
-                if workflow_run_id == run
+            KeyedStart::Replayed { run: replayed, ended: true, .. } if replayed == run
         ),
         "the key outlives the leaf: {after_drop:?}"
     );
@@ -208,12 +221,12 @@ async fn sealed_segment_steps(database: &TestDatabase, run: Uuid) -> Vec<String>
 async fn sealed_segments_immutable_and_retained_with_run() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    let class = class_of(&runtime, RetentionFamily::Workflow).await;
-    let item = WorkflowStartItem::new(SEGMENT_FLOW, Some(1), class, b"1".to_vec());
-    let run = match runtime.start_workflow(&item, StartMode::Fresh).await {
-        Ok(answer) => started_id(&answer.item),
-        Err(refused) => panic!("the start failed: {refused}"),
-    };
+    let args = json!({
+        "workflow": { "name": SEGMENT_FLOW, "version": 1 },
+        "item": workflow_item(whole(b"1")),
+    });
+    let (answer, _) = answered(app_call(&runtime, "start_workflow", args, b"1").await);
+    let run = run_of(&answer["answer"]["item"]);
     idle(&runtime).await;
     assert_eq!(
         workflow_state(&database, run).await,

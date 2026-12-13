@@ -22,10 +22,14 @@ use crate::db::{
 /// Why a connection plan or a connection did not come. The text names the
 /// step and the cause.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the test database connection failed at {step}: {cause}")]
-pub struct ConnectionRefused {
-    pub step: &'static str,
-    pub cause: String,
+pub enum ConnectionRefused {
+    /// The URL or the connection environment does not read: no connection was
+    /// tried.
+    #[error("the test database connection settings failed at {step}: {cause}")]
+    SettingsUnreadable { step: &'static str, cause: String },
+    /// The server did not accept the connection.
+    #[error("the test database connection failed: {cause}")]
+    ConnectFailed { cause: String },
 }
 
 /// The connection plan for `url`: the process environment, the default
@@ -34,13 +38,17 @@ pub struct ConnectionRefused {
 /// Errors: [`ConnectionRefused`] for a URL the statement layer refuses or a
 /// plan that does not load.
 pub(crate) fn plan_of(url: &str) -> Result<ConnectPlan, ConnectionRefused> {
-    let environment = ConnectionEnvironment::capture().map_err(|error| ConnectionRefused {
-        step: "read the connection environment",
-        cause: error.to_string(),
+    let environment = ConnectionEnvironment::capture().map_err(|error| {
+        ConnectionRefused::SettingsUnreadable {
+            step: "read the connection environment",
+            cause: error.to_string(),
+        }
     })?;
-    let settings = parse_connection_url(url, &environment).map_err(|error| ConnectionRefused {
-        step: "read the database URL",
-        cause: error.to_string(),
+    let settings = parse_connection_url(url, &environment).map_err(|error| {
+        ConnectionRefused::SettingsUnreadable {
+            step: "read the database URL",
+            cause: error.to_string(),
+        }
     })?;
     ConnectPlan::load(
         &settings,
@@ -48,7 +56,7 @@ pub(crate) fn plan_of(url: &str) -> Result<ConnectPlan, ConnectionRefused> {
         &DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
-    .map_err(|error| ConnectionRefused {
+    .map_err(|error| ConnectionRefused::SettingsUnreadable {
         step: "load the connection plan",
         cause: error.to_string(),
     })
@@ -68,8 +76,7 @@ impl DirectConnection {
         let (client, connection) =
             open_connection(plan)
                 .await
-                .map_err(|error| ConnectionRefused {
-                    step: "connect",
+                .map_err(|error| ConnectionRefused::ConnectFailed {
                     cause: error.to_string(),
                 })?;
         let driver = tokio::spawn(async move {

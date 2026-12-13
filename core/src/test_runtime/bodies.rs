@@ -1,10 +1,16 @@
-//! The code that a test runtime runs in place of an app's process: the
-//! stand-in bodies of tasks, the bodies of durable functions, the builders
-//! of graphs, and the stand-in bodies of database steps.
+//! The stand-in bodies of a test runtime.
 //!
-//! A stand-in is a fake of an outside call, never of horsies: the runtime
-//! claims, begins and ends every attempt through the production engine, and
-//! only the body between the begin and the end is the test's own.
+//! A task of the app runs its own body (from the [`AppCode`] of the app)
+//! unless a test replaced it with [`StandIns`]. A stand-in is a fake of an
+//! outside call, never of horsies: the runtime claims, begins and ends every
+//! attempt through the production engine, and only the body between the begin
+//! and the end is the test's own.
+//!
+//! A stand-in of a queued task gets the [`AttemptHandle`] of its attempt, so
+//! it can write output and publish values as the real body does. A stand-in
+//! of a database step is the host trait [`DatabaseStepBody`]: the runtime
+//! wraps each database step of the app ([`OverridableDatabaseStep`]) and asks
+//! the table of stand-ins first.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,13 +28,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
-use crate::workflow_engine::durable::database_step::{
-    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
-};
-use crate::workflow_engine::durable::DurableStepOutcome;
-use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableContext};
-use crate::workflow_engine::graph_runtime::{GraphBuilder, GraphBuilderRegistry};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use crate::client::AttemptHandle;
+use crate::host::{DatabaseStepBody, DatabaseStepFuture};
+use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 
 /// What a stand-in body sees of its attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,11 +66,14 @@ pub enum StandInResult {
 pub type StandInFuture = Pin<Box<dyn Future<Output = StandInResult> + Send>>;
 
 /// An async stand-in body.
-pub type AsyncStandIn = Arc<dyn Fn(AttemptView) -> StandInFuture + Send + Sync>;
+pub type AsyncStandIn = Arc<dyn Fn(AttemptHandle, AttemptView) -> StandInFuture + Send + Sync>;
 
 /// A blocking stand-in body: the runtime runs it on a thread of the
 /// blocking pool.
-pub type BlockingStandIn = Arc<dyn Fn(AttemptView) -> StandInResult + Send + Sync>;
+pub type BlockingStandIn = Arc<dyn Fn(AttemptHandle, AttemptView) -> StandInResult + Send + Sync>;
+
+/// A stand-in body of a database step: the host trait of the registered body.
+pub type DatabaseStepStandIn = Arc<dyn DatabaseStepBody>;
 
 /// A stand-in body of a task, by the way it runs.
 #[derive(Clone)]
@@ -76,18 +81,6 @@ pub(crate) enum TaskStandIn {
     Async(AsyncStandIn),
     Blocking(BlockingStandIn),
 }
-
-/// The future of a stand-in body of a database step.
-pub type DatabaseStepStandInFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>>;
-
-/// A stand-in body of a database step: the transaction of the attempt and
-/// the plain input bytes.
-pub type DatabaseStepStandIn = Arc<
-    dyn for<'a, 'tx> Fn(DatabaseStepTx<'a, 'tx>, Vec<u8>) -> DatabaseStepStandInFuture<'a>
-        + Send
-        + Sync,
->;
 
 /// The stand-in bodies of a runtime, by task name. A later registration
 /// of a name replaces the earlier one.
@@ -104,6 +97,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl StandIns {
+    /// No stand-in.
     pub fn new() -> Self {
         Self::default()
     }
@@ -124,13 +118,9 @@ impl StandIns {
         let _replaced = locked(&self.database_steps).insert(task_name.to_owned(), body);
     }
 
+    /// The stand-in of the queued task `task_name`, when a test set one.
     pub(crate) fn task(&self, task_name: &str) -> Option<TaskStandIn> {
         locked(&self.tasks).get(task_name).cloned()
-    }
-
-    /// The names of the tasks that have a stand-in body.
-    pub(crate) fn task_names(&self) -> Vec<String> {
-        locked(&self.tasks).keys().cloned().collect()
     }
 
     fn database_step(&self, task_name: &str) -> Option<DatabaseStepStandIn> {
@@ -138,95 +128,48 @@ impl StandIns {
     }
 }
 
-/// What a durable function body sees of its runtime: the target of its
-/// database steps and their stand-in bodies.
-#[derive(Clone)]
-pub struct RuntimeEnvironment {
-    target: DatabaseStepTarget,
+/// The body of a database step in a test runtime: the stand-in of the test
+/// when it set one, else the registered body of the app.
+pub(crate) struct OverridableDatabaseStep {
+    task_name: String,
+    registered: Option<Arc<dyn DatabaseStepBody>>,
     stand_ins: StandIns,
 }
 
-impl RuntimeEnvironment {
-    pub(crate) fn new(pool: Arc<crate::db::CorePool>, stand_ins: StandIns) -> Self {
+impl OverridableDatabaseStep {
+    /// The body of `task_name` over its registered body (when the app
+    /// registers one).
+    pub(crate) fn new(
+        task_name: &str,
+        registered: Option<Arc<dyn DatabaseStepBody>>,
+        stand_ins: StandIns,
+    ) -> Self {
         Self {
-            target: DatabaseStepTarget {
-                pool,
-                app_database: crate::workflow_engine::durable::database_step_app_database(),
-            },
+            task_name: task_name.to_owned(),
+            registered,
             stand_ins,
         }
     }
+}
 
-    /// Runs the database step `task_name` of the running wake-up with its
-    /// stand-in body. A step with no stand-in body quarantines the run with
-    /// the code raised in the durable function body.
-    pub async fn database_step(
+impl DatabaseStepBody for OverridableDatabaseStep {
+    fn run<'a, 'tx>(
         &self,
-        ctx: &mut DurableContext,
-        task_name: &str,
+        tx: DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
-        config: DatabaseStepConfig,
-    ) -> Result<DurableStepOutcome, DurableBodyError> {
-        let Some(body) = self.stand_ins.database_step(task_name) else {
-            return Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
-                CodePlace::DurableFunctionBody,
-                &format!("the test runtime has no stand-in body for database step {task_name}"),
-            )));
-        };
-        let input = plain_input.clone();
-        ctx.database_step(
-            &self.target,
-            task_name,
-            plain_input,
-            config,
-            &[],
-            move |tx| body(tx, input.clone()),
-        )
-        .await
-    }
-}
-
-/// The future of one run of a durable function body.
-pub type DurableBodyFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
-
-/// A durable function body: called once for each wake-up of its run.
-pub type DurableBody = Arc<
-    dyn for<'a> Fn(&'a mut DurableContext, RuntimeEnvironment) -> DurableBodyFuture<'a>
-        + Send
-        + Sync,
->;
-
-/// The workflow code of a runtime: the bodies of durable functions and
-/// the builders of graphs, by workflow name and version.
-#[derive(Clone, Default)]
-pub struct WorkflowCode {
-    durable: HashMap<(String, i16), DurableBody>,
-    graphs: GraphBuilderRegistry,
-}
-
-impl WorkflowCode {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers `body` as the durable function `name` version `version`.
-    pub fn durable(mut self, name: &str, version: i16, body: DurableBody) -> Self {
-        let _replaced = self.durable.insert((name.to_owned(), version), body);
-        self
-    }
-
-    /// Registers `builder` as the graph `name` version `version`.
-    pub fn graph(mut self, name: &str, version: i16, builder: Arc<dyn GraphBuilder>) -> Self {
-        let _registry = self.graphs.register(name, version, builder);
-        self
-    }
-
-    pub(crate) fn durable_body(&self, name: &str, version: i16) -> Option<DurableBody> {
-        self.durable.get(&(name.to_owned(), version)).cloned()
-    }
-
-    pub(crate) fn graphs(&self) -> &GraphBuilderRegistry {
-        &self.graphs
+    ) -> DatabaseStepFuture<'a> {
+        if let Some(stand_in) = self.stand_ins.database_step(&self.task_name) {
+            return stand_in.run(tx, plain_input);
+        }
+        match &self.registered {
+            Some(registered) => registered.run(tx, plain_input),
+            None => {
+                let message = format!(
+                    "the app registers no body for the database step `{}`",
+                    self.task_name
+                );
+                Box::pin(async move { Err(DatabaseStepBodyError::Unhandled(message)) })
+            }
+        }
     }
 }

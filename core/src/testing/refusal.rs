@@ -1,0 +1,279 @@
+//! The v9 answer of each failure of a test runtime operation.
+//!
+//! Every answer has the subject `TEST_RUNTIME` and no target. A failure that
+//! only a defect explains (a step of the in-process worker that no database
+//! condition clears) is raised as a defect, never returned.
+//!
+//! The refusal sets are the v9 unions:
+//! - `create`: `InvalidConfig | InvalidCall | DeployError | TransientError`
+//!   (`InvalidConfig` is no refusal: [`CreateRefusal::InvalidConfig`]);
+//! - `clock.advance`: `InvalidCall | DeployError | TransientError`;
+//! - `clock.now`, `step`, `lose_worker`: `DeployError | TransientError`;
+//! - `run_until_idle`: `StepLimitReached | DeployError | TransientError`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::check::InvalidConfig;
+use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
+use crate::operations::dispatch::refusal_of_failure;
+use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use crate::refusal::convert::database::{database_failure, driver_error_failure};
+use crate::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
+    Refusal, RefusalCode, RefusalKind, RefusalOf, RefusalSubject, SubjectTarget,
+};
+use crate::test_runtime::{
+    ClockError, RunUntilIdleError, StepError, StepFailure, TestRuntimeError,
+};
+
+/// The codes that `create` may answer.
+pub const CREATE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
+
+/// The codes that `clock.advance` may answer.
+pub const ADVANCE_REFUSALS: &[RefusalCode] = INFRASTRUCTURE_CODES;
+
+/// The codes that `clock.now`, `step` and `lose_worker` may answer.
+pub const SERVICE_REFUSALS: &[RefusalCode] = SERVICE_CODES;
+
+/// The codes that `run_until_idle` may answer.
+pub const RUN_UNTIL_IDLE_REFUSALS: &[RefusalCode] = refusal_set!(SERVICE_CODES; StepLimitReached);
+
+/// The site of every test runtime statement: the clock and the schema work
+/// repeat safely, so a lost reply reads as a lost read.
+fn site() -> CallSite {
+    CallSite {
+        call: CallName::TestRuntime,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+/// The subject of every answer of a test runtime operation.
+fn subject() -> RefusalSubject {
+    RefusalSubject {
+        call: CallName::TestRuntime,
+        target: SubjectTarget::NoTarget,
+    }
+}
+
+/// The defect of a failure that no v9 call lists.
+fn runtime_defect(cause: DefectCause) -> Failure {
+    Failure::Defect(HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::TestRuntime),
+        cause,
+    })
+}
+
+/// The refusal of `failure` for the call of a test runtime operation. A
+/// defect is raised.
+fn refusal_of(failure: Failure, allowed: &[RefusalCode]) -> Refusal {
+    refusal_of_failure(failure, subject(), allowed)
+}
+
+/// What `create` answers instead of a runtime.
+#[derive(Debug)]
+pub enum CreateRefusal {
+    /// The check found problems. Nothing was changed.
+    InvalidConfig(InvalidConfig),
+    /// A refusal of the call.
+    Refused(Refusal),
+}
+
+impl TestRuntimeError {
+    /// The v9 answer of this error. A defect is raised.
+    pub fn into_refusal(self) -> CreateRefusal {
+        match self {
+            TestRuntimeError::InvalidConfig(invalid) => CreateRefusal::InvalidConfig(invalid),
+            failed @ (TestRuntimeError::DatabaseIsProduction(_)
+            | TestRuntimeError::DatabaseInUse(_)
+            | TestRuntimeError::Connection(_)
+            | TestRuntimeError::Guard(_)
+            | TestRuntimeError::SchemaInstall(_)
+            | TestRuntimeError::Server { .. }
+            | TestRuntimeError::Pools(_)
+            | TestRuntimeError::Boot(_)
+            | TestRuntimeError::WorkflowBodyMissing { .. }
+            | TestRuntimeError::WakeUpCrashLimitOutOfRange { .. }) => {
+                CreateRefusal::Refused(refusal_of(failed.failure(&site()), CREATE_REFUSALS))
+            }
+        }
+    }
+}
+
+impl RefusalOf for TestRuntimeError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            TestRuntimeError::InvalidConfig(_) => runtime_defect(DefectCause::ContractBroken {
+                what: ContractDefect::TestRuntimeStepFailed,
+            }),
+            TestRuntimeError::DatabaseIsProduction(_) => {
+                invalid_url(InvalidCallCode::TestDatabaseIsProduction, &detail)
+            }
+            TestRuntimeError::DatabaseInUse(_) => {
+                invalid_url(InvalidCallCode::TestDatabaseInUse, &detail)
+            }
+            TestRuntimeError::Connection(refused) => connection_failure(&refused, &detail),
+            TestRuntimeError::Guard(_) => Failure::refused(
+                RefusalKind::Transient(TransientCode::DatabaseUnreachable),
+                &detail,
+            ),
+            TestRuntimeError::SchemaInstall(error) => error.failure(site),
+            TestRuntimeError::Server { error, .. } => driver_error_failure(&error, site, &detail),
+            TestRuntimeError::Pools(error) => error.failure(site),
+            TestRuntimeError::Boot(refused) => boot_failure(refused, site),
+            TestRuntimeError::WorkflowBodyMissing { .. } => {
+                runtime_defect(DefectCause::ContractBroken {
+                    what: ContractDefect::TestRuntimeStepFailed,
+                })
+            }
+            TestRuntimeError::WakeUpCrashLimitOutOfRange { .. } => Failure::refused(
+                RefusalKind::InvalidCall {
+                    code: InvalidCallCode::CountOutOfRange,
+                    field: CallField::WakeUpCrashLimit,
+                },
+                &detail,
+            ),
+        }
+    }
+}
+
+fn invalid_url(code: InvalidCallCode, detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code,
+            field: CallField::Url,
+        },
+        detail,
+    )
+}
+
+fn connection_failure(refused: &crate::test_runtime::ConnectionRefused, detail: &str) -> Failure {
+    use crate::test_runtime::ConnectionRefused;
+    match refused {
+        ConnectionRefused::SettingsUnreadable { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
+            detail,
+        ),
+        ConnectionRefused::ConnectFailed { .. } => Failure::refused(
+            RefusalKind::Transient(TransientCode::DatabaseUnreachable),
+            detail,
+        ),
+    }
+}
+
+fn boot_failure(refused: crate::test_runtime::WorkerBootRefused, site: &CallSite) -> Failure {
+    use crate::test_runtime::WorkerBootRefused;
+    let detail = refused.to_string();
+    match refused {
+        WorkerBootRefused::Pools(error) => error.failure(site),
+        WorkerBootRefused::Connection(error) => connection_failure(&error, &detail),
+        WorkerBootRefused::Registration(error) => error.failure(site),
+        WorkerBootRefused::Coverage(error) => error.failure(site),
+        WorkerBootRefused::WakeUpPolicy(_) => runtime_defect(DefectCause::ContractBroken {
+            what: ContractDefect::TestRuntimeStepFailed,
+        }),
+    }
+}
+
+/// The refusal of a failed clock call (`advance` or `now`). A defect is
+/// raised.
+pub fn clock_refusal(error: ClockError) -> Refusal {
+    let detail = error.to_string();
+    let failure = match error {
+        ClockError::NoAdvance => Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::DurationOutOfRange,
+                field: CallField::By,
+            },
+            &detail,
+        ),
+        ClockError::AdvanceOverMaximum { .. } => Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::DurationOverMaximum,
+                field: CallField::By,
+            },
+            &detail,
+        ),
+        ClockError::Statement { cause, .. } => database_failure(&cause, &site()),
+        ClockError::Coverage { cause, .. } => cause.failure(&site()),
+        ClockError::Answer(error) => error.failure(&site()),
+    };
+    refusal_of(failure, ADVANCE_REFUSALS)
+}
+
+impl RefusalOf for StepError {
+    fn failure(self, _site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            StepError::Engine {
+                retryable: true, ..
+            } => Failure::refused(
+                RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
+                &detail,
+            ),
+            StepError::Engine {
+                retryable: false, ..
+            }
+            | StepError::NoTaskBody { .. }
+            | StepError::AttemptFence { .. }
+            | StepError::NoWorkflowCode { .. }
+            | StepError::EndNotWritten { .. }
+            | StepError::WakeUpOverranTimeLimit { .. } => {
+                runtime_defect(DefectCause::ContractBroken {
+                    what: ContractDefect::TestRuntimeStepFailed,
+                })
+            }
+        }
+    }
+}
+
+impl RefusalOf for StepFailure {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            StepFailure::Engine(error) => error.failure(site),
+            StepFailure::RecoveryFailed { .. } => {
+                runtime_defect(DefectCause::TestRuntimeRecoveryFailed)
+            }
+        }
+    }
+}
+
+/// The refusal of a failed `step` or `lose_worker`. A defect is raised.
+pub fn step_refusal(failure: StepFailure) -> Refusal {
+    refusal_of(failure.failure(&site()), SERVICE_REFUSALS)
+}
+
+/// The refusal of a failed `lose_worker`. A defect is raised.
+pub fn lose_worker_refusal(error: StepError) -> Refusal {
+    refusal_of(error.failure(&site()), SERVICE_REFUSALS)
+}
+
+/// The refusal of a failed `run_until_idle`. A defect is raised.
+///
+/// `MaxStepsOutOfRange` is no refusal of v9: the bound is the type of the
+/// client, so the wire checks it before the call and this function never
+/// sees it.
+pub fn run_until_idle_refusal(error: RunUntilIdleError) -> Refusal {
+    let detail = error.to_string();
+    let failure = match error {
+        RunUntilIdleError::StepLimitReached { max_steps } => {
+            Failure::refused(RefusalKind::StepLimitReached { steps: max_steps }, &detail)
+        }
+        RunUntilIdleError::Step { cause, .. } => cause.failure(&site()),
+        RunUntilIdleError::MaxStepsOutOfRange { .. } => {
+            runtime_defect(DefectCause::ContractBroken {
+                what: ContractDefect::TestRuntimeStepFailed,
+            })
+        }
+    };
+    refusal_of(failure, RUN_UNTIL_IDLE_REFUSALS)
+}

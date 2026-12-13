@@ -28,7 +28,7 @@ use super::connection::{ConnectionRefused, DirectConnection};
 use crate::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile};
+use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, RegistrationError,
     RegistrationRequest, TaskKind, WorkerIdentity,
@@ -51,6 +51,7 @@ use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::workflow_engine::wake_up::WakeUpPolicy;
+use crate::HistoryError;
 
 /// The `capabilities` of the in-process worker: the three execution modes.
 const WORKER_CAPABILITIES: [u8; 3] = [1, 2, 3];
@@ -93,13 +94,13 @@ const HELD_END_SEATS: NonZeroUsize = match NonZeroUsize::new(CLAIM_LIMIT) {
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerBootRefused {
     #[error("the pools of the in-process worker did not open: {0}")]
-    Pools(String),
+    Pools(PoolSettingsError),
     #[error("{0}")]
     Connection(#[from] ConnectionRefused),
     #[error("the registration of the in-process worker was refused: {0}")]
     Registration(RegistrationError),
     #[error("the partition coverage pass failed: {0}")]
-    Coverage(String),
+    Coverage(HistoryError),
     #[error("the wake-up policy is refused: {0}")]
     WakeUpPolicy(String),
 }
@@ -133,9 +134,7 @@ impl Worker {
     /// Errors: [`WorkerBootRefused`] at the first step that failed.
     pub(crate) async fn boot(inputs: &BootInputs<'_>) -> Result<Worker, WorkerBootRefused> {
         let handle = open_handle(inputs.url)?;
-        let pools = handle
-            .pools()
-            .map_err(|error| WorkerBootRefused::Pools(error.to_string()))?;
+        let pools = handle.pools().map_err(WorkerBootRefused::Pools)?;
         let mut direct = DirectConnection::open(inputs.plan).await?;
         let request = registration_of(inputs);
         let ids = register_worker(direct.client_mut(), &request)
@@ -144,7 +143,7 @@ impl Worker {
         let pool = pools.pools().main_shared();
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
-            .map_err(|error| WorkerBootRefused::Coverage(error.to_string()))?;
+            .map_err(WorkerBootRefused::Coverage)?;
         let policy = WakeUpPolicy::new(
             Duration::from_secs(30),
             Duration::from_secs(5),
@@ -171,7 +170,7 @@ impl Worker {
 impl Worker {
     /// Stops the worker as a worker stops: waits for the ends in flight,
     /// closes the end batcher, then closes the pools.
-    pub(crate) async fn stop(self) {
+    pub(crate) async fn stop(&self) {
         let _stopped = self.coordinator.shutdown().await;
         let _closed = self._handle.close().await;
     }
@@ -179,7 +178,7 @@ impl Worker {
     /// Ends the worker as a crash ends it: its connections close, and
     /// nothing is written for it. Its row stays alive until a peer's reaper
     /// declares it dead.
-    pub(crate) async fn abandon(self) {
+    pub(crate) async fn abandon(&self) {
         let _closed = self._handle.close().await;
     }
 }
@@ -190,7 +189,7 @@ fn open_handle(url: &str) -> Result<CoreHandle, WorkerBootRefused> {
         PoolProfile::Worker,
         LoopWork::NoLoops,
     )
-    .map_err(|error| WorkerBootRefused::Pools(error.to_string()))
+    .map_err(WorkerBootRefused::Pools)
 }
 
 /// The registration request of the in-process worker. Pure but for the

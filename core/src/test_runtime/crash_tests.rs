@@ -14,13 +14,12 @@
 use uuid::Uuid;
 
 use super::tests::{
-    class_of, end_outcome, idle, runtime_on, send_echo, start_flow, workflow_state, ECHO,
-    PANIC_FLOW, TASK_FLOW, WRITE_FLOW,
+    app_call, end_outcome, idle, runtime_on, send_args, send_echo, start_flow, workflow_state,
+    ECHO, PANIC_FLOW, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
-use crate::broker::registries::RetentionFamily;
 use crate::catalog::WorkflowRunState;
-use crate::core::history::enqueue::TaskSendItem;
+use crate::operations::wire::test_support::refused;
 use crate::test_support::TestDatabase;
 
 /// What a crash point is tested with.
@@ -99,19 +98,20 @@ async fn assert_attempt_point(point: CrashPoint, expected: i16) {
     runtime.close().await.expect("close");
 }
 
-/// A send that crashes after its commit; the id of the run that it sent.
+/// A send that crashes after its commit; the id of the run that it sent. The
+/// call answers its lost reply form, `OutcomeUnknown`, and the runtime has
+/// recovered as a new worker.
 async fn crashed_send(runtime: &TestRuntime, database: &TestDatabase) -> Uuid {
-    let class = class_of(runtime, RetentionFamily::Task).await;
+    let before = runtime.registered_ids().await.worker_id;
     runtime.crash_at(CrashPoint::AfterSendCommit);
-    let item = TaskSendItem::new(ECHO, class, b"1".to_vec());
-    let crashed = runtime.send_task(&item, SendMode::Fresh).await;
-    assert!(matches!(
-        crashed,
-        Err(CallError::Crashed {
-            point: CrashPoint::AfterSendCommit,
-            ..
-        })
-    ));
+    let record = refused(app_call(runtime, "send_task", send_args(ECHO, b"1", None), b"1").await);
+    assert_eq!(record["class"], "OutcomeUnknown", "{record}");
+    assert_eq!(runtime.crash_armed(), None, "the crash point fired");
+    assert_ne!(
+        runtime.registered_ids().await.worker_id,
+        before,
+        "the runtime recovered as a new worker"
+    );
     database
         .client()
         .query_one("SELECT task_run_id FROM horsies.horsies_attempt_queue", &[])

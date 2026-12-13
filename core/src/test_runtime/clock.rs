@@ -28,6 +28,7 @@ use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::core::history::commands::CoverageOptions;
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
+use crate::HistoryError;
 
 /// The comment that marks the schema `horsies` as the schema of a test
 /// runtime.
@@ -89,7 +90,7 @@ pub enum ClockError {
     #[error("the clock moved to {moved_to}, and the partition coverage pass failed: {cause}")]
     Coverage {
         moved_to: DateTime<Utc>,
-        cause: String,
+        cause: HistoryError,
     },
     /// The row of the answer did not read.
     #[error("the answer of the clock statement did not read: {0}")]
@@ -130,10 +131,7 @@ impl TestClock {
             .await?;
         ensure_partition_coverage(&self.pool, StatementLog::Off, &CoverageOptions::default())
             .await
-            .map_err(|error| ClockError::Coverage {
-                moved_to,
-                cause: error.to_string(),
-            })?;
+            .map_err(|cause| ClockError::Coverage { moved_to, cause })?;
         Ok(moved_to)
     }
 

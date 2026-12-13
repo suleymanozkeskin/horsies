@@ -10,32 +10,56 @@
     clippy::unused_result_ok
 )]
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::bodies::{DurableBody, DurableBodyFuture};
 use super::*;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode, HookTargetSpec,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, SegmentLimit, TaskDeclaration,
-    TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowRunDeadline,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, SegmentLimit, SignalDeclaration, TaskDeclaration, TaskOptionsSpec,
+    WaitTarget, WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_LIMIT, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::WorkflowRunState;
-use crate::core::task::SendOnce;
+use crate::core::registry::task::TaskRegistry;
+use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::host::{
+    AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
+    DurableBody, DurableContextHandle,
+};
+use crate::operations::wire::families::sends::test_support::{
+    key, run_of, task as task_json, task_item, whole, workflow_item,
+};
+use crate::operations::wire::test_support::{answered, refused};
+use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::TestDatabase;
+use crate::worker::executor::child_host::ChildStartHook;
+use crate::worker::from_manifest::AppCodec;
+use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableContext, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
+    DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskRequest,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,
 };
+use std::collections::BTreeMap;
 
 pub(super) const ECHO: &str = "t.echo";
 pub(super) const BLOCKING: &str = "t.blocking";
+pub(super) const FAIL_TASK: &str = "t.fail";
+pub(super) const FAIL_FLOW: &str = "wf.fail";
+pub(super) const APPROVAL: &str = "approval";
+pub(super) const LIMIT: &str = "limit.one";
+pub(super) const PUBLISHED_VALUE: &str = "progress";
 pub(super) const WRITE_STEP: &str = "t.write";
 pub(super) const TASK_FLOW: &str = "wf.task";
 pub(super) const SLEEP_FLOW: &str = "wf.sleep";
@@ -65,6 +89,14 @@ fn task(name: &str, kind: TaskKind) -> TaskDeclaration {
     }
 }
 
+/// The blocking task: it runs on a thread of the blocking pool.
+fn blocking_task() -> TaskDeclaration {
+    TaskDeclaration {
+        execution_mode: Some(ExecutionMode::SharedThread),
+        ..task(BLOCKING, TaskKind::Queued)
+    }
+}
+
 fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: name.to_owned(),
@@ -83,7 +115,8 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 8] = [
+const DURABLE_FLOWS: [&str; 9] = [
+    FAIL_FLOW,
     SEGMENT_FLOW,
     TASK_FLOW,
     SLEEP_FLOW,
@@ -95,11 +128,21 @@ const DURABLE_FLOWS: [&str; 8] = [
 ];
 
 fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
+    let is_sleep = name == SLEEP_FLOW;
     WorkflowDeclaration {
         name: name.to_owned(),
         form,
-        signals: Vec::new(),
-        published_value_names: Vec::new(),
+        signals: match is_sleep {
+            true => vec![SignalDeclaration {
+                name: APPROVAL.to_owned(),
+                buffer_limit: 4,
+            }],
+            false => Vec::new(),
+        },
+        published_value_names: match is_sleep {
+            true => vec![PUBLISHED_VALUE.to_owned()],
+            false => Vec::new(),
+        },
     }
 }
 
@@ -125,6 +168,15 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
         .iter()
         .map(|name| version(name, every_step.clone()))
         .collect();
+    for declared in &mut versions {
+        if declared.workflow_name == SLEEP_FLOW {
+            declared.signals = vec![APPROVAL.to_owned()];
+        }
+    }
+    let mut second_sleep = version(SLEEP_FLOW, every_step.clone());
+    second_sleep.version = 2;
+    second_sleep.signals = vec![APPROVAL.to_owned()];
+    versions.push(second_sleep);
     let mut hooked = version(HOOKED_FLOW, Vec::new());
     hooked.run_hooks = vec![
         HookTargetSpec::Task {
@@ -147,10 +199,21 @@ fn app() -> AppDefinitions {
     AppDefinitions {
         retention_classes: vec![task_class(), workflow_class()],
         error_codes: vec!["FAKE".to_owned()],
-        run_limits: Vec::new(),
+        run_limits: vec![RunLimitDeclaration {
+            name: LIMIT.to_owned(),
+            initial_max_open: 5,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Wait,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        }],
         tasks: vec![
-            task(ECHO, TaskKind::Queued),
-            task(BLOCKING, TaskKind::Queued),
+            TaskDeclaration {
+                published_value_names: vec![PUBLISHED_VALUE.to_owned()],
+                ..task(ECHO, TaskKind::Queued)
+            },
+            task(FAIL_TASK, TaskKind::Queued),
+            blocking_task(),
             task(HOOK_TASK, TaskKind::Queued),
             task(WRITE_STEP, TaskKind::DatabaseStep),
         ],
@@ -182,17 +245,30 @@ pub(super) fn workflow_class() -> RetentionClassDeclaration {
     }
 }
 
+/// The future of a durable body of the fixture, over its context.
+type ContextFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
+
+/// The future of a durable body of the host contract.
+type HostBodyFuture =
+    Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send>>;
+
+/// A durable body that drives the context of the wake-up directly.
 fn durable(
-    body: impl for<'a> Fn(&'a mut DurableContext, RuntimeEnvironment) -> DurableBodyFuture<'a>
-        + Send
-        + Sync
-        + 'static,
-) -> DurableBody {
-    Arc::new(body)
+    body: impl for<'a> Fn(&'a mut DurableContext) -> ContextFuture<'a> + Send + Sync + 'static,
+) -> Arc<dyn DurableBody> {
+    let body = Arc::new(body);
+    Arc::new(move |handle: DurableContextHandle| -> HostBodyFuture {
+        let body = Arc::clone(&body);
+        Box::pin(async move {
+            let mut context = handle.context().lock().await;
+            body(&mut context).await
+        })
+    })
 }
 
-fn task_flow() -> DurableBody {
-    durable(|ctx, _environment| {
+fn task_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
         Box::pin(async move {
             let input = ctx.input().to_vec();
             let step = ctx.run_task(DurableTaskRequest::new(ECHO, input)).await?;
@@ -212,8 +288,8 @@ fn task_flow() -> DurableBody {
 
 /// Two segments: the first runs an echo step on its input and carries the
 /// text `2` into the second, which runs the same step and completes.
-fn segment_flow() -> DurableBody {
-    durable(|ctx, _environment| {
+fn segment_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
         Box::pin(async move {
             let input = ctx.input().to_vec();
             let step = ctx
@@ -235,8 +311,8 @@ fn segment_flow() -> DurableBody {
     })
 }
 
-fn sleep_flow() -> DurableBody {
-    durable(|ctx, _environment| {
+fn sleep_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
         Box::pin(async move {
             ctx.sleep(DurableSleepRequest::after(SLEEP_LENGTH)).await?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
@@ -244,20 +320,49 @@ fn sleep_flow() -> DurableBody {
     })
 }
 
-fn write_flow() -> DurableBody {
-    durable(|ctx, environment| {
+/// A durable function that runs the database step of the app and completes.
+fn write_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|handle: DurableContextHandle| -> HostBodyFuture {
         Box::pin(async move {
-            let config = Default::default();
-            let _step = environment
-                .database_step(ctx, WRITE_STEP, b"1".to_vec(), config)
-                .await?;
-            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+            let reply = handle
+                .dispatch_wire(ContextCall::RunDatabaseStep(DatabaseStepCall {
+                    task_name: WRITE_STEP.to_owned(),
+                    plain_input: b"1".to_vec(),
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                }))
+                .await;
+            match reply {
+                ContextReply::Answer(ContextAnswer::StepOutcome(_)) => {
+                    Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+                }
+                other @ (ContextReply::Answer(_)
+                | ContextReply::Suspended
+                | ContextReply::Stopped
+                | ContextReply::Failed(_)
+                | ContextReply::Defect(_)) => {
+                    panic!("the database step did not answer its outcome: {other:?}")
+                }
+            }
         })
     })
 }
 
-fn panic_flow() -> DurableBody {
-    durable(|_ctx, _environment| Box::pin(async move { panic!("the body of the flow breaks") }))
+/// A durable function that fails with the code `FAKE`.
+fn fail_flow() -> Arc<dyn DurableBody> {
+    durable(|_ctx| {
+        Box::pin(async {
+            Ok(DurableBodyResult::Failed {
+                error_code: "FAKE".to_owned(),
+                error_message: None,
+                error_data: None,
+            })
+        })
+    })
+}
+
+fn panic_flow() -> Arc<dyn DurableBody> {
+    durable(|_ctx| Box::pin(async move { panic!("the body of the flow breaks") }))
 }
 
 /// How a replay flow orders its calls: the recorded code, or a deploy that
@@ -274,8 +379,8 @@ pub(super) enum ReplayVariant {
     Raises,
 }
 
-pub(super) fn replay_flow(variant: ReplayVariant) -> DurableBody {
-    durable(move |ctx, _environment| {
+pub(super) fn replay_flow(variant: ReplayVariant) -> Arc<dyn DurableBody> {
+    durable(move |ctx| {
         Box::pin(async move {
             if variant == ReplayVariant::Raises {
                 panic!("the new code breaks");
@@ -301,14 +406,12 @@ pub(super) fn replay_flow(variant: ReplayVariant) -> DurableBody {
 /// The end hook input texts that the hook bodies of a runtime received.
 pub(super) type HookTexts = Arc<std::sync::Mutex<Vec<String>>>;
 
-fn hooked_flow() -> DurableBody {
-    durable(|_ctx, _environment| {
-        Box::pin(async { Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec())) })
-    })
+fn hooked_flow() -> Arc<dyn DurableBody> {
+    durable(|_ctx| Box::pin(async { Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec())) }))
 }
 
-fn hook_flow(texts: HookTexts) -> DurableBody {
-    durable(move |ctx, _environment| {
+fn hook_flow(texts: HookTexts) -> Arc<dyn DurableBody> {
+    durable(move |ctx| {
         let texts = Arc::clone(&texts);
         Box::pin(async move {
             let text = String::from_utf8_lossy(ctx.input()).into_owned();
@@ -326,22 +429,43 @@ pub(super) fn code_with(first: ReplayVariant, second: ReplayVariant) -> Workflow
     code_with_hooks(first, second, HookTexts::default())
 }
 
+fn register(code: &mut WorkflowCode, name: &str, body: Arc<dyn DurableBody>) {
+    register_version(code, name, 1, body);
+}
+
+fn register_version(code: &mut WorkflowCode, name: &str, version: i16, body: Arc<dyn DurableBody>) {
+    let key = WorkflowCodeKey {
+        name: RegisteredName::new(name.to_owned()).expect("a name"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(version).expect("a version"),
+    };
+    code.register_durable(key, TEST_DURABLE_SEGMENT_STEPS, body)
+        .expect("the durable function registers");
+}
+
 pub(super) fn code_with_hooks(
     first: ReplayVariant,
     second: ReplayVariant,
     texts: HookTexts,
 ) -> WorkflowCode {
-    WorkflowCode::new()
-        .durable(HOOKED_FLOW, 1, hooked_flow())
-        .durable(HOOK_FLOW, 1, hook_flow(texts))
-        .durable(TASK_FLOW, 1, task_flow())
-        .durable(SEGMENT_FLOW, 1, segment_flow())
-        .durable(SLEEP_FLOW, 1, sleep_flow())
-        .durable(WRITE_FLOW, 1, write_flow())
-        .durable(PANIC_FLOW, 1, panic_flow())
-        .durable(REPLAY_FLOW, 1, replay_flow(first))
-        .durable(REPLAY_FLOW_TWO, 1, replay_flow(second))
-        .graph(GRAPH_FLOW, 1, Arc::new(single_node_graph))
+    let mut code = WorkflowCode::new();
+    register(&mut code, HOOKED_FLOW, hooked_flow());
+    register(&mut code, HOOK_FLOW, hook_flow(texts));
+    register(&mut code, TASK_FLOW, task_flow());
+    register(&mut code, SEGMENT_FLOW, segment_flow());
+    register(&mut code, SLEEP_FLOW, sleep_flow());
+    register_version(&mut code, SLEEP_FLOW, 2, sleep_flow());
+    register(&mut code, WRITE_FLOW, write_flow());
+    register(&mut code, PANIC_FLOW, panic_flow());
+    register(&mut code, FAIL_FLOW, fail_flow());
+    register(&mut code, REPLAY_FLOW, replay_flow(first));
+    register(&mut code, REPLAY_FLOW_TWO, replay_flow(second));
+    let graph = WorkflowCodeKey {
+        name: RegisteredName::new(GRAPH_FLOW.to_owned()).expect("a name"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+    };
+    code.register_graph(&graph, Arc::new(single_node_graph))
+        .expect("the graph registers");
+    code
 }
 
 fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
@@ -356,49 +480,120 @@ fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBu
     })
 }
 
-fn echo_stand_in() -> AsyncStandIn {
-    Arc::new(|view| Box::pin(async move { StandInResult::Completed(view.input) }))
+/// The echo task: its output is its input.
+struct EchoTask;
+
+impl AsyncTaskFn for EchoTask {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = args.to_vec();
+        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(input)) })
+    }
 }
 
-fn blocking_stand_in() -> BlockingStandIn {
-    Arc::new(|view| StandInResult::Completed(view.input))
+/// The blocking echo task.
+struct BlockingEchoTask;
+
+impl BlockingTaskFn for BlockingEchoTask {
+    fn execute(&self, args: &[u8]) -> RawTaskResult {
+        RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+    }
 }
 
-fn write_stand_in() -> DatabaseStepStandIn {
-    Arc::new(|_tx, input| Box::pin(async move { Ok(input) }))
+/// The task that always fails.
+struct FailTask;
+
+impl AsyncTaskFn for FailTask {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async {
+            RawTaskResult::Err(crate::core::task::TaskError::built_in(
+                crate::core::OperationalCode::UnhandledException,
+                "the task always fails",
+            ))
+        })
+    }
 }
 
-pub(super) fn definitions() -> TestDefinitions {
+/// The hook task: it keeps the text that it got and echoes it.
+struct HookTask {
+    texts: HookTexts,
+}
+
+impl AsyncTaskFn for HookTask {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = args.to_vec();
+        let texts = Arc::clone(&self.texts);
+        Box::pin(async move {
+            texts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(String::from_utf8_lossy(&input).into_owned());
+            RawTaskResult::Ok(ResultBlocks::from_vec(input))
+        })
+    }
+}
+
+fn registered_async(task: impl AsyncTaskFn) -> RegisteredTask {
+    RegisteredTask::Async {
+        task: Arc::new(task),
+        metadata: TaskMetadata::default(),
+    }
+}
+
+/// The tasks of the fixture, with their own bodies.
+fn registry_with(texts: HookTexts) -> TaskRegistry {
+    let mut registry = TaskRegistry::new();
+    registry
+        .register(ECHO, registered_async(EchoTask))
+        .expect("the echo task registers");
+    registry
+        .register(FAIL_TASK, registered_async(FailTask))
+        .expect("the failing task registers");
+    registry
+        .register(
+            BLOCKING,
+            RegisteredTask::Blocking {
+                task: Arc::new(BlockingEchoTask),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the blocking task registers");
+    registry
+        .register(HOOK_TASK, registered_async(HookTask { texts }))
+        .expect("the hook task registers");
+    registry
+}
+
+/// The body of the database step of the fixture: it answers its input.
+fn echo_step<'a, 'tx>(
+    _tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+    input: Vec<u8>,
+) -> crate::host::DatabaseStepFuture<'a> {
+    Box::pin(async move { Ok(input) })
+}
+
+fn write_body() -> Arc<dyn DatabaseStepBody> {
+    Arc::new(echo_step)
+}
+
+pub(super) fn definitions() -> TestRuntimeInputs {
     definitions_with_hooks(HookTexts::default())
 }
 
-pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestDefinitions {
-    let stand_ins = StandIns::new();
-    let hook_texts = Arc::clone(&texts);
-    stand_ins.set_async(
-        HOOK_TASK,
-        Arc::new(move |view| {
-            let texts = Arc::clone(&hook_texts);
-            Box::pin(async move {
-                let text = String::from_utf8_lossy(&view.input).into_owned();
-                texts
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(text);
-                StandInResult::Completed(view.input)
-            })
-        }),
+pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestRuntimeInputs {
+    let mut database_steps = BTreeMap::new();
+    database_steps.insert(
+        RegisteredName::new(WRITE_STEP.to_owned()).expect("a name"),
+        write_body(),
     );
-    stand_ins.set_async(ECHO, echo_stand_in());
-    stand_ins.set_blocking(BLOCKING, blocking_stand_in());
-    stand_ins.set_database_step(WRITE_STEP, write_stand_in());
-    let code = code_with_hooks(ReplayVariant::Recorded, ReplayVariant::Recorded, texts);
-    TestDefinitions {
-        app: app(),
-        queues: Vec::new(),
-        stand_ins,
-        code,
-    }
+    let code = AppCodeParts {
+        tasks: registry_with(Arc::clone(&texts)),
+        database_steps,
+        workflows: code_with_hooks(ReplayVariant::Recorded, ReplayVariant::Recorded, texts),
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    };
+    TestRuntimeInputs::new(ClientFamily::Rust, app(), code)
 }
 
 /// A runtime on a fresh empty database.
@@ -407,7 +602,7 @@ pub(super) async fn runtime_on(database: &TestDatabase) -> TestRuntime {
 }
 
 pub(super) async fn runtime_with(
-    definitions: TestDefinitions,
+    definitions: TestRuntimeInputs,
     database: &TestDatabase,
 ) -> TestRuntime {
     match TestRuntime::create(definitions, database.url()).await {
@@ -428,35 +623,61 @@ pub(super) async fn class_of(runtime: &TestRuntime, family: RetentionFamily) -> 
     }
 }
 
-pub(super) async fn send_echo(runtime: &TestRuntime, input: &[u8]) -> Uuid {
-    let class = class_of(runtime, RetentionFamily::Task).await;
-    let item = TaskSendItem::new(ECHO, class, input.to_vec());
-    match runtime.send_task(&item, SendMode::Fresh).await {
-        Ok(answer) => sent_id(&answer.item),
-        Err(refused) => panic!("the send failed: {refused}"),
-    }
+/// The reply of the call `op` of the app of `runtime`.
+pub(super) async fn app_call(
+    runtime: &TestRuntime,
+    op: &str,
+    args: Value,
+    values: &[u8],
+) -> WireReply {
+    let meta = serde_json::to_vec(&json!({ "op": op, "args": args })).expect("the metadata writes");
+    let call = WireCall {
+        meta,
+        values: values.to_vec(),
+    };
+    runtime.app().run_wire(call, CallForm::Async).await
 }
 
-pub(super) fn sent_id(outcome: &SendItemOutcome) -> Uuid {
-    match outcome {
-        SendItemOutcome::Sent { task_run_id, .. }
-        | SendItemOutcome::Replayed { task_run_id, .. } => *task_run_id,
+/// The arguments of a send of `task_name` with `input`, optionally keyed.
+pub(super) fn send_args(task_name: &str, input: &[u8], once_key: Option<&str>) -> Value {
+    let mut item = task_item(whole(input));
+    if let Some(once) = once_key {
+        item["key"] = key(once);
     }
+    json!({ "task": task_json(task_name), "item": item })
+}
+
+/// The arguments of a start of version 1 of `name` with the input `{}`.
+pub(super) fn start_args(name: &str, once_key: Option<&str>) -> Value {
+    let mut item = workflow_item(whole(b"{}"));
+    if let Some(once) = once_key {
+        item["key"] = key(once);
+    }
+    json!({ "workflow": { "name": name, "version": 1 }, "item": item })
+}
+
+/// The id of the run that a send of `task_name` made.
+pub(super) async fn send_named(runtime: &TestRuntime, task_name: &str, input: &[u8]) -> Uuid {
+    let reply = app_call(
+        runtime,
+        "send_task",
+        send_args(task_name, input, None),
+        input,
+    )
+    .await;
+    let (answer, _) = answered(reply);
+    run_of(&answer["item"])
+}
+
+pub(super) async fn send_echo(runtime: &TestRuntime, input: &[u8]) -> Uuid {
+    send_named(runtime, ECHO, input).await
 }
 
 pub(super) async fn start_flow(runtime: &TestRuntime, name: &str) -> Uuid {
-    let class = class_of(runtime, RetentionFamily::Workflow).await;
-    let item = WorkflowStartItem::new(name, Some(1), class, b"{}".to_vec());
-    match runtime.start_workflow(&item, StartMode::Fresh).await {
-        Ok(answer) => match answer.item {
-            crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
-                workflow_run_id,
-                ..
-            } => workflow_run_id,
-            other => panic!("the start did not start a run: {other:?}"),
-        },
-        Err(refused) => panic!("the start failed: {refused}"),
-    }
+    let reply = app_call(runtime, "start_workflow", start_args(name, None), b"{}").await;
+    let (answer, _) = answered(reply);
+    assert_eq!(answer["answer"]["item"]["kind"], "started", "{answer}");
+    run_of(&answer["answer"]["item"])
 }
 
 /// The outcome code of the end row of a task run, if it ended.
@@ -693,49 +914,124 @@ async fn a_sleep_fires_when_the_test_clock_passes_its_due_time() {
     runtime.close().await.expect("close");
 }
 
-/// Async, blocking and database step stand-ins run in place of the bodies.
+/// An async stand-in that fails with `FAKE`.
+fn failing_stand_in() -> AsyncStandIn {
+    Arc::new(|_handle, _view| {
+        Box::pin(async {
+            StandInResult::Failed(StandInFailure {
+                error_code: "FAKE".to_owned(),
+                error_message: None,
+                error_data: None,
+            })
+        })
+    })
+}
+
+/// A task with no stand-in runs its own body; a stand-in replaces it; a
+/// later stand-in replaces the earlier one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stand_in_bodies_of_every_kind_run_and_a_later_one_replaces_the_first() {
+async fn a_task_runs_its_own_body_until_a_stand_in_replaces_it() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
+    let own = send_echo(&runtime, b"1").await;
+    idle(&runtime).await;
+    assert_eq!(
+        end_outcome(&database, own).await,
+        Some(1),
+        "its own body completed"
+    );
     runtime
-        .with_body(
-            ECHO,
-            Arc::new(|_view| {
-                Box::pin(async {
-                    StandInResult::Failed(StandInFailure {
-                        error_code: "FAKE".to_owned(),
-                        error_message: None,
-                        error_data: None,
-                    })
-                })
-            }),
-        )
+        .with_body(ECHO, failing_stand_in())
         .expect("the echo task is declared");
     let failed = send_echo(&runtime, b"1").await;
     idle(&runtime).await;
-    assert_eq!(end_outcome(&database, failed).await, Some(2), "failed");
-    let class = class_of(&runtime, RetentionFamily::Task).await;
-    let item = TaskSendItem::new(BLOCKING, class, b"2".to_vec());
-    let sent = runtime
-        .send_task(&item, SendMode::Fresh)
-        .await
-        .expect("send");
+    assert_eq!(
+        end_outcome(&database, failed).await,
+        Some(2),
+        "the stand-in failed it"
+    );
+    runtime
+        .with_body(
+            ECHO,
+            Arc::new(|_handle, view| Box::pin(async move { StandInResult::Completed(view.input) })),
+        )
+        .expect("the echo task is declared");
+    let again = send_echo(&runtime, b"1").await;
     idle(&runtime).await;
-    assert_eq!(end_outcome(&database, sent_id(&sent.item)).await, Some(1));
+    assert_eq!(
+        end_outcome(&database, again).await,
+        Some(1),
+        "a later stand-in replaces it"
+    );
+    assert_eq!(
+        runtime.with_body("t.unknown", failing_stand_in()),
+        Err(StandInRefused::NoQueuedTask {
+            task_name: "t.unknown".to_owned()
+        })
+    );
+    runtime.close().await.expect("close");
+}
+
+/// A blocking task and a database step run their own bodies; a stand-in of
+/// a database step replaces the body of the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_tasks_and_database_steps_run_their_own_bodies_and_take_stand_ins() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let sent = send_named(&runtime, BLOCKING, b"2").await;
+    idle(&runtime).await;
+    assert_eq!(end_outcome(&database, sent).await, Some(1));
     let run = start_flow(&runtime, WRITE_FLOW).await;
     idle(&runtime).await;
     assert_eq!(
         workflow_state(&database, run).await,
         WorkflowRunState::Completed
     );
+    let stood_in = Arc::new(StepStandInProbe::default());
+    runtime
+        .with_database_step_body(WRITE_STEP, Arc::clone(&stood_in) as _)
+        .expect("the database step is declared");
+    let second = start_flow(&runtime, WRITE_FLOW).await;
+    idle(&runtime).await;
     assert_eq!(
-        runtime.with_body("t.unknown", echo_stand_in()),
-        Err(StandInRefused::NoQueuedTask {
-            task_name: "t.unknown".to_owned()
+        workflow_state(&database, second).await,
+        WorkflowRunState::Completed
+    );
+    assert_eq!(
+        stood_in.runs(),
+        1,
+        "the stand-in ran in place of the body of the app"
+    );
+    assert_eq!(
+        runtime.with_database_step_body(ECHO, stood_in as _),
+        Err(StandInRefused::NoDatabaseStepTask {
+            task_name: ECHO.to_owned()
         })
     );
     runtime.close().await.expect("close");
+}
+
+/// A database step stand-in that counts its runs.
+#[derive(Default)]
+struct StepStandInProbe {
+    runs: std::sync::atomic::AtomicUsize,
+}
+
+impl StepStandInProbe {
+    fn runs(&self) -> usize {
+        self.runs.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl DatabaseStepBody for StepStandInProbe {
+    fn run<'a, 'tx>(
+        &self,
+        _tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> crate::host::DatabaseStepFuture<'a> {
+        let _before = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move { Ok(plain_input) })
+    }
 }
 
 /// A graph and a durable function with a task step run through the workers' engines.
@@ -760,36 +1056,28 @@ async fn a_graph_and_a_durable_function_with_a_task_step_complete() {
 async fn a_lost_reply_leaves_the_send_committed_and_a_repeat_finds_it_applied() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    let class = class_of(&runtime, RetentionFamily::Task).await;
-    let mut item = TaskSendItem::new(ECHO, class, b"1".to_vec());
-    item.once = Some(SendOnce::new("order-1", 60).expect("key"));
-    runtime.lose_next_reply(CallName::Send).expect("armed");
-    let lost = runtime.send_task(&item, SendMode::Fresh).await;
-    assert!(matches!(
-        lost,
-        Err(CallError::OutcomeUnknown {
-            call: CallName::Send
-        })
-    ));
-    let repeated = runtime
-        .send_task(&item, SendMode::Repeat)
-        .await
-        .expect("repeat");
-    let id = match repeated.item {
-        SendItemOutcome::Replayed { task_run_id, .. } => task_run_id,
-        SendItemOutcome::Sent { .. } => panic!("the repeat sent a second run"),
-    };
+    let args = send_args(ECHO, b"1", Some("order-1"));
+    runtime.lose_next_reply(CallName::Send);
+    let lost = refused(app_call(&runtime, "send_task", args, b"1").await);
+    assert_eq!(lost["class"], "OutcomeUnknown", "{lost}");
+    assert_eq!(
+        runtime.lost_reply_armed(),
+        None,
+        "the lost reply fired once"
+    );
+    let text = lost["lost_call"]["text"]
+        .as_str()
+        .expect("the text")
+        .to_owned();
+    let repeat_args = json!({ "lost": whole(text.as_bytes()) });
+    let (repaired, _) = answered(app_call(&runtime, "repeat", repeat_args, text.as_bytes()).await);
+    assert_eq!(repaired["first_call_committed"], true, "{repaired}");
+    let id = run_of(&repaired["repaired"]["answer"]["item"]);
     idle(&runtime).await;
     assert_eq!(
         end_outcome(&database, id).await,
         Some(1),
         "one run, ended once"
-    );
-    assert_eq!(
-        runtime.lose_next_reply(CallName::SendBatch),
-        Err(LoseReplyRefused::CallNotServed {
-            call: CallName::SendBatch
-        })
     );
     runtime.close().await.expect("close");
 }
@@ -826,21 +1114,14 @@ async fn a_lost_worker_is_declared_dead_and_reaped_and_the_runtime_goes_on() {
 async fn real_engine_clock_crash_lost_reply() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    let class = class_of(&runtime, RetentionFamily::Task).await;
-    let mut item = TaskSendItem::new(ECHO, class, b"1".to_vec());
-    item.once = Some(SendOnce::new("k", 60).expect("key"));
-    runtime.lose_next_reply(CallName::Send).expect("armed");
-    assert!(matches!(
-        runtime.send_task(&item, SendMode::Fresh).await,
-        Err(CallError::OutcomeUnknown { .. })
-    ));
+    let args = send_args(ECHO, b"1", Some("k"));
+    runtime.lose_next_reply(CallName::Send);
+    let lost = refused(app_call(&runtime, "send_task", args.clone(), b"1").await);
+    assert_eq!(lost["class"], "OutcomeUnknown", "{lost}");
     runtime.crash_at(CrashPoint::AfterBeginCommit);
     assert!(runtime.step().await.expect("the crashed step"));
-    let repeated = runtime
-        .send_task(&item, SendMode::Repeat)
-        .await
-        .expect("repeat");
-    assert!(matches!(repeated.item, SendItemOutcome::Replayed { .. }));
+    let (repeated, _) = answered(app_call(&runtime, "send_task", args, b"1").await);
+    assert_eq!(repeated["item"]["kind"], "replayed", "{repeated}");
     let flow = start_flow(&runtime, SLEEP_FLOW).await;
     idle(&runtime).await;
     runtime
@@ -890,13 +1171,8 @@ async fn a_send_after_the_clock_moved_by_days_finds_its_partition_open() {
         .advance(Duration::from_secs(40 * 86_400))
         .await
         .expect("advance by 40 days");
-    let class = class_of(&runtime, RetentionFamily::Task).await;
-    let item = TaskSendItem::new(ECHO, class, b"1".to_vec());
-    let sent = runtime
-        .send_task(&item, SendMode::Fresh)
-        .await
-        .expect("the send");
+    let sent = send_echo(&runtime, b"1").await;
     idle(&runtime).await;
-    assert_eq!(end_outcome(&database, sent_id(&sent.item)).await, Some(1));
+    assert_eq!(end_outcome(&database, sent).await, Some(1));
     runtime.close().await.expect("close");
 }
