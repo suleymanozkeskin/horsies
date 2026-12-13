@@ -3,8 +3,8 @@
 use serde_json::json;
 
 use super::test_support::{answered, refused, slot_bytes, WireFixture};
-use crate::operations::wire::WireCall;
 use crate::client::CallForm;
+use crate::operations::wire::WireCall;
 
 #[tokio::test]
 async fn a_wire_read_answers_the_stored_input_in_a_value_slot() {

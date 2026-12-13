@@ -30,18 +30,20 @@ use serde_json::Value;
 use crate::broker::client_family::ClientFamily;
 use crate::client::{CallForm, CallerTransaction, ClientCore};
 use crate::operations::list::{caller_operation_of, client_operation_of};
-use crate::operations::wire::families::caller;
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::wire::families::caller;
 use crate::operations::wire::operation::{
     BuildContext, BuildFailure, WireAnswer, WireCallerOperation, WireOperation,
 };
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
+use crate::operations::wire::read::{
+    ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
+};
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use crate::operations::CallName;
 use crate::refusal::{
-    CoreComponent, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
     RefusalKind, SubjectTarget, WirePath,
 };
 
@@ -137,7 +139,9 @@ pub(crate) fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
 ///
 /// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
 /// payload.
-pub(crate) async fn run_one<O: WireOperation>(call: WireRequest<'_>) -> Result<WireAnswer, Refusal> {
+pub(crate) async fn run_one<O: WireOperation>(
+    call: WireRequest<'_>,
+) -> Result<WireAnswer, Refusal> {
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let wait = O::connect_wait(&request);
     let connected = call
@@ -202,7 +206,13 @@ pub(crate) fn parse_meta(meta: &[u8], maximum: usize) -> Meta {
         cause: ShapeCause::NotJson,
     };
     if meta.len() > maximum {
-        raise_shape(None, &ShapeRefused { path: "meta".to_owned(), cause: ShapeCause::CountAboveShape });
+        raise_shape(
+            None,
+            &ShapeRefused {
+                path: "meta".to_owned(),
+                cause: ShapeCause::CountAboveShape,
+            },
+        );
     }
     match serde_json::from_slice::<Value>(meta) {
         Ok(document) => Meta { document },
@@ -225,12 +235,19 @@ impl Meta {
         })();
         match op_args {
             Ok(pair) => pair,
-            Err(ReadFailure::Shape(shape)) => {
-                raise_shape(None, &ShapeRefused { path: shape.path.replacen("args", "meta", 1), cause: shape.cause })
-            }
+            Err(ReadFailure::Shape(shape)) => raise_shape(
+                None,
+                &ShapeRefused {
+                    path: shape.path.replacen("args", "meta", 1),
+                    cause: shape.cause,
+                },
+            ),
             Err(ReadFailure::Value(_)) => raise_shape(
                 None,
-                &ShapeRefused { path: "meta".to_owned(), cause: ShapeCause::ExpectedText },
+                &ShapeRefused {
+                    path: "meta".to_owned(),
+                    cause: ShapeCause::ExpectedText,
+                },
             ),
         }
     }
@@ -279,7 +296,10 @@ impl ClientCore {
             Some(name) => name.run(request).await,
             None => raise_shape(
                 None,
-                &ShapeRefused { path: "meta.op".to_owned(), cause: ShapeCause::VariantUnknown },
+                &ShapeRefused {
+                    path: "meta.op".to_owned(),
+                    cause: ShapeCause::VariantUnknown,
+                },
             ),
         };
         reply_of(result, self.family())
@@ -306,7 +326,10 @@ impl ClientCore {
             Some(name) => caller::run(name, request, caller).await,
             None => raise_shape(
                 None,
-                &ShapeRefused { path: "meta.op".to_owned(), cause: ShapeCause::VariantUnknown },
+                &ShapeRefused {
+                    path: "meta.op".to_owned(),
+                    cause: ShapeCause::VariantUnknown,
+                },
             ),
         };
         reply_of(result, self.family())

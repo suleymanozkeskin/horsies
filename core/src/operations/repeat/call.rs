@@ -28,6 +28,7 @@ use crate::operations::commands::{
     ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
 };
 use crate::operations::ops::DrainWorker;
+use crate::operations::refusal_sets::{DEPLOY_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::{
@@ -37,7 +38,6 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
     LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::operations::refusal_sets::{DEPLOY_CODES, TRANSIENT_CODES};
 use crate::refusal::convert::RefusalOf;
 use crate::refusal::{
     BoundedRunIds, Failure, RefusalCode, RefusalKind, RunsToReconcile, SubjectTarget,
@@ -473,9 +473,7 @@ impl RepeatedCall {
             LostCommand::UnblockWorkflowRun(call) => Self::UnblockWorkflowRun(Box::new(call)),
             LostCommand::FailWorkflowRun(call) => Self::FailWorkflowRun(Box::new(call)),
             LostCommand::RequestWorkflowEnd(call) => Self::RequestWorkflowEnd(Box::new(call)),
-            LostCommand::MoveWorkflowToVersion(call) => {
-                Self::MoveWorkflowToVersion(Box::new(call))
-            }
+            LostCommand::MoveWorkflowToVersion(call) => Self::MoveWorkflowToVersion(Box::new(call)),
             LostCommand::CreateSchedule(call) => Self::CreateSchedule(call),
             LostCommand::ChangeSchedule(call) => Self::ChangeSchedule(call),
             LostCommand::RemoveSchedule(call) => Self::RemoveSchedule(Box::new(call)),

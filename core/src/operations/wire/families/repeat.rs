@@ -18,21 +18,23 @@ use crate::core::defaults::TEXT_FORM_MAX_OUTCOME_UNKNOWN;
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CreateSchedule, FailWorkflowRun,
     FireSchedule, MoveWorkflowToVersion, PauseQueue, PauseSchedule, PauseWorkflowRun,
-    RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule, ResumeWorkflowRun,
-    SetMaxOpen, UnblockWorkflowRun,
+    RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule, ResumeWorkflowRun, SetMaxOpen,
+    UnblockWorkflowRun,
 };
 use crate::operations::ops::DrainWorker;
+use crate::operations::repeat::{FirstCall, Repeat, RepeatAnswer, RepeatedAnswer};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
-use crate::operations::sends::workflow_start::{RerunWorkflowRun, StartWorkflow, StartWorkflowBatch};
-use crate::operations::CoreOperation;
-use crate::operations::repeat::{FirstCall, Repeat, RepeatAnswer, RepeatedAnswer};
+use crate::operations::sends::workflow_start::{
+    RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
+};
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::RawBytes;
 use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::CoreOperation;
 use crate::refusal::CallField;
 use crate::{wire_answer, wire_request, wire_union};
 
@@ -53,8 +55,8 @@ impl WireShape for LostCallArgument {
 impl ReadWire for LostCallArgument {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let bytes = RawBytes::<TEXT_FORM_MAX_OUTCOME_UNKNOWN>::read(from)?;
-        let text = std::str::from_utf8(&bytes.0)
-            .map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
+        let text =
+            std::str::from_utf8(&bytes.0).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Repeat::of_text(text).map(Self).map_err(|error| {
             tracing::error!(%error, "the lost call text of a repeat is not readable");
             from.shape(ShapeCause::LostCallUnreadable)

@@ -22,8 +22,8 @@ use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
 use crate::client::{
-    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
-    FaultSeam, IdClock, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
+    LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};

@@ -278,8 +278,7 @@ impl WireShape for UserJson {
 impl ReadWire for UserJson {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         let checked = JsonText::parse(text)
             .map_err(|error| from.refuse(InvalidCallCode::InputRefused, error.to_string()))?;
         check_user_value_text(&checked, MAX_VALUE_JSON_DEPTH)

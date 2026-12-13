@@ -33,7 +33,7 @@ mod run_command_tests;
 #[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CreateSchedule, FailWorkflowRun,

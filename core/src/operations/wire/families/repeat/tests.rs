@@ -16,12 +16,15 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use crate::broker::registries::WorkflowForm;
 use crate::client::ClientCore;
 use crate::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
-use crate::operations::sends::workflow_start::{RerunWorkflowRun, StartWorkflow, StartWorkflowBatch};
+use crate::operations::sends::workflow_start::{
+    RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
+};
 use crate::operations::wire::families::sends::test_support::{
     call, client_under, failed_task_run, key, run_of, slot, task, task_item, task_runs_of, whole,
     workflow_item,
@@ -32,7 +35,6 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::broker::registries::WorkflowForm;
 
 /// The hooks of a lost reply.
 pub(super) fn hooks() -> Arc<LostReplyHooks> {
@@ -71,7 +73,10 @@ pub(super) async fn repeated(client: &ClientCore, text: &[u8]) -> Value {
 /// the first call.
 pub(super) fn assert_repaired(answer: &Value, call: &str, first_call_committed: bool) {
     assert_eq!(answer["repaired"]["call"], call, "{answer}");
-    assert_eq!(answer["first_call_committed"], first_call_committed, "{answer}");
+    assert_eq!(
+        answer["first_call_committed"], first_call_committed,
+        "{answer}"
+    );
 }
 
 fn send_args(item: Value) -> Value {
@@ -172,7 +177,7 @@ fn workflow(name: &str) -> Value {
 /// How many workflow runs the database holds.
 async fn workflow_runs_total(harness: &GraphTestHarness) -> i64 {
     crate::test_support::sql::query_scalar("SELECT count(*) FROM horsies.horsies_workflow_runs")
-        .fetch_one(&harness.pool)
+        .fetch_one(harness.db.client())
         .await
         .expect("count the workflow runs")
 }
@@ -197,7 +202,10 @@ async fn a_lost_workflow_start_is_repaired_and_the_first_call_made_one_run() {
     let answer = repeated(&client, &text).await;
     assert_repaired(&answer, "start_workflow", true);
     let repaired = &answer["repaired"]["answer"];
-    assert_eq!(repaired["copy"]["kind"], "first_call_had_committed", "{answer}");
+    assert_eq!(
+        repaired["copy"]["kind"], "first_call_had_committed",
+        "{answer}"
+    );
     assert_eq!(workflow_runs_total(&h).await, 1);
 }
 
@@ -265,7 +273,10 @@ async fn a_lost_signal_is_repaired_and_the_signal_is_in_the_buffer_once() {
     .await;
     let answer = repeated(&client, &text).await;
     assert_repaired(&answer, "signal_workflow", true);
-    assert_eq!(answer["repaired"]["answer"]["kind"], "already_applied", "{answer}");
+    assert_eq!(
+        answer["repaired"]["answer"]["kind"], "already_applied",
+        "{answer}"
+    );
 }
 
 #[tokio::test]

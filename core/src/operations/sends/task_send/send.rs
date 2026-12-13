@@ -114,9 +114,7 @@ impl SendTask {
             text,
             CallField::Input,
         )
-        .map_err(|failure| {
-            refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS)
-        })?;
+        .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
         Ok(Self { prepared, lost })
     }
 

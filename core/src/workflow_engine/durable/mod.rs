@@ -22,9 +22,9 @@
 mod body_panic;
 #[cfg(test)]
 mod claim_fence_tests;
-pub mod database_step;
 #[cfg(test)]
 mod context_wire_tests;
+pub mod database_step;
 #[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]

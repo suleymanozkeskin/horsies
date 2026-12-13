@@ -10,9 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::operations::wire::operation::{
-    ReachedFrom, WireCallerOperation, WireOperation,
-};
+use crate::operations::wire::operation::{ReachedFrom, WireCallerOperation, WireOperation};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::{CallName, CallerOperation, CoreOperation};
 use crate::refusal::RefusalCode;

@@ -131,17 +131,28 @@ fn a_request_of_a_schema_is_a_record_and_the_slots_of_a_request_hold_a_bound() {
     }
 }
 
+/// The widest call of the list today: the batch send in the caller's
+/// transaction. `17` bytes of frame (`{"op":"","args":}`), `25` bytes of its
+/// name, and `5,953,040` bytes of request (1,000 items at their widest, every
+/// text escaped at 6 bytes for each byte).
+const WIDEST_OPERATION: &str = "send_task_batch_in_caller";
+const WIDEST_FRAME_BYTES: usize = 17;
+const WIDEST_REQUEST_BYTES: usize = 5_953_040;
+
 #[test]
 fn wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list() {
     let widest = OPERATION_SCHEMAS
         .iter()
-        .map(OperationSchema::max_meta_bytes)
-        .max()
+        .max_by_key(|schema| schema.max_meta_bytes())
         .expect("the list holds operations");
+    assert_eq!(widest.name, WIDEST_OPERATION);
+    assert_eq!(widest.request.max_json_bytes(), WIDEST_REQUEST_BYTES);
     assert_eq!(
-        widest, WIRE_META_MAXIMUM,
-        "WIRE_META_MAXIMUM is the widest legal call of the list: change the constant with the bound"
+        WIRE_META_MAXIMUM,
+        WIDEST_FRAME_BYTES + WIDEST_OPERATION.len() + WIDEST_REQUEST_BYTES,
+        "WIRE_META_MAXIMUM is the sum of the widest call: change the pins with the bound"
     );
+    assert_eq!(WIRE_META_MAXIMUM, 5_953_082);
 }
 
 #[test]
@@ -185,8 +196,8 @@ fn screaming(class: &str) -> String {
 }
 
 fn codes_of_class(class: &str) -> Vec<crate::refusal::RefusalCode> {
-    use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
     use crate::catalog::CodeEnum;
+    use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
     match class {
         "InvalidCall" => INVALID_CALL_CODES.to_vec(),
         "DeployError" => DEPLOY_CODES.to_vec(),
@@ -204,27 +215,68 @@ fn codes_of_class(class: &str) -> Vec<crate::refusal::RefusalCode> {
     }
 }
 
+/// The classes of the refusal union of `rust_type` in v9. `Repeat` holds the
+/// fixed part of v9 `repeat` and the refusal `R` of every repeatable call:
+/// the `RepeatOf*` entries.
+fn v9_classes_of(rust_type: &str) -> Vec<&'static str> {
+    use crate::operations::wire::v9_unions::V9_UNIONS;
+    let held: BTreeMap<&str, &[&str]> = V9_UNIONS.iter().copied().collect();
+    let own = held
+        .get(rust_type)
+        .unwrap_or_else(|| panic!("{rust_type} has no v9 union"));
+    let mut classes: Vec<&'static str> = own.to_vec();
+    if rust_type == "Repeat" {
+        for (name, repeated) in V9_UNIONS {
+            if name.starts_with("RepeatOf") {
+                classes.extend(repeated.iter().copied());
+            }
+        }
+    }
+    classes
+}
+
+/// The three classes of v9 whose codes depend on the catalog, not on the call.
+const CLASS_GROUPS: [&str; 3] = ["InvalidCall", "DeployError", "TransientError"];
+
 #[test]
 fn the_refusal_set_of_every_operation_equals_its_v9_union() {
-    use crate::operations::wire::v9_unions::V9_UNIONS;
-    let v9: BTreeMap<&str, &[&str]> = V9_UNIONS.iter().copied().collect();
+    use crate::operations::refusal_sets::INVALID_CALL_CODES;
     for schema in OPERATION_SCHEMAS {
-        let classes = v9
-            .get(schema.rust_type)
-            .unwrap_or_else(|| panic!("{} has no v9 union", schema.rust_type));
-        let expected: HashSet<_> = classes
+        let classes = v9_classes_of(schema.rust_type);
+        let held: HashSet<_> = schema.refusals.iter().copied().collect();
+        // A domain class is one code: the set holds exactly the codes of the
+        // domain classes of the union.
+        let domain: HashSet<_> = classes
+            .iter()
+            .filter(|class| !CLASS_GROUPS.contains(class))
+            .flat_map(|class| codes_of_class(class))
+            .collect();
+        let groups: HashSet<_> = CLASS_GROUPS
             .iter()
             .flat_map(|class| codes_of_class(class))
             .collect();
-        let held: HashSet<_> = schema.refusals.iter().copied().collect();
-        assert_eq!(held, expected, "{}", schema.rust_type);
+        let held_domain: HashSet<_> = held.difference(&groups).copied().collect();
+        assert_eq!(held_domain, domain, "{}: domain refusals", schema.rust_type);
+        // `DeployError` and `TransientError` are the whole class, or absent.
+        for class in ["DeployError", "TransientError"] {
+            let codes: HashSet<_> = codes_of_class(class).into_iter().collect();
+            let held_class: HashSet<_> = held.intersection(&codes).copied().collect();
+            let expected = match classes.contains(&class) {
+                true => codes,
+                false => HashSet::new(),
+            };
+            assert_eq!(held_class, expected, "{}: {class}", schema.rust_type);
+        }
+        // `InvalidCall` carries its code: the set lists the codes that the
+        // call can answer, so it holds at least one when the union has the
+        // class, and none when it does not.
+        let invalid: HashSet<_> = INVALID_CALL_CODES.iter().copied().collect();
+        let held_invalid = held.intersection(&invalid).count();
+        assert_eq!(
+            held_invalid > 0,
+            classes.contains(&"InvalidCall"),
+            "{}: InvalidCall",
+            schema.rust_type
+        );
     }
-}
-
-#[test]
-fn zz_widest() {
-    let mut all: Vec<_> = OPERATION_SCHEMAS.iter().map(|s| (s.max_meta_bytes(), s.name, s.request.max_json_bytes())).collect();
-    all.sort();
-    all.reverse();
-    for row in all.iter().take(5) { println!("WIDE {row:?}"); }
 }

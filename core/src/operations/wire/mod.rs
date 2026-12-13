@@ -27,11 +27,11 @@ pub mod refusal_record;
 pub mod run;
 pub mod scalars;
 pub mod schema;
-pub(crate) mod shared;
 pub mod shape;
-pub mod write;
+pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod write;
 
 pub mod context;
 pub mod families;

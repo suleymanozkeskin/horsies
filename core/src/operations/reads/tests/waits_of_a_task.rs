@@ -174,7 +174,6 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_the_token_names_the
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        after: ChangeAfter::NotSeenYet,
         max_wait: LONG_WAIT,
     };
     let waiting = {
@@ -198,11 +197,11 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_the_token_names_the
     };
     assert_eq!(seen.value.as_bytes(), b"{\"pct\":50}");
     assert_eq!(seen.skipped, 0);
-    let after = WaitTaskPublished {
+    let after = WaitTaskPublishedAfter {
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        after: ChangeAfter::Token(seen.token),
+        after: seen.token,
         max_wait: Duration::from_millis(300),
     };
     assert_eq!(
@@ -226,7 +225,6 @@ async fn a_published_wait_of_an_ended_run_with_no_newer_value_times_out_at_once_
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        after: ChangeAfter::NotSeenYet,
         max_wait: LONG_WAIT,
     };
     assert_eq!(
@@ -244,11 +242,11 @@ async fn a_published_wait_refuses_a_token_of_another_run_another_kind_or_another
     let id = send_task_run(&fx, "plain_task").await;
     let other = send_task_run(&fx, "plain_task").await;
     let progress = register_progress(&fx).await;
-    let wait = |after: ChangeToken| WaitTaskPublished {
+    let wait = |after: ChangeToken| WaitTaskPublishedAfter {
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        after: ChangeAfter::Token(after),
+        after: after,
         max_wait: Duration::from_millis(300),
     };
     assert_eq!(
@@ -282,7 +280,6 @@ async fn a_published_wait_of_a_name_the_task_does_not_declare_is_published_value
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("nothing"),
-        after: ChangeAfter::NotSeenYet,
         max_wait: LONG_WAIT,
     };
     assert_eq!(
@@ -309,7 +306,6 @@ async fn a_published_wait_of_a_value_whose_key_is_erased_is_value_erased() {
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        after: ChangeAfter::NotSeenYet,
         max_wait: LONG_WAIT,
     };
     assert_eq!(refusal_of(&on, wait).await, RefusalKind::ValueErased);

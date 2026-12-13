@@ -36,7 +36,8 @@ use crate::operations::reads::{
     ExpectedDefinition, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep, ReadStepEndHooks,
     ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState, ReadWorkflowInput,
     ReadWorkflowPublished, ReadWorkflowState, WaitChange, WaitChangeAfter, WaitOutput, WaitReply,
-    WaitTaskPublished, WaitTaskRun, WaitWorkflowPublished, WaitWorkflowRun,
+    WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun, WaitWorkflowPublished,
+    WaitWorkflowPublishedAfter, WaitWorkflowRun,
 };
 use crate::operations::wire::operation::{ReachedFrom, WireOperation};
 use crate::operations::NoWaitOperation;
@@ -226,21 +227,45 @@ wire_request!(WaitTaskPublished {
     run: TaskRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Task,
     value: RegisteredName => CallField::Published,
-    after: Option<ChangeTokenWire> => CallField::After,
     max_wait: MaxWait => CallField::MaxWait,
 });
 wire_read!(WaitTaskPublished, "wait_task_published", waits up to max_wait);
+
+wire_request!(WaitTaskPublishedAfter {
+    run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
+    value: RegisteredName => CallField::Published,
+    after: ChangeTokenWire => CallField::After,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(
+    WaitTaskPublishedAfter,
+    "wait_task_published_after",
+    waits up to max_wait
+);
 
 wire_request!(WaitWorkflowPublished {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
     value: RegisteredName => CallField::Published,
-    after: Option<ChangeTokenWire> => CallField::After,
     max_wait: MaxWait => CallField::MaxWait,
 });
 wire_read!(
     WaitWorkflowPublished,
     "wait_workflow_published",
+    waits up to max_wait
+);
+
+wire_request!(WaitWorkflowPublishedAfter {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    value: RegisteredName => CallField::Published,
+    after: ChangeTokenWire => CallField::After,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(
+    WaitWorkflowPublishedAfter,
+    "wait_workflow_published_after",
     waits up to max_wait
 );
 
@@ -293,6 +318,8 @@ const _: () = assert!(
         && !reached_from_attempt::<WaitChangeAfter>()
         && !reached_from_attempt::<WaitTaskPublished>()
         && !reached_from_attempt::<WaitWorkflowPublished>()
+        && !reached_from_attempt::<WaitTaskPublishedAfter>()
+        && !reached_from_attempt::<WaitWorkflowPublishedAfter>()
         && !reached_from_attempt::<WaitReply>()
         && !reached_from_attempt::<WaitOutput>(),
     "each other read and each wait is reached from the app only"
@@ -316,7 +343,9 @@ crate::wire_family!(
     WaitChange,
     WaitChangeAfter,
     WaitTaskPublished,
+    WaitTaskPublishedAfter,
     WaitWorkflowPublished,
+    WaitWorkflowPublishedAfter,
     WaitReply,
     WaitOutput,
 );

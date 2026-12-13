@@ -49,6 +49,11 @@ fn every_set() -> Vec<(&'static str, &'static [RefusalCode])> {
         ("WaitChangeAfter", WaitChangeAfter::REFUSALS),
         ("WaitTaskPublished", WaitTaskPublished::REFUSALS),
         ("WaitWorkflowPublished", WaitWorkflowPublished::REFUSALS),
+        ("WaitTaskPublishedAfter", WaitTaskPublishedAfter::REFUSALS),
+        (
+            "WaitWorkflowPublishedAfter",
+            WaitWorkflowPublishedAfter::REFUSALS,
+        ),
         ("WaitReply", WaitReply::REFUSALS),
         ("WaitOutput", WaitOutput::REFUSALS),
     ]
@@ -144,11 +149,21 @@ fn the_token_codes_belong_to_the_waits_that_take_a_token() {
     let without = codes_of(WaitChange::REFUSALS);
     assert!(!without.contains(&RefusalCode::TokenOfAnotherRun));
     assert!(!without.contains(&RefusalCode::TextOfAnotherKind));
-    for set in [WaitTaskPublished::REFUSALS, WaitWorkflowPublished::REFUSALS] {
+    for set in [
+        WaitTaskPublishedAfter::REFUSALS,
+        WaitWorkflowPublishedAfter::REFUSALS,
+    ] {
         let held = codes_of(set);
         assert!(held.contains(&RefusalCode::TokenOfAnotherRun));
         assert!(held.contains(&RefusalCode::TextOfAnotherKind));
         assert!(held.contains(&RefusalCode::TextOfAnotherDefinition));
+        assert!(held.contains(&RefusalCode::PublishedValueNotDeclared));
+    }
+    for set in [WaitTaskPublished::REFUSALS, WaitWorkflowPublished::REFUSALS] {
+        let held = codes_of(set);
+        assert!(!held.contains(&RefusalCode::TokenOfAnotherRun));
+        assert!(!held.contains(&RefusalCode::TextOfAnotherKind));
+        assert!(!held.contains(&RefusalCode::TextOfAnotherDefinition));
         assert!(held.contains(&RefusalCode::PublishedValueNotDeclared));
     }
 }
@@ -171,6 +186,8 @@ fn the_call_name_of_each_operation_is_the_v9_call() {
     assert_eq!(WaitChangeAfter::CALL, CallName::WaitChange);
     assert_eq!(WaitTaskPublished::CALL, CallName::WaitPublished);
     assert_eq!(WaitWorkflowPublished::CALL, CallName::WaitPublished);
+    assert_eq!(WaitTaskPublishedAfter::CALL, CallName::WaitPublished);
+    assert_eq!(WaitWorkflowPublishedAfter::CALL, CallName::WaitPublished);
     assert_eq!(WaitReply::CALL, CallName::WaitReply);
     assert_eq!(WaitOutput::CALL, CallName::WaitOutput);
 }

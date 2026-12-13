@@ -210,7 +210,9 @@ impl<'a> Reader<'a> {
     pub fn only_members(&self, known: &[&str]) -> Result<(), ReadFailure> {
         for key in self.object()?.keys() {
             if !known.contains(&key.as_str()) {
-                return Err(self.child(self.value, &format!(".{key}")).shape(ShapeCause::MemberUnknown));
+                return Err(self
+                    .child(self.value, &format!(".{key}"))
+                    .shape(ShapeCause::MemberUnknown));
             }
         }
         Ok(())

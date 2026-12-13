@@ -65,8 +65,21 @@ fn wait_state_after(id: WorkflowRunId, after: ChangeToken, max_wait: Duration) -
     }
 }
 
-fn wait_status(id: WorkflowRunId, after: ChangeAfter, max_wait: Duration) -> WaitWorkflowPublished {
+fn wait_status(id: WorkflowRunId, max_wait: Duration) -> WaitWorkflowPublished {
     WaitWorkflowPublished {
+        run: id,
+        expected: ExpectedDefinition::Any,
+        value: name_of("status"),
+        max_wait,
+    }
+}
+
+fn wait_status_after(
+    id: WorkflowRunId,
+    after: ChangeToken,
+    max_wait: Duration,
+) -> WaitWorkflowPublishedAfter {
+    WaitWorkflowPublishedAfter {
         run: id,
         expected: ExpectedDefinition::Any,
         value: name_of("status"),
@@ -306,7 +319,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_a_second_wait_passe
         let on = Arc::clone(&on);
         tokio::spawn(async move {
             let started = Instant::now();
-            let wait = wait_status(run_id(id), ChangeAfter::NotSeenYet, LONG_WAIT);
+            let wait = wait_status(run_id(id), LONG_WAIT);
             (run(&on, wait).await, started.elapsed())
         })
     };
@@ -324,7 +337,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_a_second_wait_passe
     };
     assert_eq!(seen.value.as_bytes(), b"\"one\"");
     durable_turn(&h, publishes_two).await;
-    let second = wait_status(run_id(id), ChangeAfter::Token(seen.token), LONG_WAIT);
+    let second = wait_status_after(run_id(id), seen.token, LONG_WAIT);
     let WorkflowPublishedWaitAnswer::Published(next) =
         run(&on, second).await.expect("the second wait")
     else {
@@ -339,11 +352,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_a_second_wait_passe
 async fn a_published_wait_times_out_in_the_state_of_the_run() {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
-    let wait = wait_status(
-        run_id(id),
-        ChangeAfter::NotSeenYet,
-        Duration::from_millis(300),
-    );
+    let wait = wait_status(run_id(id), Duration::from_millis(300));
     assert_eq!(
         run(&on, wait).await.expect("the wait"),
         WorkflowPublishedWaitAnswer::TimedOut {
@@ -370,7 +379,7 @@ async fn a_published_wait_refuses_a_name_not_declared_a_zero_wait_and_each_wrong
     let short = Duration::from_millis(300);
     let undeclared = WaitWorkflowPublished {
         value: name_of("nothing"),
-        ..wait_status(run_id(id), ChangeAfter::NotSeenYet, short)
+        ..wait_status(run_id(id), short)
     };
     assert_eq!(
         refusal_of(&on, undeclared).await,
@@ -379,12 +388,12 @@ async fn a_published_wait_refuses_a_name_not_declared_a_zero_wait_and_each_wrong
             CallField::Published
         )
     );
-    let zero = wait_status(run_id(id), ChangeAfter::NotSeenYet, Duration::ZERO);
+    let zero = wait_status(run_id(id), Duration::ZERO);
     assert_eq!(
         refusal_of(&on, zero).await,
         invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
     );
-    let with = |token: ChangeToken| wait_status(run_id(id), ChangeAfter::Token(token), short);
+    let with = |token: ChangeToken| wait_status_after(run_id(id), token, short);
     assert_eq!(
         refusal_of(&on, with(ChangeToken::of_published(other, status_id, 1))).await,
         RefusalKind::TokenOfAnotherRun
@@ -408,7 +417,7 @@ async fn a_published_wait_of_a_value_whose_key_is_erased_is_value_erased() {
     durable_turn_with_codec(&h, Arc::clone(&codec) as Arc<dyn ValueCodec>, publishes_one).await;
     let on = connect_app(h.db.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     codec.erase();
-    let wait = wait_status(run_id(id), ChangeAfter::NotSeenYet, LONG_WAIT);
+    let wait = wait_status(run_id(id), LONG_WAIT);
     assert_eq!(refusal_of(&on, wait).await, RefusalKind::ValueErased);
     h.teardown().await;
 }

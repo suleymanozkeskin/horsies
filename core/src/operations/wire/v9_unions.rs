@@ -227,6 +227,19 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "WaitTaskPublished",
         &[
+            "ValueErased",
+            "RunNotFound",
+            "RunDroppedByRetention",
+            "RunNotFoundMayStillCommit",
+            "RunOfAnotherDefinition",
+            "InvalidCall",
+            "DeployError",
+            "TransientError",
+        ],
+    ),
+    (
+        "WaitTaskPublishedAfter",
+        &[
             "TokenOfAnotherRun",
             "ValueErased",
             "RunNotFound",
@@ -240,6 +253,19 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     ),
     (
         "WaitWorkflowPublished",
+        &[
+            "ValueErased",
+            "RunNotFound",
+            "RunDroppedByRetention",
+            "RunNotFoundMayStillCommit",
+            "RunOfAnotherDefinition",
+            "InvalidCall",
+            "DeployError",
+            "TransientError",
+        ],
+    ),
+    (
+        "WaitWorkflowPublishedAfter",
         &[
             "TokenOfAnotherRun",
             "ValueErased",

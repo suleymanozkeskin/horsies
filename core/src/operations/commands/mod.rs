@@ -15,9 +15,9 @@
 )]
 
 pub mod limits;
-pub mod lost;
 #[cfg(test)]
 mod limits_tests;
+pub mod lost;
 pub mod queues;
 #[cfg(test)]
 mod queues_tests;

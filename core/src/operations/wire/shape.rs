@@ -61,21 +61,34 @@ pub struct WireVariant {
 pub enum WireType {
     Bool,
     /// UTF-8 text of at most `max_bytes` bytes.
-    Text { max_bytes: usize },
+    Text {
+        max_bytes: usize,
+    },
     /// A JSON integer inside `min..=max`. Both bounds are inside
     /// `-(2^53 - 1)..=2^53 - 1`.
-    Integer { min: i64, max: i64 },
+    Integer {
+        min: i64,
+        max: i64,
+    },
     /// An integer that can pass `2^53 - 1`: decimal text of an integer inside
     /// `min..=max`.
-    DecimalText { min: i64, max: i64 },
+    DecimalText {
+        min: i64,
+        max: i64,
+    },
     /// A UUID: hyphenated lower-case text of 36 bytes.
     Uuid,
     /// An instant: whole microseconds since the Unix epoch, a JSON integer.
     EpochMicros,
     /// A length of time: whole microseconds, a JSON integer inside `0..=max`.
-    Micros { max: i64 },
+    Micros {
+        max: i64,
+    },
     /// A value slot: `{"offset": n, "length": m}` into the value area.
-    Slot { kind: ValueSlot, max_bytes: usize },
+    Slot {
+        kind: ValueSlot,
+        max_bytes: usize,
+    },
     /// A list of at most `max_items` items.
     List {
         item: &'static WireType,
@@ -155,7 +168,10 @@ impl WireType {
                     let variant = &variants[index];
                     let size = fields_json_bytes(
                         variant.fields,
-                        member_bytes(tag.len(), 2 + variant.tag.len() * JSON_ESCAPE_BYTES_PER_TEXT_BYTE),
+                        member_bytes(
+                            tag.len(),
+                            2 + variant.tag.len() * JSON_ESCAPE_BYTES_PER_TEXT_BYTE,
+                        ),
                     );
                     if size > widest {
                         widest = size;

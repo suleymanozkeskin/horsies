@@ -135,7 +135,9 @@ fn state_json(state: &RunStateCode) -> Value {
 
 fn caller_cause_json(cause: &CallerStatementCause) -> Value {
     match cause {
-        CallerStatementCause::Transient(code) => json!({"class": "Transient", "code": code.as_str()}),
+        CallerStatementCause::Transient(code) => {
+            json!({"class": "Transient", "code": code.as_str()})
+        }
         CallerStatementCause::Deploy(code) => json!({"class": "Deploy", "code": code.as_str()}),
     }
 }
@@ -220,10 +222,15 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             },
         )],
         RefusalKind::RunLimitFull { limit, max_open } => {
-            vec![("limit", json!(limit.as_str())), ("max_open", json!(max_open))]
+            vec![
+                ("limit", json!(limit.as_str())),
+                ("max_open", json!(max_open)),
+            ]
         }
         RefusalKind::CommandNotAllowedInState { state } => vec![("state", state_json(state))],
-        RefusalKind::SignalBufferFull { buffer_limit } => vec![("buffer_limit", json!(buffer_limit))],
+        RefusalKind::SignalBufferFull { buffer_limit } => {
+            vec![("buffer_limit", json!(buffer_limit))]
+        }
         RefusalKind::StepLimitReached { steps } => vec![("steps", json!(steps))],
         RefusalKind::ApplyRefused { cause } => vec![("cause", apply_cause_json(cause))],
         RefusalKind::OutcomeUnknown { lost_call } => vec![(
@@ -237,7 +244,9 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         RefusalKind::OutcomeUnknowable { run_ids } => vec![(
             "run_ids",
             match run_ids {
-                RunsToReconcile::Runs(runs) => json!({"kind": "runs", "runs": runs_json(runs.ids())}),
+                RunsToReconcile::Runs(runs) => {
+                    json!({"kind": "runs", "runs": runs_json(runs.ids())})
+                }
                 RunsToReconcile::NoRunExists => json!({"kind": "no_run_exists"}),
             },
         )],
@@ -255,7 +264,10 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             ("cause", batch_cause_json(cause)),
         ],
         RefusalKind::BatchItemRunLimitFull { item, limit } => {
-            vec![("item", json!(item.get())), ("limit", json!(limit.as_str()))]
+            vec![
+                ("item", json!(item.get())),
+                ("limit", json!(limit.as_str())),
+            ]
         }
         RefusalKind::QuarantineNotCurrent { current } => vec![(
             "current",
