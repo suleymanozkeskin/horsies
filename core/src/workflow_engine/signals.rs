@@ -388,7 +388,10 @@ pub enum SignalSendAnswer {
         sent: SentSignalRef,
     },
     /// Another request with this dedup key, name, match key and payload was accepted first.
-    Duplicate { signal_seq: i64, sent: SentSignalRef },
+    Duplicate {
+        signal_seq: i64,
+        sent: SentSignalRef,
+    },
 }
 
 impl SignalSendAnswer {

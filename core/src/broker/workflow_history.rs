@@ -284,7 +284,8 @@ pub async fn read_history_sources(
         let wake_ups =
             read_wake_ups(&mut tx, log, &leaves, location, after, limit, deadline).await?;
         let state_events = read_state_events(&mut tx, log, &leaves, location, deadline).await?;
-        let step_kinds = read_step_kinds(&mut tx, log, &leaves, location, &events, deadline).await?;
+        let step_kinds =
+            read_step_kinds(&mut tx, log, &leaves, location, &events, deadline).await?;
         Ok::<_, WorkflowReadError>(HistorySourceRows {
             location,
             events,
@@ -311,7 +312,11 @@ async fn run_keyset_query(
     keyset_types: Vec<ParameterType>,
     deadline: WorkDeadline,
 ) -> Result<Vec<Row>, WorkflowReadError> {
-    let mut types = vec![ParameterType::Uuid, ParameterType::Int2, ParameterType::Int8];
+    let mut types = vec![
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ];
     types.extend(keyset_types);
     let keyset_bound = keyset_values(keyset);
     let mut values: Vec<&(dyn ToSql + Sync)> = vec![
@@ -422,9 +427,11 @@ async fn read_wake_ups(
     let Some(keyset) = Keyset::of(after, HistorySource::WakeUp) else {
         return Ok(Vec::new());
     };
-    let wake_ups = leaves
-        .events
-        .replacen("horsies_workflow_run_events", "horsies_workflow_run_wake_ups", 1);
+    let wake_ups = leaves.events.replacen(
+        "horsies_workflow_run_events",
+        "horsies_workflow_run_wake_ups",
+        1,
+    );
     let (condition, types) = keyset.condition("w.ended_at", "w.wake_up_generation", 4);
     let sql = format!(
         "SELECT w.wake_up_generation, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
@@ -537,7 +544,11 @@ async fn read_step_kinds(
             ParameterType::Int2,
             ParameterType::Int4Array,
         ],
-        &[&location.workflow_run_id, &location.retention_class_id, &seqs],
+        &[
+            &location.workflow_run_id,
+            &location.retention_class_id,
+            &seqs,
+        ],
         deadline,
     )
     .await

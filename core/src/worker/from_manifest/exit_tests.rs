@@ -309,11 +309,18 @@ async fn a_draining_child_is_killed_at_its_max_drain_time_and_its_occupants_end_
         .expect("a task run id");
     for record in [&first, &second] {
         assert_eq!(record.outcome, RunEndKind::Failed);
-        assert_eq!(record.exit_kind, Some(ChildProcessExitKind::OsSignal), "an OS signal");
+        assert_eq!(
+            record.exit_kind,
+            Some(ChildProcessExitKind::OsSignal),
+            "an OS signal"
+        );
         assert_eq!(record.exit_value, Some(9), "SIGKILL");
         let expected = match record.task_run_id == stuck {
             true => (Some(SeatEndCode::StuckChildKilled), Some("TASK_STUCK")),
-            false => (Some(SeatEndCode::KilledAsNeighbourOfStuckOccupant), Some("NEIGHBOUR_STUCK")),
+            false => (
+                Some(SeatEndCode::KilledAsNeighbourOfStuckOccupant),
+                Some("NEIGHBOUR_STUCK"),
+            ),
         };
         assert_eq!(
             (record.ended_how, record.error_code.as_deref()),

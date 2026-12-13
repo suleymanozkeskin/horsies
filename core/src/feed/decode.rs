@@ -606,7 +606,10 @@ fn decode_task_ended(
 
 /// The cause of an end kind other than completed, by its registered code
 /// text. A failed end whose code is no built-in code is a declared error.
-pub(crate) fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventDecodeError> {
+pub(crate) fn end_cause_of(
+    end: RunEndKind,
+    text: String,
+) -> Result<TaskRunEndCause, EventDecodeError> {
     let refused = |text: String| EventDecodeError::EndCodeNotInCatalog { end, text };
     match end {
         RunEndKind::Completed => Ok(TaskRunEndCause::NoCause),
@@ -1221,7 +1224,9 @@ fn ended(
 /// The cause of a failed run that ended with the error code `text`: a code
 /// that horsies wrote for a task or a run, a cause that the engine gives a
 /// failed run, or else a code that the run's own code declared. Pure.
-pub(crate) fn failed_end_cause_of_code(text: &str) -> Result<WorkflowRunEndCause, EventDecodeError> {
+pub(crate) fn failed_end_cause_of_code(
+    text: &str,
+) -> Result<WorkflowRunEndCause, EventDecodeError> {
     Ok(
         match (
             BuiltInCode::from_str_code(text),

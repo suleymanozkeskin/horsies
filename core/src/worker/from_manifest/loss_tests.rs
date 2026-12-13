@@ -407,11 +407,7 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
     for run in [refused, holder] {
         let record = ended_run(&worker.pool, run).await;
         assert_eq!(record.outcome, RunEndKind::Failed, "{run}");
-        assert_eq!(
-            record.ended_how,
-            Some(SeatEndCode::SeatDefect),
-            "{run}"
-        );
+        assert_eq!(record.ended_how, Some(SeatEndCode::SeatDefect), "{run}");
         assert_eq!(
             record.error_code.as_deref(),
             Some("ATTEMPT_LOST_SEAT_DEFECT"),
@@ -495,11 +491,11 @@ async fn a_blocking_body_past_its_timeout_ends_only_at_the_kill_of_its_draining_
     let record = ended_run(&worker.pool, run).await;
     assert_eq!(record.outcome, RunEndKind::Failed);
     assert_eq!(record.error_code.as_deref(), Some("TASK_STUCK"));
+    assert_eq!(record.ended_how, Some(SeatEndCode::StuckChildKilled));
     assert_eq!(
-        record.ended_how,
-        Some(SeatEndCode::StuckChildKilled)
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::OsSignal), Some(9))
     );
-    assert_eq!((record.exit_kind, record.exit_value), (Some(ChildProcessExitKind::OsSignal), Some(9)));
     let began = record.began_at.expect("the attempt began");
     let held = (record.ended_at - began)
         .to_std()

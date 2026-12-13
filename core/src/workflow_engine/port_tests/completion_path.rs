@@ -173,9 +173,10 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
     assert_eq!(wait_step.state, WorkflowStepState::Failed);
     match wait_step.outcome {
         Some(WorkflowStepOutcomeRead::SystemFailure {
-            code: crate::broker::workflow_reads::StepFailureCode::BuiltIn(
-                crate::catalog::BuiltInCode::SignalWaitTimedOut,
-            ),
+            code:
+                crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                    crate::catalog::BuiltInCode::SignalWaitTimedOut,
+                ),
             ..
         }) => {}
         other => panic!("expected SIGNAL_WAIT_TIMED_OUT, got {other:?}"),

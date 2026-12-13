@@ -36,11 +36,11 @@ use crate::broker::published_values::{
     ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome,
 };
 use crate::broker::registries::RetentionFamily;
+use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::value_tree_root::{
     root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql, TaskRunTreeFacts,
     TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
 };
-use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
@@ -49,10 +49,11 @@ use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
-    RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
-    TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
-    TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead, TaskReadOutcome,
-    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord, RunKeyText, RunQueue,
+    RangeAbsenceObservation, RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
+    TaskAttemptsRead, TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage,
+    TaskListPageRequest, TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead,
+    TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
+    TaskRunRecord,
 };
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
@@ -736,8 +737,8 @@ fn decode_task_run_row(
     let task_run_id: Uuid = decode_col(row, STMT, "id")?;
     let rerun_root_task_run_id: Option<Uuid> = decode_col(row, STMT, "rerun_root_task_run_id")?;
     let queue_name: Option<String> = decode_col(row, STMT, "queue_name")?;
-    let queue = RunQueue::of(invocation, queue_name)
-        .map_err(|error| row_shape(STMT, error.to_string()))?;
+    let queue =
+        RunQueue::of(invocation, queue_name).map_err(|error| row_shape(STMT, error.to_string()))?;
     let fire_time = match origin {
         TaskRunOrigin::ScheduleFire => Some(uuid_time_birth_at(task_run_id).ok_or_else(|| {
             row_shape(STMT, "a schedule fire run id holds no fire time".to_owned())
@@ -797,10 +798,7 @@ fn decode_task_run_row(
 }
 
 /// The seat end code of the nullable column `ended_how`.
-fn decode_seat_end(
-    row: &Row,
-    stmt: &'static str,
-) -> Result<Option<SeatEndCode>, BrokerError> {
+fn decode_seat_end(row: &Row, stmt: &'static str) -> Result<Option<SeatEndCode>, BrokerError> {
     let raw: Option<i16> = decode_col(row, stmt, "ended_how")?;
     raw.map(|code| {
         SeatEndCode::from_db_code(code)
@@ -836,12 +834,9 @@ fn decode_end_cause(
             end_cause_of(end, text.to_owned())
                 .map_err(|refusal| row_shape(stmt, format!("the end cause is refused: {refusal}")))
         }
-        (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, None) => {
-            Err(row_shape(
-                stmt,
-                format!("an end of kind {end:?} stores no error code"),
-            ))
-        }
+        (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, None) => Err(
+            row_shape(stmt, format!("an end of kind {end:?} stores no error code")),
+        ),
     }
 }
 

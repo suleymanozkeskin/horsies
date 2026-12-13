@@ -15,7 +15,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::support::{begin_attempt, connect_app, connect_plain, run, send_task_run, ErasableCodec};
+use super::support::{
+    begin_attempt, connect_app, connect_plain, run, send_task_run, ErasableCodec,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::schedules::{
@@ -98,7 +100,9 @@ async fn an_idempotency_key_that_the_codec_erased_reads_back_as_erased() {
         Some(RunKeyText::Decoded("order-18".to_owned()))
     );
     codec.erase();
-    let after = run(&on, state_of(keyed)).await.expect("the run after erasure");
+    let after = run(&on, state_of(keyed))
+        .await
+        .expect("the run after erasure");
     assert!(matches!(
         after.run.idempotency_key,
         Some(RunKeyText::Erased(_))
@@ -313,7 +317,9 @@ async fn a_cancelled_and_an_expired_attempt_read_back_their_cause_in_the_closed_
     .fetch_one(&fx.pool)
     .await
     .expect("end the attempt as cancelled");
-    let detail = run(&on, state_of(cancelled)).await.expect("the cancelled run");
+    let detail = run(&on, state_of(cancelled))
+        .await
+        .expect("the cancelled run");
     let TaskRunLifecycleState::Ended(end) = detail.state else {
         panic!("the run ended");
     };
@@ -355,10 +361,13 @@ async fn a_superseded_attempt_reads_back_its_cause_and_the_final_attempt_its_own
         SeatEndCode::TimeLimitAloneInOwnCode,
     )
     .await;
-    let attempts = run(&on, ReadAttempts {
-        run: id,
-        expected: ExpectedDefinition::Any,
-    })
+    let attempts = run(
+        &on,
+        ReadAttempts {
+            run: id,
+            expected: ExpectedDefinition::Any,
+        },
+    )
     .await
     .expect("the attempts");
     let entry = attempts.attempts.last().expect("one attempt");

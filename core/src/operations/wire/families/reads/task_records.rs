@@ -24,7 +24,8 @@ use uuid::Uuid;
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, LimitPlace, RunEndKind, SeatEndCode, TaskRunStateCode,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, LimitPlace,
+    RunEndKind, SeatEndCode, TaskRunStateCode,
 };
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,

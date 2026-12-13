@@ -30,8 +30,8 @@ pub use execution::{
 pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{
-    AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts, TaskInfo,
-    TaskRunOrigin,
+    AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
+    TaskEndFacts, TaskInfo, TaskRunOrigin,
 };
 pub use options::{
     check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryConfig, RetryConfigError,

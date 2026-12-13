@@ -23,10 +23,10 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, EndingTaskPolicy,
-    WorkflowFailureCause, WorkflowStateChangeCause, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason,
-    RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
-    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause,
+    EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
+    TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause,
+    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
@@ -170,7 +170,8 @@ wire_code!(
 );
 
 /// Every issuer of a fail command.
-pub const FAIL_ISSUERS: [FailCommandIssuer; 2] = [FailCommandIssuer::Operator, FailCommandIssuer::Run];
+pub const FAIL_ISSUERS: [FailCommandIssuer; 2] =
+    [FailCommandIssuer::Operator, FailCommandIssuer::Run];
 
 /// The text of the issuer of a fail command.
 pub const fn fail_issuer_text(issuer: FailCommandIssuer) -> &'static str {

@@ -29,17 +29,14 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
+use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
-    PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
-    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
-    WorkflowStateChangeCause,
+    PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
+    WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
+    WorkflowRunStateCode, WorkflowStateChangeCause,
 };
-use crate::feed::event::DeclaredErrorCode;
-use crate::workflow_engine::quarantine::list::ListedQuarantine;
-use crate::workflow_engine::quarantine::{QuarantineDetail, QuarantineId};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, PAGE_MAXIMUM};
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
@@ -47,6 +44,7 @@ use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, PageRequestError,
     RangeAbsenceObservation, RunKeyText, TaskAbsenceReason,
 };
+use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -54,24 +52,26 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
-use crate::core::task::error::ErrorCodeText;
+use crate::feed::event::DeclaredErrorCode;
 use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail,
 };
+use crate::workflow_engine::graph_runtime::{load_graph_shape_in, DecodedGraphShape};
 use crate::workflow_engine::hooks::end_cause::{
     read_run_ending_event_in, run_end_cause, ResolvedEndCause, ResolvedStepEndCause,
 };
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::HookSubject;
 use crate::workflow_engine::hooks::reference::EndHookReference;
+use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::hooks::resolve::{
     resolve_end_hook_input_in, ResolveEndHookInputError, ResolvedEndHookInput,
 };
+use crate::workflow_engine::quarantine::list::ListedQuarantine;
+use crate::workflow_engine::quarantine::{QuarantineDetail, QuarantineId};
 use crate::workflow_engine::signals::{
     end_request_dedup_digest, workflow_run_leaves_in, WorkflowRunLeaves,
 };
-use crate::workflow_engine::graph_runtime::{load_graph_shape_in, DecodedGraphShape};
-use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 const WORKFLOW_LIST_CURSOR_VERSION: u8 = 1;
@@ -2292,8 +2292,16 @@ async fn read_end_requested_at_in(
         log,
         STMT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Uuid, ParameterType::Int2],
-        &[&location.workflow_run_id, &digest, &location.retention_class_id],
+        &[
+            ParameterType::Uuid,
+            ParameterType::Uuid,
+            ParameterType::Int2,
+        ],
+        &[
+            &location.workflow_run_id,
+            &digest,
+            &location.retention_class_id,
+        ],
         deadline,
     )
     .await
@@ -2327,7 +2335,9 @@ fn failure_cause_of(
         Some(WorkflowFailureCause::FailedByRun) => Ok(WorkflowRunFailureCause::FailedByRun),
         Some(WorkflowFailureCause::EndJoinNotMet) => {
             let Some(DecodedValue::Decoded(json)) = data else {
-                return Err(shape("an unmet end join stores no readable detail".to_owned()));
+                return Err(shape(
+                    "an unmet end join stores no readable detail".to_owned(),
+                ));
             };
             let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
                 .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
@@ -2570,10 +2580,9 @@ fn typed_step_outcome(
         .into()
     };
     match (ended.state, stored) {
-        (
-            WorkflowStepState::Pending | WorkflowStepState::Ready | WorkflowStepState::Started,
-            _,
-        ) => Ok(None),
+        (WorkflowStepState::Pending | WorkflowStepState::Ready | WorkflowStepState::Started, _) => {
+            Ok(None)
+        }
         (
             WorkflowStepState::Succeeded,
             Some(
@@ -2586,15 +2595,18 @@ fn typed_step_outcome(
         (WorkflowStepState::Succeeded, other) => Err(shape(format!(
             "a succeeded step holds the outcome {other:?}"
         ))),
-        (WorkflowStepState::Failed, Some(WorkflowStepOutcomeRead::Failed {
-            code,
-            message,
-            data,
-            error_code_id,
-        })) => classify_failed_step(&shape, code, message, data, error_code_id).map(Some),
-        (WorkflowStepState::Failed, other) => Err(shape(format!(
-            "a failed step holds the outcome {other:?}"
-        ))),
+        (
+            WorkflowStepState::Failed,
+            Some(WorkflowStepOutcomeRead::Failed {
+                code,
+                message,
+                data,
+                error_code_id,
+            }),
+        ) => classify_failed_step(&shape, code, message, data, error_code_id).map(Some),
+        (WorkflowStepState::Failed, other) => {
+            Err(shape(format!("a failed step holds the outcome {other:?}")))
+        }
         (WorkflowStepState::Skipped, _) => ended
             .node_id
             .map(|node| {
@@ -2660,7 +2672,9 @@ fn classify_failed_step(
     match WorkflowFailureCause::from_str_code(&code) {
         Some(WorkflowFailureCause::EndJoinNotMet) => {
             let Some(DecodedValue::Decoded(json)) = data.as_ref() else {
-                return Err(shape("an unmet end join stores no readable detail".to_owned()));
+                return Err(shape(
+                    "an unmet end join stores no readable detail".to_owned(),
+                ));
             };
             let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
                 .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
@@ -2671,12 +2685,12 @@ fn classify_failed_step(
                 total,
             })
         }
-        Some(cause @ (WorkflowFailureCause::FailedByOperator | WorkflowFailureCause::FailedByRun)) => {
-            Ok(WorkflowStepOutcomeRead::SystemFailure {
-                code: StepFailureCode::Workflow(cause),
-                message,
-            })
-        }
+        Some(
+            cause @ (WorkflowFailureCause::FailedByOperator | WorkflowFailureCause::FailedByRun),
+        ) => Ok(WorkflowStepOutcomeRead::SystemFailure {
+            code: StepFailureCode::Workflow(cause),
+            message,
+        }),
         None => Ok(WorkflowStepOutcomeRead::Failed {
             code,
             message,
@@ -3167,12 +3181,14 @@ fn decode_workflow_run_row(
 
     let workflow_run_id: Uuid = row_col(row, STMT, "id")?;
     let fire_time = match origin {
-        WorkflowOrigin::ScheduleFire => Some(uuid_time_birth_at(workflow_run_id).ok_or_else(|| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: STMT,
-                reason: "a schedule fire run id holds no fire time".to_owned(),
-            })
-        })?),
+        WorkflowOrigin::ScheduleFire => {
+            Some(uuid_time_birth_at(workflow_run_id).ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: STMT,
+                    reason: "a schedule fire run id holds no fire time".to_owned(),
+                })
+            })?)
+        }
         WorkflowOrigin::CallerStart
         | WorkflowOrigin::ChildStart
         | WorkflowOrigin::Rerun

@@ -198,7 +198,8 @@ pub(crate) fn states_after_events(
     let mut before = WorkflowRunState::Active;
     for event in events {
         let ended = event.kind == WorkflowEventKind::StateChange
-            && WorkflowStateChangeCause::from_db_code(event.code) == Some(WorkflowStateChangeCause::Ended);
+            && WorkflowStateChangeCause::from_db_code(event.code)
+                == Some(WorkflowStateChangeCause::Ended);
         let after = match (ended, terminal) {
             (true, Some(terminal)) => Some(terminal),
             (true, None) => None,
@@ -257,7 +258,8 @@ fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, History
     let shape = |what: &str| HistoryBuildError::Shape(format!("the run row holds no {what}"));
     let known_step = |step: Option<i32>| -> Result<FeedField<Option<u32>>, HistoryBuildError> {
         Ok(FeedField::Known(
-            step.map(|step| step_of(step, "a step number")).transpose()?,
+            step.map(|step| step_of(step, "a step number"))
+                .transpose()?,
         ))
     };
     let origin = match run.origin {
@@ -295,8 +297,9 @@ fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, History
             step: known_step(run.hook_of_step_seq)?,
         },
     };
-    let version = u16::try_from(run.version)
-        .map_err(|_| HistoryBuildError::Shape(format!("the version {} is negative", run.version)))?;
+    let version = u16::try_from(run.version).map_err(|_| {
+        HistoryBuildError::Shape(format!("the version {} is negative", run.version))
+    })?;
     Ok(WorkflowRunEvent::Started {
         run: run.workflow_run_id,
         workflow_name: run.workflow_name.clone(),
@@ -315,9 +318,11 @@ fn ended_event(
         HistoryBuildError::Shape("an end event of a run that has not ended".to_owned())
     })?;
     let stored = || {
-        run.ending_cause.map(WorkflowRunEndCause::Stored).ok_or_else(|| {
-            HistoryBuildError::Shape("an ended run holds no ending cause".to_owned())
-        })
+        run.ending_cause
+            .map(WorkflowRunEndCause::Stored)
+            .ok_or_else(|| {
+                HistoryBuildError::Shape("an ended run holds no ending cause".to_owned())
+            })
     };
     let cause = match (end, &detail.failure) {
         (RunEndKind::Completed, _) => WorkflowRunEndCause::NoCause,

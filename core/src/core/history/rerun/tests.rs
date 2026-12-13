@@ -8,7 +8,6 @@ use super::steps::{
 };
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode, TaskRunStateCode};
-use crate::feed::event::TaskRunEndCause;
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendTrace};
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, mint_task_id};
@@ -20,6 +19,7 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, ValueErased,
     CODEC_HEADER_CUSTOM,
 };
+use crate::feed::event::TaskRunEndCause;
 
 struct TagXorCodec(u8);
 

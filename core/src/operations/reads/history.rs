@@ -83,15 +83,20 @@ async fn decode_page(
         UndecodedEvent::Typed(_) => None,
     });
     let needs = needs_of(packed);
-    let facts = read_facts(ctx.pool(), on.statement_log(), &NameCache::default(), &needs)
-        .await
-        .map_err(|error| match error {
-            FactsReadError::Statement(failure) => {
-                crate::refusal::convert::database::database_failure(&failure, &site)
-            }
-            FactsReadError::Unreadable(row) => RefusalOf::failure(row, &site),
-            FactsReadError::IncidentSuspects(_) => read_contract_broken(),
-        })?;
+    let facts = read_facts(
+        ctx.pool(),
+        on.statement_log(),
+        &NameCache::default(),
+        &needs,
+    )
+    .await
+    .map_err(|error| match error {
+        FactsReadError::Statement(failure) => {
+            crate::refusal::convert::database::database_failure(&failure, &site)
+        }
+        FactsReadError::Unreadable(row) => RefusalOf::failure(row, &site),
+        FactsReadError::IncidentSuspects(_) => read_contract_broken(),
+    })?;
     let mut items = Vec::with_capacity(placed.len());
     for item in placed {
         let event = match item.event {
@@ -101,7 +106,8 @@ async fn decode_page(
                 Ok(_) | Err(_) => return Err(read_contract_broken()),
             },
         };
-        let notice = notice_of(&FeedEvent::WorkflowRun(event)).map_err(|_| read_contract_broken())?;
+        let notice =
+            notice_of(&FeedEvent::WorkflowRun(event)).map_err(|_| read_contract_broken())?;
         items.push(HistoryEventRead {
             at: item.at,
             notice,
@@ -159,8 +165,8 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
         retention_class_id: detail.run.retention_class_id,
     };
     let rows = history_rows(&ctx, &op, location, window).await?;
-    let mut placed =
-        place_events(&detail, &rows, window.after, codec_of(on)).map_err(|error| build_failure(&error))?;
+    let mut placed = place_events(&detail, &rows, window.after, codec_of(on))
+        .map_err(|error| build_failure(&error))?;
     let next = match placed.len() > window.size {
         true => {
             placed.truncate(window.size);

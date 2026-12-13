@@ -305,7 +305,10 @@ fn newest_attempt(detail: &TaskRunDetail) -> Option<i16> {
 /// marker row when `rows` hold it: the output reached its bound there.
 fn split_end_marker(
     rows: Vec<crate::broker::output_chunks::OutputChunkRow>,
-) -> (Vec<crate::broker::output_chunks::OutputChunkRow>, Option<i32>) {
+) -> (
+    Vec<crate::broker::output_chunks::OutputChunkRow>,
+    Option<i32>,
+) {
     let mut end_marker = None;
     let mut chunks = Vec::with_capacity(rows.len());
     for row in rows {

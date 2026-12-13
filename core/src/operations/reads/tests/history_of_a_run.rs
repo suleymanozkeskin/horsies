@@ -26,9 +26,7 @@ use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
-use crate::workflow_engine::signals::{
-    request_end, EndRequestCommand, EndRequestIssuer,
-};
+use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
 
 /// The name of the event kind of `event`, as a test compares it.
 fn label(event: &HistoryEventRead) -> &'static str {
@@ -73,7 +71,8 @@ async fn the_history_of_a_run_lists_every_source_in_time_order_each_event_typed(
     let id = h.start_graph("dur.w", 1, b"{}").await;
     durable_turn(&h, yields).await;
     h.command_applies(id, WorkflowRunCommandAction::Pause).await;
-    h.command_applies(id, WorkflowRunCommandAction::Resume).await;
+    h.command_applies(id, WorkflowRunCommandAction::Resume)
+        .await;
     send_test_signal(&h, id, "dur.w", "ask", b"1")
         .await
         .expect("the signal is accepted");
@@ -123,7 +122,8 @@ async fn a_state_change_reads_back_the_state_after_it_and_its_cause() {
     let id = h.start_graph("dur.w", 1, b"{}").await;
     durable_turn(&h, yields).await;
     h.command_applies(id, WorkflowRunCommandAction::Pause).await;
-    h.command_applies(id, WorkflowRunCommandAction::Resume).await;
+    h.command_applies(id, WorkflowRunCommandAction::Resume)
+        .await;
     let all = run(&on, history_of(id, page(1_000, None)))
         .await
         .expect("the history");
@@ -166,7 +166,8 @@ async fn pages_of_every_size_cut_the_history_into_the_same_list() {
     let id = h.start_graph("dur.w", 1, b"{}").await;
     durable_turn(&h, yields).await;
     h.command_applies(id, WorkflowRunCommandAction::Pause).await;
-    h.command_applies(id, WorkflowRunCommandAction::Resume).await;
+    h.command_applies(id, WorkflowRunCommandAction::Resume)
+        .await;
     send_test_signal(&h, id, "dur.w", "ask", b"1")
         .await
         .expect("the signal is accepted");

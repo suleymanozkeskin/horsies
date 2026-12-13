@@ -146,10 +146,7 @@ async fn a_cancelled_durable_run_reads_back_the_cause_of_its_end() {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     durable_turn(&h, yields).await;
-    assert_eq!(
-        run(&on, state_of(id)).await.expect("open").end_cause,
-        None
-    );
+    assert_eq!(run(&on, state_of(id)).await.expect("open").end_cause, None);
     h.command_applies(
         id,
         WorkflowRunCommandAction::Cancel {

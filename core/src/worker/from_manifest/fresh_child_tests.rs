@@ -115,7 +115,10 @@ async fn a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child()
         record.error_code.as_deref(),
         Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS")
     );
-    assert_eq!((record.exit_kind, record.exit_value), (Some(ChildProcessExitKind::OsSignal), Some(9)));
+    assert_eq!(
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::OsSignal), Some(9))
+    );
     let message = record
         .error_message
         .expect("the end has the loss as its message");
