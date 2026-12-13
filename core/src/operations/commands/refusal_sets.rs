@@ -1,0 +1,217 @@
+//! The refusal code sets that the v9 unions of the commands, the feed and the
+//! ops calls are made of.
+//!
+//! A v9 union is a list of domain classes plus a group of the three
+//! infrastructure kinds: `InvalidCall | DeployError | TransientError`
+//! ([`INFRASTRUCTURE_CODES`]) or `DeployError | TransientError`
+//! ([`SERVICE_CODES`]). [`refusal_set`] joins a list of domain codes and a
+//! group into one constant slice for `CoreOperation::REFUSALS`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::refusal::RefusalCode;
+
+/// The codes of a `TransientError`: the database could not serve the call.
+const TRANSIENT_CODES: [RefusalCode; 15] = [
+    RefusalCode::DatabaseUnreachable,
+    RefusalCode::DatabaseConnectionLost,
+    RefusalCode::DatabasePoolWaitTimedOut,
+    RefusalCode::DatabaseConnectionLimitReached,
+    RefusalCode::DatabaseServerResourcesExhausted,
+    RefusalCode::DatabaseServerOutOfMemory,
+    RefusalCode::DatabaseTransactionConflict,
+    RefusalCode::DatabaseTransactionRolledBack,
+    RefusalCode::DatabaseLockWaitTimedOut,
+    RefusalCode::DatabaseStatementTimedOut,
+    RefusalCode::DatabaseServerUnavailable,
+    RefusalCode::DatabaseStatementCompletionUnknown,
+    RefusalCode::IdRangeNotOpen,
+    RefusalCode::KeyMovedDuringCall,
+    RefusalCode::AppDatabaseUnreachable,
+];
+
+/// The codes of a `DeployError`: the call is valid and the deployment is not
+/// ready.
+const DEPLOY_CODES: [RefusalCode; 34] = [
+    RefusalCode::DatabaseServerDiskFull,
+    RefusalCode::DatabaseAuthenticationRefused,
+    RefusalCode::DatabasePermissionDenied,
+    RefusalCode::DatabaseSchemaObjectMissing,
+    RefusalCode::DatabaseSchemaNewerThanClient,
+    RefusalCode::DatabaseSchemaOlderThanClient,
+    RefusalCode::DatabaseSchemaNotOwnChain,
+    RefusalCode::DatabaseSchemaVersionDiffersFromClient,
+    RefusalCode::DatabaseOfOtherClientFamily,
+    RefusalCode::DatabaseReadOnly,
+    RefusalCode::DatabaseConfigurationLimitReached,
+    RefusalCode::DatabaseDropped,
+    RefusalCode::NameNeverRegistered,
+    RefusalCode::TaskNotRegistered,
+    RefusalCode::WorkflowVersionNotRegistered,
+    RefusalCode::QueueNotRegistered,
+    RefusalCode::QueueNotServedForTaskMode,
+    RefusalCode::RetentionClassNotRegistered,
+    RefusalCode::RunLimitNotRegistered,
+    RefusalCode::RunLimitOfDefinitionDiffers,
+    RefusalCode::ScheduleNotRegistered,
+    RefusalCode::ScheduleTargetNotRegistered,
+    RefusalCode::ClusterSettingsNotRegistered,
+    RefusalCode::SendsAndStartsTurnedOff,
+    RefusalCode::ClientClockSkewTooLarge,
+    RefusalCode::ValueOverRegisteredLimit,
+    RefusalCode::BatchTooLarge,
+    RefusalCode::CallerConnectionOtherDatabase,
+    RefusalCode::AppDatabaseReadRefused,
+    RefusalCode::RunValueUnreadable,
+    RefusalCode::RunErrorCodeUnknown,
+    RefusalCode::ValueCodecRefused,
+    RefusalCode::EndHookTargetMaximumReached,
+    RefusalCode::DatabaseConnectionSettingsUnreadable,
+];
+
+/// The codes of an `InvalidCall`: an argument failed its boundary check.
+const INVALID_CALL_CODES: [RefusalCode; 37] = [
+    RefusalCode::InputRefused,
+    RefusalCode::PayloadRefused,
+    RefusalCode::ValueTooLarge,
+    RefusalCode::DeadlineNotAfterDueTime,
+    RefusalCode::DueTimeOverMaximum,
+    RefusalCode::CountOutOfRange,
+    RefusalCode::TextSizeOutOfRange,
+    RefusalCode::DurationOutOfRange,
+    RefusalCode::ByteSizeOutOfRange,
+    RefusalCode::TimeZoneMissing,
+    RefusalCode::NameInvalid,
+    RefusalCode::TextFormMalformed,
+    RefusalCode::TextOfAnotherKind,
+    RefusalCode::TextFromNewerFormat,
+    RefusalCode::TextOfAnotherDefinition,
+    RefusalCode::SignalNotDeclared,
+    RefusalCode::PublishedValueNotDeclared,
+    RefusalCode::CallerTransactionNotOpen,
+    RefusalCode::NotAFireTimeOfPattern,
+    RefusalCode::WorkerConfigMissing,
+    RefusalCode::TestDatabaseIsProduction,
+    RefusalCode::TestDatabaseInUse,
+    RefusalCode::FeedStartPositionOutOfRange,
+    RefusalCode::DurationOverMaximum,
+    RefusalCode::TimeZonePresent,
+    RefusalCode::TextOfAnotherList,
+    RefusalCode::StepOfAnotherDefinition,
+    RefusalCode::NodeIdOnDurableFunctionRun,
+    RefusalCode::NoNodeNamed,
+    RefusalCode::GraphBuildRefused,
+    RefusalCode::AppDatabaseNotInConfig,
+    RefusalCode::CursorOfAnotherList,
+    RefusalCode::KeyRepeatedInBatch,
+    RefusalCode::BatchItemOfAnotherDefinition,
+    RefusalCode::CallOfAnotherDatabase,
+    RefusalCode::RunLimitHasNoKeyField,
+    RefusalCode::RunLimitNotKeyedByCreatingRun,
+];
+
+/// Joins two code lists into one array of length `N`. Evaluated at compile
+/// time: a length that is not the sum of the two lists fails the build.
+pub(crate) const fn join<const N: usize>(
+    first: &[RefusalCode],
+    second: &[RefusalCode],
+) -> [RefusalCode; N] {
+    assert!(
+        first.len() + second.len() == N,
+        "the joined length is the sum of the parts"
+    );
+    let mut joined = [RefusalCode::DatabaseUnreachable; N];
+    let mut at = 0;
+    while at < first.len() {
+        joined[at] = first[at];
+        at += 1;
+    }
+    let mut next = 0;
+    while next < second.len() {
+        joined[first.len() + next] = second[next];
+        next += 1;
+    }
+    joined
+}
+
+const SERVICE_JOINED: [RefusalCode; 49] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
+
+const INFRASTRUCTURE_JOINED: [RefusalCode; 86] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+
+/// `DeployError | TransientError`: the refusals of a call with no validated
+/// input.
+pub(crate) const SERVICE_CODES: &[RefusalCode] = &SERVICE_JOINED;
+
+/// `InvalidCall | DeployError | TransientError`: the three kinds.
+pub(crate) const INFRASTRUCTURE_CODES: &[RefusalCode] = &INFRASTRUCTURE_JOINED;
+
+/// The `REFUSALS` slice of an operation: the domain codes listed, then the
+/// group `$group` of the three kinds.
+///
+/// ```ignore
+/// const REFUSALS: &'static [RefusalCode] =
+///     refusal_set!(INFRASTRUCTURE_CODES; RunAlreadyEnded, CommandNotAllowedInState);
+/// ```
+macro_rules! refusal_set {
+    ($group:expr; $($code:ident),* $(,)?) => {{
+        const DOMAIN: &[$crate::refusal::RefusalCode] = &[$($crate::refusal::RefusalCode::$code),*];
+        const JOINED: [$crate::refusal::RefusalCode; DOMAIN.len() + $group.len()] =
+            $crate::operations::commands::refusal_sets::join(DOMAIN, $group);
+        &JOINED
+    }};
+}
+
+pub(crate) use refusal_set;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+
+    #[test]
+    fn the_groups_hold_exactly_the_codes_of_the_three_catalogs() {
+        let transient: HashSet<RefusalCode> = TransientCode::ALL
+            .iter()
+            .map(|code| RefusalCode::from(*code))
+            .collect();
+        let deploy: HashSet<RefusalCode> = DeployCode::ALL
+            .iter()
+            .map(|code| RefusalCode::from(*code))
+            .collect();
+        let invalid: HashSet<RefusalCode> = InvalidCallCode::ALL
+            .iter()
+            .map(|code| RefusalCode::from(*code))
+            .collect();
+        assert_eq!(
+            TRANSIENT_CODES.iter().copied().collect::<HashSet<_>>(),
+            transient
+        );
+        assert_eq!(DEPLOY_CODES.iter().copied().collect::<HashSet<_>>(), deploy);
+        assert_eq!(
+            INVALID_CALL_CODES.iter().copied().collect::<HashSet<_>>(),
+            invalid
+        );
+        assert_eq!(SERVICE_CODES.len(), transient.len() + deploy.len());
+        assert_eq!(
+            INFRASTRUCTURE_CODES.len(),
+            SERVICE_CODES.len() + invalid.len()
+        );
+    }
+
+    #[test]
+    fn a_refusal_set_lists_its_domain_codes_then_its_group() {
+        let set: &[RefusalCode] = refusal_set!(SERVICE_CODES; RunNotFound, RunAlreadyEnded);
+        assert_eq!(set[0], RefusalCode::RunNotFound);
+        assert_eq!(set[1], RefusalCode::RunAlreadyEnded);
+        assert_eq!(&set[2..], SERVICE_CODES);
+    }
+}

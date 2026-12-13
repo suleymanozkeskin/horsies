@@ -1,0 +1,262 @@
+//! The operator calls of `app.ops`: list runs, the health report, drain a
+//! worker, the registered versions of a workflow and the database time.
+//!
+//! The live check and the replay test are other operations, built with the
+//! check and the durable host.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod convert;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use serde_json::json;
+
+use crate::broker::ops::database_time::read_database_time;
+use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
+use crate::broker::ops::health::{read_health, HealthReadSettings, HealthReport};
+use crate::broker::ops::health_facts::FeedSequencerWatch;
+use crate::broker::ops::list_runs::{list_runs, RunListRequest, RunPage};
+use crate::broker::ops::registered::{
+    read_registered_workflow, RegisteredWorkflow, RegisteredWorkflowRead,
+};
+use crate::broker::repeat::WorkerIdText;
+use crate::catalog::DeployCode;
+use crate::client::Connected;
+use crate::core::defaults::LEAF_LEAD_TIME_LEAVES;
+use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
+use crate::operations::commands::support::{command_record, command_site, open_pools, read_site};
+use crate::operations::commands::types::{
+    CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
+};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, RegisteredName, SubjectTarget};
+
+/// Lists runs by a filter, one page at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRuns {
+    pub request: RunListRequest,
+}
+
+impl sealed::Sealed for ListRuns {}
+
+impl CoreOperation for ListRuns {
+    const CALL: CallName = CallName::ListRuns;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
+    type Answer = RunPage;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, RunPage> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            let pools = open_pools(on, &site)?;
+            list_runs(pools.main(), on.statement_log(), &self.request)
+                .await
+                .map_err(|error| error.failure(&site))
+        })
+    }
+}
+
+/// Reads the health report: the worker facts, the child process exits and the
+/// checks. The watch keeps what the sequencer check saw at the earlier reads;
+/// the client keeps one for as long as it reads health.
+#[derive(Debug, Clone)]
+pub struct ReadHealth {
+    pub sequencer_watch: Arc<FeedSequencerWatch>,
+}
+
+impl sealed::Sealed for ReadHealth {}
+
+impl CoreOperation for ReadHealth {
+    const CALL: CallName = CallName::Health;
+    const REFUSALS: &'static [RefusalCode] = SERVICE_CODES;
+    type Answer = HealthReport;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, HealthReport> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            let pools = open_pools(on, &site)?;
+            let settings = HealthReadSettings {
+                sequencer_watch: self.sequencer_watch.as_ref(),
+                ranges_required: u32::from(LEAF_LEAD_TIME_LEAVES),
+            };
+            read_health(pools.main(), on.statement_log(), settings)
+                .await
+                .map_err(|error| error.failure(&site))
+        })
+    }
+}
+
+/// Asks one worker to drain: it stops claiming and lets its work finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrainWorker {
+    pub worker: WorkerIdText,
+    pub command_id: CommandId,
+    pub reason: OperatorReason,
+}
+
+impl sealed::Sealed for DrainWorker {}
+
+impl CoreOperation for DrainWorker {
+    const CALL: CallName = CallName::DrainWorker;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(
+        INFRASTRUCTURE_CODES;
+        WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknown
+    );
+    type Answer = CommandApplied;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(command_record(
+            Self::CALL,
+            "drain_worker",
+            json!({
+                "worker": self.worker.0,
+                "command_id": self.command_id.uuid(),
+                "reason": self.reason.as_str(),
+            }),
+        ))
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
+        Box::pin(async move {
+            let site = command_site(Self::CALL, self.lost_reply());
+            let pools = open_pools(on, &site)?;
+            let request = DrainWorkerRequest {
+                worker_id: self.worker.0,
+                command_id: self.command_id.uuid(),
+                operator_reason: self.reason.as_str().to_owned(),
+            };
+            let outcome = drain_worker(pools.main(), on.statement_log(), &request)
+                .await
+                .map_err(|error| error.failure(&site))?;
+            let (applied_at, effect) = match outcome {
+                DrainOutcome::Applied { requested_at } => (requested_at, CommandEffect::Applied),
+                DrainOutcome::AlreadyApplied { applied_at } => {
+                    (applied_at, CommandEffect::AlreadyApplied)
+                }
+                DrainOutcome::AlreadyDraining { requested_at } => {
+                    (requested_at, CommandEffect::AlreadyInTargetState)
+                }
+            };
+            Ok(CommandApplied { applied_at, effect })
+        })
+    }
+}
+
+/// Reads the registered versions of a workflow: all of them, or one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRegisteredWorkflow {
+    pub name: RegisteredName,
+    pub version: Option<VersionNumber>,
+}
+
+impl sealed::Sealed for ReadRegisteredWorkflow {}
+
+impl CoreOperation for ReadRegisteredWorkflow {
+    const CALL: CallName = CallName::RegisteredWorkflow;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
+    type Answer = RegisteredWorkflow;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Named(crate::refusal::NamedTarget {
+            kind: crate::refusal::NameKind::Workflow,
+            name: self.name.clone(),
+        })
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, RegisteredWorkflow> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            let pools = open_pools(on, &site)?;
+            let read = read_registered_workflow(
+                pools.main(),
+                on.statement_log(),
+                self.name.as_str(),
+                self.version.map(VersionNumber::stored),
+            )
+            .await
+            .map_err(|error| error.failure(&site))?;
+            match read {
+                RegisteredWorkflowRead::Found(workflow) => Ok(workflow),
+                RegisteredWorkflowRead::NoSuchWorkflow { name } => Err(Failure::refused(
+                    RefusalKind::Deploy(DeployCode::NameNeverRegistered),
+                    &format!("no workflow named {name:?} is registered"),
+                )),
+                RegisteredWorkflowRead::NoSuchVersion { name, version } => Err(Failure::refused(
+                    RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+                    &format!("workflow {name:?} has no registered version {version}"),
+                )),
+            }
+        })
+    }
+}
+
+/// Reads the database time (`horsies_now()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadDatabaseTime;
+
+impl sealed::Sealed for ReadDatabaseTime {}
+
+impl CoreOperation for ReadDatabaseTime {
+    const CALL: CallName = CallName::DatabaseTime;
+    const REFUSALS: &'static [RefusalCode] = SERVICE_CODES;
+    type Answer = DateTime<Utc>;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, DateTime<Utc>> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            let pools = open_pools(on, &site)?;
+            read_database_time(pools.main(), on.statement_log())
+                .await
+                .map_err(|error| error.failure(&site))
+        })
+    }
+}

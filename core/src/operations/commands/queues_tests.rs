@@ -1,0 +1,173 @@
+//! Tests of the queue operations: each refusal code, the repeat of a lost
+//! pause, and the state of a queue.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use super::queues::*;
+use super::test_kit::{
+    app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
+};
+use super::types::{CommandEffect, CommandId, OperatorReason};
+use crate::catalog::DeployCode;
+use crate::operations::{CallName, CoreOperation};
+use crate::refusal::{
+    NameKind, NamedTarget, RefusalCode, RefusalKind, RegisteredName, SubjectTarget,
+};
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+fn queue(name: &str) -> RegisteredName {
+    RegisteredName::new(name.to_owned()).expect("a queue name")
+}
+
+fn reason() -> OperatorReason {
+    OperatorReason::new("a queue test".to_owned()).expect("a reason")
+}
+
+fn pause(name: &str) -> PauseQueue {
+    PauseQueue {
+        queue: queue(name),
+        command_id: CommandId::mint().expect("an id"),
+        reason: reason(),
+    }
+}
+
+fn resume(name: &str) -> ResumeQueue {
+    ResumeQueue {
+        queue: queue(name),
+        command_id: CommandId::mint().expect("an id"),
+        reason: reason(),
+    }
+}
+
+#[tokio::test]
+async fn a_queue_that_is_not_paused_claims_and_a_paused_queue_says_when() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let state = run_first(
+        &on,
+        ReadQueueState {
+            queue: queue("default"),
+        },
+    )
+    .await
+    .expect("the state reads");
+    assert_eq!(state.claiming, QueueClaiming::Claiming);
+    assert_eq!((state.waiting, state.claimed), (0, 0));
+    let paused = run_first(&on, pause("default"))
+        .await
+        .expect("the pause applies");
+    let state = run_first(
+        &on,
+        ReadQueueState {
+            queue: queue("default"),
+        },
+    )
+    .await
+    .expect("the state reads");
+    assert_eq!(
+        state.claiming,
+        QueueClaiming::Paused {
+            paused_at: paused.applied_at
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_pause_applies_once_answers_its_repeat_and_a_second_pause_changes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let op = pause("secondary");
+    let first = run_first(&on, op.clone()).await.expect("applies");
+    assert_eq!(first.effect, CommandEffect::Applied);
+    let repeated = run_repeat(&on, op).await.expect("the repeat answers");
+    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.applied_at, first.applied_at);
+    let again = run_first(&on, pause("secondary"))
+        .await
+        .expect("paused already");
+    assert_eq!(again.effect, CommandEffect::AlreadyInTargetState);
+    assert_eq!(again.applied_at, first.applied_at);
+}
+
+#[tokio::test]
+async fn a_resume_applies_after_a_pause_and_changes_nothing_on_a_claiming_queue() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let idle = run_first(&on, resume("capped"))
+        .await
+        .expect("claiming already");
+    assert_eq!(idle.effect, CommandEffect::AlreadyInTargetState);
+    run_first(&on, pause("capped"))
+        .await
+        .expect("the pause applies");
+    let op = resume("capped");
+    let resumed = run_first(&on, op.clone())
+        .await
+        .expect("the resume applies");
+    assert_eq!(resumed.effect, CommandEffect::Applied);
+    let repeated = run_repeat(&on, op).await.expect("the repeat answers");
+    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
+}
+
+#[tokio::test]
+async fn a_queue_that_is_not_registered_is_refused_by_the_state_the_pause_and_the_resume() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let expected = RefusalKind::Deploy(DeployCode::QueueNotRegistered);
+    let state = refusal_of(
+        run_first(
+            &on,
+            ReadQueueState {
+                queue: queue("nowhere"),
+            },
+        )
+        .await,
+    );
+    assert_eq!(state.kind, expected);
+    assert_eq!(state.subject.call, CallName::QueueState);
+    assert_eq!(
+        state.subject.target,
+        SubjectTarget::Named(NamedTarget {
+            kind: NameKind::Queue,
+            name: queue("nowhere")
+        })
+    );
+    assert_eq!(
+        refusal_of(run_first(&on, pause("nowhere")).await).kind,
+        expected
+    );
+    assert_eq!(
+        refusal_of(run_first(&on, resume("nowhere")).await).kind,
+        expected
+    );
+}
+
+#[tokio::test]
+async fn a_lost_reply_of_a_pause_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let op = pause("default");
+    let hooks = Arc::new(LostReplyHooks::default());
+    hooks.arm(CallName::PauseQueue);
+    let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
+    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    let repaired = run_repeat(&on, op).await.expect("the repeat answers");
+    assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
+}
+
+#[test]
+fn the_refusals_of_the_queue_operations_are_the_three_kinds_and_a_lost_reply_for_the_commands() {
+    assert!(!ReadQueueState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(PauseQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(ResumeQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(ReadQueueState::REFUSALS.contains(&RefusalCode::QueueNotRegistered));
+}

@@ -1,0 +1,307 @@
+//! The conversion of the errors and outcomes of the run commands into
+//! [`Failure`]s.
+//!
+//! The errors that a command can end with: [`CommandError`],
+//! [`CancelTaskRunError`], [`EndRequestError`]. Each variant maps once. The
+//! error that names a run is wrapped in [`OnRun`], because a record that the
+//! sweep may have deleted answers with the run to reconcile by.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::task_run_cancel::{CancelTaskRunError, CancelTaskRunOutcome};
+use crate::broker::terminalization::TerminalizationError;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
+use crate::catalog::DeployCode;
+use crate::operations::commands::support::record_lost_to_retention;
+use crate::operations::CallSite;
+use crate::refusal::convert::database::defect;
+use crate::refusal::{
+    ContractDefect, CoreComponent, CurrentQuarantine, DefectCause, Failure, RefusalKind, RefusalOf,
+    RegisteredName, RunId, RunStateCode, StoredWhat, TaskRunId, WorkflowRunId,
+};
+use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
+use crate::workflow_engine::signals::{EndRequestError, EndRequestRefusal};
+
+/// An error of a command on the run `run`.
+#[derive(Debug)]
+pub(crate) struct OnRun<E> {
+    pub error: E,
+    pub run: RunId,
+}
+
+/// The defect of a value that its type admits and the broker refused.
+fn typed_value_refused() -> Failure {
+    defect(
+        DefectCause::ContractBroken {
+            what: ContractDefect::TypedValueRefusedByBroker,
+        },
+        CoreComponent::Conversion,
+    )
+}
+
+/// The defect of a stored row that does not read back.
+fn row_shape_corrupt() -> Failure {
+    defect(
+        DefectCause::StoredValueCorrupt {
+            what: StoredWhat::RowShape,
+        },
+        CoreComponent::Conversion,
+    )
+}
+
+/// The refusal of a run that is absent, by the reason of its absence. Pure.
+pub(crate) fn absence_failure(reason: WorkflowAbsenceReason) -> Failure {
+    let (kind, detail) = match reason {
+        WorkflowAbsenceReason::RunNotFound => (RefusalKind::RunNotFound, "the run does not exist"),
+        WorkflowAbsenceReason::RunDroppedByRetention => (
+            RefusalKind::RunDroppedByRetention,
+            "retention dropped the run",
+        ),
+        WorkflowAbsenceReason::RunNotFoundMayStillCommit => (
+            RefusalKind::RunNotFoundMayStillCommit,
+            "the run does not exist yet and its id range is open",
+        ),
+    };
+    Failure::refused(kind, detail)
+}
+
+/// The failure of the read that finds a workflow run by its id. The read
+/// takes no page, name, key or codec, so only its broker errors can occur.
+pub(crate) fn locate_failure(error: WorkflowReadError, site: &CallSite) -> Failure {
+    match error {
+        WorkflowReadError::Broker(broker) => broker.failure(site),
+        WorkflowReadError::Page(_)
+        | WorkflowReadError::InvalidWorkflowName { .. }
+        | WorkflowReadError::InvalidKey { .. }
+        | WorkflowReadError::Codec(_) => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::HistoryReadContract,
+            },
+            CoreComponent::Conversion,
+        ),
+    }
+}
+
+/// The refusal that the state of a workflow run gives to a command.
+fn refusal_failure(refusal: CommandRefusal, run: RunId) -> Failure {
+    let detail = format!("{refusal:?}");
+    match refusal {
+        CommandRefusal::NotAllowedInState { state } => Failure::refused(
+            RefusalKind::CommandNotAllowedInState {
+                state: RunStateCode::Workflow(state.state_code()),
+            },
+            &detail,
+        ),
+        CommandRefusal::RunAlreadyEnded { state, ended_at } => match state.end_kind() {
+            Some(end) => Failure::refused(RefusalKind::RunAlreadyEnded { end, ended_at }, &detail),
+            None => row_shape_corrupt(),
+        },
+        CommandRefusal::NotQuarantined { .. } => {
+            Failure::refused(RefusalKind::NotQuarantined, &detail)
+        }
+        CommandRefusal::QuarantineNotCurrent { current } => Failure::refused(
+            RefusalKind::QuarantineNotCurrent {
+                current: CurrentQuarantine::Quarantine(current),
+            },
+            &detail,
+        ),
+        CommandRefusal::CommandOnOwnRun => Failure::refused(RefusalKind::CommandOnOwnRun, &detail),
+        CommandRefusal::RequestRecordLostToRetention { .. } => {
+            record_lost_to_retention(Some(run), &detail)
+        }
+        CommandRefusal::VersionMoveOfGraphRun => {
+            Failure::refused(RefusalKind::VersionMoveOfGraphRun, &detail)
+        }
+        CommandRefusal::VersionNotRegistered { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+            &detail,
+        ),
+        CommandRefusal::VersionMoveChangesRunLimit { .. } => {
+            Failure::refused(RefusalKind::VersionMoveChangesRunLimit, &detail)
+        }
+        CommandRefusal::VersionMoveDropsBufferedSignal { signal, .. } => {
+            match RegisteredName::new(signal) {
+                Ok(signal) => Failure::refused(
+                    RefusalKind::VersionMoveDropsBufferedSignal { signal },
+                    &detail,
+                ),
+                Err(_) => row_shape_corrupt(),
+            }
+        }
+    }
+}
+
+impl RefusalOf for OnRun<CommandError> {
+    fn failure(self, site: &CallSite) -> Failure {
+        let OnRun { error, run } = self;
+        match error {
+            CommandError::Refused(refusal) => refusal_failure(refusal, run),
+            CommandError::Absent(reason) => absence_failure(reason),
+            CommandError::Invalid(_) => typed_value_refused(),
+            CommandError::OutcomeUnknown { source, .. } => source.failure(site),
+            CommandError::Broker(broker) => broker.failure(site),
+        }
+    }
+}
+
+/// The failure of an end that a cancel wrote: only its broker errors are
+/// failures of a call; every other variant is a broken contract of the end.
+fn terminalization_failure(error: TerminalizationError, site: &CallSite) -> Failure {
+    match error {
+        TerminalizationError::Broker(broker) => broker.failure(site),
+        TerminalizationError::BatchTooLarge { .. }
+        | TerminalizationError::DuplicateTaskRunId { .. }
+        | TerminalizationError::MissingFence { .. }
+        | TerminalizationError::FenceTaskRunIdMismatch { .. }
+        | TerminalizationError::MissingSeatEnd { .. }
+        | TerminalizationError::ExitFacts { .. }
+        | TerminalizationError::InvalidErrorCode { .. }
+        | TerminalizationError::RetryDelayOverflow { .. }
+        | TerminalizationError::SuspectCountOutOfRange { .. }
+        | TerminalizationError::ValueCodec { .. }
+        | TerminalizationError::Decode { .. } => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::TerminalizationContract,
+            },
+            CoreComponent::Conversion,
+        ),
+    }
+}
+
+impl RefusalOf for OnRun<CancelTaskRunError> {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self.error {
+            CancelTaskRunError::Invalid(_) => typed_value_refused(),
+            CancelTaskRunError::Terminalization(error) => terminalization_failure(error, site),
+            CancelTaskRunError::OutcomeUnknown { source, .. } => source.failure(site),
+            CancelTaskRunError::Broker(broker) => broker.failure(site),
+        }
+    }
+}
+
+impl RefusalOf for OnRun<EndRequestError> {
+    fn failure(self, site: &CallSite) -> Failure {
+        let OnRun { error, run } = self;
+        match error {
+            EndRequestError::Refused(refusal) => end_refusal_failure(refusal, run),
+            EndRequestError::Absent(reason) => absence_failure(reason),
+            EndRequestError::Invalid(_) => typed_value_refused(),
+            EndRequestError::CommandIdReused { .. } => typed_value_refused(),
+            EndRequestError::ReservedSignalNotRegistered { .. } => Failure::refused(
+                RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+                "the reserved end request signal is not registered for the workflow",
+            ),
+            EndRequestError::SignalRefused(_) | EndRequestError::Signal(_) => defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::EndRequestSignalRefused,
+                },
+                CoreComponent::Conversion,
+            ),
+            EndRequestError::OutcomeUnknown { source, .. } => source.failure(site),
+            EndRequestError::Broker(broker) => broker.failure(site),
+        }
+    }
+}
+
+/// The refusal that the state of a workflow run gives to an end request.
+fn end_refusal_failure(refusal: EndRequestRefusal, run: RunId) -> Failure {
+    let detail = format!("{refusal:?}");
+    match refusal {
+        EndRequestRefusal::GraphRunRefusesEndRequest => {
+            Failure::refused(RefusalKind::GraphRunRefusesEndRequest, &detail)
+        }
+        EndRequestRefusal::NotAllowedInState { state } => Failure::refused(
+            RefusalKind::CommandNotAllowedInState {
+                state: RunStateCode::Workflow(state.state_code()),
+            },
+            &detail,
+        ),
+        EndRequestRefusal::RunAlreadyEnded { state, ended_at } => match state.end_kind() {
+            Some(end) => Failure::refused(RefusalKind::RunAlreadyEnded { end, ended_at }, &detail),
+            None => row_shape_corrupt(),
+        },
+        EndRequestRefusal::CommandOnOwnRun => {
+            Failure::refused(RefusalKind::CommandOnOwnRun, &detail)
+        }
+        EndRequestRefusal::RequestRecordLostToRetention { .. } => {
+            record_lost_to_retention(Some(run), &detail)
+        }
+    }
+}
+
+/// What a task run cancel did, when it did not refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelDone {
+    /// The cancel changed the run at `at` (an end, or a stop request).
+    Changed { at: chrono::DateTime<chrono::Utc> },
+    /// A repeat found the row of its first copy.
+    Repeated { at: chrono::DateTime<chrono::Utc> },
+    /// A stop was requested already.
+    AlreadyStopping { at: chrono::DateTime<chrono::Utc> },
+}
+
+/// Splits a cancel outcome into what it did or the refusal that it is.
+pub(crate) fn cancel_outcome(
+    outcome: &CancelTaskRunOutcome,
+    run: TaskRunId,
+) -> Result<CancelDone, Failure> {
+    let detail = format!("{outcome:?}");
+    let id = RunId::Task(run);
+    match outcome {
+        CancelTaskRunOutcome::Cancelled { ended_at, .. } => {
+            Ok(CancelDone::Changed { at: *ended_at })
+        }
+        CancelTaskRunOutcome::CancelRequested {
+            stop_requested_at, ..
+        } => Ok(CancelDone::Changed {
+            at: *stop_requested_at,
+        }),
+        CancelTaskRunOutcome::AlreadyApplied { applied_at, .. } => {
+            Ok(CancelDone::Repeated { at: *applied_at })
+        }
+        CancelTaskRunOutcome::AlreadyCancelling {
+            stop_requested_at, ..
+        } => Ok(CancelDone::AlreadyStopping {
+            at: *stop_requested_at,
+        }),
+        CancelTaskRunOutcome::RefusedTaskRunning => Err(Failure::refused(
+            RefusalKind::CancelRefusedTaskRunning,
+            &detail,
+        )),
+        CancelTaskRunOutcome::AlreadyEnded { outcome, ended_at } => Err(Failure::refused(
+            RefusalKind::RunAlreadyEnded {
+                end: *outcome,
+                ended_at: *ended_at,
+            },
+            &detail,
+        )),
+        CancelTaskRunOutcome::TaskAbsent => {
+            Err(Failure::refused(RefusalKind::RunNotFound, &detail))
+        }
+        CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
+            Err(Failure::refused(
+                RefusalKind::TaskRunIsStepOfWorkflowRun {
+                    workflow_run: WorkflowRunId::new(*workflow_run_id),
+                },
+                &detail,
+            ))
+        }
+        CancelTaskRunOutcome::CommandOnOwnRun => {
+            Err(Failure::refused(RefusalKind::CommandOnOwnRun, &detail))
+        }
+        CancelTaskRunOutcome::RequestRecordLostToRetention { .. } => {
+            Err(record_lost_to_retention(Some(id), &detail))
+        }
+        CancelTaskRunOutcome::MissingLeaf { .. } => Err(Failure::refused(
+            RefusalKind::Transient(crate::catalog::TransientCode::IdRangeNotOpen),
+            &detail,
+        )),
+    }
+}
