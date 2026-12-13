@@ -151,4 +151,4 @@ pub use run_work::{
     RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel,
     TestRunFacts, WorkStopCause, MAX_RUN_WORK,
 };
-pub use workflows::{ChildWorkflows, DurableBody, DurableBodyFuture, WorkflowCodeRefused};
+pub use workflows::{ChildWorkflows, WorkflowCodeRefused};
