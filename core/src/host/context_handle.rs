@@ -395,13 +395,17 @@ impl DurableContextHandle {
     {
         let in_flight = self.begin_call()?;
         let cell = Arc::clone(&self.inner);
-        let task = tokio::spawn(async move {
-            let _in_flight = in_flight;
-            let mut context = cell.context.lock().await;
-            let result = call(&mut context).await;
-            cell.observe(&result);
-            result
-        });
+        let crash_plan = crate::test_runtime::current_crash_plan();
+        let task = tokio::spawn(crate::test_runtime::with_crash_plan(
+            crash_plan,
+            async move {
+                let _in_flight = in_flight;
+                let mut context = cell.context.lock().await;
+                let result = call(&mut context).await;
+                cell.observe(&result);
+                result
+            },
+        ));
         match task.await {
             Ok(result) => result.map_err(CallError::Body),
             Err(failed) => match failed.try_into_panic() {
