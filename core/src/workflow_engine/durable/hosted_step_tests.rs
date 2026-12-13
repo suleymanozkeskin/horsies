@@ -93,6 +93,7 @@ impl AsyncTaskFn for InlineBody {
 
             let cancel_own = NoWait(CancelTaskRun {
                 run: TaskRunId::new(own_task_run),
+                expected: crate::operations::reads::ExpectedDefinition::Any,
                 scope: CancelScope::StopIfRunning,
                 command_id: CommandId::mint().expect("the clock is in range"),
                 reason: OperatorReason::new("a test".to_owned()).expect("a reason"),

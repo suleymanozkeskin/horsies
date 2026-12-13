@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::operations::reads::ExpectedDefinition;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -42,6 +43,7 @@ fn command_id() -> CommandId {
 fn facts() -> WorkflowCommandFacts {
     WorkflowCommandFacts {
         run: WorkflowRunId::new(Uuid::from_u128(1)),
+        expected: ExpectedDefinition::Any,
         command_id: command_id(),
         reason: reason(),
     }
@@ -96,6 +98,7 @@ fn the_record_of_each_run_command_names_its_operation_and_its_command_id() {
     let steps = EndingTaskPolicy::IncludeRunning;
     let cancel_task = CancelTaskRun {
         run: TaskRunId::new(Uuid::from_u128(1)),
+        expected: ExpectedDefinition::Any,
         scope: CancelScope::StopIfRunning,
         command_id: id,
         reason: reason(),

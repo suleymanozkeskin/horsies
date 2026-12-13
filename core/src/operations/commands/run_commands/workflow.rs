@@ -23,6 +23,7 @@ use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{command_record, command_site, issuer_of, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect, EndWindow, VersionNumber};
+use crate::operations::reads::check_workflow_run_target;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -377,6 +378,7 @@ impl RunCommand for RequestWorkflowEnd {
 impl RequestWorkflowEnd {
     async fn request(self, on: &Connected, mode: CallMode) -> Result<EndRequestRecorded, Failure> {
         let site = command_site(Self::CALL, self.lost_reply());
+        check_workflow_run_target(on, Self::CALL, self.facts.run, &self.facts.expected).await?;
         let pools = open_pools(on, &site)?;
         let log = on.statement_log();
         let target = match locate_workflow_run(pools.main(), log, self.facts.run.uuid()).await {

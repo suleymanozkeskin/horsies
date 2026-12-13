@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::operations::reads::ExpectedDefinition;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +59,7 @@ fn new_command() -> CommandId {
 fn facts(run: Uuid) -> WorkflowCommandFacts {
     WorkflowCommandFacts {
         run: WorkflowRunId::new(run),
+        expected: ExpectedDefinition::Any,
         command_id: new_command(),
         reason: reason(),
     }
@@ -66,6 +68,7 @@ fn facts(run: Uuid) -> WorkflowCommandFacts {
 fn cancel_task(run: Uuid, scope: CancelScope) -> CancelTaskRun {
     CancelTaskRun {
         run: TaskRunId::new(run),
+        expected: ExpectedDefinition::Any,
         scope,
         command_id: new_command(),
         reason: reason(),

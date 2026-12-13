@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::operations::reads::ExpectedDefinition;
 use std::time::Duration;
 
 use chrono::NaiveTime;
@@ -42,6 +43,7 @@ fn name(text: &str) -> RegisteredName {
 fn facts() -> WorkflowCommandFacts {
     WorkflowCommandFacts {
         run: WorkflowRunId::new(Uuid::from_u128(1)),
+        expected: ExpectedDefinition::Any,
         command_id: command_id(),
         reason: reason(),
     }
@@ -50,6 +52,7 @@ fn facts() -> WorkflowCommandFacts {
 fn cancel_task_run() -> CancelTaskRun {
     CancelTaskRun {
         run: TaskRunId::new(Uuid::from_u128(2)),
+        expected: ExpectedDefinition::Any,
         scope: CancelScope::StopIfRunning,
         command_id: command_id(),
         reason: reason(),
