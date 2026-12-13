@@ -68,14 +68,59 @@ pub struct WaitChangeAfter {
     pub max_wait: Duration,
 }
 
-/// `wait_published` of a workflow run: the value `value`, past `after`.
+/// `wait_published` of a workflow run with no token: the value `value` if it
+/// is published, else the first publish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitWorkflowPublished {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
     pub value: RegisteredName,
-    pub after: ChangeAfter,
     pub max_wait: Duration,
+}
+
+/// `wait_published` of a workflow run after a token: a newer publish of the
+/// value `value`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitWorkflowPublishedAfter {
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub value: RegisteredName,
+    pub after: ChangeToken,
+    pub max_wait: Duration,
+}
+
+/// What one published-value wait of a workflow run asks, with or without a
+/// token.
+struct PublishedWorkflowWait {
+    run: WorkflowRunId,
+    expected: ExpectedDefinition,
+    value: RegisteredName,
+    after: ChangeAfter,
+    max_wait: Duration,
+}
+
+impl From<WaitWorkflowPublished> for PublishedWorkflowWait {
+    fn from(op: WaitWorkflowPublished) -> Self {
+        Self {
+            run: op.run,
+            expected: op.expected,
+            value: op.value,
+            after: ChangeAfter::NotSeenYet,
+            max_wait: op.max_wait,
+        }
+    }
+}
+
+impl From<WaitWorkflowPublishedAfter> for PublishedWorkflowWait {
+    fn from(op: WaitWorkflowPublishedAfter) -> Self {
+        Self {
+            run: op.run,
+            expected: op.expected,
+            value: op.value,
+            after: ChangeAfter::Token(op.after),
+            max_wait: op.max_wait,
+        }
+    }
 }
 
 /// The refusals of `wait` of a workflow run.
@@ -98,8 +143,18 @@ const WAIT_CHANGE_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
     ]
 ];
 
-/// The refusals of `wait_published` of a workflow run.
+/// The refusals of `wait_published` of a workflow run with no token.
 const WAIT_PUBLISHED_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [
+        RefusalCode::ValueErased,
+        RefusalCode::DurationOutOfRange,
+        RefusalCode::PublishedValueNotDeclared,
+    ]
+];
+
+/// The refusals of `wait_published` of a workflow run after a token.
+const WAIT_PUBLISHED_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
     READ_REFUSAL_CODES,
     [
         RefusalCode::ValueErased,
@@ -290,7 +345,7 @@ async fn wait_change_after(
 
 async fn wait_workflow_published(
     on: &Connected,
-    op: WaitWorkflowPublished,
+    op: PublishedWorkflowWait,
 ) -> Result<WorkflowPublishedWaitAnswer, Failure> {
     let call = CallName::WaitPublished;
     let ctx = ReadContext::open(on, call)?;
@@ -420,7 +475,35 @@ impl CoreOperation for WaitWorkflowPublished {
         Box::pin(until_closed(
             on,
             Self::CALL,
-            wait_workflow_published(on, self),
+            wait_workflow_published(on, self.into()),
+        ))
+    }
+}
+
+impl sealed::Sealed for WaitWorkflowPublishedAfter {}
+
+impl CoreOperation for WaitWorkflowPublishedAfter {
+    const CALL: CallName = CallName::WaitPublished;
+    const REFUSALS: &'static [RefusalCode] = WAIT_PUBLISHED_AFTER_REFUSALS;
+    type Answer = WorkflowPublishedWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, WorkflowPublishedWaitAnswer> {
+        Box::pin(until_closed(
+            on,
+            Self::CALL,
+            wait_workflow_published(on, self.into()),
         ))
     }
 }

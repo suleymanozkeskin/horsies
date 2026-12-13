@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::connect::ProcessConnection;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::{OpenPools, PoolSettingsError};
 use crate::broker::process_listener::ProcessListener;
 use crate::core::value_codec::ValueCodec;
@@ -133,6 +134,7 @@ pub struct Connected {
     feed_saves: FeedPositionSaves,
     names: RegisteredNameCache,
     calls: CancellationToken,
+    sequencer_watch: Arc<FeedSequencerWatch>,
 }
 
 impl Connected {
@@ -149,7 +151,15 @@ impl Connected {
             feed_saves: FeedPositionSaves::of_design(),
             names: RegisteredNameCache::with_capacity(name_capacity),
             calls: CancellationToken::new(),
+            sequencer_watch: Arc::new(FeedSequencerWatch::new()),
         }
+    }
+
+    /// The memory of the oldest pending group of the feed sequencer, which
+    /// the health report reads. It belongs to this connection: a later health
+    /// read of the same client sees the group that an earlier one saw.
+    pub(crate) fn sequencer_watch(&self) -> &Arc<FeedSequencerWatch> {
+        &self.sequencer_watch
     }
 
     /// The pools that operations run on.

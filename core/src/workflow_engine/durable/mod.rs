@@ -22,6 +22,8 @@
 mod body_panic;
 #[cfg(test)]
 mod claim_fence_tests;
+#[cfg(test)]
+mod context_wire_tests;
 pub mod database_step;
 #[cfg(test)]
 mod end_cause_tests;
@@ -53,8 +55,9 @@ mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 mod step_retry;
+pub use step_retry::StepRetry;
 #[cfg(test)]
-pub use step_retry::{StepRetry, StepRetryPolicy};
+pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
 

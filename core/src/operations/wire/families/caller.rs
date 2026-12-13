@@ -1,0 +1,265 @@
+//! The calls inside a caller's transaction on the wire: v9 `send`,
+//! `send_batch`, `start`, `start_batch`, `rerun`, `rerun_keyed`, `signal`
+//! and `signal_or_start` of `app.transaction(conn)` and of
+//! `app.transaction(conn, database=name)`.
+//!
+//! A request is `{"database": ..., "call": <the request of the own-pool
+//! operation>}`: the call reads as the own-pool call does, and its database
+//! ([`database`]) says where its rows go. The answers are in [`answers`].
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+#![expect(
+    clippy::enum_variant_names,
+    reason = "the closed name set that wire_caller_family! makes has one variant for each \
+              caller operation type, and every such type ends in InCaller"
+)]
+
+pub mod answers;
+pub mod database;
+
+#[cfg(test)]
+mod tests;
+
+use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::signals::{SignalOrStartWorkflowInCaller, SignalWorkflowInCaller};
+use crate::operations::caller::task_send::{
+    RerunTaskRunInCaller, SendTaskBatchInCaller, SendTaskInCaller,
+};
+use crate::operations::caller::workflow_start::{
+    RerunWorkflowRunInCaller, StartWorkflowBatchInCaller, StartWorkflowInCaller,
+};
+use crate::operations::wire::families::sends::build::{self, CallContract};
+use crate::operations::wire::families::sends::requests::{
+    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
+    SignalOrStartWorkflowRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest,
+};
+use crate::operations::wire::operation::{
+    BuildContext, BuildFailure, BuildFuture, WireCallerOperation,
+};
+use crate::operations::CallerOperation;
+use crate::refusal::CallField;
+use crate::wire_request;
+use database::{resolve_database, CallerDatabaseWire, ResolvedDatabase};
+
+/// A call in the caller's transaction: the database of the caller's
+/// connection and the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InCaller<R> {
+    pub database: CallerDatabaseWire,
+    pub call: R,
+}
+
+wire_request!(InCaller<SendTaskRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: SendTaskRequest => CallField::Call,
+});
+
+wire_request!(InCaller<SendTaskBatchRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: SendTaskBatchRequest => CallField::Call,
+});
+
+wire_request!(InCaller<RerunTaskRunRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: RerunTaskRunRequest => CallField::Call,
+});
+
+wire_request!(InCaller<StartWorkflowRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: StartWorkflowRequest => CallField::Call,
+});
+
+wire_request!(InCaller<StartWorkflowBatchRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: StartWorkflowBatchRequest => CallField::Call,
+});
+
+wire_request!(InCaller<RerunWorkflowRunRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: RerunWorkflowRunRequest => CallField::Call,
+});
+
+wire_request!(InCaller<SignalWorkflowRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: SignalWorkflowRequest => CallField::Call,
+});
+
+wire_request!(InCaller<SignalOrStartWorkflowRequest> {
+    database: CallerDatabaseWire => CallField::Database,
+    call: SignalOrStartWorkflowRequest => CallField::Call,
+});
+
+/// The contract of the caller operation `O`.
+const fn contract_of<O: CallerOperation>() -> CallContract {
+    CallContract {
+        call: O::CALL,
+        refusals: O::REFUSALS,
+    }
+}
+
+/// The database that `wire` names for the client of `context`.
+fn database_of(
+    context: &BuildContext<'_>,
+    wire: &CallerDatabaseWire,
+) -> Result<ResolvedDatabase, BuildFailure> {
+    resolve_database(context.checked, wire).map_err(BuildFailure::Failed)
+}
+
+impl WireCallerOperation for SendTaskInCaller {
+    const NAME: &'static str = "send_task_in_caller";
+    type Request = InCaller<SendTaskRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let send = build::task_send(request.call, context).await?;
+            Ok(SendTaskInCaller::new(send, on.database, on.record_name))
+        })
+    }
+}
+
+impl WireCallerOperation for SendTaskBatchInCaller {
+    const NAME: &'static str = "send_task_batch_in_caller";
+    type Request = InCaller<SendTaskBatchRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let batch = build::task_send_batch(request.call, context).await?;
+            Ok(SendTaskBatchInCaller::new(
+                batch,
+                on.database,
+                on.record_name,
+            ))
+        })
+    }
+}
+
+impl WireCallerOperation for RerunTaskRunInCaller {
+    const NAME: &'static str = "rerun_task_run_in_caller";
+    type Request = InCaller<RerunTaskRunRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let rerun = build::task_rerun(request.call, context).await?;
+            Ok(RerunTaskRunInCaller::new(
+                rerun,
+                on.database,
+                on.record_name,
+            ))
+        })
+    }
+}
+
+impl WireCallerOperation for StartWorkflowInCaller {
+    const NAME: &'static str = "start_workflow_in_caller";
+    type Request = InCaller<StartWorkflowRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let prepared =
+                build::workflow_start(request.call, context, contract_of::<Self>()).await?;
+            Ok(StartWorkflowInCaller::new(
+                prepared,
+                on.database,
+                on.record_name,
+            ))
+        })
+    }
+}
+
+impl WireCallerOperation for StartWorkflowBatchInCaller {
+    const NAME: &'static str = "start_workflow_batch_in_caller";
+    type Request = InCaller<StartWorkflowBatchRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let prepared =
+                build::workflow_start_batch(request.call, context, contract_of::<Self>()).await?;
+            Ok(StartWorkflowBatchInCaller::new(
+                prepared,
+                on.database,
+                on.record_name,
+            ))
+        })
+    }
+}
+
+impl WireCallerOperation for RerunWorkflowRunInCaller {
+    const NAME: &'static str = "rerun_workflow_run_in_caller";
+    type Request = InCaller<RerunWorkflowRunRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let rerun = build::workflow_rerun(request.call, context, contract_of::<Self>()).await?;
+            Ok(RerunWorkflowRunInCaller::new(
+                rerun,
+                on.database,
+                on.record_name,
+            ))
+        })
+    }
+}
+
+impl WireCallerOperation for SignalWorkflowInCaller {
+    const NAME: &'static str = "signal_workflow_in_caller";
+    type Request = InCaller<SignalWorkflowRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let signal = build::signal(request.call, context, contract_of::<Self>()).await?;
+            let held = match on.database {
+                CallerDatabase::Horsies => {
+                    SignalWorkflowInCaller::on_horsies(signal, on.record_name)
+                }
+                CallerDatabase::App(outbox) => SignalWorkflowInCaller::on_outbox(signal, outbox),
+            };
+            held.map_err(BuildFailure::Refused)
+        })
+    }
+}
+
+impl WireCallerOperation for SignalOrStartWorkflowInCaller {
+    const NAME: &'static str = "signal_or_start_workflow_in_caller";
+    type Request = InCaller<SignalOrStartWorkflowRequest>;
+
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let on = database_of(context, &request.database)?;
+            let call = build::signal_or_start(request.call, context, contract_of::<Self>()).await?;
+            let held = match on.database {
+                CallerDatabase::Horsies => {
+                    SignalOrStartWorkflowInCaller::on_horsies(call, on.record_name)
+                }
+                CallerDatabase::App(outbox) => {
+                    SignalOrStartWorkflowInCaller::on_outbox(call, outbox)
+                }
+            };
+            held.map_err(BuildFailure::Refused)
+        })
+    }
+}
+
+crate::wire_caller_family!(
+    SendTaskInCaller,
+    SendTaskBatchInCaller,
+    RerunTaskRunInCaller,
+    StartWorkflowInCaller,
+    StartWorkflowBatchInCaller,
+    RerunWorkflowRunInCaller,
+    SignalWorkflowInCaller,
+    SignalOrStartWorkflowInCaller,
+);

@@ -145,6 +145,11 @@ pub enum StoredWhat {
 pub enum ContractDefect {
     /// A terminalization statement broke its wire contract.
     TerminalizationContract,
+    /// A request type of the wire refused a value and named no argument of the
+    /// call.
+    WireValueRefusedWithoutField,
+    /// An answer of an operation does not write as the shape that it states.
+    WireAnswerNotWritable,
     /// A staged history row broke its read contract.
     HistoryReadContract,
     /// A claim, release or settle row broke its row contract.
@@ -237,6 +242,9 @@ pub enum ContractDefect {
     /// A command id that the database holds for another command was used
     /// again: ids are minted for one command each.
     CommandIdReused,
+    /// A call needs a pool on a separate app database (the answer of a call
+    /// deferred into its outbox), and the connected client holds none.
+    AppDatabasePoolNotHeld,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:

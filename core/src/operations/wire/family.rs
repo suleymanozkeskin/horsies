@@ -1,0 +1,91 @@
+//! The macro that declares one family of operations: its closed name set, its
+//! schemas and its run function.
+
+/// Declares a family of client operations.
+///
+/// Generates, in the invoking module: `Name` (one variant for each operation),
+/// `Name::of_text`, `SCHEMAS`, and `run` (the exhaustive match of the names).
+#[macro_export]
+macro_rules! wire_family {
+    ($( $op:ident ),* $(,)?) => {
+        /// The operations of this family, by wire name.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Name { $( $op ),* }
+
+        impl Name {
+            const TEXTS: &'static [(&'static str, Name)] = &[
+                $( (<$op as $crate::operations::wire::operation::WireOperation>::NAME, Name::$op) ),*
+            ];
+
+            /// The operation of the wire name `text`, when this family has it.
+            pub(crate) fn of_text(text: &str) -> Option<Self> {
+                Self::TEXTS
+                    .iter()
+                    .find(|(name, _)| *name == text)
+                    .map(|(_, operation)| *operation)
+            }
+        }
+
+        /// The schema of every operation of this family.
+        pub(crate) const SCHEMAS: &[$crate::operations::wire::schema::OperationSchema] = &[
+            $( $crate::operations::wire::schema::OperationSchema::of_client::<$op>(stringify!($op)) ),*
+        ];
+
+        /// Runs the operation `name` for the call.
+        pub(crate) async fn run(
+            name: Name,
+            call: $crate::operations::wire::run::WireRequest<'_>,
+        ) -> Result<
+            $crate::operations::wire::operation::WireAnswer,
+            $crate::refusal::Refusal,
+        > {
+            match name {
+                $( Name::$op => $crate::operations::wire::run::run_one::<$op>(call).await ),*
+            }
+        }
+    };
+}
+
+/// Declares a family of operations in the caller's transaction.
+#[macro_export]
+macro_rules! wire_caller_family {
+    ($( $op:ident ),* $(,)?) => {
+        /// The operations of this family, by wire name.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Name { $( $op ),* }
+
+        impl Name {
+            const TEXTS: &'static [(&'static str, Name)] = &[
+                $( (<$op as $crate::operations::wire::operation::WireCallerOperation>::NAME, Name::$op) ),*
+            ];
+
+            /// The operation of the wire name `text`, when this family has it.
+            pub(crate) fn of_text(text: &str) -> Option<Self> {
+                Self::TEXTS
+                    .iter()
+                    .find(|(name, _)| *name == text)
+                    .map(|(_, operation)| *operation)
+            }
+        }
+
+        /// The schema of every operation of this family.
+        pub(crate) const SCHEMAS: &[$crate::operations::wire::schema::OperationSchema] = &[
+            $( $crate::operations::wire::schema::OperationSchema::of_caller::<$op>(stringify!($op)) ),*
+        ];
+
+        /// Runs the operation `name` for the call, on the caller's
+        /// transaction `caller`.
+        pub(crate) async fn run<T: $crate::client::CallerTransaction>(
+            name: Name,
+            call: $crate::operations::wire::run::WireRequest<'_>,
+            caller: &mut T,
+        ) -> Result<
+            $crate::operations::wire::operation::WireAnswer,
+            $crate::refusal::Refusal,
+        > {
+            match name {
+                $( Name::$op => $crate::operations::wire::run::run_one_caller::<$op, T>(call, caller).await ),*
+            }
+        }
+    };
+}

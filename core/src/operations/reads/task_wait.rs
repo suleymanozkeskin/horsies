@@ -56,14 +56,58 @@ pub struct WaitTaskRun {
     pub max_wait: Duration,
 }
 
-/// `wait_published` of a task run: the value `value`, past `after`.
+/// `wait_published` of a task run with no token: the value `value` if it is
+/// published, else the first publish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitTaskPublished {
     pub run: TaskRunId,
     pub expected: ExpectedDefinition,
     pub value: RegisteredName,
-    pub after: ChangeAfter,
     pub max_wait: Duration,
+}
+
+/// `wait_published` of a task run after a token: a newer publish of the value
+/// `value`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitTaskPublishedAfter {
+    pub run: TaskRunId,
+    pub expected: ExpectedDefinition,
+    pub value: RegisteredName,
+    pub after: ChangeToken,
+    pub max_wait: Duration,
+}
+
+/// What one published-value wait of a task run asks, with or without a token.
+struct PublishedTaskWait {
+    run: TaskRunId,
+    expected: ExpectedDefinition,
+    value: RegisteredName,
+    after: ChangeAfter,
+    max_wait: Duration,
+}
+
+impl From<WaitTaskPublished> for PublishedTaskWait {
+    fn from(op: WaitTaskPublished) -> Self {
+        Self {
+            run: op.run,
+            expected: op.expected,
+            value: op.value,
+            after: ChangeAfter::NotSeenYet,
+            max_wait: op.max_wait,
+        }
+    }
+}
+
+impl From<WaitTaskPublishedAfter> for PublishedTaskWait {
+    fn from(op: WaitTaskPublishedAfter) -> Self {
+        Self {
+            run: op.run,
+            expected: op.expected,
+            value: op.value,
+            after: ChangeAfter::Token(op.after),
+            max_wait: op.max_wait,
+        }
+    }
 }
 
 /// `wait_output`: the output chunks of a task run after the chunk `after`
@@ -82,8 +126,18 @@ const WAIT_REFUSALS: &[RefusalCode] = refusal_set![
     [RefusalCode::ValueErased, RefusalCode::DurationOutOfRange]
 ];
 
-/// The refusals of `wait_published` of a task run.
+/// The refusals of `wait_published` of a task run with no token.
 const WAIT_PUBLISHED_REFUSALS: &[RefusalCode] = refusal_set![
+    READ_REFUSAL_CODES,
+    [
+        RefusalCode::ValueErased,
+        RefusalCode::DurationOutOfRange,
+        RefusalCode::PublishedValueNotDeclared,
+    ]
+];
+
+/// The refusals of `wait_published` of a task run after a token.
+const WAIT_PUBLISHED_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
     READ_REFUSAL_CODES,
     [
         RefusalCode::ValueErased,
@@ -185,7 +239,7 @@ fn count_to_pass(after: ChangeAfter, run: TaskRunId, value_name_id: i32) -> Resu
 
 async fn wait_task_published(
     on: &Connected,
-    op: WaitTaskPublished,
+    op: PublishedTaskWait,
 ) -> Result<TaskPublishedWaitAnswer, Failure> {
     let call = CallName::WaitPublished;
     let ctx = ReadContext::open(on, call)?;
@@ -421,7 +475,39 @@ impl CoreOperation for WaitTaskPublished {
         on: &'a Connected,
         _mode: CallMode,
     ) -> OperationFuture<'a, TaskPublishedWaitAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_task_published(on, self)))
+        Box::pin(until_closed(
+            on,
+            Self::CALL,
+            wait_task_published(on, self.into()),
+        ))
+    }
+}
+
+impl sealed::Sealed for WaitTaskPublishedAfter {}
+
+impl CoreOperation for WaitTaskPublishedAfter {
+    const CALL: CallName = CallName::WaitPublished;
+    const REFUSALS: &'static [RefusalCode] = WAIT_PUBLISHED_AFTER_REFUSALS;
+    type Answer = TaskPublishedWaitAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, TaskPublishedWaitAnswer> {
+        Box::pin(until_closed(
+            on,
+            Self::CALL,
+            wait_task_published(on, self.into()),
+        ))
     }
 }
 

@@ -1,0 +1,415 @@
+//! The answers of the sends, the starts, the reruns and the signals on the
+//! wire. Each record mirrors the answer of the core one member for one field;
+//! an enum is a tagged union whose member `kind` names the variant.
+//!
+//! v9 reads them as `Sent` and `Started` (`run`, `replayed`), `BatchSent`,
+//! `Repaired` (the `copy` of a repeat), `SignalSent` and `SignaledOrStarted`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+
+use crate::broker::enqueue_task::{
+    SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
+};
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::RunEndKind;
+use crate::core::defaults::BATCH_ITEM_MAXIMUM;
+use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
+use crate::operations::wire::scalars::{Decimal, Int, Items};
+use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::{
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, StoredWhat,
+    TaskRunId, WorkflowRunId,
+};
+use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
+use crate::workflow_engine::start_statement::{
+    StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
+};
+use crate::{wire_answer, wire_union};
+
+/// The lowest `integer` (`int4`) of PostgreSQL, a JSON integer.
+pub(crate) const INT4_LOWEST: i64 = i32::MIN as i64;
+/// The highest `integer` (`int4`) of PostgreSQL.
+pub(crate) const INT4_HIGHEST: i64 = i32::MAX as i64;
+/// The highest `smallint` (`int2`) of PostgreSQL.
+pub(crate) const INT2_HIGHEST: i64 = i16::MAX as i64;
+/// The highest count that a `u32` holds.
+pub(crate) const U32_HIGHEST: i64 = u32::MAX as i64;
+
+/// An `integer` id of a registry row or a route.
+pub(crate) type Int4 = Int<INT4_LOWEST, INT4_HIGHEST>;
+/// A `bigint` (a sequence number, a transaction id): decimal text.
+pub(crate) type Int8 = Decimal<{ i64::MIN }, { i64::MAX }>;
+/// A retention class id (`smallint`, from 1).
+pub(crate) type ClassId = Int<1, INT2_HIGHEST>;
+/// A count of a batch.
+pub(crate) type BatchCount = Int<0, { BATCH_ITEM_MAXIMUM as i64 }>;
+
+/// A closed enum whose variants carry no data: a tagged union whose variants
+/// have no members. States the shape and the writer once.
+macro_rules! unit_union {
+    ($ty:ty, { $( $variant:path => $tag:literal ),+ $(,)? }) => {
+        impl $crate::operations::wire::shape::WireShape for $ty {
+            const SHAPE: $crate::operations::wire::shape::WireType =
+                $crate::operations::wire::shape::WireType::Tagged {
+                    tag: "kind",
+                    variants: &[
+                        $( $crate::operations::wire::shape::WireVariant {
+                            tag: $tag,
+                            fields: &[],
+                        } ),+
+                    ],
+                };
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $ty {
+            fn write(
+                &self,
+                _out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                let tag = match self {
+                    $( $variant => $tag ),+
+                };
+                serde_json::json!({ "kind": tag })
+            }
+        }
+    };
+}
+
+pub(crate) use unit_union;
+
+/// Raises the defect of an answer that holds a value that its type cannot
+/// write: a refusal inside an answer, which `apply` turns into an error.
+pub(crate) fn raise_unwritable() -> ! {
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::Dispatch),
+        cause: DefectCause::ContractBroken {
+            what: ContractDefect::WireAnswerNotWritable,
+        },
+    }
+    .raise()
+}
+
+/// The end kind of a stored code (`horsies_idempotency_keys.end_kind`).
+/// A code outside the closed set is the defect `StoredValueCorrupt`.
+pub(crate) fn stored_end(code: Option<i16>) -> Option<RunEndKind> {
+    code.map(|code| match RunEndKind::from_db_code(code) {
+        Some(end) => end,
+        None => HorsiesDefect {
+            subject: DefectSubject::Component(CoreComponent::Conversion),
+            cause: DefectCause::StoredValueCorrupt {
+                what: StoredWhat::RowShape,
+            },
+        }
+        .raise(),
+    })
+}
+
+wire_union!(SendLimitDisposition, "kind", {
+    SendLimitDisposition::Unlimited => "unlimited" {},
+    SendLimitDisposition::HoldsPlace { run_limit_id, may_run_from } => "holds_place" {
+        run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
+        may_run_from: DateTime<Utc> = *may_run_from,
+    },
+    SendLimitDisposition::WaitingForPlace { run_limit_id, wait_seq } => "waiting_for_place" {
+        run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
+        wait_seq: Int8 = Decimal(*wait_seq),
+    },
+    SendLimitDisposition::ArrivesWhenDue { run_limit_id, arrives_at } => "arrives_when_due" {
+        run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
+        arrives_at: DateTime<Utc> = *arrives_at,
+    },
+});
+
+wire_union!(StartLimitDisposition, "kind", {
+    StartLimitDisposition::Unlimited => "unlimited" {},
+    StartLimitDisposition::HoldsPlace { run_limit_id, may_run_from } => "holds_place" {
+        run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
+        may_run_from: DateTime<Utc> = *may_run_from,
+    },
+    StartLimitDisposition::WaitingForPlace { run_limit_id, wait_seq } => "waiting_for_place" {
+        run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
+        wait_seq: Int8 = Decimal(*wait_seq),
+    },
+    StartLimitDisposition::ArrivesWhenDue { run_limit_id, arrives_at } => "arrives_when_due" {
+        run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
+        arrives_at: DateTime<Utc> = *arrives_at,
+    },
+});
+
+wire_union!(SendItemOutcome, "kind", {
+    SendItemOutcome::Sent { task_run_id, due_at, deadline, route_id, limit } => "sent" {
+        run: TaskRunId = TaskRunId::new(*task_run_id),
+        due_at: DateTime<Utc> = *due_at,
+        deadline: Option<DateTime<Utc>> = *deadline,
+        route_id: Int4 = Int(i64::from(*route_id)),
+        limit: SendLimitDisposition = *limit,
+    },
+    SendItemOutcome::Replayed { task_run_id, end_kind, kept_until } => "replayed" {
+        run: TaskRunId = TaskRunId::new(*task_run_id),
+        end: Option<RunEndKind> = stored_end(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+});
+
+wire_answer!(SendTaskAnswer {
+    item: SendItemOutcome = |answer| answer.item.clone(),
+});
+
+wire_answer!(SendTaskBatchAnswer {
+    items: Items<SendItemOutcome, BATCH_ITEM_MAXIMUM> = |answer| Items(answer.items.clone()),
+});
+
+unit_union!(WorkflowForm, {
+    WorkflowForm::Graph => "graph",
+    WorkflowForm::DurableFunction => "durable_function",
+});
+
+wire_union!(StartWorkflowItemOutcome, "kind", {
+    StartWorkflowItemOutcome::Started {
+        workflow_run_id, workflow_version_id, version, form, due_at, deadline, route_id, limit,
+    } => "started" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        workflow_version_id: Int4 = Int(i64::from(*workflow_version_id)),
+        version: Int<1, INT2_HIGHEST> = Int(i64::from(*version)),
+        form: WorkflowForm = *form,
+        due_at: DateTime<Utc> = *due_at,
+        deadline: Option<DateTime<Utc>> = *deadline,
+        route_id: Int4 = Int(i64::from(*route_id)),
+        limit: StartLimitDisposition = *limit,
+    },
+    StartWorkflowItemOutcome::Replayed { workflow_run_id, end_kind, kept_until } => "replayed" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        end: Option<RunEndKind> = stored_end(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+});
+
+wire_answer!(StartWorkflowAnswer {
+    item: StartWorkflowItemOutcome = |answer| answer.item.clone(),
+});
+
+wire_answer!(StartWorkflowBatchAnswer {
+    items: Items<StartWorkflowItemOutcome, BATCH_ITEM_MAXIMUM> =
+        |answer| Items(answer.items.clone()),
+});
+
+unit_union!(CopyOutcome, {
+    CopyOutcome::FirstCopy => "first_copy",
+    CopyOutcome::FirstCallHadCommitted => "first_call_had_committed",
+    CopyOutcome::RepeatCommittedIt => "repeat_committed_it",
+});
+
+wire_answer!(Answered<StartWorkflowAnswer> {
+    answer: StartWorkflowAnswer = |answered| answered.answer.clone(),
+    copy: CopyOutcome = |answered| answered.copy,
+});
+
+wire_answer!(Answered<StartWorkflowBatchAnswer> {
+    answer: StartWorkflowBatchAnswer = |answered| answered.answer.clone(),
+    copy: CopyOutcome = |answered| answered.copy,
+});
+
+wire_answer!(Answered<WorkflowRerunAnswer> {
+    answer: WorkflowRerunAnswer = |answered| answered.answer.clone(),
+    copy: CopyOutcome = |answered| answered.copy,
+});
+
+/// A task rerun that ran: the answer of `RerunTaskRun` and of its repeat.
+/// `apply` turns a refused rerun into a refusal of the call, so an answer
+/// never holds `TaskRerunAnswer::Refused`.
+#[derive(Debug, Clone, Copy)]
+enum TaskRerunRan {
+    Enqueued {
+        command_id: uuid::Uuid,
+        new_task_run_id: uuid::Uuid,
+        source_task_run_id: uuid::Uuid,
+        rerun_root_task_run_id: uuid::Uuid,
+        due_at: DateTime<Utc>,
+        deadline: Option<DateTime<Utc>>,
+        route_id: i32,
+        limit: SendLimitDisposition,
+    },
+    KeyReplayed {
+        command_id: uuid::Uuid,
+        existing_task_run_id: uuid::Uuid,
+        source_task_run_id: uuid::Uuid,
+        rerun_root_task_run_id: uuid::Uuid,
+        end_kind: Option<i16>,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    AlreadyApplied {
+        command_id: uuid::Uuid,
+        new_task_run_id: uuid::Uuid,
+        source_task_run_id: uuid::Uuid,
+        rerun_root_task_run_id: uuid::Uuid,
+        replayed: bool,
+    },
+}
+
+/// The rerun of `answer` that ran. A refused answer raises the defect
+/// `WireAnswerNotWritable`.
+fn ran(answer: &TaskRerunAnswer) -> TaskRerunRan {
+    match *answer {
+        TaskRerunAnswer::Enqueued {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+        } => TaskRerunRan::Enqueued {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+        },
+        TaskRerunAnswer::KeyReplayed {
+            command_id,
+            existing_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            end_kind,
+            kept_until,
+        } => TaskRerunRan::KeyReplayed {
+            command_id,
+            existing_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            end_kind,
+            kept_until,
+        },
+        TaskRerunAnswer::AlreadyApplied {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            replayed,
+        } => TaskRerunRan::AlreadyApplied {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            replayed,
+        },
+        TaskRerunAnswer::Refused(_) => raise_unwritable(),
+    }
+}
+
+wire_union!(TaskRerunRan, "kind", {
+    TaskRerunRan::Enqueued {
+        command_id, new_task_run_id, source_task_run_id, rerun_root_task_run_id, due_at, deadline,
+        route_id, limit,
+    } => "enqueued" {
+        command_id: uuid::Uuid = *command_id,
+        run: TaskRunId = TaskRunId::new(*new_task_run_id),
+        source: TaskRunId = TaskRunId::new(*source_task_run_id),
+        rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
+        due_at: DateTime<Utc> = *due_at,
+        deadline: Option<DateTime<Utc>> = *deadline,
+        route_id: Int4 = Int(i64::from(*route_id)),
+        limit: SendLimitDisposition = *limit,
+    },
+    TaskRerunRan::KeyReplayed {
+        command_id, existing_task_run_id, source_task_run_id, rerun_root_task_run_id, end_kind,
+        kept_until,
+    } => "key_replayed" {
+        command_id: uuid::Uuid = *command_id,
+        run: TaskRunId = TaskRunId::new(*existing_task_run_id),
+        source: TaskRunId = TaskRunId::new(*source_task_run_id),
+        rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
+        end: Option<RunEndKind> = stored_end(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+    TaskRerunRan::AlreadyApplied {
+        command_id, new_task_run_id, source_task_run_id, rerun_root_task_run_id, replayed,
+    } => "already_applied" {
+        command_id: uuid::Uuid = *command_id,
+        run: TaskRunId = TaskRunId::new(*new_task_run_id),
+        source: TaskRunId = TaskRunId::new(*source_task_run_id),
+        rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
+        replayed: bool = *replayed,
+    },
+});
+
+impl WireShape for TaskRerunAnswer {
+    const SHAPE: WireType = TaskRerunRan::SHAPE;
+}
+
+impl WriteWire for TaskRerunAnswer {
+    fn write(&self, out: &mut WireOut) -> serde_json::Value {
+        ran(self).write(out)
+    }
+}
+
+wire_union!(WorkflowRerunAnswer, "kind", {
+    WorkflowRerunAnswer::Started { workflow_run_id, rerun_root_workflow_run_id, due_at, limit } =>
+        "started" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        rerun_root: WorkflowRunId = WorkflowRunId::new(*rerun_root_workflow_run_id),
+        due_at: DateTime<Utc> = *due_at,
+        limit: StartLimitDisposition = *limit,
+    },
+    WorkflowRerunAnswer::KeyReplayed { workflow_run_id, end_kind, kept_until } => "key_replayed" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        end: Option<RunEndKind> = stored_end(*end_kind),
+        kept_until: Option<DateTime<Utc>> = *kept_until,
+    },
+    WorkflowRerunAnswer::AlreadyApplied { workflow_run_id } => "already_applied" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+    },
+});
+
+unit_union!(SignalDelivery, {
+    SignalDelivery::Delivered => "delivered",
+    SignalDelivery::Buffered => "buffered",
+});
+
+wire_union!(SignalSendAnswer, "kind", {
+    SignalSendAnswer::Accepted { signal_seq, delivery, buffered } => "accepted" {
+        signal_seq: Int8 = Decimal(*signal_seq),
+        delivery: SignalDelivery = *delivery,
+        buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
+    },
+    SignalSendAnswer::AlreadyApplied { signal_seq, delivery } => "already_applied" {
+        signal_seq: Int8 = Decimal(*signal_seq),
+        delivery: SignalDelivery = *delivery,
+    },
+    SignalSendAnswer::Duplicate { signal_seq } => "duplicate" {
+        signal_seq: Int8 = Decimal(*signal_seq),
+    },
+});
+
+wire_union!(SignalOrStartAnswer, "kind", {
+    SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id, signal_seq, delivery, buffered, limit,
+    } => "started_with_signal" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        signal_seq: Int8 = Decimal(*signal_seq),
+        delivery: SignalDelivery = *delivery,
+        buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
+        limit: StartLimitDisposition = *limit,
+    },
+    SignalOrStartAnswer::SignaledOpenRun { workflow_run_id, retention_class_id, signal } =>
+        "signaled_open_run" {
+        run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        retention_class_id: ClassId = Int(i64::from(*retention_class_id)),
+        signal: SignalSendAnswer = *signal,
+    },
+});

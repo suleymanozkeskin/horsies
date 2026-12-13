@@ -1,0 +1,358 @@
+//! The queue and run limit operations on the wire: v9 `queues.state`,
+//! `queues.pause`, `queues.resume`, `limits.set_max_open`, `limits.state` and
+//! `limits.list_runs`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::values::{
+    build_refused, named, new_command_id, refused_as, tag_of, NameArgs, NamedCommandArgs, PageSize,
+    TAG,
+};
+use crate::broker::ops::limits::{
+    LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsPage, LimitRunsRequest,
+    LimitRunsRequestError, LimitStanding, LimitedRun,
+};
+use crate::broker::ops::list_runs::RunSummary;
+use crate::broker::registries::RunLimitWhenFull;
+use crate::broker::repeat::FeedPositionText;
+use crate::catalog::InvalidCallCode;
+use crate::core::defaults::{PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
+use crate::operations::commands::support::page_field;
+use crate::operations::commands::types::{CommandEffect, MaxOpen, OperatorReason};
+use crate::operations::commands::{
+    ListLimitRuns, MaxOpenChanged, PauseQueue, QueueClaiming, QueueState, ReadLimitState,
+    ReadQueueState, ResumeQueue, RunLimitState, SetMaxOpen,
+};
+use crate::operations::wire::operation::{
+    built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
+};
+use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
+use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
+use crate::operations::wire::shared::{count_text, cursor_text, INT8_MAXIMUM};
+use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId};
+use crate::{wire_answer, wire_choice, wire_request, wire_union};
+
+impl WireOperation for ReadQueueState {
+    const NAME: &'static str = "read_queue_state";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    type Request = NameArgs;
+
+    fn build<'a>(request: NameArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        built(ReadQueueState {
+            queue: request.name,
+        })
+    }
+}
+
+/// States a command on one queue: `pause`, `resume`.
+macro_rules! queue_command {
+    ($op:ident, $name:literal) => {
+        impl WireOperation for $op {
+            const NAME: &'static str = $name;
+            const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+            type Request = NamedCommandArgs;
+
+            fn build<'a>(
+                request: NamedCommandArgs,
+                context: &'a BuildContext<'a>,
+            ) -> BuildFuture<'a, Self> {
+                Box::pin(async move {
+                    let subject = named(NameKind::Queue, &request.name);
+                    let command_id = new_command_id::<Self>(&subject, context).await?;
+                    Ok($op {
+                        queue: request.name,
+                        command_id,
+                        reason: request.reason,
+                    })
+                })
+            }
+        }
+    };
+}
+
+queue_command!(PauseQueue, "pause_queue");
+queue_command!(ResumeQueue, "resume_queue");
+
+wire_union!(QueueClaiming, "code", {
+    QueueClaiming::Claiming => "CLAIMING" {},
+    QueueClaiming::Paused { paused_at } => "PAUSED" { paused_at: DateTime<Utc> = *paused_at },
+});
+
+wire_answer!(QueueState {
+    state: QueueClaiming = |answer| answer.claiming,
+    waiting: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.waiting),
+    claimed: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.claimed),
+});
+
+/// The arguments of `set_max_open`.
+pub struct SetMaxOpenArgs {
+    name: RegisteredName,
+    max_open: MaxOpen,
+    reason: OperatorReason,
+}
+
+wire_request!(SetMaxOpenArgs {
+    name: RegisteredName => CallField::Name,
+    max_open: MaxOpen => CallField::MaxOpen,
+    reason: OperatorReason => CallField::Reason,
+});
+
+impl WireOperation for SetMaxOpen {
+    const NAME: &'static str = "set_max_open";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    type Request = SetMaxOpenArgs;
+
+    fn build<'a>(request: SetMaxOpenArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        Box::pin(async move {
+            let subject = named(NameKind::RunLimit, &request.name);
+            let command_id = new_command_id::<Self>(&subject, context).await?;
+            Ok(SetMaxOpen {
+                limit: request.name,
+                max_open: request.max_open,
+                command_id,
+                reason: request.reason,
+            })
+        })
+    }
+}
+
+wire_answer!(MaxOpenChanged {
+    max_open: MaxOpen = |answer| answer.max_open,
+    holders_above: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.holders_above),
+    effect: CommandEffect = |answer| answer.effect,
+});
+
+impl WireOperation for ReadLimitState {
+    const NAME: &'static str = "read_limit_state";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    type Request = NameArgs;
+
+    fn build<'a>(request: NameArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        built(ReadLimitState {
+            limit: request.name,
+        })
+    }
+}
+
+wire_choice!(RunLimitWhenFull {
+    RunLimitWhenFull::Wait => "WAIT",
+    RunLimitWhenFull::Refuse => "REFUSE",
+});
+
+// The core holds no `initial_max_open`: the client joins it from the run
+// limit of its definitions.
+wire_answer!(RunLimitState {
+    max_open: MaxOpen = |answer| answer.max_open,
+    when_full: RunLimitWhenFull = |answer| answer.when_full,
+});
+
+wire_choice!(LimitRole {
+    LimitRole::HoldsPlace => "HOLDS_PLACE",
+    LimitRole::WaitsForPlace => "WAITS_FOR_PLACE",
+});
+
+/// Which keys of a run limit a list reads (v9 `key`): every key, the value
+/// of the input field that keys the limit (a user value in a slot: a JSON
+/// text or integer), the runs of one creating run, or the runs created
+/// outside any run.
+pub struct LimitKeyArgs(LimitKeyFilter);
+
+impl WireShape for LimitKeyArgs {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: TAG,
+        variants: &[
+            WireVariant {
+                tag: "every_key",
+                fields: &[],
+            },
+            WireVariant {
+                tag: "input_value",
+                fields: &[WireField {
+                    name: "value",
+                    ty: <UserJson as WireShape>::SHAPE,
+                    presence: Presence::Required,
+                }],
+            },
+            WireVariant {
+                tag: "creating_run",
+                fields: &[WireField {
+                    name: "run",
+                    ty: <RunId as WireShape>::SHAPE,
+                    presence: Presence::Required,
+                }],
+            },
+            WireVariant {
+                tag: "created_by_no_run",
+                fields: &[],
+            },
+        ],
+    };
+}
+
+/// The key value of the user value `json`: a JSON text or an integer.
+///
+/// Errors: `INPUT_REFUSED` for another JSON value; `COUNT_OUT_OF_RANGE` for
+/// an integer outside 64 bits.
+fn key_value_of(from: &Reader<'_>, json: &Value) -> Result<LimitKeyValue, ReadFailure> {
+    let refused = |code, detail: &str| refused_as(from, (code, CallField::Key), detail);
+    match json {
+        Value::String(text) => Ok(LimitKeyValue::Text(text.clone())),
+        Value::Number(number) => match number.as_i64() {
+            Some(int) => Ok(LimitKeyValue::Int(int)),
+            None => Err(refused(
+                InvalidCallCode::CountOutOfRange,
+                "a key is a text or an integer of 64 bits",
+            )),
+        },
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => Err(refused(
+            InvalidCallCode::InputRefused,
+            "a key is a text or an integer",
+        )),
+    }
+}
+
+impl ReadWire for LimitKeyArgs {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let (tag, at) = tag_of(from)?;
+        let filter = match tag {
+            "every_key" => {
+                from.only_members(&[TAG])?;
+                LimitKeyFilter::EveryKey
+            }
+            "input_value" => {
+                from.only_members(&[TAG, "value"])?;
+                let value: UserJson = read_member(from, "value", CallField::Key)?;
+                let json = serde_json::from_slice::<Value>(&value.0).map_err(|error| {
+                    refused_as(from, (InvalidCallCode::InputRefused, CallField::Key), error)
+                })?;
+                LimitKeyFilter::InputValue(key_value_of(from, &json)?)
+            }
+            "creating_run" => {
+                from.only_members(&[TAG, "run"])?;
+                let run: RunId = read_member(from, "run", CallField::Key)?;
+                LimitKeyFilter::CreatingRun(run_uuid(run))
+            }
+            "created_by_no_run" => {
+                from.only_members(&[TAG])?;
+                LimitKeyFilter::CreatedByNoRun
+            }
+            _ => return Err(at.shape(ShapeCause::VariantUnknown)),
+        };
+        Ok(Self(filter))
+    }
+}
+
+/// The id of a run of either kind.
+fn run_uuid(run: RunId) -> Uuid {
+    match run {
+        RunId::Task(id) => id.uuid(),
+        RunId::Workflow(id) => id.uuid(),
+    }
+}
+
+/// The cursor of the next page of a limit run list: its text form.
+pub struct LimitRunsAfter(LimitRunsCursor);
+
+impl WireShape for LimitRunsAfter {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TEXT_FORM_MAX_PAGE_CURSOR,
+    };
+}
+
+impl ReadWire for LimitRunsAfter {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?.0;
+        LimitRunsCursor::parse(&text).map(Self).map_err(|refused| {
+            refused_as(
+                from,
+                (refused.invalid_call_code(), CallField::After),
+                refused,
+            )
+        })
+    }
+}
+
+/// The arguments of `list_runs`.
+pub struct LimitRunsArgs {
+    name: RegisteredName,
+    key: LimitKeyArgs,
+    role: Option<LimitRole>,
+    page_size: PageSize,
+    after: Option<LimitRunsAfter>,
+}
+
+wire_request!(LimitRunsArgs {
+    name: RegisteredName => CallField::Name,
+    key: LimitKeyArgs => CallField::Key,
+    role: Option<LimitRole> => CallField::Role,
+    page_size: PageSize => CallField::PageSize,
+    after: Option<LimitRunsAfter> => CallField::After,
+});
+
+/// The refusal of a page request that its constructor refused.
+fn request_refused(error: &LimitRunsRequestError) -> Failure {
+    let (code, field) = match error {
+        LimitRunsRequestError::Page(page) => (page.invalid_call_code(), page_field(page)),
+        LimitRunsRequestError::NameOutOfRange { .. } => {
+            (InvalidCallCode::NameInvalid, CallField::Name)
+        }
+    };
+    Failure::refused(RefusalKind::InvalidCall { code, field }, &error.to_string())
+}
+
+impl WireOperation for ListLimitRuns {
+    const NAME: &'static str = "list_limit_runs";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    type Request = LimitRunsArgs;
+
+    fn build<'a>(request: LimitRunsArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        let page = LimitRunsRequest::new(
+            request.name.as_str(),
+            request.key.0,
+            request.role,
+            request.page_size.0,
+            request.after.map(|after| after.0),
+        );
+        Box::pin(std::future::ready(match page {
+            Ok(page) => Ok(ListLimitRuns { request: page }),
+            Err(error) => Err(build_refused::<Self>(
+                named(NameKind::RunLimit, &request.name),
+                request_refused(&error),
+            )),
+        }))
+    }
+}
+
+wire_union!(LimitStanding, "kind", {
+    LimitStanding::HoldsPlace { place } => "holds_place" {
+        place: Decimal<1, INT8_MAXIMUM> = Decimal(*place),
+    },
+    LimitStanding::WaitsForPlace { arrival_seq } => "waits_for_place" {
+        arrival_seq: Decimal<1, INT8_MAXIMUM> = Decimal(*arrival_seq),
+    },
+});
+
+wire_answer!(LimitedRun {
+    summary: RunSummary = |run| run.summary.clone(),
+    key_digest: Uuid = |run| run.key_digest,
+    standing: LimitStanding = |run| run.standing,
+});
+
+wire_answer!(LimitRunsPage {
+    runs: Items<LimitedRun, PAGE_MAXIMUM> = |page| Items(page.runs.clone()),
+    next: Option<Text<TEXT_FORM_MAX_PAGE_CURSOR>> =
+        |page| page.next.map(|cursor| cursor_text(cursor.to_text())),
+    position: FeedPositionText = |page| page.position,
+});

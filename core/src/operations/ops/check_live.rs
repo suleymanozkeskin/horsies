@@ -1,0 +1,420 @@
+//! The operation `CheckLive` (v9 `ops.check_live`): the checks of this build
+//! against the live database.
+//!
+//! - The inputs come from the checked client: its definitions, its host code,
+//!   its database settings, its worker and its app databases. The call takes
+//!   no argument.
+//! - Each separate app database gets a pool for the call, closed when the
+//!   check ends. A database whose server or pool settings cannot be read is
+//!   the finding `APP_DATABASE_UNREADABLE`, listed after the findings of the
+//!   check.
+//! - It reads and writes nothing else. No finding answers
+//!   [`LiveCheck::Passed`]; one or more answer [`LiveCheck::Problems`]: the
+//!   problems and the advisory findings, in the order of the checks.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::broker::ops::check_live::{
+    check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
+    LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection, WakeUpTimeLimit,
+    DEFAULT_DECODE_SAMPLE,
+};
+use crate::broker::ops::worker_facts::WorkerFactsError;
+use crate::broker::outbox::AppOutbox;
+use crate::broker::pools::app_outbox_relay_pool;
+use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
+use crate::catalog::DeployCode;
+use crate::check::{CheckPassed, CheckedClient, LiveCheckProblems};
+use crate::client::{Connected, WorkerChoice, CLIENT_DEFAULTS};
+use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
+use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
+use crate::core::{AppConfig, PostgresConfig};
+use crate::db::{ConnectionEnvironment, LoopWork};
+use crate::host::AppCode;
+use crate::operations::commands::refusal_sets::SERVICE_CODES;
+use crate::operations::commands::support::{open_pools, read_site};
+use crate::operations::{
+    sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::convert::database::defect;
+use crate::refusal::{
+    ContractDefect, CoreComponent, DefectCause, Failure, RefusalCode, RefusalKind, RefusalOf,
+    StoredWhat, SubjectTarget,
+};
+use crate::worker::connection_fit::{
+    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
+};
+use crate::worker::from_manifest::AppDefinitions;
+
+/// The graph builders that a live check runs on the check inputs of the
+/// builders: none. `CheckPassed.builders_run` counts the runs on check
+/// inputs; the live check runs builders on the stored inputs of open runs
+/// only.
+pub const LIVE_CHECK_BUILDERS_RUN: u32 = 0;
+
+/// The process name of the declaration that the live check compares. The
+/// check registers nothing and reads no field of the worker identity.
+const LIVE_CHECK_PROCESS_NAME: &str = "horsies-check-live";
+
+/// The idempotency key horizon of the app config of a client with no worker.
+/// The live check reads no key horizon; the config type needs one.
+const KEY_HORIZON_NOT_READ: KeyHorizon = match KeyHorizon::from_micros(KEY_HORIZON_MIN_MICROS) {
+    Ok(horizon) => horizon,
+    Err(_) => panic!("the smallest key horizon is a valid horizon"),
+};
+
+/// What the live check answers: v9 `Ok[CheckPassed] | LiveCheckProblems`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveCheck {
+    /// No problem and no finding.
+    Passed(CheckPassed),
+    /// The problems and the advisory findings, at least one.
+    Problems(LiveCheckProblems),
+}
+
+/// The settings of the client that the live check compares with the
+/// database.
+#[derive(Clone)]
+struct LiveCheckSettings {
+    database: PostgresConfig,
+    worker: WorkerChoice,
+    app_databases: AppDatabases,
+}
+
+/// Runs the live checks of the client's build against its database.
+#[derive(Clone)]
+pub struct CheckLive {
+    definitions: Arc<AppDefinitions>,
+    code: Arc<AppCode>,
+    settings: LiveCheckSettings,
+}
+
+impl CheckLive {
+    /// The live check of the client of `checked`. Pure.
+    pub fn of_client(checked: &CheckedClient) -> CheckLive {
+        CheckLive {
+            definitions: Arc::clone(checked.definitions()),
+            code: Arc::clone(checked.code()),
+            settings: LiveCheckSettings {
+                database: checked.config().connect().config().clone(),
+                worker: checked.config().worker().clone(),
+                app_databases: checked.config().app_databases.app_databases(),
+            },
+        }
+    }
+}
+
+impl sealed::Sealed for CheckLive {}
+
+impl CoreOperation for CheckLive {
+    const CALL: CallName = CallName::CheckLive;
+    const REFUSALS: &'static [RefusalCode] = SERVICE_CODES;
+    type Answer = LiveCheck;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    /// Reads the database and the separate app databases. Writes nothing.
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, LiveCheck> {
+        Box::pin(self.check(on))
+    }
+}
+
+impl CheckLive {
+    async fn check(self, on: &Connected) -> Result<LiveCheck, Failure> {
+        let site = read_site(CallName::CheckLive);
+        let pools = open_pools(on, &site)?;
+        let declared = declared_of(&self.definitions);
+        let config = app_config_of(&self.settings, &self.definitions)?;
+        let sample = DecodeSample::new(DEFAULT_DECODE_SAMPLE).map_err(|_| {
+            defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::ConstantOutsideItsBound,
+                },
+                CoreComponent::Dispatch,
+            )
+        })?;
+        let separate = SeparateDatabases::connect(&self.settings);
+        let inputs = LiveCheckInputs {
+            declared: &declared,
+            config: &config,
+            workload: workload_of(&self.definitions),
+            codec: Some(on.codec().as_ref()),
+            sample,
+            separate_databases: &separate.reachable,
+            host: &self.code,
+            wake_up_time_limit: wake_up_time_limit_of(&self.settings.worker),
+        };
+        let answer = check_live(pools.main(), on.statement_log(), &inputs).await;
+        separate.close();
+        let answer = answer.map_err(|error| error.failure(&site))?;
+        Ok(live_check_of(
+            answer,
+            separate.unreadable,
+            definition_count(&self.definitions),
+        ))
+    }
+}
+
+/// The answer of a live check: its findings, then the findings of the app
+/// databases that could not be reached. Pure.
+pub(crate) fn live_check_of(
+    answer: LiveCheckAnswer,
+    unreadable: Vec<LiveFinding>,
+    definitions: u32,
+) -> LiveCheck {
+    let mut findings = match answer {
+        LiveCheckAnswer::Passed => Vec::new(),
+        LiveCheckAnswer::Problems(found) => found,
+    };
+    findings.extend(unreadable);
+    match live_problems_of_all(&findings) {
+        Some(problems) => LiveCheck::Problems(problems),
+        None => LiveCheck::Passed(CheckPassed {
+            definitions,
+            builders_run: LIVE_CHECK_BUILDERS_RUN,
+        }),
+    }
+}
+
+/// The definitions that the check reads: the tasks, the workflow versions
+/// and the code schedules, as `check` counts them. Pure.
+fn definition_count(definitions: &AppDefinitions) -> u32 {
+    let count = definitions.tasks.len()
+        + definitions.workflow_versions.len()
+        + definitions.code_schedules.len();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// The declaration of this build in the form that the check compares. The
+/// check reads the definition lists and the cluster settings; it reads no
+/// worker identity, no prefetch buffer and no queue, so those name the check
+/// and are empty. Pure.
+fn declared_of(definitions: &AppDefinitions) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: 0,
+            hostname: String::new(),
+            process_name: LIVE_CHECK_PROCESS_NAME.to_owned(),
+            capabilities: Vec::new(),
+        },
+        prefetch_buffer: 0,
+        retention_classes: definitions.retention_classes.clone(),
+        error_codes: definitions.error_codes.clone(),
+        queues: Vec::new(),
+        run_limits: definitions.run_limits.clone(),
+        tasks: definitions.tasks.clone(),
+        workflows: definitions.workflows.clone(),
+        workflow_versions: definitions.workflow_versions.clone(),
+        code_schedules: definitions.code_schedules.clone(),
+        cluster_settings: definitions.cluster_settings.clone(),
+    }
+}
+
+/// The app config that the server checks read: the database settings, the
+/// worker profiles, the batches at once and the lock entries kept for other
+/// apps.
+///
+/// Errors: the defect of a batch count below zero, which the check of the
+/// client refuses.
+fn app_config_of(
+    settings: &LiveCheckSettings,
+    definitions: &AppDefinitions,
+) -> Result<AppConfig, Failure> {
+    let batches_at_once =
+        u32::try_from(definitions.cluster_settings.batches_at_once).map_err(|_| {
+            defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::WorkerSettingsRefusedAfterCheck,
+                },
+                CoreComponent::Dispatch,
+            )
+        })?;
+    let (horizon, profiles) = match &settings.worker {
+        WorkerChoice::Worker(manifest) => {
+            (manifest.idempotency_key_horizon, manifest.config_profiles())
+        }
+        WorkerChoice::NoWorker => (KEY_HORIZON_NOT_READ, BTreeMap::new()),
+    };
+    let mut config = AppConfig::from_database_url(settings.database.database_url.clone(), horizon);
+    config.database = settings.database.clone();
+    config.worker_profiles = profiles;
+    config.batches_at_once = batches_at_once;
+    config.lock_entries_for_other_apps = CLIENT_DEFAULTS.cluster.lock_entries_for_other_apps;
+    Ok(config)
+}
+
+/// What the child processes of a worker of this build serve: workflows when
+/// the definitions hold a workflow version. Pure.
+fn workload_of(definitions: &AppDefinitions) -> WorkerWorkloadKind {
+    match definitions.workflow_versions.is_empty() {
+        true => WorkerWorkloadKind::TasksOnly,
+        false => WorkerWorkloadKind::WithWorkflows,
+    }
+}
+
+/// The wake-up time limit of the worker of the client, or none without a
+/// worker. Pure.
+fn wake_up_time_limit_of(worker: &WorkerChoice) -> WakeUpTimeLimit {
+    match worker {
+        WorkerChoice::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
+            u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
+        )),
+        WorkerChoice::NoWorker => WakeUpTimeLimit::NoWorker,
+    }
+}
+
+/// The separate app databases of the client: those with a pool for the
+/// check, and the findings of those that cannot be reached.
+struct SeparateDatabases {
+    reachable: Vec<SeparateAppDatabaseConnection>,
+    unreadable: Vec<LiveFinding>,
+}
+
+impl SeparateDatabases {
+    /// A pool for each separate app database of `settings`. Builds the
+    /// pools; opens no connection.
+    fn connect(settings: &LiveCheckSettings) -> SeparateDatabases {
+        let mut databases = SeparateDatabases {
+            reachable: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        let environment = match ConnectionEnvironment::capture() {
+            Ok(environment) => environment,
+            Err(cause) => {
+                for (database, _) in settings.app_databases.separate_entries() {
+                    databases
+                        .unreadable
+                        .push(unreadable(database, cause.to_string()));
+                }
+                return databases;
+            }
+        };
+        for (database, declared) in settings.app_databases.separate_entries() {
+            match connection_of(database, declared, &settings.database, &environment) {
+                Ok(connection) => databases.reachable.push(connection),
+                Err(finding) => databases.unreadable.push(finding),
+            }
+        }
+        databases
+    }
+
+    /// Closes the pool of every reachable database.
+    fn close(&self) {
+        for connection in &self.reachable {
+            connection.pool.close();
+        }
+    }
+}
+
+fn unreadable(database: &AppDatabaseName, cause: String) -> LiveFinding {
+    LiveFinding::AppDatabaseUnreadable {
+        database: database.clone(),
+        cause,
+    }
+}
+
+/// The connection of the check to the separate app database `database`.
+///
+/// Errors: the finding `APP_DATABASE_UNREADABLE` when the server of its URL
+/// or its pool settings cannot be read.
+fn connection_of(
+    database: &AppDatabaseName,
+    declared: &SeparateAppDatabase,
+    config: &PostgresConfig,
+    environment: &ConnectionEnvironment,
+) -> Result<SeparateAppDatabaseConnection, LiveFinding> {
+    let url = declared.database_url();
+    let server = ServerAddress::of_url(url, environment)
+        .map_err(|cause| unreadable(database, cause.to_string()))?;
+    let pool = app_outbox_relay_pool(url, config, LoopWork::NoLoops, environment)
+        .map_err(|cause| unreadable(database, cause.to_string()))?;
+    Ok(SeparateAppDatabaseConnection {
+        database: database.clone(),
+        outbox: AppOutbox::of_declaration(database.clone(), declared),
+        pool,
+        server,
+        relay: AppDatabaseRelayConnections::of(database.clone(), declared.relay_wake()),
+    })
+}
+
+impl RefusalOf for WorkerFactsError {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            WorkerFactsError::TooManyWorkers { .. } => Failure::refused(
+                RefusalKind::Deploy(DeployCode::DatabaseConfigurationLimitReached),
+                &self.to_string(),
+            ),
+            WorkerFactsError::StoredFact { .. } => defect(
+                DefectCause::StoredValueCorrupt {
+                    what: StoredWhat::RowShape,
+                },
+                CoreComponent::Conversion,
+            ),
+            WorkerFactsError::Broker(broker) => broker.failure(site),
+        }
+    }
+}
+
+impl RefusalOf for CheckLiveError {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            CheckLiveError::Broker(broker) => broker.failure(site),
+            CheckLiveError::Workers(workers) => workers.failure(site),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::CheckProblemCode;
+
+    #[test]
+    fn a_live_check_with_no_finding_answers_passed_with_the_count_of_the_definitions() {
+        let answer = live_check_of(LiveCheckAnswer::Passed, Vec::new(), 3);
+        assert_eq!(
+            answer,
+            LiveCheck::Passed(CheckPassed {
+                definitions: 3,
+                builders_run: LIVE_CHECK_BUILDERS_RUN,
+            })
+        );
+    }
+
+    #[test]
+    fn an_app_database_that_cannot_be_reached_makes_a_passed_check_answer_its_problem() {
+        let database = AppDatabaseName::parse("orders").expect("a name");
+        let answer = live_check_of(
+            LiveCheckAnswer::Passed,
+            vec![unreadable(&database, "no server".to_owned())],
+            0,
+        );
+        let LiveCheck::Problems(problems) = answer else {
+            panic!("an unreadable app database is a problem, got {answer:?}")
+        };
+        let codes: Vec<CheckProblemCode> = problems
+            .problems
+            .problems()
+            .iter()
+            .map(|problem| problem.code)
+            .collect();
+        assert_eq!(codes, vec![CheckProblemCode::AppDatabaseUnreadable]);
+    }
+}

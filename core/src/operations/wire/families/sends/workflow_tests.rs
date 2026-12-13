@@ -1,0 +1,190 @@
+//! Tests of the workflow starts, the workflow reruns, the signals and the
+//! signal-or-start on the wire, against a database with a graph and a
+//! durable function registered.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::test_support::{
+    call, class_code_field, client_on, key, run_of, slot, whole, workflow_item,
+};
+use crate::broker::registries::WorkflowForm;
+use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
+use crate::operations::wire::test_support::{answered, refused};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+/// The signal that the durable function declares.
+const APPROVAL: &str = "approval";
+
+/// A database with the graph and the durable function (which declares the
+/// signal [`APPROVAL`]).
+async fn harness() -> GraphTestHarness {
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal(APPROVAL, 4);
+    GraphTestHarness::new(
+        HarnessConfig::default()
+            .with_workflow(WorkflowSpecConfig::graph(GRAPH))
+            .with_workflow(durable),
+    )
+    .await
+}
+
+fn workflow(name: &str) -> Value {
+    json!({ "name": name, "version": 1 })
+}
+
+fn start_args(name: &str, item: Value) -> Value {
+    let mut args = json!({ "workflow": workflow(name) });
+    args["item"] = item;
+    args
+}
+
+fn signal(payload: Value) -> Value {
+    let mut signal = json!({ "name": APPROVAL });
+    signal["payload"] = payload;
+    signal
+}
+
+#[tokio::test]
+async fn a_wire_start_answers_started_by_the_first_copy() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{\"n\":1}";
+    let args = start_args(GRAPH, workflow_item(whole(input)));
+    let (answer, _) = answered(call(&client, "start_workflow", args, input).await);
+    assert_eq!(answer["copy"]["kind"], "first_copy");
+    let item = &answer["answer"]["item"];
+    assert_eq!(item["kind"], "started");
+    assert_eq!(item["form"]["kind"], "graph");
+    assert_eq!(item["version"], 1);
+    assert_eq!(item["limit"]["kind"], "unlimited");
+}
+
+#[tokio::test]
+async fn a_wire_start_of_version_zero_is_refused_on_the_version() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let mut args = start_args(GRAPH, workflow_item(whole(input)));
+    args["workflow"]["version"] = json!(0);
+    let record = refused(call(&client, "start_workflow", args, input).await);
+    let (class, code, field) = class_code_field(&record);
+    assert_eq!(
+        (class.as_str(), code.as_str(), field.as_str()),
+        ("InvalidCall", "COUNT_OUT_OF_RANGE", "version")
+    );
+}
+
+#[tokio::test]
+async fn a_wire_start_batch_answers_one_started_item_for_each_item() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let values = b"{\"i\":0}{\"i\":1}";
+    let items = vec![workflow_item(slot(0, 7)), workflow_item(slot(7, 7))];
+    let args = json!({ "workflow": workflow(GRAPH), "items": items });
+    let (answer, _) = answered(call(&client, "start_workflow_batch", args, values).await);
+    let items = answer["answer"]["items"].as_array().expect("the items");
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["kind"] == "started"));
+    assert_ne!(run_of(&items[0]), run_of(&items[1]));
+}
+
+#[tokio::test]
+async fn a_keyed_wire_start_is_the_run_that_the_workflow_key_read_answers() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let mut item = workflow_item(whole(input));
+    item["key"] = key("tenant-4");
+    let (started, _) =
+        answered(call(&client, "start_workflow", start_args(GRAPH, item), input).await);
+    let args = json!({ "workflow": GRAPH, "key": "tenant-4" });
+    let (found, _) = answered(call(&client, "workflow_run_for_key", args, &[]).await);
+    assert_eq!(found["kind"], "found");
+    assert_eq!(found["is_forever"], false);
+    assert_eq!(run_of(&found), run_of(&started["answer"]["item"]));
+}
+
+#[tokio::test]
+async fn a_wire_rerun_of_a_failed_workflow_run_answers_started_by_the_first_copy() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let source = failed_run(&h).await;
+    let args = json!({ "source": source.to_string(), "reason": "the fix is deployed" });
+    let (answer, _) = answered(call(&client, "rerun_workflow_run", args, &[]).await);
+    assert_eq!(answer["copy"]["kind"], "first_copy");
+    assert_eq!(answer["answer"]["kind"], "started");
+    assert_ne!(run_of(&answer["answer"]), source);
+}
+
+#[tokio::test]
+async fn a_wire_rerun_of_a_workflow_run_that_does_not_exist_is_refused_run_not_found() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let args = json!({ "source": Uuid::from_u128(5).to_string(), "reason": "again" });
+    let record = refused(call(&client, "rerun_workflow_run", args, &[]).await);
+    assert_eq!(record["class"], "RunNotFound");
+    assert_eq!(record["subject"]["call"], "RERUN");
+}
+
+#[tokio::test]
+async fn a_wire_signal_to_a_run_answers_accepted_and_buffered() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let payload = b"\"yes\"";
+    let args =
+        json!({ "run": run.to_string(), "workflow": DURABLE, "signal": signal(whole(payload)) });
+    let (answer, _) = answered(call(&client, "signal_workflow", args, payload).await);
+    assert_eq!(answer["kind"], "accepted");
+    assert_eq!(answer["delivery"]["kind"], "buffered");
+    assert_eq!(answer["buffered"], 1);
+    assert!(answer["signal_seq"].is_string());
+}
+
+#[tokio::test]
+async fn a_signal_payload_that_is_not_json_is_refused_payload_refused_on_the_payload() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let payload = b"yes";
+    let args =
+        json!({ "run": run.to_string(), "workflow": DURABLE, "signal": signal(whole(payload)) });
+    let record = refused(call(&client, "signal_workflow", args, payload).await);
+    let (class, code, field) = class_code_field(&record);
+    assert_eq!(
+        (class.as_str(), code.as_str(), field.as_str()),
+        ("InvalidCall", "PAYLOAD_REFUSED", "payload")
+    );
+}
+
+#[tokio::test]
+async fn a_wire_signal_or_start_with_no_run_of_its_key_starts_a_run_with_the_signal() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let values = b"{}\"go\"";
+    let mut item = workflow_item(slot(0, 2));
+    item["key"] = key("order-77");
+    let args = json!({
+        "workflow": workflow(DURABLE),
+        "item": item,
+        "signal": signal(slot(2, 4)),
+    });
+    let (answer, _) = answered(call(&client, "signal_or_start_workflow", args, values).await);
+    assert_eq!(answer["kind"], "started_with_signal");
+    assert_eq!(answer["limit"]["kind"], "unlimited");
+}

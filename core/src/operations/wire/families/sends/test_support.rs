@@ -1,0 +1,246 @@
+//! The fixtures of the tests of the creating calls on the wire: a client on a
+//! test database, the calls by wire form, and the JSON of the requests.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::broker::client_family::ClientFamily;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::PoolProfile;
+use crate::check::CheckedClient;
+use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
+use crate::client::{
+    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
+    LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+};
+use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::rerun::CallerTransaction;
+use crate::operations::wire::{WireCall, WireReply};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::worker::from_manifest::AppCodec;
+use crate::worker_manifest::SchedulerChoice;
+
+/// A client of the family Rust on the database `url`, with the app databases
+/// `app_databases`, no worker and plain values.
+pub(crate) fn client_with(url: &str, app_databases: AppDatabasesManifest) -> ClientCore {
+    client_with_faults(url, app_databases, FaultSeam::Production)
+}
+
+/// The client of [`client_with`] under the fault seam `faults`.
+pub(crate) fn client_with_faults(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    faults: FaultSeam,
+) -> ClientCore {
+    let config = small_config(url);
+    let data = ClientConfigData {
+        database: config.clone(),
+        app_databases,
+        worker: WorkerChoice::NoWorker,
+        scheduler: SchedulerChoice::NoScheduler,
+        telemetry: TelemetrySettings {
+            logs: LogFormat::Text,
+            metrics: MetricsPort::Off,
+            otlp_trace: OtlpEndpoint::Off,
+        },
+        codec: AppCodec::PlainValues,
+        sends_and_starts: SendsAndStarts::Allowed,
+    };
+    let connect = ConnectInputs::parse(config, PoolProfile::Producer)
+        .expect("the settings of the test parse");
+    ClientCore::create_with(
+        CheckedClient::for_test(
+            ClientFamily::Rust,
+            ClientConfig::of_checked(data, connect),
+            empty_definitions(),
+            app_code(),
+        ),
+        faults,
+        IdClock::Wall,
+    )
+}
+
+/// A client on the database `url` under the fault seam `faults`, with no app
+/// database.
+pub(crate) fn client_under(url: &str, faults: FaultSeam) -> ClientCore {
+    client_with_faults(
+        url,
+        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set"),
+        faults,
+    )
+}
+
+/// A client on the database `url` that declares no app database.
+pub(crate) fn client_on(url: &str) -> ClientCore {
+    client_with(
+        url,
+        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set"),
+    )
+}
+
+fn wire_call(op: &str, args: Value, values: &[u8]) -> WireCall {
+    let mut meta = json!({ "op": op });
+    meta["args"] = args;
+    WireCall {
+        meta: serde_json::to_vec(&meta).expect("the metadata writes"),
+        values: values.to_vec(),
+    }
+}
+
+/// The reply of the call `op` with `args` and the value bytes `values`.
+pub(crate) async fn call(client: &ClientCore, op: &str, args: Value, values: &[u8]) -> WireReply {
+    client
+        .run_wire(wire_call(op, args, values), CallForm::Async)
+        .await
+}
+
+/// The reply of the call `op` in the caller's transaction `caller`.
+pub(crate) async fn call_in<T: CallerTransaction>(
+    client: &ClientCore,
+    op: &str,
+    args: Value,
+    values: &[u8],
+    caller: &mut T,
+) -> WireReply {
+    client
+        .run_caller_wire(wire_call(op, args, values), caller, CallForm::Async)
+        .await
+}
+
+/// A value slot of `length` bytes at `offset`.
+pub(crate) fn slot(offset: usize, length: usize) -> Value {
+    json!({ "offset": offset, "length": length })
+}
+
+/// The slot of the whole value area `values`.
+pub(crate) fn whole(values: &[u8]) -> Value {
+    slot(0, values.len())
+}
+
+/// The task `name` with one attempt and the queue of its definition.
+pub(crate) fn task(name: &str) -> Value {
+    json!({ "name": name, "max_attempts": 1 })
+}
+
+/// A task item with the input `input`, priority 50, the 14-day retention of
+/// the fixtures and no delay.
+pub(crate) fn task_item(input: Value) -> Value {
+    let mut item = json!({
+        "priority": 50,
+        "retention": { "kind": "days", "days": 14 },
+        "due": { "kind": "now" },
+    });
+    item["input"] = input;
+    item
+}
+
+/// A workflow item with the input `input`, the 14-day retention of the
+/// harness, no delay and the deadline of the version.
+pub(crate) fn workflow_item(input: Value) -> Value {
+    let mut item = json!({
+        "retention": { "kind": "days", "days": 14 },
+        "due": { "kind": "now" },
+        "deadline": { "kind": "of_version" },
+    });
+    item["input"] = input;
+    item
+}
+
+/// A `Once` key `key` kept for an hour.
+pub(crate) fn key(key: &str) -> Value {
+    json!({ "key": key, "keep": { "kind": "window", "keep": 3_600_000_000_i64 } })
+}
+
+/// The class, the code and the field of a refusal record.
+pub(crate) fn class_code_field(record: &Value) -> (String, String, String) {
+    let text = |name: &str| record[name].as_str().unwrap_or("").to_owned();
+    (text("class"), text("code"), text("field"))
+}
+
+/// The id of the run in the member `run` of `value`.
+pub(crate) fn run_of(value: &Value) -> Uuid {
+    Uuid::parse_str(value["run"].as_str().expect("a run id")).expect("a uuid")
+}
+
+/// Sends a run of `plain_task`, begins its attempt and ends it failed: a
+/// source that a rerun accepts.
+pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
+    sql::query(
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+         VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
+    )
+    .execute(&fixture.pool)
+    .await
+    .expect("seed an error code");
+    let item = TaskSendItem::new(
+        "plain_task",
+        fixture.period_14d_class,
+        b"{\"s\":1}".to_vec(),
+    );
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepares");
+    let sent = send_task(
+        &fixture.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("the source sends");
+    let id = match sent.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let generation: i64 = sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(id)
+    .bind(fixture.ids.worker_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("begin the attempt");
+    let _status: String = sql::query_scalar(
+        "SELECT write_status FROM horsies.horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, \
+             p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+             p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+             p_ended_how => 19::smallint, p_error_code => 'CUSTOM_FAIL', \
+             p_error_message => 'boom')",
+    )
+    .bind(id)
+    .bind(fixture.period_14d_class)
+    .bind(fixture.ids.worker_id)
+    .bind(generation)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("end the run failed");
+    id
+}
+
+/// The count of task runs of the id `id`.
+pub(crate) async fn task_runs_of(fixture: &TaskSendFixture, id: Uuid) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count the task runs of an id")
+}

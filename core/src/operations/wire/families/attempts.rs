@@ -1,0 +1,157 @@
+//! The attempt calls on the wire (v9 `attempt.output.write`,
+//! `attempt.publish`, `attempt.read_published`).
+//!
+//! The attempt operations run as the attempt of an [`AttemptHandle`], never
+//! as a call of the app: [`run_attempt_wire`] is the entry that the attempt
+//! relay calls. The request of each operation is the operation itself: it
+//! needs no registry read and no fact of a client, so the relay builds it
+//! with no [`BuildContext`]. The family states the schema of each operation
+//! for the codegen and the relay.
+//!
+//! Steps of an attempt call, in order:
+//! 1. the metadata parses (`{"op", "args"}`, at most
+//!    [`ATTEMPT_META_MAXIMUM`] bytes); a text that is not JSON, a member that
+//!    the shape does not have, or a member that is missing is the defect
+//!    `CallShapeRefused` with its path;
+//! 2. the operation reads from `args`: a value outside its v9 bound is the
+//!    refusal `InvalidCall` with its argument;
+//! 3. the operation runs through [`AttemptHandle::run`], so the fence of the
+//!    attempt, the fault seam and the allowed refusals apply;
+//! 4. the answer writes as JSON plus value bytes, or the refusal writes as
+//!    its record.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod values;
+
+#[cfg(test)]
+mod tests;
+
+use serde_json::Value;
+
+use crate::broker::client_family::ClientFamily;
+use crate::client::AttemptHandle;
+use crate::operations::attempts::{PublishFromAttempt, ReadPublishedFromAttempt, WriteOutput};
+use crate::operations::wire::operation::{
+    built, BuildContext, BuildFuture, ReachedFrom, WireAnswer, WireOperation,
+};
+use crate::operations::wire::read::{ReadWire, ShapeCause, ShapeRefused, ValueArea};
+use crate::operations::wire::run::{
+    encode_answer, parse_meta, raise_shape, read_request, reply_of,
+};
+use crate::operations::wire::schema::OperationSchema;
+use crate::operations::wire::{WireCall, WireReply};
+use crate::operations::NoWaitOperation;
+use crate::refusal::Refusal;
+use crate::worker::executor::protocol::MAX_META_BYTES;
+
+impl WireOperation for WriteOutput {
+    const NAME: &'static str = "write_output";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
+    type Request = Self;
+
+    fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        built(request)
+    }
+}
+
+impl WireOperation for PublishFromAttempt {
+    const NAME: &'static str = "publish_from_attempt";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
+    type Request = Self;
+
+    fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        built(request)
+    }
+}
+
+impl WireOperation for ReadPublishedFromAttempt {
+    const NAME: &'static str = "read_published_from_attempt";
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
+    type Request = Self;
+
+    fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
+        built(request)
+    }
+}
+
+crate::wire_family!(WriteOutput, PublishFromAttempt, ReadPublishedFromAttempt);
+
+/// The most bytes of the metadata of `schemas`: the widest call. Pure.
+const fn widest_meta(schemas: &[OperationSchema]) -> usize {
+    let mut widest = 0;
+    let mut index = 0;
+    while index < schemas.len() {
+        let bytes = schemas[index].max_meta_bytes();
+        if bytes > widest {
+            widest = bytes;
+        }
+        index += 1;
+    }
+    widest
+}
+
+/// The most bytes of the metadata of a legal attempt call: the widest call of
+/// this family, with every text escaped at its worst. The relay frame carries
+/// it in its metadata.
+pub const ATTEMPT_META_MAXIMUM: usize = widest_meta(SCHEMAS);
+
+const _: () = assert!(
+    ATTEMPT_META_MAXIMUM <= MAX_META_BYTES as usize,
+    "the metadata of every attempt call fits the metadata of one relay frame"
+);
+
+/// Runs one attempt call from its wire form as the attempt of `handle`. The
+/// text of the argument of a refusal follows the client family `family`. A
+/// refusal is a [`WireReply::Refused`]. A defect panics with a
+/// [`HorsiesDefect`] payload.
+pub async fn run_attempt_wire(
+    call: WireCall,
+    handle: &AttemptHandle,
+    family: ClientFamily,
+) -> WireReply {
+    let meta = parse_meta(&call.meta, ATTEMPT_META_MAXIMUM);
+    let (op, args) = meta.op_and_args();
+    let area = ValueArea::new(&call.values);
+    let result = match Name::of_text(op) {
+        Some(Name::WriteOutput) => run_attempt_one::<WriteOutput>(args, area, handle).await,
+        Some(Name::PublishFromAttempt) => {
+            run_attempt_one::<PublishFromAttempt>(args, area, handle).await
+        }
+        Some(Name::ReadPublishedFromAttempt) => {
+            run_attempt_one::<ReadPublishedFromAttempt>(args, area, handle).await
+        }
+        None => raise_shape(
+            None,
+            &ShapeRefused {
+                path: "meta.op".to_owned(),
+                cause: ShapeCause::VariantUnknown,
+            },
+        ),
+    };
+    reply_of(result, family)
+}
+
+/// Reads the operation `O` from `args` and runs it as the attempt of
+/// `handle`.
+///
+/// Errors: the refusal of the call. A shape failure raises the defect.
+async fn run_attempt_one<O>(
+    args: &Value,
+    area: ValueArea<'_>,
+    handle: &AttemptHandle,
+) -> Result<WireAnswer, Refusal>
+where
+    O: WireOperation<Request = O> + NoWaitOperation + ReadWire,
+{
+    let operation: O = read_request(O::CALL, args, area, O::REFUSALS)?;
+    let answer = handle.run(operation).await?;
+    Ok(encode_answer(&answer))
+}

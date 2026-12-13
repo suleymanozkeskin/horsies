@@ -1,0 +1,227 @@
+//! The context wire without a database: the closed call set, the derived
+//! metadata bound, the choice texts, and the reading of call members.
+
+use serde_json::{json, Value};
+
+use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
+use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
+use super::request_members::StepDatumWire;
+use super::requests::{PublishCall, TaskStepCall};
+use super::CONTEXT_WIRE_META_MAXIMUM;
+use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
+use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+use crate::operations::wire::shape::{WireType, WireVariant};
+use crate::operations::wire::write::WireOut;
+
+/// The bound of the metadata of a context call, as the schema derives it
+/// today. A changed bound of any call member changes it: this test then shows
+/// the new number.
+const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 67_200_527;
+
+/// The most bytes of the metadata of a call of `schema` alone. Test only: it
+/// leaks one variant to give the shape its static slice.
+fn meta_bytes_of(
+    name: &'static str,
+    members: &'static [crate::operations::wire::shape::WireField],
+) -> usize {
+    let variants: &'static [WireVariant] = Box::leak(Box::new([WireVariant {
+        tag: name,
+        fields: members,
+    }]));
+    WireType::Tagged {
+        tag: CALL_TAG,
+        variants,
+    }
+    .max_json_bytes()
+}
+
+#[test]
+fn every_call_of_the_closed_set_has_one_schema_with_a_unique_name() {
+    let names: Vec<&str> = CONTEXT_CALL_SCHEMAS
+        .iter()
+        .map(|schema| schema.name)
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "run_step",
+            "start_step",
+            "await_step",
+            "run_inline_step",
+            "run_database_step",
+            "step_statement",
+            "run_child",
+            "start_child",
+            "sleep",
+            "stop_steps",
+            "record_begin",
+            "record_finish",
+            "patch_applies",
+            "now",
+            "new_id",
+            "publish",
+            "send",
+            "start",
+            "signal",
+            "signal_or_start",
+            "reply",
+            "request_end",
+            "command_workflow_run",
+            "cancel_task_run",
+            "read_other_run",
+            "wait_first",
+            "wait_all",
+        ]
+    );
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len());
+}
+
+#[test]
+fn the_metadata_bound_is_the_widest_call_and_a_wait_all_is_the_widest() {
+    let widest = CONTEXT_CALL_SCHEMAS
+        .iter()
+        .map(|schema| (meta_bytes_of(schema.name, schema.members), schema.name))
+        .max()
+        .expect("the set has calls");
+    assert_eq!(widest.0, CONTEXT_WIRE_META_MAXIMUM);
+    assert_eq!(widest.1, "wait_all");
+    assert_eq!(
+        CONTEXT_WIRE_META_MAXIMUM, PINNED_CONTEXT_WIRE_META_MAXIMUM,
+        "the derived bound changed: pin the new value"
+    );
+}
+
+#[test]
+fn a_wait_all_of_the_most_members_with_escaped_texts_fits_the_metadata_bound() {
+    let control_text: String = "\u{1}".repeat(255);
+    let member = json!({
+        "kind": "signal",
+        "arrival": {
+            "kind": "declared",
+            "name": control_text,
+            "match_key": {"kind": "key", "key": control_text},
+        },
+    });
+    let early = json!({
+        "kind": "declared",
+        "name": control_text,
+        "match_key": {"kind": "key", "key": control_text},
+    });
+    let meta = json!({
+        "call": "wait_all",
+        "members": vec![member; WAIT_MEMBER_MAXIMUM],
+        "early": vec![early; WAIT_MEMBER_MAXIMUM],
+        "until": {"kind": "bound", "target": {"kind": "after_duration", "duration_micros": 1}},
+    });
+    let bytes = serde_json::to_vec(&meta).expect("the metadata writes");
+    assert!(
+        bytes.len() <= CONTEXT_WIRE_META_MAXIMUM,
+        "{} bytes are above {CONTEXT_WIRE_META_MAXIMUM}",
+        bytes.len()
+    );
+}
+
+#[test]
+fn the_state_choices_use_the_texts_of_their_catalogs() {
+    let workflow: Vec<&str> = WorkflowRunState::ALL
+        .iter()
+        .map(|state| state.as_str())
+        .collect();
+    let wire: Vec<&str> = WorkflowRunState::ALL
+        .iter()
+        .map(|state| WorkflowRunStateWire::TEXTS[WorkflowRunStateWire::from(*state) as usize])
+        .collect();
+    assert_eq!(wire, workflow);
+    let task: Vec<&str> = TaskRunStateCode::ALL
+        .iter()
+        .map(|state| state.as_str())
+        .collect();
+    let task_wire: Vec<&str> = TaskRunStateCode::ALL
+        .iter()
+        .map(|state| TaskRunStateWire::TEXTS[TaskRunStateWire::from(*state) as usize])
+        .collect();
+    assert_eq!(task_wire, task);
+    let ends: Vec<&str> = RunEndKind::ALL.iter().map(|end| end.as_str()).collect();
+    let ends_wire: Vec<&str> = RunEndKind::ALL
+        .iter()
+        .map(|end| RunEndKindWire::TEXTS[RunEndKindWire::from(*end) as usize])
+        .collect();
+    assert_eq!(ends_wire, ends);
+}
+
+/// Reads `members` as the record `R`, with the value area `values`.
+fn read_record<R: ReadWire>(members: &Value, values: &[u8]) -> Result<R, ReadFailure> {
+    R::read(&Reader::root(members, ValueArea::new(values)))
+}
+
+#[test]
+fn a_member_that_the_call_lacks_is_a_shape_failure_with_its_path() {
+    let mut out = WireOut::new();
+    let value = out.slot(b"\"s\"");
+    let members = json!({"name": "status", "plain_value": value, "colour": "red"});
+    let failure = read_record::<PublishCall>(&members, &out.into_values())
+        .expect_err("an unknown member is refused");
+    match failure {
+        ReadFailure::Shape(shape) => {
+            assert_eq!(shape.path, "args.colour");
+            assert_eq!(shape.cause, ShapeCause::MemberUnknown);
+        }
+        ReadFailure::Value(value) => panic!("a shape failure was expected, got {value:?}"),
+    }
+}
+
+#[test]
+fn a_name_over_its_bound_is_a_value_refusal_and_not_a_shape_failure() {
+    let mut out = WireOut::new();
+    let input = out.slot(b"1");
+    let members = json!({
+        "task_name": "t".repeat(256),
+        "plain_input": input,
+        "max_attempts": 1,
+        "end_hooks": [],
+    });
+    let failure = read_record::<TaskStepCall>(&members, &out.into_values())
+        .expect_err("a long name is refused");
+    match failure {
+        ReadFailure::Value(value) => {
+            assert_eq!(value.code, InvalidCallCode::TextSizeOutOfRange);
+            assert!(
+                value.detail.starts_with("args.task_name"),
+                "{}",
+                value.detail
+            );
+        }
+        ReadFailure::Shape(shape) => panic!("a value refusal was expected, got {shape:?}"),
+    }
+}
+
+#[test]
+fn a_raw_bytes_parameter_is_read_as_bytes_and_never_parsed() {
+    let raw: &[u8] = &[0xff, 0x00, b'{', 0xfe];
+    let mut out = WireOut::new();
+    let slot = out.slot(raw);
+    let datum =
+        read_record::<StepDatumWire>(&json!({"kind": "bytes", "value": slot}), &out.into_values())
+            .expect("raw bytes read");
+    let StepDatumWire::Bytes { value } = datum else {
+        panic!("a bytes parameter was expected, got {datum:?}");
+    };
+    assert_eq!(value.0, raw);
+}
+
+#[test]
+fn a_user_value_slot_that_is_not_json_is_a_value_refusal() {
+    let mut out = WireOut::new();
+    let value = out.slot(b"{not json");
+    let members = json!({"name": "status", "plain_value": value});
+    let failure = read_record::<PublishCall>(&members, &out.into_values())
+        .expect_err("a value that is not JSON is refused");
+    match failure {
+        ReadFailure::Value(value) => assert_eq!(value.code, InvalidCallCode::InputRefused),
+        ReadFailure::Shape(shape) => panic!("a value refusal was expected, got {shape:?}"),
+    }
+}

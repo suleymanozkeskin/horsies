@@ -13,6 +13,7 @@
     clippy::unused_result_ok
 )]
 
+pub mod check_live;
 mod convert;
 pub mod replay_test;
 
@@ -36,6 +37,7 @@ use crate::broker::repeat::WorkerIdText;
 use crate::catalog::DeployCode;
 use crate::client::Connected;
 use crate::core::defaults::LEAF_LEAD_TIME_LEAVES;
+use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{command_record, command_site, open_pools, read_site};
 use crate::operations::commands::types::{
@@ -141,11 +143,11 @@ impl CoreOperation for DrainWorker {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "drain_worker",
+            LostCommandName::DrainWorker.as_str(),
             json!({
-                "worker": self.worker.0,
-                "command_id": self.command_id.uuid(),
-                "reason": self.reason.as_str(),
+                member::WORKER: self.worker.0,
+                member::COMMAND_ID: self.command_id.uuid(),
+                member::REASON: self.reason.as_str(),
             }),
         ))
     }

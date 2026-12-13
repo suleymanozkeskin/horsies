@@ -89,17 +89,26 @@ pub async fn repeat_signal_or_start(
     let mut as_repeat = prepared.clone();
     as_repeat.start_mode = StartMode::Repeat;
     let answer = signal_or_start(pool, log, notice_pump, codec, &as_repeat).await?;
-    let first_call_committed = match answer {
+    Ok(SignalOrStartRepaired {
+        first_call_committed: signal_or_start_first_call_committed(&answer, prepared.new_run_id()),
+        answer,
+    })
+}
+
+/// Whether the answer of a repeat of a signal-or-start is the answer of a
+/// first call that had committed: the key names the new run of the call
+/// (`new_run_id`) and its signal was found by its request id. Pure.
+pub(crate) fn signal_or_start_first_call_committed(
+    answer: &SignalOrStartAnswer,
+    new_run_id: uuid::Uuid,
+) -> bool {
+    match answer {
         SignalOrStartAnswer::SignaledOpenRun {
             workflow_run_id,
             signal: SignalSendAnswer::AlreadyApplied { .. },
             ..
-        } => workflow_run_id == prepared.new_run_id(),
+        } => *workflow_run_id == new_run_id,
         SignalOrStartAnswer::SignaledOpenRun { .. }
         | SignalOrStartAnswer::StartedWithSignal { .. } => false,
-    };
-    Ok(SignalOrStartRepaired {
-        first_call_committed,
-        answer,
-    })
+    }
 }

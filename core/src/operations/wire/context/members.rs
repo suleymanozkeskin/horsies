@@ -1,0 +1,461 @@
+//! The mirror types that the context wire shares between calls and answers:
+//! run locations, step handles, step outcomes, signals, timers and the closed
+//! choices of the core.
+//!
+//! A host decodes such a value from an answer and sends the same shape back in
+//! a later call (a handle to `await_step`, a received signal to `reply`).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::task_run_cancel::CancelScope;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::catalog::{EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState};
+use crate::core::defaults::{
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
+    MATCH_KEY_PLAIN_MAXIMUM, OPERATOR_REASON_MAXIMUM,
+};
+use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
+use crate::operations::wire::context::scalars::{Int32, SignedMicros, Small};
+use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
+use crate::workflow_engine::change_waiters::{
+    ChangeMemberRefusal, TaskEndOutcome, TaskRunLocation,
+};
+use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
+use crate::workflow_engine::durable::waits::ReceivedSignal;
+use crate::workflow_engine::durable::{
+    DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason,
+};
+use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
+use crate::workflow_engine::lifecycle::StoredAnswer;
+use crate::workflow_engine::signals::{
+    EndRequested, ReplyNotComingCause, SentSignalRef, SignalDelivery, SignalMatchKey,
+};
+
+/// A registered name (a task, a workflow, a signal, a published value).
+pub type NameText = Text<DEFINITION_NAME_MAX_BYTES>;
+/// An error code of a step or a body.
+pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
+/// An error message.
+pub type MessageText = Text<ERROR_MESSAGE_MAXIMUM>;
+/// The match key of a signal.
+pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
+/// The reason of a command or an end request.
+pub type ReasonText = Text<OPERATOR_REASON_MAXIMUM>;
+/// An `i64` of the core that can pass `2^53 - 1`: decimal text.
+pub type LongText = Decimal<{ i64::MIN }, { i64::MAX }>;
+/// A value in its stored form (wrapped by the value codec): raw bytes that
+/// the host decodes with its codec and the codec root next to them.
+pub type StoredBytes = RawBytes<STORED_WRAPPER_MAXIMUM>;
+
+context_choice! {
+    /// The kind of a durable step.
+    pub enum StepKindWire mirrors DurableStepKind {
+        QueuedTask = "QUEUED_TASK",
+        InlineTask = "INLINE_TASK",
+        DatabaseTask = "DATABASE_TASK",
+        ChildWorkflow = "CHILD_WORKFLOW",
+        Sleep = "SLEEP",
+        SignalWait = "SIGNAL_WAIT",
+        RecordedCommand = "RECORDED_COMMAND",
+        PublishedValue = "PUBLISHED_VALUE",
+        RecordedValue = "RECORDED_VALUE",
+        SignalReply = "SIGNAL_REPLY",
+        RecordedRead = "RECORDED_READ",
+        SignalOrStart = "SIGNAL_OR_START",
+        WaitFirst = "WAIT_FIRST",
+        WaitAll = "WAIT_ALL",
+        StopSteps = "STOP_STEPS",
+        Signal = "SIGNAL",
+        JoinNode = "JOIN_NODE",
+        Send = "SEND",
+        Start = "START",
+    }
+}
+
+context_choice! {
+    /// The state of a workflow run.
+    pub enum WorkflowRunStateWire mirrors WorkflowRunState {
+        Active = "ACTIVE",
+        Paused = "PAUSED",
+        Quarantined = "QUARANTINED",
+        Ending = "ENDING",
+        QuarantinedWhileEnding = "QUARANTINED_WHILE_ENDING",
+        QuarantinedWhilePaused = "QUARANTINED_WHILE_PAUSED",
+        Completed = "COMPLETED",
+        Failed = "FAILED",
+        Cancelled = "CANCELLED",
+        Expired = "EXPIRED",
+    }
+}
+
+context_choice! {
+    /// The state of a task run.
+    pub enum TaskRunStateWire mirrors TaskRunStateCode {
+        Waiting = "WAITING",
+        WaitsForWorkflowRun = "WAITS_FOR_WORKFLOW_RUN",
+        Claimed = "CLAIMED",
+        Running = "RUNNING",
+        Cancelling = "CANCELLING",
+        Ended = "ENDED",
+    }
+}
+
+context_choice! {
+    /// How a run ended.
+    pub enum RunEndKindWire mirrors RunEndKind {
+        Completed = "COMPLETED",
+        Failed = "FAILED",
+        Cancelled = "CANCELLED",
+        DeadlinePassed = "DEADLINE_PASSED",
+    }
+}
+
+context_choice! {
+    /// What an ending run does with its running steps.
+    pub enum EndingTaskPolicyWire mirrors EndingTaskPolicy {
+        WaitingOrClaimedOnly = "WAITING_OR_CLAIMED_ONLY",
+        IncludeRunning = "INCLUDE_RUNNING",
+    }
+}
+
+context_choice! {
+    /// What a cancel does to a task run whose body runs.
+    pub enum CancelScopeWire mirrors CancelScope {
+        StopIfRunning = "STOP_IF_RUNNING",
+        OnlyIfNotRunning = "ONLY_IF_NOT_RUNNING",
+    }
+}
+
+context_choice! {
+    /// What a started child run does when its parent ends.
+    pub enum ChildAtParentEndWire mirrors ChildAtParentEnd {
+        Cancel = "CANCEL",
+        KeepRunning = "KEEP_RUNNING",
+    }
+}
+
+context_choice! {
+    /// How a task run ended, as a wait member observes it.
+    pub enum TaskEndOutcomeWire mirrors TaskEndOutcome {
+        Completed = "COMPLETED",
+        Failed = "FAILED",
+        Cancelled = "CANCELLED",
+        Expired = "EXPIRED",
+    }
+}
+
+context_choice! {
+    /// Why no reply can come to a sent signal.
+    pub enum ReplyNotComingWire mirrors ReplyNotComingCause {
+        SignalNotConsumed = "SIGNAL_NOT_CONSUMED",
+        ConsumedWithNoReply = "CONSUMED_WITH_NO_REPLY",
+    }
+}
+
+context_choice! {
+    /// The answer that a recorded cancel of a task run stored.
+    pub enum StoredAnswerWire mirrors StoredAnswer {
+        Applied = "APPLIED",
+        StopRequested = "STOP_REQUESTED",
+    }
+}
+
+context_choice! {
+    /// Where an accepted signal went first.
+    pub enum SignalDeliveryWire mirrors SignalDelivery {
+        Delivered = "DELIVERED",
+        Buffered = "BUFFERED",
+    }
+}
+
+context_choice! {
+    /// Why a workflow run that a call names is absent.
+    pub enum AbsenceWire mirrors WorkflowAbsenceReason {
+        RunNotFound = "RUN_NOT_FOUND",
+        RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
+        RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+    }
+}
+
+context_choice! {
+    /// Why the target of an other-run wait member refused it.
+    pub enum ChangeRefusalWire mirrors ChangeMemberRefusal {
+        RunNotFound = "RUN_NOT_FOUND",
+        RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+        RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
+        WaitTargetRunsInsideWakeUp = "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
+    }
+}
+
+context_choice! {
+    /// Why a recorded read of another run was refused.
+    pub enum ReadRefusalWire mirrors RecordedReadRefusal {
+        RunNotFound = "RUN_NOT_FOUND",
+        RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+        RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
+        RunOfAnotherDefinition = "RUN_OF_ANOTHER_DEFINITION",
+    }
+}
+
+context_choice! {
+    /// Why a body suspended at its frontier.
+    pub enum SuspendReasonWire mirrors DurableSuspendReason {
+        WaitingOnStep = "WAITING_ON_STEP",
+        WaitingOnChild = "WAITING_ON_CHILD",
+        WaitingOnSleep = "WAITING_ON_SLEEP",
+        WaitingOnStopSteps = "WAITING_ON_STOP_STEPS",
+        WaitingOnInlineRetry = "WAITING_ON_INLINE_RETRY",
+        WaitingOnDatabaseStepRetry = "WAITING_ON_DATABASE_STEP_RETRY",
+        WaitingOnOpenWait = "WAITING_ON_OPEN_WAIT",
+    }
+}
+
+context_record! {
+    /// A workflow run by its id and the retention class that names its leaves.
+    pub struct RunLocationWire {
+        workflow_run_id: Uuid,
+        retention_class_id: Small,
+    }
+}
+
+impl From<WorkflowRunLocation> for RunLocationWire {
+    fn from(location: WorkflowRunLocation) -> Self {
+        Self {
+            workflow_run_id: location.workflow_run_id,
+            retention_class_id: Small(location.retention_class_id),
+        }
+    }
+}
+
+impl From<RunLocationWire> for WorkflowRunLocation {
+    fn from(wire: RunLocationWire) -> Self {
+        Self {
+            workflow_run_id: wire.workflow_run_id,
+            retention_class_id: wire.retention_class_id.0,
+        }
+    }
+}
+
+context_record! {
+    /// A task run by its id and the retention class that names its leaves.
+    pub struct TaskLocationWire {
+        task_run_id: Uuid,
+        retention_class_id: Small,
+    }
+}
+
+impl From<TaskRunLocation> for TaskLocationWire {
+    fn from(location: TaskRunLocation) -> Self {
+        Self {
+            task_run_id: location.task_run_id,
+            retention_class_id: Small(location.retention_class_id),
+        }
+    }
+}
+
+impl From<TaskLocationWire> for TaskRunLocation {
+    fn from(wire: TaskLocationWire) -> Self {
+        Self {
+            task_run_id: wire.task_run_id,
+            retention_class_id: wire.retention_class_id.0,
+        }
+    }
+}
+
+context_record! {
+    /// The handle of a started step, child run, sleep or stop call.
+    pub struct HandleWire {
+        step_seq: Int32,
+        kind: StepKindWire,
+        task_run_id: Option<Uuid>,
+        child_workflow_run_id: Option<Uuid>,
+    }
+}
+
+impl From<DurableHandle> for HandleWire {
+    fn from(handle: DurableHandle) -> Self {
+        Self {
+            step_seq: Int32(handle.step_seq),
+            kind: handle.kind.into(),
+            task_run_id: handle.task_run_id,
+            child_workflow_run_id: handle.child_workflow_run_id,
+        }
+    }
+}
+
+impl From<HandleWire> for DurableHandle {
+    fn from(wire: HandleWire) -> Self {
+        Self {
+            step_seq: wire.step_seq.0,
+            kind: wire.kind.into(),
+            task_run_id: wire.task_run_id,
+            child_workflow_run_id: wire.child_workflow_run_id,
+        }
+    }
+}
+
+context_union! {
+    /// How a step ended: its plain output, its declared failure, a cancel or a
+    /// release.
+    pub enum StepOutcomeWire, tag "kind" {
+        Succeeded = "succeeded" { output: UserJson },
+        Failed = "failed" {
+            error_code: ErrorCodeText,
+            error_message: Option<MessageText>,
+            error_data: Option<UserJson>,
+        },
+        Cancelled = "cancelled" {},
+        Released = "released" {},
+    }
+}
+
+impl From<DurableStepOutcome> for StepOutcomeWire {
+    fn from(outcome: DurableStepOutcome) -> Self {
+        match outcome {
+            DurableStepOutcome::Succeeded(output) => Self::Succeeded {
+                output: UserJson(output),
+            },
+            DurableStepOutcome::Failed {
+                error_code,
+                error_message,
+                error_data,
+            } => Self::Failed {
+                error_code: Text(error_code),
+                error_message: error_message.map(Text),
+                error_data: error_data.map(UserJson),
+            },
+            DurableStepOutcome::Cancelled => Self::Cancelled {},
+            DurableStepOutcome::Released => Self::Released {},
+        }
+    }
+}
+
+context_record! {
+    /// A signal that a wait took. A reply names it.
+    pub struct ReceivedSignalWire {
+        signal_seq: LongText,
+        payload: UserJson,
+        match_key: Option<MatchKeyText>,
+        sent_at: DateTime<Utc>,
+        dedup_digest: Uuid,
+    }
+}
+
+impl From<ReceivedSignal> for ReceivedSignalWire {
+    fn from(signal: ReceivedSignal) -> Self {
+        Self {
+            signal_seq: Decimal(signal.signal_seq),
+            payload: UserJson(signal.payload),
+            match_key: signal.match_key.map(Text),
+            sent_at: signal.sent_at,
+            dedup_digest: signal.dedup_digest,
+        }
+    }
+}
+
+impl From<ReceivedSignalWire> for ReceivedSignal {
+    fn from(wire: ReceivedSignalWire) -> Self {
+        Self {
+            signal_seq: wire.signal_seq.0,
+            payload: wire.payload.0,
+            match_key: wire.match_key.map(String::from),
+            sent_at: wire.sent_at,
+            dedup_digest: wire.dedup_digest,
+        }
+    }
+}
+
+context_record! {
+    /// A signal that this run sent with a reply type: the receiving run and the
+    /// identity of the signal in it.
+    pub struct SentSignalWire {
+        receiver: RunLocationWire,
+        dedup_digest: Uuid,
+    }
+}
+
+impl From<SentSignalRef> for SentSignalWire {
+    fn from(sent: SentSignalRef) -> Self {
+        Self {
+            receiver: sent.receiver.into(),
+            dedup_digest: sent.dedup_digest,
+        }
+    }
+}
+
+impl From<SentSignalWire> for SentSignalRef {
+    fn from(wire: SentSignalWire) -> Self {
+        Self {
+            receiver: wire.receiver.into(),
+            dedup_digest: wire.dedup_digest,
+        }
+    }
+}
+
+context_union! {
+    /// The match key of a signal or of a signal member.
+    pub enum MatchKeyWire, tag "kind" {
+        NoKey = "no_key" {},
+        Key = "key" { key: MatchKeyText },
+    }
+}
+
+impl From<MatchKeyWire> for SignalMatchKey {
+    fn from(wire: MatchKeyWire) -> Self {
+        match wire {
+            MatchKeyWire::NoKey {} => Self::NoKey,
+            MatchKeyWire::Key { key } => Self::Key(key.0),
+        }
+    }
+}
+
+context_union! {
+    /// The time of a sleep or of the bound of a wait: a length from the
+    /// database time of the call, or an instant.
+    pub enum TimerWire, tag "kind" {
+        AfterDuration = "after_duration" { duration_micros: SignedMicros },
+        Until = "until" { instant: DateTime<Utc> },
+    }
+}
+
+impl From<TimerWire> for GraphTimerTarget {
+    fn from(wire: TimerWire) -> Self {
+        match wire {
+            TimerWire::AfterDuration { duration_micros } => Self::AfterDuration {
+                duration_micros: duration_micros.0,
+            },
+            TimerWire::Until { instant } => Self::Until(instant),
+        }
+    }
+}
+
+context_record! {
+    /// The end request of the run, as a wait took it.
+    pub struct EndRequestedWire {
+        requested_at: DateTime<Utc>,
+        window_ends_at: DateTime<Utc>,
+        command_id: Uuid,
+        reason: ReasonText,
+    }
+}
+
+impl From<EndRequested> for EndRequestedWire {
+    fn from(requested: EndRequested) -> Self {
+        Self {
+            requested_at: requested.requested_at,
+            window_ends_at: requested.window_ends_at,
+            command_id: requested.command_id,
+            reason: Text(requested.reason),
+        }
+    }
+}
