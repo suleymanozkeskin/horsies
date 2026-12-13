@@ -119,15 +119,6 @@ pub enum BrokerError {
     #[error("migration refused: workflow nodes contain an unsupported status; repair these rows before retrying")]
     InvalidWorkflowNodeStatus,
 
-    /// The migration chain is current, but the separately operated history
-    /// cutover has not produced its validated completion attestation.
-    #[error(
-        "schema migrations are current but the offline task-history cutover is incomplete; \
-         run the documented cutover stages through tighten and validation before starting \
-         this fleet"
-    )]
-    IncompleteTaskHistoryCutover,
-
     /// JSON serialization/deserialization error.
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
@@ -151,43 +142,6 @@ pub enum BrokerError {
     /// refused again, so it is not retryable.
     #[error("invalid connection settings: {0}")]
     InvalidConnectionSettings(#[from] crate::core::config::PostgresConfigError),
-
-    /// The task id exists with a different command, or is bound to a
-    /// different idempotency key. Nothing was written.
-    #[error(
-        "payload mismatch for task_id {task_id}: the existing task has a different command \
-         or idempotency key"
-    )]
-    PayloadMismatch { task_id: Uuid },
-
-    /// Enqueue observed a conflict, but the conflicting row disappeared before
-    /// its fingerprint and `sent_at` could be compared — payload identity cannot
-    /// be proven.
-    #[error(
-        "task_id {task_id} conflict detected but row disappeared before verification \
-         for {task_name}; cannot verify payload identity"
-    )]
-    EnqueueConflictUnverifiable { task_id: Uuid, task_name: String },
-
-    /// The caller-provided idempotency key already owns a different command.
-    #[error(
-        "idempotency key for {task_name} is reserved by task {task_id} with a different command"
-    )]
-    IdempotencyKeyConflict { task_name: String, task_id: Uuid },
-
-    /// The core refused a send before any statement: its input, a fact of
-    /// the call, or its task options break a rule. Nothing was written. Not
-    /// retryable: the same send is refused again.
-    #[error("enqueue contract violation: {0}")]
-    EnqueueContract(EnqueueRefusal),
-
-    /// The retention class key of a send is not empty, and no retention
-    /// class derives it ([`crate::EnqueueRetention::from_class_key`]). A
-    /// client that takes the key as text refuses it before any statement:
-    /// nothing was written. Not retryable: the same key is refused again.
-    /// An empty key is [`EnqueueRefusal::empty_retention_class_key`].
-    #[error(transparent)]
-    RetentionClassKey(RetentionClassKeyRefused),
 
     /// The database records another client family. Nothing was written.
     /// Not retryable: the database stays of its family.
@@ -214,15 +168,6 @@ pub enum BrokerError {
     /// installs and its `pool_timeout_seconds` when it does not.
     #[error("schema install lock: {0}")]
     InstallLock(InstallLockFailure),
-
-    /// The coverage pass of the schema install had no outcome: a probe, the
-    /// coverage gate, the class registration or the reader publication
-    /// failed, or a row broke its function's contract
-    /// ([`PostgresBroker::ensure_schema_initialized`](crate::broker::PostgresBroker::ensure_schema_initialized)).
-    /// The migrations committed, and the leaf transactions that committed
-    /// before the failure stay. Retryable by the history error's own rule.
-    #[error("the coverage pass of the schema install failed: {0}")]
-    InstallCoverage(HistoryError),
 
     /// The broker's listener stopped while a wait used it.
     #[error("the broker's listener stopped")]
@@ -307,8 +252,8 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, and `ProcessRuntime`, `InstallLock` and
-    /// `InstallCoverage` by their own rules. Every other variant is a refusal
+    /// `ListenerClosed`, and `ProcessRuntime` and `InstallLock`
+    /// by their own rules. Every other variant is a refusal
     /// or a broken contract, which the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -319,20 +264,13 @@ impl BrokerError {
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,
             },
             Self::InstallLock(failure) => failure.is_retryable(),
-            Self::InstallCoverage(error) => error.is_retryable(),
             Self::SchemaRefused(_)
             | Self::InvalidWorkflowNodeStatus
-            | Self::IncompleteTaskHistoryCutover
             | Self::InvalidConnectionSettings(_)
             | Self::ClientFamilyMismatch { .. }
             | Self::Serialization(_)
             | Self::InvalidStatus(_)
             | Self::InvalidExecutionClass(_)
-            | Self::PayloadMismatch { .. }
-            | Self::EnqueueConflictUnverifiable { .. }
-            | Self::IdempotencyKeyConflict { .. }
-            | Self::EnqueueContract(_)
-            | Self::RetentionClassKey(_)
             | Self::TerminalizationContract(_)
             | Self::HistoryReadContract(_)
             | Self::InvalidClaimArgument(_)

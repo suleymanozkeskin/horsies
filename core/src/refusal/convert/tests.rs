@@ -599,59 +599,17 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
     ]
 }
 
-fn broker_cases_of_old_variants() -> Vec<BrokerCase> {
-    let old = || defect_of(ContractDefect::OldBrokerVariant);
-    vec![
-        (
-            BrokerError::PayloadMismatch {
-                task_id: Uuid::nil(),
-            },
-            old(),
-        ),
-        (
-            BrokerError::EnqueueConflictUnverifiable {
-                task_id: Uuid::nil(),
-                task_name: "t".to_owned(),
-            },
-            old(),
-        ),
-        (
-            BrokerError::IdempotencyKeyConflict {
-                task_name: "t".to_owned(),
-                task_id: Uuid::nil(),
-            },
-            old(),
-        ),
-        (
-            BrokerError::EnqueueContract(EnqueueRefusal::by_rule(SendPart::Input, "r".to_owned())),
-            old(),
-        ),
-        (
-            BrokerError::RetentionClassKey(crate::RetentionClassKeyRefused {
-                key: "k".to_owned(),
-            }),
-            old(),
-        ),
-        (BrokerError::IncompleteTaskHistoryCutover, old()),
-        (
-            BrokerError::InstallCoverage(HistoryError::Statement(closed_statement())),
-            old(),
-        ),
-    ]
-}
-
 #[test]
 fn every_broker_error_variant_has_its_failure() {
     let cases: Vec<BrokerCase> = [
         broker_cases_of_the_database(),
         broker_cases_of_stored_data(),
         broker_cases_of_contracts_and_the_process(),
-        broker_cases_of_old_variants(),
     ]
     .into_iter()
     .flatten()
     .collect();
-    assert_eq!(cases.len(), 26);
+    assert_eq!(cases.len(), 19);
     for (error, expected) in cases {
         let text = error.to_string();
         let answer = error.failure(&write_site());

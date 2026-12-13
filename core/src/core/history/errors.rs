@@ -46,21 +46,14 @@ impl HistoryLeafRefusal {
         match error {
             BrokerError::Statement(failure) => HistoryLeafRefusal::of_statement_failure(failure),
             BrokerError::InvalidWorkflowNodeStatus
-            | BrokerError::IncompleteTaskHistoryCutover
             | BrokerError::Serialization(_)
             | BrokerError::InvalidStatus(_)
             | BrokerError::InvalidExecutionClass(_)
             | BrokerError::ConnectionFailed(_)
             | BrokerError::InvalidConnectionSettings(_)
-            | BrokerError::PayloadMismatch { .. }
-            | BrokerError::EnqueueConflictUnverifiable { .. }
-            | BrokerError::IdempotencyKeyConflict { .. }
-            | BrokerError::EnqueueContract(_)
-            | BrokerError::RetentionClassKey(_)
             | BrokerError::ClientFamilyMismatch { .. }
             | BrokerError::SchemaRefused(_)
             | BrokerError::InstallLock(_)
-            | BrokerError::InstallCoverage(_)
             | BrokerError::ListenerClosed
             | BrokerError::TerminalizationContract(_)
             | BrokerError::HistoryReadContract(_)

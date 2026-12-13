@@ -246,19 +246,15 @@ impl BrokerError {
     /// The cause of a broker error. Pure.
     ///
     /// - A statement or a driver error: by its outcome and SQLSTATE.
-    /// - A failed coverage pass of the schema install: by its history error.
     /// - A lost connection or a stopped listener: [`FailureCause::Connection`].
     /// - Stored data or rows that break their reader: [`FailureCause::ContractViolation`].
-    /// - Refused settings, a database of another family or schema, a send
-    ///   that another command holds, a retention class key that no class
-    ///   derives, a claim argument out of range, a held install lock, a
+    /// - Refused settings, a database of another family or schema, a claim argument out of range, a held install lock, a
     ///   release line that refuses the process or changed during its check, a
     ///   process runtime that refused the call:
     ///   [`FailureCause::PreconditionFailed`].
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             Self::Statement(failure) => failure.failure_cause(),
-            Self::InstallCoverage(error) => error.failure_cause(),
             Self::ConnectionFailed(_) | Self::ListenerClosed => FailureCause::Connection,
             Self::Serialization(_)
             | Self::InvalidStatus(_)
@@ -269,13 +265,7 @@ impl BrokerError {
             | Self::EndingCauseMissing { .. }
             | Self::RowDecode(_) => FailureCause::ContractViolation,
             Self::InvalidWorkflowNodeStatus
-            | Self::IncompleteTaskHistoryCutover
             | Self::InvalidConnectionSettings(_)
-            | Self::PayloadMismatch { .. }
-            | Self::EnqueueConflictUnverifiable { .. }
-            | Self::IdempotencyKeyConflict { .. }
-            | Self::EnqueueContract(_)
-            | Self::RetentionClassKey(_)
             | Self::ClientFamilyMismatch { .. }
             | Self::SchemaRefused(_)
             | Self::InstallLock(_)

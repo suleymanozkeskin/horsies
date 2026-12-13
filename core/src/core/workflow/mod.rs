@@ -2,7 +2,6 @@ pub mod context;
 pub mod definition;
 pub mod meta;
 pub mod node;
-pub mod spec;
 pub mod status;
 pub mod summary;
 
@@ -14,8 +13,7 @@ pub use definition::{
     MIN_WORKFLOW_VERSION,
 };
 pub use meta::WorkflowMetadata;
-pub use node::{AnyNode, JoinType, NodeKey, SubWorkflowParameters};
-pub use spec::WorkflowSpec;
+pub use node::{JoinType, NodeKey, SubWorkflowParameters};
 pub use status::{
     RunState, WorkflowNodeStatus, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
     WORKFLOW_TERMINAL_STATES,

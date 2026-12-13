@@ -159,8 +159,9 @@ pub enum ContractDefect {
     /// An engine caller ended a workflow run as cancelled or expired with no
     /// ending cause; the end function refuses it before it writes.
     EndingCauseMissing,
-    /// A 0.8 broker error reached a v9 call that never makes it.
-    OldBrokerVariant,
+    /// A code schedule sync refused a name (duplicate, or owned by data) in a
+    /// schedule command: the sync of the worker is the only call that makes it.
+    CodeScheduleSyncRefusalInScheduleCommand,
     /// The database settings were refused at a connect, after the check of the
     /// client passed them.
     SettingsRefusedAfterCheck,

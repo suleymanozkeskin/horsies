@@ -68,7 +68,7 @@ pub use crate::core::lifecycle::{
 pub use crate::core::RegisteredTask;
 pub use crate::core::{
     check_cancel_grace_ms, check_explicit_execution_mode, check_max_attempts, error_code_label,
-    mask_database_url, AnyNode, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
+    mask_database_url, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
     CancelGraceOutOfRange, Cap, CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal,
     CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError,
     DailySchedule, DaySelector, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused,
@@ -84,9 +84,9 @@ pub use crate::core::{
     TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo,
     TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
-    WeeklySchedule, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
-    DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
-    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
+    WeeklySchedule, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MS,
+    DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES,
+    UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
     WORKFLOW_TERMINAL_STATES,
 };
 pub use crate::core::{AppConfig, HorsiesError};
@@ -316,7 +316,6 @@ pub use crate::worker::scheduler::service::{
 pub use crate::worker::scheduler::state::{
     DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
 };
-pub use crate::workflow_engine::child_spec::ClientSpec;
 pub use crate::workflow_engine::durable::{
     check_segment_capacity, compute_durable_input_digest, compute_sleep_input_digest,
     decode_recorded_id, decode_recorded_now, encode_recorded_id, encode_recorded_now,
@@ -334,6 +333,3 @@ pub use crate::workflow_engine::durable::{
 };
 pub use crate::workflow_engine::error::WorkflowError;
 pub use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
-pub use crate::workflow_engine::spec_data::{
-    parse_workflow_spec_data, SpecDataRefused, WorkflowSpecData, WORKFLOW_SPEC_DATA_VERSION,
-};

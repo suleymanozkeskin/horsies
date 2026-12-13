@@ -103,7 +103,7 @@ impl RefusalOf for ScheduleError {
             ScheduleError::DuplicateScheduleName { .. }
             | ScheduleError::ScheduleNameOwnedByData { .. } => defect(
                 DefectCause::ContractBroken {
-                    what: ContractDefect::OldBrokerVariant,
+                    what: ContractDefect::CodeScheduleSyncRefusalInScheduleCommand,
                 },
                 CoreComponent::Conversion,
             ),
