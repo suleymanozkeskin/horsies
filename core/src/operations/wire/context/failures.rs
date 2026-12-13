@@ -307,7 +307,9 @@ impl From<DurableBodyError> for BodyErrorWire {
                 difference: difference.into(),
             },
             DurableBodyError::VersionMoveSuperseded => Self::VersionMoveSuperseded { detail },
-            DurableBodyError::Broker(_) => Self::Broker { detail },
+            DurableBodyError::Broker(_) | DurableBodyError::DatabaseFailureOfCall { .. } => {
+                Self::Broker { detail }
+            }
         }
     }
 }

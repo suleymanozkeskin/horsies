@@ -304,7 +304,8 @@ impl ContextReply {
             | DurableBodyError::CallDeferred { .. }
             | DurableBodyError::VersionMoveRefused(_)
             | DurableBodyError::VersionMoveSuperseded
-            | DurableBodyError::Broker(_)) => ContextReply::Failed(error),
+            | DurableBodyError::Broker(_)
+            | DurableBodyError::DatabaseFailureOfCall { .. }) => ContextReply::Failed(error),
         }
     }
 }

@@ -209,7 +209,8 @@ pub(crate) fn replay_end_of(
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::LostClaim
             | DurableBodyError::RunAbsent
-            | DurableBodyError::Broker(_),
+            | DurableBodyError::Broker(_)
+            | DurableBodyError::DatabaseFailureOfCall { .. },
         ) => ReplayEnd::Undecided,
     }
 }
@@ -517,7 +518,8 @@ async fn refuse_move(
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::CallDeferred { .. }
             | DurableBodyError::VersionMoveRefused(_)
-            | DurableBodyError::VersionMoveSuperseded),
+            | DurableBodyError::VersionMoveSuperseded
+            | DurableBodyError::DatabaseFailureOfCall { .. }),
         ) => panic!(
             "workflow run {}: the fence of a version move refusal gave {unexpected}, which a \
              fence never gives",

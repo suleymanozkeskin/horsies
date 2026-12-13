@@ -26,6 +26,7 @@ use super::{
     DurableWakeUpReport, RecordBegun, RecordComputed,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::host::{
@@ -33,7 +34,7 @@ use crate::host::{
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
 /// future of the call stays pending, and the engine drops the body.
@@ -747,8 +748,10 @@ async fn a_body_that_stays_pending_after_a_broker_failure_ends_the_wake_up_at_on
             Box::pin(async move {
                 pool.close();
                 let failed = ctx.record(|| b"1".to_vec()).await;
-                *seen.lock().expect("the lock") =
-                    Some(matches!(failed, Err(DurableBodyError::Broker(_))));
+                *seen.lock().expect("the lock") = Some(matches!(
+                    failed,
+                    Err(DurableBodyError::DatabaseFailureOfCall { .. })
+                ));
                 std::future::pending::<()>().await;
                 Ok(DurableBodyResult::Completed(b"not reached".to_vec()))
             })
@@ -767,9 +770,14 @@ async fn a_body_that_stays_pending_after_a_broker_failure_ends_the_wake_up_at_on
     let ended = tokio::time::timeout(Duration::from_secs(10), run)
         .await
         .expect("the wake-up ends at once, long before its time limit");
+    let error = ended.expect_err("the wake-up ends with the database failure of the call");
     assert!(
-        ended.is_err(),
-        "the wake-up ends with the database failure of the call"
+        matches!(error, BrokerError::Statement(_)),
+        "the wake-up ends with the error of the failed statement, not a rebuilt one: {error:?}"
+    );
+    assert!(
+        !is_transient_wake_up_db_error(&error),
+        "a closed pool is a failure that the same call meets again: the engine does not retry"
     );
     assert_eq!(
         *seen.lock().expect("the lock"),

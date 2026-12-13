@@ -541,6 +541,12 @@ pub enum DurableBodyError {
     /// Database / broker failure.
     #[error(transparent)]
     Broker(#[from] BrokerError),
+    /// The database failure of a context call, as the body sees it: the text
+    /// of the failure. The [`BrokerError`] itself stays in the seal of the
+    /// context, which ends the wake-up with it. The engine reads this
+    /// variant nowhere: a body that returns it ends under the seal.
+    #[error("{}", .detail.as_str())]
+    DatabaseFailureOfCall { detail: crate::refusal::BoundedText },
 }
 
 impl From<StatementFailure> for DurableBodyError {

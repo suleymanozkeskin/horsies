@@ -48,9 +48,10 @@ pub enum HostBodyEnd {
 /// raises, or stays pending afterwards does not change it. The first such
 /// failure of a wake-up is kept in the seal.
 ///
-/// A [`BrokerError`] has no copy, so the seal keeps the two facts that the
-/// engine reads of it ([`BrokerEnd`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A [`BrokerError`] has no copy: the seal owns the original, moved in. The
+/// body sees [`EndingFailure::reply_for_body`], which is written from a
+/// reference before the move.
+#[derive(Debug)]
 pub enum EndingFailure {
     /// The wake-up claim fence was lost.
     LostClaim,
@@ -67,75 +68,79 @@ pub enum EndingFailure {
     VersionMoveRefused(MoveDifference),
     /// Another version move committed during the replay.
     VersionMoveSuperseded,
-    /// A database call failed: the engine retries the wake-up when the
-    /// failure can clear, and ends in a defect when it cannot.
-    Broker(BrokerEnd),
+    /// A database call failed with this error. The engine reads it as it is:
+    /// it retries the wake-up when the error can clear, and ends in a defect
+    /// when it cannot.
+    Broker(BrokerError),
 }
 
-/// What the seal keeps of a [`BrokerError`] that ended a call: whether the
-/// failure can clear (the one fact that the engine branches on) and its text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BrokerEnd {
-    /// The failure can clear: the engine retries the wake-up.
-    Retryable { detail: BoundedText },
-    /// The same call meets the failure again: the engine ends the wake-up
-    /// with it as a defect.
-    NotRetryable { detail: BoundedText },
-}
-
-impl BrokerEnd {
-    /// The seal form of `error`. Pure.
-    pub fn of_error(error: &BrokerError) -> Self {
-        let detail = BoundedText::new(&error.to_string());
-        match error.is_retryable() {
-            true => Self::Retryable { detail },
-            false => Self::NotRetryable { detail },
-        }
-    }
-
-    /// A broker error that the engine reads as `self` does: it retries for
-    /// [`BrokerEnd::Retryable`] and is a defect for [`BrokerEnd::NotRetryable`].
-    /// It carries the text of the failure that ended the call. Pure.
-    pub fn into_error(self) -> BrokerError {
-        match self {
-            Self::Retryable { detail } => BrokerError::ConnectionFailed(detail.as_str().to_owned()),
-            Self::NotRetryable { detail } => {
-                BrokerError::HistoryReadContract(detail.as_str().to_owned())
-            }
-        }
-    }
+/// Whether the seal keeps an error of a context call.
+#[derive(Debug)]
+pub enum Keeping {
+    /// The error ends the wake-up: the seal keeps it.
+    Kept(EndingFailure),
+    /// The error does not end the wake-up (a suspend, a swallowed suspend, a
+    /// stop, or an error that the body handles): it comes back as it was.
+    NotKept(DurableBodyError),
 }
 
 impl EndingFailure {
-    /// The failure that `error` is, when it ends the wake-up and a seal can
-    /// keep it. The two errors that the seal keeps in other forms
-    /// (`Suspend`, a swallowed suspend, the time limit) and the errors that
-    /// the body handles (`NewSegment`, `WorkflowFailed`, `InvalidCall`) are
-    /// not failures of this kind. Pure.
-    pub fn of_error(error: &DurableBodyError) -> Option<Self> {
+    /// Whether the seal keeps `error`. The errors that the seal keeps in
+    /// other forms (`Suspend`, a swallowed suspend, the time limit) and the
+    /// errors that the body handles (`NewSegment`, `WorkflowFailed`,
+    /// `InvalidCall`) are not failures of this kind. A database failure that
+    /// the body already saw (`DatabaseFailureOfCall`) is not kept again: the
+    /// seal holds its original. Pure.
+    pub fn keep(error: DurableBodyError) -> Keeping {
         match error {
-            DurableBodyError::LostClaim => Some(Self::LostClaim),
-            DurableBodyError::RunAbsent => Some(Self::RunAbsent),
-            DurableBodyError::CallDeferred { step_seq, cause } => Some(Self::CallDeferred {
-                step_seq: *step_seq,
-                cause: *cause,
-            }),
-            DurableBodyError::Quarantine(QuarantineDetail::DurableSuspendSwallowed { .. }) => None,
-            DurableBodyError::Quarantine(detail) => Some(Self::Quarantine(detail.clone())),
-            DurableBodyError::VersionMoveRefused(difference) => {
-                Some(Self::VersionMoveRefused(*difference))
+            DurableBodyError::LostClaim => Keeping::Kept(Self::LostClaim),
+            DurableBodyError::RunAbsent => Keeping::Kept(Self::RunAbsent),
+            DurableBodyError::CallDeferred { step_seq, cause } => {
+                Keeping::Kept(Self::CallDeferred { step_seq, cause })
             }
-            DurableBodyError::VersionMoveSuperseded => Some(Self::VersionMoveSuperseded),
-            DurableBodyError::Broker(error) => Some(Self::Broker(BrokerEnd::of_error(error))),
-            DurableBodyError::Suspend(_)
+            DurableBodyError::Quarantine(detail)
+                if matches!(detail, QuarantineDetail::DurableSuspendSwallowed { .. }) =>
+            {
+                Keeping::NotKept(DurableBodyError::Quarantine(detail))
+            }
+            DurableBodyError::Quarantine(detail) => Keeping::Kept(Self::Quarantine(detail)),
+            DurableBodyError::VersionMoveRefused(difference) => {
+                Keeping::Kept(Self::VersionMoveRefused(difference))
+            }
+            DurableBodyError::VersionMoveSuperseded => Keeping::Kept(Self::VersionMoveSuperseded),
+            DurableBodyError::Broker(error) => Keeping::Kept(Self::Broker(error)),
+            not_kept @ (DurableBodyError::Suspend(_)
             | DurableBodyError::NewSegment(_)
             | DurableBodyError::WorkflowFailed { .. }
             | DurableBodyError::InvalidCall(_)
-            | DurableBodyError::WakeUpTimeLimit { .. } => None,
+            | DurableBodyError::WakeUpTimeLimit { .. }
+            | DurableBodyError::DatabaseFailureOfCall { .. }) => Keeping::NotKept(not_kept),
         }
     }
 
-    /// The error that the engine ends the wake-up with. Pure.
+    /// What the body sees as the reply of the call that failed: the failure
+    /// written from a reference. A database failure shows its text only. Pure.
+    pub fn reply_for_body(&self) -> DurableBodyError {
+        match self {
+            Self::LostClaim => DurableBodyError::LostClaim,
+            Self::RunAbsent => DurableBodyError::RunAbsent,
+            Self::CallDeferred { step_seq, cause } => DurableBodyError::CallDeferred {
+                step_seq: *step_seq,
+                cause: *cause,
+            },
+            Self::Quarantine(detail) => DurableBodyError::Quarantine(detail.clone()),
+            Self::VersionMoveRefused(difference) => {
+                DurableBodyError::VersionMoveRefused(*difference)
+            }
+            Self::VersionMoveSuperseded => DurableBodyError::VersionMoveSuperseded,
+            Self::Broker(error) => DurableBodyError::DatabaseFailureOfCall {
+                detail: BoundedText::new(&error.to_string()),
+            },
+        }
+    }
+
+    /// The error that the engine ends the wake-up with. A database failure is
+    /// the original [`BrokerError`]. Pure.
     pub fn into_error(self) -> DurableBodyError {
         match self {
             Self::LostClaim => DurableBodyError::LostClaim,
@@ -148,13 +153,13 @@ impl EndingFailure {
                 DurableBodyError::VersionMoveRefused(difference)
             }
             Self::VersionMoveSuperseded => DurableBodyError::VersionMoveSuperseded,
-            Self::Broker(end) => DurableBodyError::Broker(end.into_error()),
+            Self::Broker(error) => DurableBodyError::Broker(error),
         }
     }
 }
 
 /// What the core knows of the context when the body ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum BodySeal {
     /// No suspend is armed and no stop sealed the context.
     Open,
