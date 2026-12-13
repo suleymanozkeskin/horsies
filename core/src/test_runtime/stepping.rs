@@ -40,7 +40,7 @@ use crate::core::OperationalCode;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
-use crate::operations::CallOrigin;
+use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::dispatch::RetryPlacement;
@@ -417,7 +417,10 @@ impl Stepper<'_> {
             shared: Arc::clone(self.shared),
         }));
         Ok(AttemptHandle::direct(
-            CallOrigin::Attempt(fence),
+            CallOrigin::Attempt(QueuedAttempt {
+                fence,
+                tree_root: attempt.tree_root,
+            }),
             connected,
             faults,
         ))
