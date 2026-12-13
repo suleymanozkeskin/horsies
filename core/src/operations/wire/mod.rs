@@ -32,6 +32,7 @@ pub mod write;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub mod context;
 pub mod families;
 
 pub use operation::{BuildContext, ReachedFrom, WireAnswer, WireCallerOperation, WireOperation};

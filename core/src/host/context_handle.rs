@@ -23,7 +23,7 @@ use crate::host::body_end::{settle_by_seal, BodySeal, HostBodyEnd};
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, WorkflowRunOrigin,
+    DurableBodyError, DurableBodyResult, DurableContext, RecordSlot, WorkflowRunOrigin,
 };
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 
@@ -131,6 +131,16 @@ struct SealRecord {
     swallowed: Option<QuarantineDetail>,
 }
 
+/// The record slot that a host holds by number between `record_begin` and its
+/// `record_finish`: a host outside Rust cannot hold the slot itself.
+#[derive(Debug, Default)]
+struct HeldRecordSlot {
+    /// The number of the last slot that the handle held.
+    last_number: u64,
+    /// The slot that awaits its finish, with its number.
+    held: Option<(u64, RecordSlot)>,
+}
+
 /// The facts of the wake-up that the body gets at its start. Frozen: no call
 /// reaches the core to read them.
 #[derive(Debug, Clone)]
@@ -151,6 +161,7 @@ pub struct ContextCell {
     latch: Arc<CallLatch>,
     suspend: SuspendFlag,
     seal: StdMutex<SealRecord>,
+    held_record: StdMutex<HeldRecordSlot>,
 }
 
 impl ContextCell {
@@ -218,6 +229,7 @@ impl DurableContextHandle {
                 latch: CallLatch::new(),
                 suspend: SuspendFlag::new(),
                 seal: StdMutex::new(SealRecord::default()),
+                held_record: StdMutex::new(HeldRecordSlot::default()),
             }),
         }
     }
@@ -230,6 +242,40 @@ impl DurableContextHandle {
     /// The facts of the wake-up at its start.
     pub fn facts(&self) -> &BodyFacts {
         &self.inner.facts
+    }
+
+    fn held_record(&self) -> StdMutexGuard<'_, HeldRecordSlot> {
+        // A poisoned lock means a panic while it was held; the slot is still a
+        // valid value.
+        self.inner
+            .held_record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Holds `slot` for a host that cannot hold it, and gives the number that
+    /// names it. A slot held before is dropped: the engine allows one begin
+    /// without its finish at a time.
+    pub fn hold_record_slot(&self, slot: RecordSlot) -> u64 {
+        let mut held = self.held_record();
+        held.last_number += 1;
+        let number = held.last_number;
+        held.held = Some((number, slot));
+        number
+    }
+
+    /// Takes the held slot of `number`. `None` when no slot is held by that
+    /// number (the held slot, if any, stays).
+    pub fn take_record_slot(&self, number: u64) -> Option<RecordSlot> {
+        let mut held = self.held_record();
+        match held.held.take() {
+            Some((held_number, slot)) if held_number == number => Some(slot),
+            Some(kept) => {
+                held.held = Some(kept);
+                None
+            }
+            None => None,
+        }
     }
 
     /// Takes the latch of a context call.
