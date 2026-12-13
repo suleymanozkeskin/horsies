@@ -25,6 +25,7 @@ use super::health::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::broker::ops::database_time::read_database_time;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::periods::uuid_utc_datetime;
 use crate::core::history::purge::{
@@ -34,7 +35,6 @@ use crate::db::CorePool;
 use crate::feed::health::{
     read_lag_facts, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
 };
-use crate::workflow_engine::quarantine::list::read_database_time;
 
 /// The oldest pending group of the feed and when a read first saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,7 +2,8 @@
 //! from `horsies_workflow_run_quarantines` by its primary key (reason,
 //! version, quarantine time, run), in pages of that order.
 //!
-//! A repair loop takes its bound from the database clock (`database_time`)
+//! A repair loop takes its bound from the database clock
+//! (`crate::broker::ops::database_time`)
 //! after its fix is deployed, and lists the quarantines before it: a
 //! quarantine at or after the bound began after the read, and the next loop
 //! takes it. Each listed run names its current quarantine id, which the
@@ -144,12 +145,6 @@ static RESOLVE_VERSIONS: TypedStatement = TypedStatement::new(
      WHERE wf.name = $1 AND ($2::smallint IS NULL OR v.version = $2) \
      ORDER BY v.workflow_version_id",
     &[ParameterType::Text, ParameterType::Int2],
-);
-
-static DATABASE_TIME: TypedStatement = TypedStatement::new(
-    "quarantined_runs_database_time",
-    "SELECT horsies.horsies_now() AS database_time",
-    &[],
 );
 
 /// The reasons that a list reads.
@@ -329,23 +324,6 @@ pub async fn list_quarantined_runs(
         }
     };
     page_of(statement, &rows, request.size)
-}
-
-/// The database clock: the bound that a repair loop reads after its fix is
-/// deployed and gives as [`QuarantinedBefore::Before`]. A quarantine time is
-/// `horsies_now()` of its transaction, so the bound and the times come from
-/// one clock.
-///
-/// Errors: a failed statement or a row that does not decode.
-pub async fn read_database_time(
-    pool: &CorePool,
-    log: StatementLog,
-) -> Result<DateTime<Utc>, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &DATABASE_TIME, deadline).await?;
-    let rows = query_on(&mut conn, log, &DATABASE_TIME.bind().finish(), deadline).await?;
-    let row = crate::broker::core_rows::one_row(rows, &DATABASE_TIME)?;
-    Ok(column(&row, &DATABASE_TIME, "database_time")?)
 }
 
 /// The version ids of a version filter: `None` for every version.
