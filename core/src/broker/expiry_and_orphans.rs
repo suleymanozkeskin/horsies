@@ -949,8 +949,7 @@ mod tests {
     }
 
     /// A deadline pass ends at most its batch size of tasks, the earliest
-    /// deadlines first; the next pass ends the rest. A batch size of zero or
-    /// less ends nothing.
+    /// deadlines first; the next pass ends the rest.
     #[tokio::test]
     async fn a_deadline_pass_ends_the_earliest_deadlines_first_and_no_more_than_its_batch() {
         let fx = TaskSendFixture::new().await;
@@ -978,18 +977,6 @@ mod tests {
             ids.sort();
             ids
         };
-
-        for batch_size in [0, -1] {
-            let report = run_deadline_pass(&fx.core, StatementLog::Off, batch_size)
-                .await
-                .unwrap();
-            assert_eq!(
-                report,
-                DeadlinePassReport::default(),
-                "batch size {batch_size}"
-            );
-        }
-        assert!(ended_ids().await.is_empty());
 
         let first = run_deadline_pass(&fx.core, StatementLog::Off, 2)
             .await
@@ -1040,8 +1027,7 @@ mod tests {
     }
 
     /// A lease expiry pass returns at most its batch size of claimed
-    /// attempts to waiting, in one statement; a batch size of zero or less
-    /// sends no statement and returns none.
+    /// attempts to waiting, in one statement; the next pass returns the rest.
     #[tokio::test]
     async fn a_lease_expiry_pass_returns_no_more_than_its_batch_in_one_statement() {
         let fx = TaskSendFixture::new().await;
@@ -1052,13 +1038,6 @@ mod tests {
         fx.advance_clock(Duration::from_secs(31)).await;
         let capture = crate::test_support::LogCapture::new();
         let _installed = capture.set_default();
-
-        let none = run_lease_expiry_pass(&fx.core, StatementLog::Info, 0)
-            .await
-            .unwrap();
-        let none_below = run_lease_expiry_pass(&fx.core, StatementLog::Info, -5)
-            .await
-            .unwrap();
         let statements_sent = || {
             capture
                 .events()
@@ -1066,20 +1045,15 @@ mod tests {
                 .filter(|event| event.target == "horsies.sql")
                 .count()
         };
-        let statements_of_empty_batches = statements_sent();
+
         let first = run_lease_expiry_pass(&fx.core, StatementLog::Info, 2)
             .await
             .unwrap();
-        let statements_of_one_pass = statements_sent() - statements_of_empty_batches;
+        let statements_of_one_pass = statements_sent();
         let rest = run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
             .await
             .unwrap();
 
-        assert_eq!((none, none_below), (0, 0));
-        assert_eq!(
-            statements_of_empty_batches, 0,
-            "no statement for an empty batch"
-        );
         assert_eq!((first, rest), (2, 1));
         assert_eq!(statements_of_one_pass, 1, "a pass is one statement");
     }

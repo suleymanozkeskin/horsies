@@ -2262,12 +2262,21 @@ mod tests {
     }
 
     /// The end row keeps the evidence of the last claim: its worker, its
-    /// claim generation and the times of its claim and begin.
+    /// claim generation and the times of its claim and begin (which differ).
     #[tokio::test]
     async fn an_end_row_keeps_the_worker_the_generation_and_the_claim_and_begin_times() {
         let fx = TaskSendFixture::new().await;
         seed_error_codes(&fx).await;
         let fence = send_and_begin(&fx, "evidence", 1, None, None).await;
+        sql::raw_sql(&format!(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET begun_at = claimed_at + interval '3 seconds' \
+             WHERE task_run_id = '{}'",
+            fence.task_run_id
+        ))
+        .execute(&fx.pool)
+        .await
+        .unwrap();
         let (claimed_at, begun_at): (DateTime<Utc>, DateTime<Utc>) = sql::query_as(
             "SELECT claimed_at, begun_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
         )
