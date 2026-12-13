@@ -89,17 +89,17 @@ impl AttemptAppFacts {
         (&self.shared.checked, self.ids)
     }
 
-    /// The subject of the call `call` for an attempt, after the guards and
-    /// the check of turned-off sends and starts of the client.
+    /// The subject of the call `call` for an attempt, after the check that
+    /// the client is open and the check of turned-off sends and starts of the
+    /// client.
     ///
     /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
-    pub(crate) fn guarded_subject(
+    pub(crate) fn admitted_subject(
         &self,
         call: crate::operations::CallName,
         target: crate::refusal::SubjectTarget,
-        form: crate::client::CallForm,
     ) -> Result<crate::refusal::RefusalSubject, Refusal> {
-        crate::client::client_core::guarded_subject(&self.shared, call, target, form)
+        crate::client::client_core::admitted_subject(&self.shared, call, target)
     }
 }
 

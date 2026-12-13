@@ -52,6 +52,20 @@ pub(crate) fn guarded_subject(
     if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
         raise_defect(DefectSubject::Call(call), cause);
     }
+    admitted_subject(shared, call, target)
+}
+
+/// The subject of the call, after the check that the client is open and the
+/// check of turned-off sends and starts. A call of an attempt makes this
+/// check only: the guards of [`check_call_guards`] protect a client in a task
+/// child, and the worker parent that runs the call is no task child.
+///
+/// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
+pub(crate) fn admitted_subject(
+    shared: &ClientShared,
+    call: CallName,
+    target: crate::refusal::SubjectTarget,
+) -> Result<RefusalSubject, Refusal> {
     if shared.stage.is_closed() {
         raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
     }

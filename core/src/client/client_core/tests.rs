@@ -819,6 +819,35 @@ async fn each_creating_call_is_refused_through_run_when_sends_and_starts_are_tur
     database.drop().await;
 }
 
+/// An attempt that builds from a client that turned off sends and starts gets
+/// the refusal of the client for a creating call, and no refusal for another
+/// call. The guards of a client in a task child do not apply to it: the worker
+/// parent that runs the call is no task child.
+#[test]
+fn an_attempt_of_a_client_that_turned_off_sends_and_starts_is_refused_a_creating_call_only() {
+    let client = ClientCore::create(checked_on(
+        small_config("postgresql://postgres@127.0.0.1:55433/never_connected"),
+        SendsAndStarts::TurnedOff,
+        WorkerChoice::NoWorker,
+    ));
+    let crate::client::AttemptApp::OfClient(facts) = client.attempt_app() else {
+        panic!("a client gives the facts of its attempts");
+    };
+    for call in [CallName::Send, CallName::Start, CallName::Rerun] {
+        let refused = facts
+            .admitted_subject(call, SubjectTarget::NoTarget)
+            .expect_err("a creating call is refused");
+        assert_eq!(
+            refused.code(),
+            RefusalCode::SendsAndStartsTurnedOff,
+            "{call:?}"
+        );
+    }
+    assert!(facts
+        .admitted_subject(CallName::State, SubjectTarget::NoTarget)
+        .is_ok());
+}
+
 #[tokio::test]
 async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
     let database = TestDatabase::create().await;

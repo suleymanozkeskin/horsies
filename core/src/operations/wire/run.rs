@@ -91,7 +91,7 @@ impl<'a> WireHost<'a> {
         match self {
             WireHost::App(core) => core.connected_for_wire(call, allowed, form, wait).await,
             WireHost::Attempt { handle, facts } => {
-                facts.guarded_subject(call, SubjectTarget::NoTarget, form)?;
+                facts.admitted_subject(call, SubjectTarget::NoTarget)?;
                 Ok(handle.here().0)
             }
         }
