@@ -12,7 +12,7 @@
     clippy::unused_result_ok
 )]
 
-mod feed;
+pub(crate) mod feed;
 mod health;
 pub(crate) mod kit;
 mod ops;
