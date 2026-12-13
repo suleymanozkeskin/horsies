@@ -1,0 +1,19 @@
+//! Tests of the attempt operations: the facts, the conversions, and each
+//! operation through `AttemptHandle::run` with the `Direct` transport.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+mod conversions;
+mod facts;
+mod output;
+mod publish;
+mod read_published;
+mod refusal_sets;
+mod support;
