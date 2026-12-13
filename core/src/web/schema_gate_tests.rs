@@ -1,18 +1,23 @@
-//! Tests of the schema gate: one answer and one code per cause. The pure
+//! Tests of the schema gate: the connect of the client admits the schema or
+//! refuses it, and each refusal has one status and one code. The pure
 //! mapping first, then the gate on databases.
 
 use std::sync::Arc;
 
-use super::app::{probe_failure, schema_refusal};
-use super::schema::{state_of_version, SchemaProbeError, SchemaState, SchemaStatus};
+use super::common::ApiCode;
+use super::db_tests::{post, BOTH};
+use super::refusal_answer::{answer_of_panic, api_error_of_kind, DefectSite};
+use super::schema::{SchemaState, SchemaStatus};
 use super::{
     AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
-use crate::broker::core_rows::RowDecodeError;
-use crate::broker::pools::handle_for_test_url;
-use crate::broker::{BrokerError, PoolSettingsError};
-use crate::db::{CheckoutFailure, NotSentCause, PoolRole, StatementFailure};
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::operations::wire::families::sends::test_support::client_on;
+use crate::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
+    RefusalKind, StoredWhat,
+};
 use crate::test_support::TestDatabase;
 
 const GRANT: AccessGrant = AccessGrant {
@@ -22,7 +27,7 @@ const GRANT: AccessGrant = AccessGrant {
 
 fn handler_on(url: &str) -> WebHandler {
     WebHandler::new(
-        Arc::new(handle_for_test_url(url)),
+        Arc::new(client_on(url)),
         WebHandlerConfig {
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
@@ -32,6 +37,14 @@ fn handler_on(url: &str) -> WebHandler {
 }
 
 async fn get(handler: &WebHandler, path: &str) -> (StatusCode, serde_json::Value) {
+    get_as(handler, path, GRANT).await
+}
+
+async fn get_as(
+    handler: &WebHandler,
+    path: &str,
+    grant: AccessGrant,
+) -> (StatusCode, serde_json::Value) {
     let request = RequestParts {
         method: Method::GET,
         path: path.to_owned(),
@@ -41,122 +54,219 @@ async fn get(handler: &WebHandler, path: &str) -> (StatusCode, serde_json::Value
         body: Bytes::new(),
         base_path: String::new(),
     };
-    let parts = handler.handle(request, GRANT).await;
+    let parts = handler.handle(request, grant).await;
     let body = serde_json::from_slice(&parts.body).unwrap_or(serde_json::Value::Null);
     (parts.status, body)
 }
 
-async fn body_of(error: super::common::ApiError) -> (StatusCode, serde_json::Value) {
-    let response = axum::response::IntoResponse::into_response(error);
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read the answer body");
-    (status, serde_json::from_slice(&bytes).expect("a JSON body"))
-}
-
-fn status_of(state: SchemaState, version: Option<i64>) -> SchemaStatus {
-    SchemaStatus {
-        state,
-        version,
-        expected_version: 1,
-    }
+fn code_text(code: ApiCode) -> serde_json::Value {
+    serde_json::to_value(code).expect("a code is JSON")
 }
 
 #[test]
-fn a_ledger_version_is_classed_against_the_expected_version() {
-    assert_eq!(state_of_version(Some(1), 1), SchemaState::Match);
-    assert_eq!(state_of_version(Some(2), 1), SchemaState::Newer);
-    assert_eq!(state_of_version(Some(0), 1), SchemaState::Older);
-    assert_eq!(state_of_version(None, 1), SchemaState::LedgerEmpty);
-}
-
-#[test]
-fn a_matching_schema_is_not_refused_and_every_other_state_has_its_own_code() {
-    assert!(schema_refusal(status_of(SchemaState::Match, Some(1))).is_none());
-    for (state, version, code) in [
-        (SchemaState::Absent, None, "DATABASE_SCHEMA_OBJECT_MISSING"),
+fn every_schema_cause_of_the_connect_answers_409_with_its_own_code() {
+    for (code, wire) in [
         (
-            SchemaState::LedgerEmpty,
-            None,
+            DeployCode::DatabaseSchemaObjectMissing,
+            "DATABASE_SCHEMA_OBJECT_MISSING",
+        ),
+        (
+            DeployCode::DatabaseSchemaNotOwnChain,
             "DATABASE_SCHEMA_NOT_OWN_CHAIN",
         ),
         (
-            SchemaState::Newer,
-            Some(2),
+            DeployCode::DatabaseSchemaNewerThanClient,
             "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
         ),
         (
-            SchemaState::Older,
-            Some(0),
+            DeployCode::DatabaseSchemaOlderThanClient,
             "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
         ),
+        (
+            DeployCode::DatabaseSchemaVersionDiffersFromClient,
+            "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+        ),
+        (
+            DeployCode::DatabaseOfOtherClientFamily,
+            "DATABASE_OF_OTHER_CLIENT_FAMILY",
+        ),
     ] {
-        let refusal = schema_refusal(status_of(state, version)).expect("a refusal");
-        assert_eq!(refusal.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            serde_json::to_value(refusal.code()).expect("code JSON"),
-            code
-        );
+        let refusal = api_error_of_kind(&RefusalKind::Deploy(code), "the connect refused");
+        assert_eq!(refusal.status(), StatusCode::CONFLICT, "{code:?}");
+        assert_eq!(code_text(refusal.code()), wire, "{code:?}");
     }
 }
 
-#[tokio::test]
-async fn pools_that_cannot_open_answer_503_database_unavailable() {
-    let error = SchemaProbeError::PoolsCannotOpen(PoolSettingsError::Environment(
-        crate::db::EnvironmentError::NotUnicode { name: "PGPASSWORD" },
-    ));
+#[test]
+fn a_database_that_does_not_answer_is_503_and_a_failure_that_stays_is_500() {
+    let unreachable = api_error_of_kind(
+        &RefusalKind::Transient(TransientCode::DatabaseUnreachable),
+        "no answer",
+    );
+    let lost = api_error_of_kind(
+        &RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
+        "cut",
+    );
+    let refused = api_error_of_kind(
+        &RefusalKind::Deploy(DeployCode::DatabaseAuthenticationRefused),
+        "password",
+    );
 
-    let (status, body) = body_of(probe_failure(&error)).await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["code"], "DATABASE_UNAVAILABLE");
-    assert!(body["detail"]
-        .as_str()
-        .unwrap()
-        .contains("pools cannot open"));
+    for (error, status, code) in [
+        (
+            unreachable,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DATABASE_UNAVAILABLE",
+        ),
+        (lost, StatusCode::SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE"),
+        (refused, StatusCode::INTERNAL_SERVER_ERROR, "READ_FAILED"),
+    ] {
+        assert_eq!(error.status(), status);
+        assert_eq!(code_text(error.code()), code);
+    }
 }
 
-#[tokio::test]
-async fn a_probe_statement_that_may_clear_answers_503_database_unavailable() {
-    let error =
-        SchemaProbeError::StatementFailed(BrokerError::Statement(StatementFailure::NotSent {
-            statement: "web_schema_ledger_present",
-            cause: NotSentCause::ConnectionClosed,
-        }));
+#[test]
+fn a_leaf_that_does_not_exist_yet_has_its_own_503_code() {
+    let error = api_error_of_kind(
+        &RefusalKind::Transient(TransientCode::IdRangeNotOpen),
+        "the end leaf is not made",
+    );
 
-    let (status, body) = body_of(probe_failure(&error)).await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["code"], "DATABASE_UNAVAILABLE");
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error.code(), ApiCode::RetentionLeafMissing);
 }
 
-#[tokio::test]
-async fn a_probe_statement_that_stays_failed_answers_500_read_failed() {
-    let error =
-        SchemaProbeError::StatementFailed(BrokerError::Statement(StatementFailure::NotSent {
-            statement: "web_schema_ledger_present",
-            cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed {
-                role: PoolRole::Main,
-            }),
-        }));
+#[test]
+fn an_argument_refusal_is_400_and_two_arguments_have_their_own_code() {
+    let plain = api_error_of_kind(
+        &RefusalKind::InvalidCall {
+            code: InvalidCallCode::TextSizeOutOfRange,
+            field: CallField::Reason,
+        },
+        "the reason is empty",
+    );
+    let no_key_field = api_error_of_kind(
+        &RefusalKind::InvalidCall {
+            code: InvalidCallCode::RunLimitHasNoKeyField,
+            field: CallField::Key,
+        },
+        "no key field",
+    );
+    let not_by_creating_run = api_error_of_kind(
+        &RefusalKind::InvalidCall {
+            code: InvalidCallCode::RunLimitNotKeyedByCreatingRun,
+            field: CallField::Key,
+        },
+        "not by creating run",
+    );
 
-    let (status, body) = body_of(probe_failure(&error)).await;
-
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["code"], "READ_FAILED");
+    for (error, code) in [
+        (plain, ApiCode::InvalidInput),
+        (no_key_field, ApiCode::RunLimitHasNoKeyField),
+        (not_by_creating_run, ApiCode::RunLimitNotKeyedByCreatingRun),
+    ] {
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(error.code(), code);
+    }
 }
 
-#[tokio::test]
-async fn a_probe_row_that_does_not_decode_answers_500_with_its_own_code() {
-    let error = SchemaProbeError::RowUndecodable(RowDecodeError::NoRow {
-        statement: "web_schema_ledger_version",
+#[test]
+fn a_lost_reply_answers_503_outcome_unknown_and_tells_to_repeat_with_the_command_id() {
+    let error = api_error_of_kind(&RefusalKind::OutcomeUnknownCallAgain, "the reply was lost");
+
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error.code(), ApiCode::OutcomeUnknown);
+    assert!(error.detail().contains("command_id"), "{}", error.detail());
+}
+
+#[test]
+fn a_refusal_that_no_web_operation_produces_is_500_unexpected_refusal() {
+    let error = api_error_of_kind(&RefusalKind::RerunRefusedSourceCompleted, "a rerun");
+
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error.code(), ApiCode::UnexpectedRefusal);
+}
+
+#[test]
+fn only_the_four_schema_states_of_the_page_come_from_a_refusal() {
+    for (code, state) in [
+        (DeployCode::DatabaseSchemaObjectMissing, SchemaState::Absent),
+        (DeployCode::DatabaseSchemaNotOwnChain, SchemaState::LedgerEmpty),
+        (DeployCode::DatabaseSchemaNewerThanClient, SchemaState::Newer),
+        (DeployCode::DatabaseSchemaOlderThanClient, SchemaState::Older),
+    ] {
+        let status = SchemaStatus::of_refusal(&RefusalKind::Deploy(code)).expect("a state");
+        assert_eq!(status.state, state, "{code:?}");
+        assert_eq!(status.version, None);
+    }
+    for kind in [
+        RefusalKind::Deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient),
+        RefusalKind::Deploy(DeployCode::DatabaseOfOtherClientFamily),
+        RefusalKind::Transient(TransientCode::DatabaseUnreachable),
+        RefusalKind::RunNotFound,
+    ] {
+        assert!(SchemaStatus::of_refusal(&kind).is_none(), "{kind:?}");
+    }
+}
+
+fn defect_of(cause: DefectCause) -> Box<dyn std::any::Any + Send> {
+    Box::new(HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::Conversion),
+        cause,
+    })
+}
+
+#[test]
+fn a_stored_row_that_does_not_read_back_answers_500_with_the_code_of_its_site() {
+    let cause = || DefectCause::StoredValueCorrupt {
+        what: StoredWhat::RowShape,
+    };
+
+    let at_gate = answer_of_panic(defect_of(cause()), DefectSite::Gate);
+    let in_call = answer_of_panic(defect_of(cause()), DefectSite::Call);
+
+    assert_eq!(at_gate.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(at_gate.code(), ApiCode::DatabaseSchemaRowUnreadable);
+    assert_eq!(in_call.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(in_call.code(), ApiCode::StoredRowRefused);
+}
+
+#[test]
+fn a_command_id_used_for_another_command_answers_409() {
+    let reused = DefectCause::ContractBroken {
+        what: ContractDefect::CommandIdReused,
+    };
+
+    let answer = answer_of_panic(defect_of(reused), DefectSite::Call);
+
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    assert_eq!(answer.code(), ApiCode::CommandIdReused);
+}
+
+#[test]
+fn any_other_defect_and_any_other_panic_unwinds_on() {
+    let other_defect = std::panic::catch_unwind(|| {
+        answer_of_panic(
+            defect_of(DefectCause::ClientUsedAfterClose),
+            DefectSite::Call,
+        )
+    });
+    let plain_panic = std::panic::catch_unwind(|| {
+        answer_of_panic(Box::new("a plain panic"), DefectSite::Gate)
     });
 
-    let (status, body) = body_of(probe_failure(&error)).await;
-
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["code"], "DATABASE_SCHEMA_ROW_UNREADABLE");
+    let payload = other_defect.expect_err("a defect of another cause unwinds");
+    let defect = payload
+        .downcast::<HorsiesDefect>()
+        .expect("the defect itself unwinds");
+    assert_eq!(defect.cause, DefectCause::ClientUsedAfterClose);
+    let payload = plain_panic.expect_err("a plain panic unwinds");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"a plain panic"),
+        "the payload is the one that was raised"
+    );
 }
 
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
@@ -179,13 +289,17 @@ async fn a_ledger_above_this_build_answers_409_newer_than_client() {
     assert_eq!(body["code"], "DATABASE_SCHEMA_NEWER_THAN_CLIENT");
 }
 
+/// The chain of this build holds one migration, so a ledger below it is not a
+/// prefix of the chain: it is not the chain of this build. `OLDER_THAN_CLIENT`
+/// is the answer for a prefix of a longer chain; the mapping test above holds
+/// its code.
 #[tokio::test]
-async fn a_ledger_below_this_build_answers_409_older_than_client() {
+async fn a_ledger_version_the_chain_does_not_ship_answers_409_not_own_chain() {
     let (status, body) =
         code_after_ledger_edit("UPDATE horsies.horsies_migrations SET version = version - 1").await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "DATABASE_SCHEMA_OLDER_THAN_CLIENT");
+    assert_eq!(body["code"], "DATABASE_SCHEMA_NOT_OWN_CHAIN");
 }
 
 #[tokio::test]
@@ -194,4 +308,107 @@ async fn a_ledger_with_no_row_answers_409_not_own_chain() {
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_NOT_OWN_CHAIN");
+}
+
+#[tokio::test]
+async fn a_ledger_row_with_the_text_of_another_build_answers_409_version_differs() {
+    let (status, body) = code_after_ledger_edit(
+        "UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT");
+}
+
+#[tokio::test]
+async fn a_database_of_another_client_family_answers_409_other_client_family() {
+    let (status, body) =
+        code_after_ledger_edit("UPDATE horsies.horsies_client_family SET family = 'PYTHON'").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "DATABASE_OF_OTHER_CLIENT_FAMILY");
+}
+
+#[tokio::test]
+async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
+    for (edit, state) in [
+        (
+            "UPDATE horsies.horsies_migrations SET version = version + 1",
+            "NEWER",
+        ),
+        (
+            "UPDATE horsies.horsies_migrations SET version = version - 1",
+            "LEDGER_EMPTY",
+        ),
+        ("DELETE FROM horsies.horsies_migrations", "LEDGER_EMPTY"),
+    ] {
+        let database = TestDatabase::create().await;
+        database
+            .client()
+            .batch_execute(edit)
+            .await
+            .expect("edit the ledger");
+        let handler = handler_on(database.url());
+
+        let (status, meta) = get_as(&handler, "/api/meta", BOTH).await;
+
+        assert_eq!(status, StatusCode::OK, "{meta}");
+        assert_eq!(meta["schema"]["state"], state, "{meta}");
+        assert_eq!(meta["schema"]["version"], serde_json::Value::Null);
+        assert_eq!(meta["actions"], "DISABLED", "{meta}");
+        assert_eq!(meta["actions_disabled_reason"], "SCHEMA_INCOMPATIBLE");
+    }
+}
+
+#[tokio::test]
+async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute("UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea")
+        .await
+        .expect("edit the ledger");
+    let handler = handler_on(database.url());
+
+    let (status, body) = get_as(&handler, "/api/meta", BOTH).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT");
+}
+
+/// The five action routes, each with a body that the route takes.
+const ACTION_ROUTES: [(&str, &str); 5] = [
+    (
+        "/api/tasks/0190a3c0-0000-7000-8000-000000000001/cancel",
+        r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#,
+    ),
+    (
+        "/api/workflows/0190a3c0-0000-7000-8000-000000000001/commands/pause",
+        r#"{"reason":"stop"}"#,
+    ),
+    ("/api/queues/default/pause", r#"{"reason":"stop"}"#),
+    ("/api/schedules/nightly/pause", r#"{"reason":"stop"}"#),
+    ("/api/workers/1/drain", r#"{"reason":"stop"}"#),
+];
+
+#[tokio::test]
+async fn every_action_route_inherits_the_schema_gate() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute("UPDATE horsies.horsies_migrations SET version = version + 1")
+        .await
+        .expect("edit the ledger");
+    let handler = handler_on(database.url());
+
+    for (path, body) in ACTION_ROUTES {
+        let (status, answer) = post(&handler, path, body).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
+        assert_eq!(
+            answer["code"], "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
+            "{path}"
+        );
+    }
 }

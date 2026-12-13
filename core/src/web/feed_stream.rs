@@ -36,6 +36,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::client::ListenerAccess;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -365,7 +366,10 @@ pub(crate) async fn events(
     let query = QueryValues::parse(raw.as_deref());
     query.refuse_unknown(STREAM_PARAMETERS)?;
     let after = query.last("after").map(parse_after).transpose()?;
-    let pools = state.open().await?;
+    let connected = state.connect().await?;
+    let pools = connected
+        .open_pools()
+        .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))?;
     let pool = pools.main();
     let Some(after) = after else {
         return start_here(pool).await;
@@ -380,7 +384,10 @@ pub(crate) async fn events(
             ),
         )
     })?;
-    let doorbell = Doorbell::ProcessListener(state.handle.listener());
+    let doorbell = match connected.listener() {
+        ListenerAccess::Listener(listener) => Doorbell::ProcessListener(listener),
+        ListenerAccess::NoListener => Doorbell::PollOnly,
+    };
     let window = wait_for_groups(pool, &doorbell, after, state.stream_limits)
         .await
         .map_err(|error| window_error(&error))?;

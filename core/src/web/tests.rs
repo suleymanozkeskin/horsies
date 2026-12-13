@@ -7,7 +7,7 @@ use super::{
     refusal_by_policy, route_access, AccessGrant, AccessNeed, Actions, Bytes, Method, RequestParts,
     StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig,
 };
-use crate::broker::pools::handle_for_test_url;
+use crate::operations::wire::families::sends::test_support::client_on;
 
 /// A URL whose server never answers: nothing listens on port 1.
 const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
@@ -26,7 +26,7 @@ fn config(actions: Actions) -> WebHandlerConfig {
 }
 
 fn handler_on(url: &str, actions: Actions) -> WebHandler {
-    WebHandler::new(Arc::new(handle_for_test_url(url)), config(actions))
+    WebHandler::new(Arc::new(client_on(url)), config(actions))
 }
 
 fn get_request(path: &str) -> RequestParts {
@@ -132,20 +132,16 @@ async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_aga
     assert_eq!(first_body["code"], "DATABASE_UNAVAILABLE");
     assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(second_body["code"], "DATABASE_UNAVAILABLE");
-    // The schema gate answers: a statement of the probe failed and may
-    // clear. The pools that cannot open answer the same code with the
-    // detail text `the pools cannot open`.
+    // The connect of the client answers: the database is unreachable, which
+    // may clear, so the next request connects again.
     for body in [&first_body, &second_body] {
         let detail = body["detail"].as_str().expect("a detail text");
-        assert!(
-            detail.contains("the schema probe failed"),
-            "the answer of the schema gate: {detail}"
-        );
+        assert!(!detail.is_empty(), "the answer of the schema gate: {body}");
     }
 }
 
 #[tokio::test]
-async fn the_meta_route_answers_a_failed_schema_probe_with_its_own_code() {
+async fn the_meta_route_answers_a_failed_connect_with_its_own_code() {
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let grant = AccessGrant {
         view: Verdict::Allowed,

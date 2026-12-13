@@ -13,7 +13,7 @@ use super::feed_stream::StreamLimits;
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
 use super::{Actions, WebHandlerConfig, WebUiConfig};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::handle_for_test_url;
+use crate::operations::wire::families::sends::test_support::client_on;
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
@@ -30,7 +30,7 @@ const SHORT_LIMITS: StreamLimits = StreamLimits {
 
 fn handler_with_limits(url: &str, limits: StreamLimits) -> WebHandler {
     WebHandler::with_stream_limits(
-        std::sync::Arc::new(handle_for_test_url(url)),
+        std::sync::Arc::new(client_on(url)),
         WebHandlerConfig {
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
