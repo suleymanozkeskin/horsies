@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+mod app_entry;
 mod conversions;
 mod facts;
 mod output;
