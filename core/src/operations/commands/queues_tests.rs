@@ -101,8 +101,10 @@ async fn the_state_of_a_queue_counts_the_attempts_that_wait_and_the_attempts_a_w
     client
         .execute(
             "UPDATE horsies.horsies_attempt_queue \
-             SET state = 3, worker_id = $2, claim_generation = 1, claimed_at = horsies.horsies_now(), \
-                 begun_at = horsies.horsies_now(), lease_until = horsies.horsies_now() + interval '60 seconds' \
+             SET state = 3, worker_id = $2, \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",
             &[&first, &fx.ids.worker_id],
         )
