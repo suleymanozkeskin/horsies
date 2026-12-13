@@ -194,10 +194,7 @@ async fn a_signal_to_a_cancelled_run_that_is_still_ending_is_refused_as_ending()
     .await;
     let op = prepared(request(&h, run_id, "dur.sig", "approval", b"1"));
     let refused = run(&on, op, CallCopy::First).await.expect_err("refused");
-    assert_eq!(
-        refused.kind,
-        RefusalKind::SignalRefusedWorkflowRunEnding
-    );
+    assert_eq!(refused.kind, RefusalKind::SignalRefusedWorkflowRunEnding);
     h.teardown().await;
 }
 
