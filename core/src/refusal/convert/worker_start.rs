@@ -3,12 +3,13 @@
 //! `TransientError`, or a defect.
 //!
 //! One rule decides each cause:
-//! - a cause with an exact code of the catalog has it;
+//! - a cause that the deployment or its environment makes has its own
+//!   `DeployError` code, and no code names two causes;
 //! - a value that the check of the client refuses first is the defect
 //!   `WorkerSettingsRefusedAfterCheck` (or `SettingsRefusedAfterCheck` for the
 //!   database settings);
-//! - a cause with neither is the defect `RefusalOutsideCallContract` with an
-//!   [`UncodedServeRefusal`]: it is never mapped to a near code.
+//! - a host thread that the operating system does not start, and a refusal
+//!   that only code can make, are defects.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,19 +26,19 @@ use crate::catalog::{DeployCode, TransientCode};
 use crate::core::history::errors::HistoryError;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::{database_failure, defect};
-use crate::refusal::convert::worker_boot::{
-    interruption_failure, refused_after_the_check, uncoded,
-};
+use crate::refusal::convert::worker_boot::{interruption_failure, refused_after_the_check};
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, RefusalKind, UncodedServeRefusal,
-};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, StoredWhat};
 use crate::worker::backoff::DatabaseStartFailed;
+use crate::worker::config::ServedQueuesRefused;
+use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
+use crate::worker::executor::slots::board::PoolFailure;
 use crate::worker::executor::slots::start::ChildrenStartFailed;
 use crate::worker::from_manifest::{
     RegistrationRefused, StartRelaysRefused, WakeUpPolicyRefused, WorkerStartRefused,
 };
 use crate::worker::relay::AppOutboxRelayRefusal;
+use crate::worker::scheduler::service::SchedulerConfigError;
 
 /// The refusal of the deploy `code`.
 fn deploy(code: DeployCode, detail: &str) -> Failure {
@@ -55,54 +56,100 @@ fn database_settings_after_the_check() -> Failure {
 }
 
 impl RefusalOf for RegistrationError {
-    fn failure(self, _site: &CallSite) -> Failure {
+    fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            RegistrationError::EndHookTargetMaximumReached { .. } => {
-                deploy(DeployCode::EndHookTargetMaximumReached, &detail)
-            }
+            RegistrationError::Statement(failure) => database_failure(&failure, site),
+            RegistrationError::StoredCodeUnexpected { .. } => defect(
+                DefectCause::StoredValueCorrupt {
+                    what: StoredWhat::RegistryCode,
+                },
+                CoreComponent::Conversion,
+            ),
+            RegistrationError::InvariantBroken(_) => contract_defect(
+                ContractDefect::RegistryInvariantBroken,
+                CoreComponent::Conversion,
+            ),
+            RegistrationError::WorkerNotRegistered { .. }
+            | RegistrationError::WorkerNotLive { .. } => contract_defect(
+                ContractDefect::TakeoverRefusedAtRegistration,
+                CoreComponent::Conversion,
+            ),
+            // Each of these is refused first by a rule of the client check.
             RegistrationError::ReservedSignalName { .. }
             | RegistrationError::SignalOnGraphWorkflow { .. }
             | RegistrationError::RunLimitWaitCycle { .. }
             | RegistrationError::ClusterCapWithPrefetch
-            | RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. } => {
-                refused_after_the_check()
-            }
+            | RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. }
+            | RegistrationError::RunLimitBindingScopeConflict { .. }
+            | RegistrationError::InvalidDeclaration(_) => refused_after_the_check(),
             RegistrationError::RunLimitDefinitionConflict { .. } => {
-                uncoded(UncodedServeRefusal::RunLimitDefinitionConflict)
+                deploy(DeployCode::RunLimitDefinitionConflict, &detail)
             }
             RegistrationError::TaskRunLimitConflict { .. } => {
-                uncoded(UncodedServeRefusal::TaskRunLimitConflict)
-            }
-            RegistrationError::RunLimitBindingScopeConflict { .. } => {
-                uncoded(UncodedServeRefusal::RunLimitBindingScopeConflict)
+                deploy(DeployCode::TaskRunLimitConflict, &detail)
             }
             RegistrationError::WorkflowFormConflict { .. } => {
-                uncoded(UncodedServeRefusal::WorkflowFormConflict)
+                deploy(DeployCode::WorkflowFormConflict, &detail)
             }
             RegistrationError::VersionDefinitionConflict { .. } => {
-                uncoded(UncodedServeRefusal::VersionDefinitionConflict)
-            }
-            RegistrationError::SegmentLimitOnGraphVersion { .. } => {
-                uncoded(UncodedServeRefusal::SegmentLimitOnGraphVersion)
-            }
-            RegistrationError::SegmentLimitMissing { .. } => {
-                uncoded(UncodedServeRefusal::SegmentLimitMissing)
+                deploy(DeployCode::VersionDefinitionConflict, &detail)
             }
             RegistrationError::ScheduleNameOwnedByData { .. } => {
-                uncoded(UncodedServeRefusal::ScheduleNameOwnedByData)
+                deploy(DeployCode::ScheduleNameOwnedByData, &detail)
             }
-            RegistrationError::InvalidDeclaration(_) => {
-                uncoded(UncodedServeRefusal::InvalidRegistrationDeclaration)
+            RegistrationError::SegmentLimitOnGraphVersion { .. } => {
+                deploy(DeployCode::SegmentLimitOnGraphVersion, &detail)
             }
-            RegistrationError::WorkerNotRegistered { .. } => {
-                uncoded(UncodedServeRefusal::TakeoverWorkerNotRegistered)
+            RegistrationError::SegmentLimitMissing { .. } => {
+                deploy(DeployCode::SegmentLimitMissing, &detail)
             }
-            RegistrationError::WorkerNotLive { .. } => {
-                uncoded(UncodedServeRefusal::TakeoverWorkerNotLive)
+            RegistrationError::EndHookTargetMaximumReached { .. } => {
+                deploy(DeployCode::EndHookTargetMaximumReached, &detail)
             }
-            RegistrationError::Database(_) => {
-                uncoded(UncodedServeRefusal::RegistrationStatementFailed)
+            RegistrationError::HostNameInvalid { .. } => {
+                deploy(DeployCode::WorkerHostNameInvalid, &detail)
+            }
+            RegistrationError::RegistryIdRangeExhausted { .. } => {
+                deploy(DeployCode::RegistryIdRangeExhausted, &detail)
+            }
+            RegistrationError::WorkflowListedTwice { .. } => {
+                deploy(DeployCode::WorkflowListedTwice, &detail)
+            }
+            RegistrationError::QueueNotRegistered { .. } => {
+                deploy(DeployCode::QueueNotRegistered, &detail)
+            }
+            RegistrationError::QueuedTaskWithoutQueueName { .. } => {
+                deploy(DeployCode::QueuedTaskWithoutQueueName, &detail)
+            }
+            RegistrationError::QueuedTaskWithoutExecutionMode { .. } => {
+                deploy(DeployCode::QueuedTaskWithoutExecutionMode, &detail)
+            }
+            RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode { .. } => deploy(
+                DeployCode::DatabaseStepTaskWithQueueOrExecutionMode,
+                &detail,
+            ),
+            RegistrationError::DatabaseStepTaskWithRunLimit { .. } => {
+                deploy(DeployCode::DatabaseStepTaskWithRunLimit, &detail)
+            }
+            RegistrationError::EndHookTargetNotQueuedTask { .. } => {
+                deploy(DeployCode::EndHookTargetNotQueuedTask, &detail)
+            }
+            RegistrationError::ScheduleTargetNotQueuedTask { .. } => {
+                deploy(DeployCode::ScheduleTargetNotQueuedTask, &detail)
+            }
+            RegistrationError::TaskScheduleRetentionClassNotOfTasks { .. } => {
+                deploy(DeployCode::TaskScheduleRetentionClassNotOfTasks, &detail)
+            }
+            RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows { .. } => deploy(
+                DeployCode::WorkflowScheduleRetentionClassNotOfWorkflows,
+                &detail,
+            ),
+            RegistrationError::SchedulePriorityOutOfRange { .. } => {
+                deploy(DeployCode::SchedulePriorityOutOfRange, &detail)
+            }
+            RegistrationError::GraphVersionDeclaresObservedOrSentRuns { .. } => {
+                deploy(DeployCode::GraphVersionDeclaresObservedOrSentRuns, &detail)
             }
         }
     }
@@ -133,11 +180,12 @@ impl RefusalOf for DatabaseStartFailed {
 
 impl RefusalOf for AppOutboxRelayRefusal {
     fn failure(self, site: &CallSite) -> Failure {
+        let self_text = self.to_string();
         match self {
             AppOutboxRelayRefusal::PoolSettings(error) => error.failure(site),
             AppOutboxRelayRefusal::ListenNotSetUp(error) => error.failure(site),
             AppOutboxRelayRefusal::ListenNotDelivered { .. } => {
-                uncoded(UncodedServeRefusal::AppRelayListenNotDelivered)
+                deploy(DeployCode::AppDatabaseRelayListenNotDelivered, &self_text)
             }
             AppOutboxRelayRefusal::ProbeNotifyFailed(failure) => database_failure(&failure, site),
             AppOutboxRelayRefusal::ProbeInterrupted(interruption) => {
@@ -180,18 +228,117 @@ impl RefusalOf for HistoryError {
     }
 }
 
-impl RefusalOf for ChildrenStartFailed {
+impl RefusalOf for PoolFailure {
     fn failure(self, _site: &CallSite) -> Failure {
+        let detail = self.to_string();
         match self {
-            ChildrenStartFailed::Pool(_) => uncoded(UncodedServeRefusal::ChildrenNotStarted),
-            ChildrenStartFailed::WorkerNotPlaced(_) => {
-                uncoded(UncodedServeRefusal::WorkerThreadsNotPlaced)
+            PoolFailure::ChildHookFailed => deploy(DeployCode::ChildStartHookFailed, &detail),
+            PoolFailure::BootAttemptsExhausted { .. } => {
+                deploy(DeployCode::ChildBootAttemptsExhausted, &detail)
             }
-            ChildrenStartFailed::BaselineOverLimit(_) => {
-                uncoded(UncodedServeRefusal::ChildBaselineOverLimit)
+            PoolFailure::SlotDefectsRepeated { .. } => {
+                deploy(DeployCode::ChildSlotDefectsRepeated, &detail)
             }
         }
     }
+}
+
+impl RefusalOf for WorkerNotPlaced {
+    fn failure(self, _site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            WorkerNotPlaced::ThreadsUnlisted { .. } => {
+                deploy(DeployCode::WorkerThreadsUnlisted, &detail)
+            }
+            WorkerNotPlaced::TooManyThreads => {
+                deploy(DeployCode::WorkerThreadsAboveMaximum, &detail)
+            }
+            WorkerNotPlaced::ThreadRefused { .. } => {
+                deploy(DeployCode::WorkerThreadCpusRefused, &detail)
+            }
+        }
+    }
+}
+
+impl RefusalOf for PlacementRefused {
+    fn failure(self, _site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            PlacementRefused::NotLinux { .. } => {
+                deploy(DeployCode::WorkerPlacementNotOnLinux, &detail)
+            }
+            PlacementRefused::AllowedUnreadable { .. } => {
+                deploy(DeployCode::WorkerAllowedCpusUnreadable, &detail)
+            }
+            PlacementRefused::TooFewCores(_) => {
+                deploy(DeployCode::WorkerTooFewCoresForOwnCore, &detail)
+            }
+            PlacementRefused::TopologyUnreadable(_) => {
+                deploy(DeployCode::WorkerCpuTopologyUnreadable, &detail)
+            }
+        }
+    }
+}
+
+impl RefusalOf for ServedQueuesRefused {
+    fn failure(self, _site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            ServedQueuesRefused::NoQueue => deploy(DeployCode::WorkerServesNoQueue, &detail),
+            ServedQueuesRefused::NameEmpty { .. } => {
+                deploy(DeployCode::ServedQueueNameEmpty, &detail)
+            }
+            ServedQueuesRefused::NameTooLong { .. } => {
+                deploy(DeployCode::ServedQueueNameTooLong, &detail)
+            }
+            ServedQueuesRefused::CapOfZero { .. } => {
+                deploy(DeployCode::ServedQueueCapOfZero, &detail)
+            }
+            // The client check refuses a repeated queue name first
+            // (`QUEUE_NAME_REPEATED`).
+            ServedQueuesRefused::NameRepeated { .. } => refused_after_the_check(),
+        }
+    }
+}
+
+impl RefusalOf for SchedulerConfigError {
+    /// Every bound of the scheduler settings holds for a manifest: the check
+    /// interval is a bounded manifest type, and the other settings are the
+    /// defaults of the scheduler. A refusal is a defect.
+    fn failure(self, _site: &CallSite) -> Failure {
+        match self {
+            SchedulerConfigError::CheckIntervalOutOfRange { .. }
+            | SchedulerConfigError::DueScanBatchOutOfRange { .. }
+            | SchedulerConfigError::FireBatchOutOfRange { .. }
+            | SchedulerConfigError::MaxSchedulesPerTickZero { .. } => refused_after_the_check(),
+        }
+    }
+}
+
+impl RefusalOf for ChildrenStartFailed {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            ChildrenStartFailed::Pool(failure) => failure.failure(site),
+            ChildrenStartFailed::WorkerNotPlaced(refused) => refused.failure(site),
+            ChildrenStartFailed::BaselineOverLimit(_) => {
+                deploy(DeployCode::ChildBaselineOverLimit, &detail)
+            }
+        }
+    }
+}
+
+/// The defect of a host thread that the operating system did not start: the
+/// supervisor of the process restarts the worker. The cause of the system is
+/// logged, because a defect holds no free text.
+fn host_thread_defect(what: ContractDefect, cause: &dyn std::fmt::Display) -> Failure {
+    tracing::error!(defect = ?what, %cause, "the operating system did not start a thread of the worker");
+    contract_defect(what, CoreComponent::Conversion)
+}
+
+/// A contract defect `what` at the part `component`.
+fn contract_defect(what: ContractDefect, component: CoreComponent) -> Failure {
+    defect(DefectCause::ContractBroken { what }, component)
 }
 
 impl RefusalOf for WakeUpPolicyRefused {
@@ -213,19 +360,21 @@ impl RefusalOf for WorkerStartRefused {
             WorkerStartRefused::ChildConnectionSettings(_)
             | WorkerStartRefused::ConnectionSettings(_) => database_settings_after_the_check(),
             WorkerStartRefused::WakeUpPolicy(refused) => refused.failure(site),
-            WorkerStartRefused::ServedQueues(_) => uncoded(UncodedServeRefusal::ServedQueues),
-            WorkerStartRefused::Scheduler(_) => uncoded(UncodedServeRefusal::SchedulerSettings),
+            WorkerStartRefused::ServedQueues(refused) => refused.failure(site),
+            WorkerStartRefused::Scheduler(refused) => refused.failure(site),
             WorkerStartRefused::DatabaseStart(failed) => failed.failure(site),
             WorkerStartRefused::Registration(refused) => refused.failure(site),
             WorkerStartRefused::BeatPool(error) => error.failure(site),
-            WorkerStartRefused::BeatThreads(_) => {
-                uncoded(UncodedServeRefusal::BeatThreadsNotStarted)
+            WorkerStartRefused::BeatThreads(cause) => {
+                host_thread_defect(ContractDefect::BeatThreadsNotStarted, &cause)
             }
             WorkerStartRefused::PartitionCoverage(error) => error.failure(site),
             WorkerStartRefused::AppOutboxRelays(refused) => refused.failure(site),
             WorkerStartRefused::Notices(refused) => refused.failure(site),
-            WorkerStartRefused::Spawner(_) => uncoded(UncodedServeRefusal::SpawnerNotStarted),
-            WorkerStartRefused::Placement(_) => uncoded(UncodedServeRefusal::WorkerPlacement),
+            WorkerStartRefused::Spawner(cause) => {
+                host_thread_defect(ContractDefect::ChildSpawnerNotStarted, &cause)
+            }
+            WorkerStartRefused::Placement(refused) => refused.failure(site),
             WorkerStartRefused::ChildrenStart(failed) => failed.failure(site),
         }
     }
