@@ -26,7 +26,7 @@ use crate::core::defaults::{
     TEXT_FORM_MAX_PAGE_CURSOR,
 };
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
-use crate::operations::wire::families::feed_ops::kit::cut_text;
+use crate::operations::reads::public_state::PublicQuarantine;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
@@ -36,8 +36,8 @@ use crate::refusal::{
     WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
-use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_union};
+use crate::workflow_engine::quarantine::QuarantineId;
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_through, wire_union};
 
 /// The largest value of a stored `smallint` column (a registry id of a
 /// retention class, a workflow version).
@@ -173,19 +173,7 @@ impl WriteWire for QuarantineId {
     }
 }
 
-/// The text of a quarantine detail (v9 `Quarantine.detail`): a text above
-/// [`QUARANTINE_DETAIL_MAXIMUM`] bytes is cut and ends with the truncation
-/// mark.
-fn detail_text(quarantine: &ListedQuarantine) -> Text<QUARANTINE_DETAIL_MAXIMUM> {
-    cut_text(&render_quarantine_detail(&quarantine.detail))
-}
-
-wire_answer!(ListedQuarantine {
-    id: QuarantineId = |quarantine| quarantine.id,
-    reason: QuarantineReason = |quarantine| quarantine.detail.reason(),
-    detail: Text<QUARANTINE_DETAIL_MAXIMUM> = |quarantine| detail_text(quarantine),
-    since: DateTime<Utc> = |quarantine| quarantine.since,
-});
+wire_through!(ListedQuarantine => PublicQuarantine);
 
 wire_union!(RunState, "kind", {
     RunState::Task(code) => "task" { state: TaskRunStateCode = *code },

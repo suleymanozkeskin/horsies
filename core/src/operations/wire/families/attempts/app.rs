@@ -9,10 +9,9 @@
 //! The operations are one list, [`attempt_app_operations!`], which gives each
 //! its [`AttemptAppOperation`] impl and the list of their wire names.
 //!
-//! The state reads (`ReadTaskState`, `ReadWorkflowState`) are not in the list:
-//! their answers hold facts that exist only inside the database (registry
-//! ids, digests), which the wire answer does not carry, so a reader cannot
-//! give the core answer back. They cross as wire calls.
+//! The state reads (`ReadTaskState`, `ReadWorkflowState`) answer the public
+//! state of the run, which holds the facts that the wire carries and no
+//! database-only fact, so their answers read back from the wire.
 
 #![deny(
     clippy::too_many_lines,
@@ -31,7 +30,9 @@ use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, FailWorkflowRun, MoveWorkflowToVersion, PauseWorkflowRun,
     RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
 };
-use crate::operations::reads::{ReadTaskPublished, ReadWorkflowPublished};
+use crate::operations::reads::{
+    ReadTaskPublished, ReadTaskState, ReadWorkflowPublished, ReadWorkflowState,
+};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::sends::workflow_start::StartWorkflow;
 use crate::operations::wire::operation::{AttemptAppOperation, BuildContext, WireOperation};
@@ -58,6 +59,8 @@ macro_rules! attempt_app_operations {
 attempt_app_operations!(
     SendTask,
     StartWorkflow,
+    ReadTaskState,
+    ReadWorkflowState,
     ReadTaskPublished,
     ReadWorkflowPublished,
     CancelTaskRun,

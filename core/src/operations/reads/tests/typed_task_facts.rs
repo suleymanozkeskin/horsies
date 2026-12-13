@@ -30,7 +30,7 @@ use crate::catalog::{
 use crate::client::Connected;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::{RunKeyText, RunQueue, TaskRunLifecycleState};
+use crate::core::history::reads::{RunKeyText, RunQueue};
 use crate::core::task::{AttemptStopCause, InvocationKind, SendOnce};
 use crate::core::value_codec::ValueCodec;
 use crate::feed::event::TaskRunEndCause;
@@ -116,7 +116,7 @@ async fn a_task_run_reads_back_its_operation_key_and_its_queue() {
     let on = connect_plain(fx.pool.url()).await;
     let id = send_task_run(&fx, "plain_task").await;
     let detail = run(&on, state_of(id)).await.expect("the run");
-    assert_eq!(detail.run.operation_key(), id.uuid().to_string());
+    assert_eq!(detail.run.operation_key.to_text(), id.uuid().to_string());
     assert!(matches!(detail.run.queue, RunQueue::Named(_)));
     assert_eq!(detail.run.schedule_name, None);
     assert_eq!(detail.run.fire_time, None);
@@ -209,7 +209,7 @@ async fn a_live_attempt_with_a_stop_request_reads_back_the_cause_of_the_stop() {
     let id = send_task_run(&fx, "plain_task").await;
     begin_attempt(&fx, id).await;
     let before = run(&on, state_of(id)).await.expect("the begun run");
-    let TaskRunLifecycleState::Live(live) = before.state else {
+    let PublicTaskRunLifecycle::Live(live) = before.state else {
         panic!("the run is open");
     };
     assert_eq!(live.stop_cause, None);
@@ -223,7 +223,7 @@ async fn a_live_attempt_with_a_stop_request_reads_back_the_cause_of_the_stop() {
     .await
     .expect("request the stop");
     let after = run(&on, state_of(id)).await.expect("the stopped run");
-    let TaskRunLifecycleState::Live(live) = after.state else {
+    let PublicTaskRunLifecycle::Live(live) = after.state else {
         panic!("the run is open");
     };
     assert_eq!(live.stop_cause, Some(AttemptStopCause::TaskRunCancel));
@@ -278,16 +278,12 @@ async fn a_failed_attempt_reads_back_its_seat_end_its_exit_kind_and_its_built_in
     )
     .await;
     let detail = run(&on, state_of(id)).await.expect("the ended run");
-    let TaskRunLifecycleState::Ended(end) = detail.state else {
+    let PublicTaskRunLifecycle::Ended(end) = detail.state else {
         panic!("the run ended");
     };
     assert_eq!(end.outcome, RunEndKind::Failed);
     assert_eq!(
         end.ended_how,
-        Some(SeatEndCode::CrashedAloneInFreshChildProcess)
-    );
-    assert_eq!(
-        end.ended_how.and_then(SeatEndCode::attempt_built_in_code),
         Some(BuiltInCode::AttemptCrashedItsChildProcess)
     );
     assert_eq!(end.exit_kind, Some(ChildProcessExitKind::OsSignal));
@@ -319,7 +315,7 @@ async fn end_waiting(fx: &TaskSendFixture, id: TaskRunId, ended_by: i16, outcome
 /// The end cause that the read of `id` answers.
 async fn end_cause_of(on: &Connected, id: TaskRunId) -> TaskRunEndCause {
     let detail = run(on, state_of(id)).await.expect("the ended run");
-    let TaskRunLifecycleState::Ended(end) = detail.state else {
+    let PublicTaskRunLifecycle::Ended(end) = detail.state else {
         panic!("the run ended");
     };
     end.cause

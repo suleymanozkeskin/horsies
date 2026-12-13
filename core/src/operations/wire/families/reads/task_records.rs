@@ -1,13 +1,16 @@
 //! The records of a task run on the wire: its creation facts, its live attempt,
 //! its end, its attempts, its output rows, and a stored value after the codec.
 //!
-//! Each record writes the fields of its core record one for one, except the
-//! facts that exist only inside the database: the registry row ids
-//! (`task_name_id`, `route_id`, `queue_id`, `options_id`, `run_limit_id`,
-//! `error_code_id`, `schedule_name_id`), the retention class id, the digests
-//! (`limit_key_digest`, `request_digest`, `key_digest`), the transaction id
-//! (`xact_id`), the claim generation, the place in the wait line of a run
-//! limit (`limit_wait_seq`) and the trace carrier.
+//! The state of a task run crosses as its public state
+//! ([`PublicTaskRunState`]): each record writes the fields of its public record
+//! one for one, and reads them back. The stored records hold more: the
+//! registry row ids (`task_name_id`, `route_id`, `queue_id`, `options_id`,
+//! `run_limit_id`, `error_code_id`, `schedule_name_id`), the retention class
+//! id, the digests (`limit_key_digest`, `request_digest`, `key_digest`), the
+//! transaction id (`xact_id`), the claim generation, the place in the wait line
+//! of a run limit (`limit_wait_seq`) and the trace carrier. The public records
+//! do not have them. The stored end record of a task run crosses as its public
+//! form ([`wire_through!`]), for the waits that answer it.
 
 #![deny(
     clippy::too_many_lines,
@@ -32,19 +35,30 @@ use crate::core::defaults::{
     KEY_TEXT_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
 use crate::core::history::reads::detail::{
-    DecodedValue, LiveAttemptFacts, RunKeyText, RunQueue, TaskAttemptEntryStatus,
-    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+    DecodedValue, RunKeyText, RunQueue, TaskAttemptEntryStatus, TaskRunAttemptEntry,
+    TaskRunEndRecord,
 };
 use crate::core::history::reads::result::TaskAttemptsRead;
 use crate::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
+use crate::core::task::error::ErrorCodeText as CoreErrorCodeText;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
 use crate::core::value_codec::{CodecRole, ValueErased};
 use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
-use crate::operations::wire::scalars::{Items, RawBytes, Text, UserJson};
-use crate::{wire_answer, wire_union};
+use crate::operations::reads::public_state::{
+    OperationKey, PublicLiveAttempt, PublicTaskRunEnd, PublicTaskRunFacts, PublicTaskRunLifecycle,
+    PublicTaskRunState,
+};
+use crate::operations::reads::PlainValue;
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::scalars::{Items, RawBytes, Text};
+use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::{wire_answer, wire_answer_rw, wire_through, wire_union, wire_union_rw};
 
-use super::codes::{bigint, integer, smallint, Code, StoredBigint, StoredInteger, StoredSmallint};
+use super::codes::{
+    bigint, int_of, integer, small_of, smallint, Code, StoredBigint, StoredInteger, StoredSmallint,
+};
 
 /// The name of a task or a workflow.
 pub type DefinitionNameText = Text<DEFINITION_NAME_MAX_BYTES>;
@@ -61,60 +75,99 @@ const OPERATION_KEY_BYTES: usize = 36;
 /// The most attempts of a task run.
 const ATTEMPTS_MAXIMUM: usize = MAX_TASK_ATTEMPTS as usize;
 
+/// The text of an operation key on the wire: the hyphenated id of the chain
+/// root, at most [`OPERATION_KEY_BYTES`] bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperationKeyText(pub OperationKey);
+
+impl WireShape for OperationKeyText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: OPERATION_KEY_BYTES,
+    };
+}
+
+impl WriteWire for OperationKeyText {
+    fn write(&self, _out: &mut WireOut) -> serde_json::Value {
+        serde_json::Value::String(self.0.to_text())
+    }
+}
+
+impl ReadWire for OperationKeyText {
+    /// The chain root of the key. A text that is no hyphenated id is a shape
+    /// failure.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        Uuid::read(from).map(|root| Self(OperationKey::of_chain_root(root)))
+    }
+}
+
 /// The wire text of `value`.
 pub fn text<const MAX: usize>(value: &str) -> Text<MAX> {
     Text(value.to_owned())
 }
 
-wire_answer!(ValueErased {
+wire_answer_rw!(ValueErased {
     role: Code<CodecRole> = |erased| Code(erased.role),
     root: Uuid = |erased| erased.root,
-});
+} reads ValueErased { role: role.0, root });
 
-wire_union!(DecodedValue, "kind", {
+wire_union_rw!(DecodedValue, "kind", {
     DecodedValue::Decoded(bytes) => "decoded" {
-        value: UserJson = UserJson(bytes.clone()),
-    },
+        value: PlainValue = PlainValue::new(bytes.clone()),
+    } => DecodedValue::Decoded(value.as_bytes().to_vec()),
     DecodedValue::Erased(erased) => "erased" {
         erased: ValueErased = *erased,
-    },
+    } => DecodedValue::Erased(erased),
 });
 
-wire_union!(RunKeyText, "kind", {
+wire_union_rw!(RunKeyText, "kind", {
     RunKeyText::Decoded(text) => "decoded" {
         text: Text<KEY_TEXT_PLAIN_MAXIMUM> = Text(text.clone()),
-    },
+    } => RunKeyText::Decoded(text.0),
     RunKeyText::Erased(erased) => "erased" {
         erased: ValueErased = *erased,
-    },
+    } => RunKeyText::Erased(erased),
 });
 
-wire_union!(RunQueue, "kind", {
+wire_union_rw!(RunQueue, "kind", {
     RunQueue::Named(name) => "named" {
         name: QueueNameText = text(name),
-    },
-    RunQueue::NotQueued => "not_queued" {},
+    } => RunQueue::Named(name.0),
+    RunQueue::NotQueued => "not_queued" {} => RunQueue::NotQueued,
 });
 
 wire_answer!(DeclaredErrorCode {
     code: ErrorCodeText = |declared| text(declared.code.as_str()),
 });
 
-wire_union!(TaskRunEndCause, "kind", {
-    TaskRunEndCause::NoCause => "no_cause" {},
+impl ReadWire for DeclaredErrorCode {
+    /// The code of the text. A text that is no error code is a shape failure:
+    /// the writer of an answer writes the codes of the core only.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.only_members(&["code"])?;
+        let member = from.member("code")?;
+        let code = ErrorCodeText::read(&member)?;
+        CoreErrorCodeText::parse(&code.0)
+            .map(|code| Self { code })
+            .map_err(|_| member.shape(ShapeCause::TextNotOfItsType))
+    }
+}
+
+wire_union_rw!(TaskRunEndCause, "kind", {
+    TaskRunEndCause::NoCause => "no_cause" {} => TaskRunEndCause::NoCause,
     TaskRunEndCause::BuiltIn(code) => "built_in" {
         code: Code<BuiltInCode> = Code(*code),
-    },
+    } => TaskRunEndCause::BuiltIn(code.0),
     TaskRunEndCause::Cancel(cause) => "cancel" {
         cause: Code<CancelCause> = Code(*cause),
-    },
-    TaskRunEndCause::StoppedAtStopRequest => "stopped_at_stop_request" {},
+    } => TaskRunEndCause::Cancel(cause.0),
+    TaskRunEndCause::StoppedAtStopRequest => "stopped_at_stop_request" {}
+        => TaskRunEndCause::StoppedAtStopRequest,
     TaskRunEndCause::Deadline(cause) => "deadline" {
         cause: Code<DeadlineCause> = Code(*cause),
-    },
+    } => TaskRunEndCause::Deadline(cause.0),
     TaskRunEndCause::DeclaredError(declared) => "declared_error" {
         error: DeclaredErrorCode = declared.clone(),
-    },
+    } => TaskRunEndCause::DeclaredError(error),
 });
 
 /// The built-in code of an attempt's seat end (`ended_how` of the v9 attempt
@@ -125,11 +178,11 @@ fn attempt_ended_how(seat_end: Option<SeatEndCode>) -> Option<Code<BuiltInCode>>
         .map(Code)
 }
 
-wire_answer!(TaskRunRecord {
+wire_answer_rw!(PublicTaskRunFacts {
     task_run_id: Uuid = |run| run.task_run_id,
     task_name: DefinitionNameText = |run| text(&run.task_name),
     queue: RunQueue = |run| run.queue.clone(),
-    operation_key: Text<OPERATION_KEY_BYTES> = |run| Text(run.operation_key()),
+    operation_key: OperationKeyText = |run| OperationKeyText(run.operation_key),
     idempotency_key: Option<RunKeyText> = |run| run.idempotency_key.clone(),
     priority: StoredSmallint = |run| smallint(run.priority),
     max_attempts: StoredSmallint = |run| smallint(run.max_attempts),
@@ -152,9 +205,36 @@ wire_answer!(TaskRunRecord {
     due_at: DateTime<Utc> = |run| run.due_at,
     deadline: Option<DateTime<Utc>> = |run| run.deadline,
     deadline_scope: Option<Code<DeadlineScope>> = |run| run.deadline_scope.map(Code),
+} reads PublicTaskRunFacts {
+    task_run_id,
+    task_name: task_name.0,
+    queue,
+    operation_key: operation_key.0,
+    idempotency_key,
+    priority: small_of(priority),
+    max_attempts: small_of(max_attempts),
+    origin: origin.0,
+    invocation: invocation.0,
+    workflow_run_id,
+    step_seq: step_seq.map(int_of),
+    hook_index: hook_index.map(small_of),
+    sent_by_workflow_run_id,
+    sent_by_step_seq: sent_by_step_seq.map(int_of),
+    schedule_name: schedule_name.map(|name| name.0),
+    fire_time,
+    fired_by: fired_by.map(|code| code.0),
+    fire_command_id,
+    skipped_before: skipped_before.map(int_of),
+    rerun_of_task_run_id,
+    rerun_root_task_run_id,
+    trace_id,
+    sent_at,
+    due_at,
+    deadline,
+    deadline_scope: deadline_scope.map(|code| code.0),
 });
 
-wire_answer!(LiveAttemptFacts {
+wire_answer_rw!(PublicLiveAttempt {
     state: Code<AttemptQueueState> = |live| Code(live.state),
     state_code: Code<TaskRunStateCode> = |live| Code(live.state_code),
     limit_place: Code<LimitPlace> = |live| Code(live.limit_place),
@@ -171,9 +251,26 @@ wire_answer!(LiveAttemptFacts {
     stop_cause: Option<Code<AttemptStopCause>> = |live| live.stop_cause.map(Code),
     worker_id: Option<StoredInteger> = |live| live.worker_id.map(integer),
     deadline: Option<DateTime<Utc>> = |live| live.deadline,
+} reads PublicLiveAttempt {
+    state: state.0,
+    state_code: state_code.0,
+    limit_place: limit_place.0,
+    attempt: small_of(attempt),
+    claims: small_of(claims),
+    suspect_count: small_of(suspect_count),
+    due_at,
+    arrives_at,
+    parked_at,
+    claimed_at,
+    begun_at,
+    lease_until,
+    stop_requested_at,
+    stop_cause: stop_cause.map(|cause| cause.0),
+    worker_id: worker_id.map(int_of),
+    deadline,
 });
 
-wire_answer!(TaskRunEndRecord {
+wire_answer_rw!(PublicTaskRunEnd {
     task_run_id: Uuid = |end| end.task_run_id,
     origin: Code<TaskRunOrigin> = |end| Code(end.origin),
     outcome: Code<RunEndKind> = |end| Code(end.outcome),
@@ -184,7 +281,7 @@ wire_answer!(TaskRunEndRecord {
     worker_id: Option<StoredInteger> = |end| end.worker_id.map(integer),
     claimed_at: Option<DateTime<Utc>> = |end| end.claimed_at,
     began_at: Option<DateTime<Utc>> = |end| end.began_at,
-    ended_how: Option<Code<BuiltInCode>> = |end| attempt_ended_how(end.ended_how),
+    ended_how: Option<Code<BuiltInCode>> = |end| end.ended_how.map(Code),
     exit_kind: Option<Code<ChildProcessExitKind>> = |end| end.exit_kind.map(Code),
     exit_value: Option<StoredInteger> = |end| end.exit_value.map(integer),
     cause: TaskRunEndCause = |end| end.cause.clone(),
@@ -192,21 +289,42 @@ wire_answer!(TaskRunEndRecord {
     error_message: Option<ErrorMessageText> = |end| end.error_message.as_deref().map(text),
     result: Option<DecodedValue> = |end| end.result.clone(),
     error_data: Option<DecodedValue> = |end| end.error_data.clone(),
+} reads PublicTaskRunEnd {
+    task_run_id,
+    origin: origin.0,
+    outcome: outcome.0,
+    ended_by: ended_by.0,
+    ended_at,
+    final_attempt: final_attempt.map(small_of),
+    claims: claims.map(small_of),
+    worker_id: worker_id.map(int_of),
+    claimed_at,
+    began_at,
+    ended_how: ended_how.map(|code| code.0),
+    exit_kind: exit_kind.map(|kind| kind.0),
+    exit_value: exit_value.map(int_of),
+    cause,
+    error_code: error_code.map(|code| code.0),
+    error_message: error_message.map(|message| message.0),
+    result,
+    error_data,
 });
 
-wire_union!(TaskRunLifecycleState, "kind", {
-    TaskRunLifecycleState::Live(live) => "live" {
-        facts: LiveAttemptFacts = live.clone(),
-    },
-    TaskRunLifecycleState::Ended(end) => "ended" {
-        end: TaskRunEndRecord = TaskRunEndRecord::clone(end),
-    },
+wire_union_rw!(PublicTaskRunLifecycle, "kind", {
+    PublicTaskRunLifecycle::Live(live) => "live" {
+        facts: PublicLiveAttempt = live.clone(),
+    } => PublicTaskRunLifecycle::Live(facts),
+    PublicTaskRunLifecycle::Ended(end) => "ended" {
+        end: PublicTaskRunEnd = PublicTaskRunEnd::clone(end),
+    } => PublicTaskRunLifecycle::Ended(Box::new(end)),
 });
 
-wire_answer!(TaskRunDetail {
-    run: TaskRunRecord = |detail| detail.run.clone(),
-    state: TaskRunLifecycleState = |detail| detail.state.clone(),
-});
+wire_answer_rw!(PublicTaskRunState {
+    run: PublicTaskRunFacts = |detail| detail.run.clone(),
+    state: PublicTaskRunLifecycle = |detail| detail.state.clone(),
+} reads PublicTaskRunState { run, state });
+
+wire_through!(TaskRunEndRecord => PublicTaskRunEnd);
 
 wire_union!(TaskAttemptEntryStatus, "kind", {
     TaskAttemptEntryStatus::Live(state) => "live" {

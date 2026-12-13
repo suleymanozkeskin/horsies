@@ -14,6 +14,7 @@ mod conversions;
 mod history_of_a_run;
 mod history_states;
 mod pages;
+mod public_state_answers;
 mod reads_of_a_task;
 mod reads_of_a_workflow;
 mod refusal_sets;

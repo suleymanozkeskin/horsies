@@ -1,0 +1,453 @@
+//! The public state of a run: each record and each union reads back from the
+//! wire form that its writer gives, and a reader refuses a member that its
+//! type does not hold.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::fmt::Debug;
+
+use chrono::{DateTime, TimeZone, Utc};
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{
+    OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicTaskRunEnd,
+    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunFacts,
+    PublicWorkflowRunState,
+};
+use crate::broker::workflow_reads::{WorkflowRunFailureCause, WorkflowRunFailureRead};
+use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause};
+use crate::core::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
+use crate::core::task::error::ErrorCodeText;
+use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
+use crate::operations::wire::families::attempts::relayed::read_reply;
+use crate::operations::wire::families::reads::codes::WireCode;
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+use crate::operations::wire::run::encode_answer;
+use crate::operations::wire::write::WriteWire;
+use crate::operations::wire::WireReply;
+use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
+use crate::workflow_engine::quarantine::QuarantineId;
+
+fn id(number: u128) -> Uuid {
+    Uuid::from_u128(number)
+}
+
+fn at(seconds: i64) -> DateTime<Utc> {
+    Utc.timestamp_opt(1_700_000_000 + seconds, 0)
+        .single()
+        .expect("a time")
+}
+
+/// The variant `index` of a stored enum.
+fn any<T: WireCode>(index: usize) -> T {
+    T::VARIANTS[index % T::VARIANTS.len()]
+}
+
+fn erased() -> ValueErased {
+    ValueErased {
+        role: any::<CodecRole>(2),
+        root: id(77),
+    }
+}
+
+/// The answer written, read back through the reply of the parent.
+fn round_trip<A: WriteWire + ReadWire + PartialEq + Debug>(answer: &A) {
+    let written = encode_answer(answer);
+    let reply = WireReply::Answered {
+        meta: serde_json::to_vec(&json!({ "answer": written.json })).expect("writes"),
+        values: written.values,
+    };
+    let Ok(read) = read_reply::<A>(reply) else {
+        panic!("the answer {answer:?} reads back");
+    };
+    assert_eq!(&read, answer);
+}
+
+/// The failure of reading `document` as `A`.
+fn read_failure_of<A: ReadWire + Debug>(document: &serde_json::Value) -> ReadFailure {
+    let reader = Reader::root(document, ValueArea::new(&[]));
+    match A::read(&reader) {
+        Err(failure) => failure,
+        Ok(read) => panic!("the document reads as {read:?}"),
+    }
+}
+
+fn shape_cause_of(failure: ReadFailure) -> ShapeCause {
+    match failure {
+        ReadFailure::Shape(shape) => shape.cause,
+        ReadFailure::Value(refused) => panic!("a value refusal: {refused:?}"),
+    }
+}
+
+pub(crate) fn task_facts_with_every_fact() -> PublicTaskRunFacts {
+    PublicTaskRunFacts {
+        task_run_id: id(1),
+        task_name: "orders.charge".to_owned(),
+        queue: RunQueue::Named("payments".to_owned()),
+        operation_key: OperationKey::of_chain_root(id(9)),
+        idempotency_key: Some(RunKeyText::Decoded("invoice-9".to_owned())),
+        priority: 7,
+        max_attempts: 3,
+        origin: any(1),
+        invocation: any(0),
+        workflow_run_id: Some(id(2)),
+        step_seq: Some(4),
+        hook_index: Some(1),
+        sent_by_workflow_run_id: Some(id(3)),
+        sent_by_step_seq: Some(5),
+        schedule_name: Some("nightly".to_owned()),
+        fire_time: Some(at(10)),
+        fired_by: Some(any(1)),
+        fire_command_id: Some(id(4)),
+        skipped_before: Some(2),
+        rerun_of_task_run_id: Some(id(5)),
+        rerun_root_task_run_id: Some(id(9)),
+        trace_id: Some(id(6)),
+        sent_at: at(0),
+        due_at: at(1),
+        deadline: Some(at(100)),
+        deadline_scope: Some(any(1)),
+    }
+}
+
+fn task_facts_with_no_optional_fact() -> PublicTaskRunFacts {
+    PublicTaskRunFacts {
+        task_run_id: id(1),
+        task_name: "orders.charge".to_owned(),
+        queue: RunQueue::NotQueued,
+        operation_key: OperationKey::of_chain_root(id(1)),
+        idempotency_key: None,
+        priority: 0,
+        max_attempts: 1,
+        origin: any(0),
+        invocation: any(1),
+        workflow_run_id: None,
+        step_seq: None,
+        hook_index: None,
+        sent_by_workflow_run_id: None,
+        sent_by_step_seq: None,
+        schedule_name: None,
+        fire_time: None,
+        fired_by: None,
+        fire_command_id: None,
+        skipped_before: None,
+        rerun_of_task_run_id: None,
+        rerun_root_task_run_id: None,
+        trace_id: None,
+        sent_at: at(0),
+        due_at: at(0),
+        deadline: None,
+        deadline_scope: None,
+    }
+}
+
+fn live_attempt(populated: bool) -> PublicLiveAttempt {
+    let some = |seconds: i64| populated.then(|| at(seconds));
+    PublicLiveAttempt {
+        state: any(2),
+        state_code: any(3),
+        limit_place: any(1),
+        attempt: 2,
+        claims: 1,
+        suspect_count: 0,
+        due_at: at(1),
+        arrives_at: some(2),
+        parked_at: some(3),
+        claimed_at: some(4),
+        begun_at: some(5),
+        lease_until: some(6),
+        stop_requested_at: some(7),
+        stop_cause: populated.then(|| any(1)),
+        worker_id: populated.then_some(12),
+        deadline: some(8),
+    }
+}
+
+fn task_end(populated: bool, cause: TaskRunEndCause) -> PublicTaskRunEnd {
+    let some = |seconds: i64| populated.then(|| at(seconds));
+    PublicTaskRunEnd {
+        task_run_id: id(1),
+        origin: any(1),
+        outcome: any(1),
+        ended_by: any(1),
+        ended_at: at(50),
+        final_attempt: populated.then_some(3),
+        claims: populated.then_some(2),
+        worker_id: populated.then_some(12),
+        claimed_at: some(4),
+        began_at: some(5),
+        ended_how: populated.then_some(BuiltInCode::AttemptCrashedItsChildProcess),
+        exit_kind: populated.then(|| any(1)),
+        exit_value: populated.then_some(-9),
+        cause,
+        error_code: populated.then(|| "CARD_DECLINED".to_owned()),
+        error_message: populated.then(|| "the card was declined".to_owned()),
+        result: populated.then(|| DecodedValue::Decoded(b"{\"paid\":true}".to_vec())),
+        error_data: populated.then(|| DecodedValue::Erased(erased())),
+    }
+}
+
+fn task_state(facts: PublicTaskRunFacts, state: PublicTaskRunLifecycle) -> PublicTaskRunState {
+    PublicTaskRunState { run: facts, state }
+}
+
+/// The state of a live task run with every fact.
+pub(crate) fn task_state_live_with_every_fact() -> PublicTaskRunState {
+    task_state(
+        task_facts_with_every_fact(),
+        PublicTaskRunLifecycle::Live(live_attempt(true)),
+    )
+}
+
+#[test]
+fn a_live_task_run_with_every_fact_reads_back_as_written() {
+    let state = task_state(
+        task_facts_with_every_fact(),
+        PublicTaskRunLifecycle::Live(live_attempt(true)),
+    );
+    round_trip(&state);
+}
+
+#[test]
+fn a_live_task_run_with_no_optional_fact_reads_back_as_written() {
+    let state = task_state(
+        task_facts_with_no_optional_fact(),
+        PublicTaskRunLifecycle::Live(live_attempt(false)),
+    );
+    round_trip(&state);
+}
+
+#[test]
+fn an_ended_task_run_reads_back_as_written_for_each_cause_of_its_end() {
+    let causes = [
+        TaskRunEndCause::NoCause,
+        TaskRunEndCause::BuiltIn(BuiltInCode::TaskTimeout),
+        TaskRunEndCause::Cancel(any::<CancelCause>(0)),
+        TaskRunEndCause::StoppedAtStopRequest,
+        TaskRunEndCause::Deadline(any::<DeadlineCause>(0)),
+        TaskRunEndCause::DeclaredError(DeclaredErrorCode {
+            code: ErrorCodeText::parse("CARD_DECLINED").expect("a code"),
+        }),
+    ];
+    for cause in causes {
+        for populated in [true, false] {
+            let end = task_end(populated, cause.clone());
+            let state = task_state(
+                task_facts_with_every_fact(),
+                PublicTaskRunLifecycle::Ended(Box::new(end)),
+            );
+            round_trip(&state);
+        }
+    }
+}
+
+#[test]
+fn a_stored_value_that_the_codec_erased_reads_back_as_erased() {
+    let mut end = task_end(true, TaskRunEndCause::NoCause);
+    end.result = Some(DecodedValue::Erased(erased()));
+    let mut facts = task_facts_with_every_fact();
+    facts.idempotency_key = Some(RunKeyText::Erased(erased()));
+    let state = task_state(facts, PublicTaskRunLifecycle::Ended(Box::new(end)));
+    round_trip(&state);
+}
+
+fn quarantine() -> PublicQuarantine {
+    PublicQuarantine {
+        id: QuarantineId::from_event_seq(41),
+        reason: any(1),
+        detail: "the step code raised: boom".to_owned(),
+        since: at(30),
+    }
+}
+
+fn workflow_facts(populated: bool) -> PublicWorkflowRunFacts {
+    let some = |seconds: i64| populated.then(|| at(seconds));
+    let uuid = |number: u128| populated.then(|| id(number));
+    PublicWorkflowRunFacts {
+        workflow_run_id: id(1),
+        root_workflow_run_id: id(2),
+        parent_workflow_run_id: uuid(3),
+        parent_step_seq: populated.then_some(4),
+        workflow_name: "orders.fulfil".to_owned(),
+        version: 2,
+        form: any(1),
+        origin: any(1),
+        schedule_name: populated.then(|| "nightly".to_owned()),
+        fire_time: some(10),
+        fired_by: populated.then(|| any(1)),
+        skipped_before: populated.then_some(2),
+        rerun_of_workflow_run_id: uuid(5),
+        started_by_workflow_run_id: uuid(6),
+        started_by_step_seq: populated.then_some(7),
+        hook_of_workflow_run_id: uuid(8),
+        hook_of_step_seq: populated.then_some(9),
+        idempotency_key: populated.then(|| RunKeyText::Decoded("key".to_owned())),
+        depth: 1,
+        state: any(2),
+        state_code: any(2),
+        allowed_commands: any_commands(populated),
+        end_kind: populated.then(|| any(1)),
+        limit_place: any(1),
+        build_stage: populated.then(|| any(1)),
+        segment: populated.then_some(3),
+        segment_first_seq: populated.then_some(12),
+        open_steps: 4,
+        failed_steps: 1,
+        pause_reason: populated.then(|| any(1)),
+        pause_event_seq: populated.then_some(i64::MAX),
+        quarantine: populated.then(quarantine),
+        pending_version: populated.then_some(3),
+        end_requested_at: some(20),
+        intended_end: populated.then(|| any(1)),
+        ending_task_policy: populated.then(|| any(1)),
+        trace_id: uuid(10),
+        started_at: at(0),
+        due_at: at(1),
+        ended_at: some(40),
+        ending_started_at: some(35),
+        deadline: some(100),
+        end_window_ends_at: some(60),
+        wake_up_began_at: some(2),
+        wake_up_worker_id: populated.then_some(12),
+        wake_up_crash_count: 1,
+        wake_up_suspect_count: 2,
+    }
+}
+
+fn any_commands(populated: bool) -> Vec<crate::catalog::WorkflowCommand> {
+    match populated {
+        true => (0..3).map(any).collect(),
+        false => Vec::new(),
+    }
+}
+
+fn wake_up() -> PublicLiveWakeUp {
+    PublicLiveWakeUp {
+        state: any(1),
+        due_at: at(1),
+        arrives_at: Some(at(2)),
+        claimed_at: None,
+        parked_at: Some(at(3)),
+        deadline: None,
+        worker_id: Some(5),
+        priority: 3,
+    }
+}
+
+fn workflow_state(populated: bool) -> PublicWorkflowRunState {
+    PublicWorkflowRunState {
+        run: workflow_facts(populated),
+        live_wake_up: populated.then(wake_up),
+        result_or_error: populated.then(|| DecodedValue::Decoded(b"{\"n\":1}".to_vec())),
+        failure: None,
+        end_cause: populated.then_some(ResolvedEndCause::StoredError),
+    }
+}
+
+#[test]
+fn a_workflow_run_with_every_fact_reads_back_as_written() {
+    round_trip(&workflow_state(true));
+}
+
+#[test]
+fn a_workflow_run_with_no_optional_fact_reads_back_as_written() {
+    round_trip(&workflow_state(false));
+}
+
+#[test]
+fn a_workflow_run_reads_back_as_written_for_each_cause_of_its_end() {
+    let causes = [
+        ResolvedEndCause::NoCause,
+        ResolvedEndCause::StoredError,
+        ResolvedEndCause::FailedByCommand {
+            issuer: any::<FailCommandIssuer>(1),
+            reason: "stuck".to_owned(),
+        },
+        ResolvedEndCause::Cancel(any::<CancelCause>(0)),
+        ResolvedEndCause::Deadline(any::<DeadlineCause>(0)),
+    ];
+    for cause in causes {
+        let mut state = workflow_state(true);
+        state.end_cause = Some(cause);
+        round_trip(&state);
+    }
+}
+
+#[test]
+fn a_workflow_run_reads_back_as_written_for_each_cause_of_its_failure() {
+    let causes = [
+        WorkflowRunFailureCause::Declared(DeclaredErrorCode {
+            code: ErrorCodeText::parse("CARD_DECLINED").expect("a code"),
+        }),
+        WorkflowRunFailureCause::BuiltIn(BuiltInCode::TaskTimeout),
+        WorkflowRunFailureCause::FailedByOperator,
+        WorkflowRunFailureCause::FailedByRun,
+        WorkflowRunFailureCause::EndJoinNotMet {
+            not_completed: vec!["pack".to_owned(), "ship".to_owned()],
+            total: 5,
+        },
+    ];
+    for cause in causes {
+        let mut state = workflow_state(true);
+        state.failure = Some(WorkflowRunFailureRead {
+            code: "CARD_DECLINED".to_owned(),
+            cause,
+            message: Some("declined".to_owned()),
+            data: Some(DecodedValue::Decoded(b"{}".to_vec())),
+        });
+        state.result_or_error = None;
+        round_trip(&state);
+    }
+}
+
+#[test]
+fn a_state_member_with_a_text_of_no_variant_is_a_shape_failure() {
+    let written = encode_answer(&task_state(
+        task_facts_with_every_fact(),
+        PublicTaskRunLifecycle::Live(live_attempt(true)),
+    ));
+    let mut document = written.json;
+    document["run"]["origin"] = json!("NOT_AN_ORIGIN");
+    let cause = shape_cause_of(read_failure_of::<PublicTaskRunState>(&document));
+    assert_eq!(cause, ShapeCause::VariantUnknown);
+}
+
+#[test]
+fn an_operation_key_that_is_no_hyphenated_id_is_a_shape_failure() {
+    let written = encode_answer(&task_state(
+        task_facts_with_every_fact(),
+        PublicTaskRunLifecycle::Live(live_attempt(true)),
+    ));
+    let mut document = written.json;
+    document["run"]["operation_key"] = json!("not-an-id");
+    let cause = shape_cause_of(read_failure_of::<PublicTaskRunState>(&document));
+    assert_eq!(cause, ShapeCause::UuidMalformed);
+}
+
+#[test]
+fn a_declared_error_code_that_is_no_error_code_is_a_shape_failure() {
+    let document = json!({ "code": "not an error code" });
+    let cause = shape_cause_of(read_failure_of::<DeclaredErrorCode>(&document));
+    assert_eq!(cause, ShapeCause::TextNotOfItsType);
+}
+
+#[test]
+fn a_member_that_the_state_does_not_have_is_a_shape_failure() {
+    let written = encode_answer(&task_state(
+        task_facts_with_every_fact(),
+        PublicTaskRunLifecycle::Live(live_attempt(true)),
+    ));
+    let mut document = written.json;
+    document["run"]["xact_id"] = json!("12");
+    let cause = shape_cause_of(read_failure_of::<PublicTaskRunState>(&document));
+    assert_eq!(cause, ShapeCause::MemberUnknown);
+}

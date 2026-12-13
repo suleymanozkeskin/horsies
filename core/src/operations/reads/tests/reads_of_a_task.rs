@@ -20,7 +20,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
 use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::reads::TaskRunLifecycleState;
+
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
 use crate::refusal::{NameKind, RefusalKind, RegisteredName, TaskRunId};
@@ -46,10 +46,10 @@ async fn a_state_read_of_a_waiting_task_run_answers_its_detail_with_the_live_sta
     assert_eq!(detail.run.task_name, "plain_task");
     assert_eq!(detail.run.task_run_id, id.uuid());
     match detail.state {
-        TaskRunLifecycleState::Live(live) => {
+        PublicTaskRunLifecycle::Live(live) => {
             assert_eq!(live.state_code, TaskRunStateCode::Waiting);
         }
-        TaskRunLifecycleState::Ended(_) => panic!("a sent run is open"),
+        PublicTaskRunLifecycle::Ended(_) => panic!("a sent run is open"),
     }
 }
 
@@ -62,8 +62,8 @@ async fn a_state_read_of_an_ended_task_run_answers_its_end_record() {
         .await;
     let detail = run(&on, state_of(id)).await.expect("the state");
     match detail.state {
-        TaskRunLifecycleState::Ended(end) => assert_eq!(end.outcome, RunEndKind::Completed),
-        TaskRunLifecycleState::Live(_) => panic!("the run ended"),
+        PublicTaskRunLifecycle::Ended(end) => assert_eq!(end.outcome, RunEndKind::Completed),
+        PublicTaskRunLifecycle::Live(_) => panic!("the run ended"),
     }
 }
 
