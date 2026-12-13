@@ -2144,7 +2144,7 @@ mod tests {
         }
         assert_eq!(
             NonZeroU32::from(isolated_profile(8).resolved_parent_pool()).get(),
-            5,
+            PARENT_POOL_CONNECTIONS_FLOOR,
         );
     }
 

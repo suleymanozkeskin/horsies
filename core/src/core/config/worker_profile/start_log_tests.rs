@@ -50,7 +50,7 @@ fn the_log_line_states_the_resolved_sizes_of_each_kind() {
         "{line}"
     );
     assert!(
-        line.contains(", pool=5 connections (derived from 35 seats), "),
+        line.contains(", pool=13 connections (derived from 35 seats), "),
         "{line}"
     );
 }
