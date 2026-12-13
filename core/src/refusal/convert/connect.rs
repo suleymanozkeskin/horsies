@@ -1,8 +1,8 @@
 //! The conversion of a failed connect of an app ([`ProcessConnectError`]).
 //!
-//! An app connect checks the family, the chain and the installation id. The
-//! steps of a worker (the schema install and the session check) never run on
-//! the path of an app; their errors are defects there.
+//! A connect checks the family, the chain and the installation id. A worker
+//! also installs the schema and checks its session; an app never runs those
+//! two steps, and their conversions are in [`super::worker_boot`].
 
 #![deny(
     clippy::too_many_lines,
@@ -25,16 +25,6 @@ use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, St
 /// The deploy refusal `code` with the detail `detail`.
 fn deploy(code: DeployCode, detail: &str) -> Failure {
     Failure::refused(RefusalKind::Deploy(code), detail)
-}
-
-/// The defect of a worker-only connect step on the path of an app.
-fn not_a_step_of_an_app() -> Failure {
-    defect(
-        DefectCause::ContractBroken {
-            what: ContractDefect::ConnectStepNotOfAnApp,
-        },
-        CoreComponent::ClientHandle,
-    )
 }
 
 impl RefusalOf for FamilyCheckFailure {
@@ -80,9 +70,8 @@ impl RefusalOf for ProcessConnectError {
                 },
                 CoreComponent::ClientHandle,
             ),
-            ProcessConnectError::SchemaInstall(_) | ProcessConnectError::SessionCheck(_) => {
-                not_a_step_of_an_app()
-            }
+            ProcessConnectError::SchemaInstall(error) => error.failure(site),
+            ProcessConnectError::SessionCheck(error) => error.failure(site),
             ProcessConnectError::FamilyRefused(_) => {
                 deploy(DeployCode::DatabaseOfOtherClientFamily, &detail)
             }

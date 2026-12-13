@@ -238,6 +238,12 @@ pub(crate) fn defect(cause: DefectCause, component: CoreComponent) -> Failure {
     })
 }
 
+impl RefusalOf for CheckoutFailure {
+    fn failure(self, site: &CallSite) -> Failure {
+        checkout_failure(&self, site, &self.to_string())
+    }
+}
+
 impl RefusalOf for StatementFailure {
     fn failure(self, site: &CallSite) -> Failure {
         database_failure(&self, site)

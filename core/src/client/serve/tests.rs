@@ -106,20 +106,41 @@ async fn a_client_with_no_worker_is_refused_with_worker_config_missing() {
         .await
         .expect_err("no worker is configured");
 
-    match refused {
-        ServeRefused::WorkerConfigMissing(refusal) => {
-            assert_eq!(refusal.code(), RefusalCode::WorkerConfigMissing);
-            assert_eq!(refusal.subject.call, CallName::Serve);
-            assert!(matches!(
-                refusal.kind,
-                RefusalKind::InvalidCall {
-                    code: InvalidCallCode::WorkerConfigMissing,
-                    ..
-                }
-            ));
+    assert_eq!(refused.code(), RefusalCode::WorkerConfigMissing);
+    assert_eq!(refused.subject.call, CallName::Serve);
+    assert!(matches!(
+        refused.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::WorkerConfigMissing,
+            ..
         }
-        ServeRefused::StartRefused(other) => panic!("the start was refused: {other}"),
-    }
+    ));
+}
+
+#[tokio::test]
+async fn a_worker_on_a_database_of_another_family_is_refused_with_a_deploy_error() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            &[],
+        )
+        .await
+        .expect("record another family");
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let client = client_with_worker(database.url(), &command);
+
+    let refused = client
+        .serve(CancellationToken::new())
+        .await
+        .expect_err("another family refuses the worker");
+
+    assert_eq!(refused.code(), RefusalCode::DatabaseOfOtherClientFamily);
+    assert_eq!(refused.subject.call, CallName::Serve);
+    assert!(matches!(refused.kind, RefusalKind::Deploy(_)));
+    database.drop().await;
 }
 
 #[tokio::test]
@@ -188,13 +209,8 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         .expect("the worker stops within its bound")
         .expect("the serve task ends")
         .expect("the worker started");
-    assert!(
-        matches!(
-            ended,
-            WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_)
-        ),
-        "{ended:?}"
-    );
+    assert_eq!(ended.cause, WorkerStopCause::StopSignal);
+    assert!(ended.stopped_at <= chrono::Utc::now());
     assert!(
         client.take_notice_handlers().is_none(),
         "serve took the set"
