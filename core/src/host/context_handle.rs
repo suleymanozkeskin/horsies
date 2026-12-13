@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError
 use tokio::sync::Mutex;
 
 use crate::host::body_end::{settle_by_seal, BodySeal, HostBodyEnd};
+use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, WorkflowRunOrigin,
@@ -146,6 +147,7 @@ pub struct BodyFacts {
 pub struct ContextCell {
     facts: BodyFacts,
     context: Mutex<DurableContext>,
+    services: HostServices,
     latch: Arc<CallLatch>,
     suspend: SuspendFlag,
     seal: StdMutex<SealRecord>,
@@ -191,7 +193,19 @@ pub struct DurableContextHandle {
 
 impl DurableContextHandle {
     /// The handle of `context`, with no call in flight and no suspend armed.
+    /// The wake-up has no registered code: a call that runs a registered step
+    /// body quarantines the run.
     pub fn new(context: DurableContext) -> DurableContextHandle {
+        Self::with_code(context, CodeAccess::NoCode)
+    }
+
+    /// The handle of `context` over the registered code `hosted`: the calls
+    /// that run step bodies find them there.
+    pub fn hosted(context: DurableContext, hosted: HostedCode) -> DurableContextHandle {
+        Self::with_code(context, CodeAccess::Hosted(Arc::new(hosted)))
+    }
+
+    pub(crate) fn with_code(context: DurableContext, code: CodeAccess) -> DurableContextHandle {
         DurableContextHandle {
             inner: Arc::new(ContextCell {
                 facts: BodyFacts {
@@ -200,11 +214,17 @@ impl DurableContextHandle {
                     root_origin: context.root_origin().clone(),
                 },
                 context: Mutex::new(context),
+                services: HostServices::new(code),
                 latch: CallLatch::new(),
                 suspend: SuspendFlag::new(),
                 seal: StdMutex::new(SealRecord::default()),
             }),
         }
+    }
+
+    /// The services that the context calls use besides the engine context.
+    pub(crate) fn services(&self) -> HostServices {
+        self.inner.services.clone()
     }
 
     /// The facts of the wake-up at its start.

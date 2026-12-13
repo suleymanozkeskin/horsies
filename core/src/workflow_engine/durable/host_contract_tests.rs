@@ -29,8 +29,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::catalog::QuarantineReason;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::host::{
-    ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture, DurableContextHandle,
-    DurableSuspendToken,
+    AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
+    DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
 use crate::workflow_engine::wake_up::BegunWakeUp;
@@ -74,6 +74,14 @@ fn echo_request() -> DurableTaskRequest {
 /// that stays pending (the child host does).
 const WAKE_UP_WAIT: Duration = Duration::from_secs(20);
 
+/// The code of an app with no task and no step body.
+fn hosted_without_steps() -> HostedCode {
+    HostedCode {
+        code: Arc::new(AppCode::of_tasks(crate::core::TaskRegistry::new())),
+        database_app: super::database_step_app_database(),
+    }
+}
+
 async fn run_hosted(
     fx: &DurableFixture,
     begun: &BegunWakeUp,
@@ -85,6 +93,7 @@ async fn run_hosted(
         StatementLog::Off,
         begun,
         &options,
+        hosted_without_steps(),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
@@ -527,6 +536,7 @@ async fn new_segment_calls_no_codec_and_the_commit_encodes_the_carry_once() {
         StatementLog::Off,
         &begin(&fx).await,
         &options,
+        hosted_without_steps(),
         &body,
     )
     .await

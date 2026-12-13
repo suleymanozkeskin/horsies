@@ -15,12 +15,15 @@
     clippy::unused_result_ok
 )]
 
+pub mod attempt_scope;
 pub mod body_end;
 pub mod callback_bound;
 pub mod callback_mark;
 pub mod code;
 pub mod context_calls;
 pub mod context_handle;
+pub mod hosted_steps;
+pub mod step_statements;
 
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
@@ -44,3 +47,14 @@ pub use context_handle::{
 
 #[cfg(test)]
 mod tests;
+
+pub use attempt_scope::{
+    current_attempt, with_async_attempt, with_blocking_attempt, NoAttemptInScope,
+};
+pub use hosted_steps::{
+    DatabaseStepCall, HostedCode, InlineStepCall, StepConnection, StepConnectionOpened, StepTxToken,
+};
+pub use step_statements::{
+    transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
+    StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
+};

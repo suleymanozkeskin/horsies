@@ -27,7 +27,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::host::{ChildApp, ChildHostFacts, ChildLogSetup};
+use super::host::{ChildHostFacts, ChildLogSetup};
 use super::host_core::{HostCoreState, HostCoreStop, HostCoreWatch};
 use super::link::{read_frame, FrameWriter};
 use super::run::HostContext;
@@ -403,19 +403,17 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
     let writer =
         FrameWriter::start(ours, 16, ProcessExit::Standard).expect("the frame writer starts");
     let context = HostContext {
-        app: Arc::new(ChildApp {
-            code: crate::host::AppCode::of_tasks(registry),
-            host: ChildHostFacts {
-                hostname: "cancel-host".to_owned(),
-                producer_manifest: super::producer::test_producer_manifest(),
-                log_setup: ChildLogSetup::NoSetup,
-                family: crate::broker::client_family::ClientFamily::Rust,
-                body_scope: super::BodyScope::NoScope,
-                handler_child: super::HandlerChildApp::without_handlers(),
-                event_loop: super::EventLoopWatch::RuntimeOnly,
-                exit: ProcessExit::Standard,
-                host_core,
-            },
+        code: Arc::new(crate::host::AppCode::of_tasks(registry)),
+        host: Arc::new(ChildHostFacts {
+            hostname: "cancel-host".to_owned(),
+            producer_manifest: super::producer::test_producer_manifest(),
+            log_setup: ChildLogSetup::NoSetup,
+            family: crate::broker::client_family::ClientFamily::Rust,
+            body_scope: super::BodyScope::NoScope,
+            handler_child: super::HandlerChildApp::without_handlers(),
+            event_loop: super::EventLoopWatch::RuntimeOnly,
+            exit: ProcessExit::Standard,
+            host_core,
         }),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),

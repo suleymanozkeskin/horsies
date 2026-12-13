@@ -65,8 +65,8 @@ use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
-use crate::host::AppCode;
 use crate::host::DurableBody;
+use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
     WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase,
@@ -77,6 +77,7 @@ use crate::worker::executor::wake_up_host::{
     WakeUpControlSignal, WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker,
     WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
+use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::{
     run_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
 };
@@ -267,7 +268,7 @@ pub(super) async fn serve_isolated_wake_up(
     let turn = run_wake_up_turn(
         &core,
         &context.body_hosting,
-        &context.app.code,
+        &context.code,
         frame,
         WakeUpSeat::Isolated,
         &mut control,
@@ -451,7 +452,7 @@ pub(super) fn give_signal(
 pub(super) async fn run_wake_up_turn(
     core: &Arc<ChildWakeUpCore>,
     hosting: &BodyHosting,
-    code: &AppCode,
+    code: &Arc<AppCode>,
     frame: WakeUpFrame,
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
@@ -473,6 +474,7 @@ pub(super) async fn run_wake_up_turn(
         ),
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,
+        app_code: Arc::clone(code),
         codec: engine_codec_of(code),
         last: last.clone(),
     };
@@ -643,6 +645,8 @@ struct WakeUpTurn {
     /// The workflow and the version whose code runs.
     code_name: String,
     code_version: i16,
+    /// The code of the app: the registered step bodies of the wire calls.
+    app_code: Arc<AppCode>,
     code: WakeUpCode,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
     last: LastTransaction,
@@ -684,6 +688,10 @@ async fn durable_turn(
         turn.core.log,
         &turn.begun,
         &options,
+        HostedCode {
+            code: Arc::clone(&turn.app_code),
+            database_app: database_step_app_database(),
+        },
         body.as_ref(),
     )
     .await;

@@ -39,8 +39,9 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel};
+use crate::host::{DurableBody, DurableContextHandle};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
-use crate::workflow_engine::durable::body_panic::{legacy_result, CaughtBody};
+use crate::workflow_engine::durable::body_panic::{legacy_result, settle_raw_body_end, CaughtBody};
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::hooks::HookTargetCache;
@@ -64,8 +65,9 @@ pub(crate) enum DryReplayEnd {
         text: String,
     },
     /// The body failed with an error that is no replay difference (a call
-    /// refused, a failed read); `cause` says which.
-    Failed { cause: String },
+    /// refused, a failed read); `cause` says which. `steps_replayed` recorded
+    /// steps were met before it.
+    Failed { cause: String, steps_replayed: i32 },
     /// The run is gone, has no live record, or its version has no row.
     NotReplayable { cause: String },
 }
@@ -349,6 +351,29 @@ where
     Ok(end_of(result, &loaded.context))
 }
 
+/// Runs the hosted `body` over the recorded journal of `inputs.run` and
+/// reports the first difference, if any. The body gets the handle of the
+/// dry context; its end is settled by the one rule of the engine
+/// (`settle_body_end`), so a body of a host that unwinds or stays pending
+/// at its first call beyond the journal is a match.
+///
+/// Errors: [`BrokerError`] when a read failed; nothing was written either
+/// way.
+pub(crate) async fn dry_replay_hosted(
+    inputs: &DryReplayInputs<'_>,
+    body: &dyn DurableBody,
+) -> Result<DryReplayEnd, BrokerError> {
+    let loaded = match load_context(inputs).await? {
+        Ok(loaded) => loaded,
+        Err(cause) => return Ok(DryReplayEnd::NotReplayable { cause }),
+    };
+    let handle = DurableContextHandle::new(loaded.context);
+    let raw_end = CaughtBody::watching(body.run(handle.clone()), handle.clone()).await;
+    let result = settle_raw_body_end(&handle, raw_end).await;
+    let context = handle.context().lock().await;
+    Ok(end_of(result, &context))
+}
+
 /// The end of a dry replay for the result of its body. Pure.
 fn end_of(
     result: Result<DurableBodyResult, DurableBodyError>,
@@ -364,6 +389,7 @@ fn end_of(
         Err(DurableBodyError::Quarantine(detail)) => differs(&detail),
         Err(other) => DryReplayEnd::Failed {
             cause: other.to_string(),
+            steps_replayed,
         },
     }
 }

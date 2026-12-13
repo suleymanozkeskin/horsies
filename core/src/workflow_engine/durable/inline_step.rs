@@ -188,6 +188,17 @@ pub struct InlineStepRequest {
     pub end_hooks: DeclaredEndHooks,
 }
 
+/// What an inline step body knows of the attempt that it runs in: the facts
+/// that fence the calls of its `attempt.app` under the wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineAttemptFacts {
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub workflow_run_id: Uuid,
+    /// The task run of the step.
+    pub step_task_run_id: Uuid,
+}
+
 /// Failure returned by an inline step body closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineStepBodyError {
@@ -275,7 +286,7 @@ pub(crate) async fn execute_inline_step<F, Fut>(
     mut body: F,
 ) -> Result<InlineStepOutcome, DurableBodyError>
 where
-    F: FnMut(Vec<u8>) -> Fut,
+    F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
 {
     let max_attempts = req.config.retry.max_attempts();
@@ -400,7 +411,15 @@ where
             BodyRunOutcome::WakeUpTimeLimitHit
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            let fut = body(req.plain_input.clone());
+            let fut = body(
+                InlineAttemptFacts {
+                    worker_id: req.worker_id,
+                    claim_generation: req.claim_generation,
+                    workflow_run_id: req.workflow_run_id,
+                    step_task_run_id: task_run_id,
+                },
+                req.plain_input.clone(),
+            );
             tokio::pin!(fut);
 
             let wake_sleep = tokio::time::sleep(wake_up_rem);

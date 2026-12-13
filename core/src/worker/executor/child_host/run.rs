@@ -16,7 +16,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use super::end_path::BlockingLatch;
-use super::host::ChildApp;
+use super::host::ChildHostFacts;
 use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::OkEnvelopeBlocks;
@@ -34,6 +34,7 @@ use crate::core::task::result_blocks::{
     result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
 };
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
+use crate::host::AppCode;
 use crate::worker::executor::protocol::{
     FailureDetail, ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
 };
@@ -43,7 +44,10 @@ use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
 /// pool or broker connection.
 #[derive(Clone)]
 pub(super) struct HostContext {
-    pub(super) app: Arc<ChildApp>,
+    /// The code of the app.
+    pub(super) code: Arc<AppCode>,
+    /// The facts of the host program.
+    pub(super) host: Arc<ChildHostFacts>,
     pub(super) writer: FrameWriter,
     /// The runs that the child holds now, which the run lease watch reads.
     pub(super) held_runs: HeldRuns,
@@ -150,8 +154,8 @@ fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
 /// Resolve the task and validate its input. An unknown task is
 /// `WORKER_RESOLUTION_ERROR`; an input the core's read rule refuses is
 /// `WORKER_SERIALIZATION_ERROR`.
-pub(super) fn prepare(app: &ChildApp, task_name: &str, input: &TaskInputText) -> Prepared {
-    let task = match app.code.tasks().get(task_name) {
+pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> Prepared {
+    let task = match app.tasks().get(task_name) {
         Ok(task) => task.clone(),
         Err(error) => {
             return Prepared::Ended(error_envelope(TaskError::built_in(

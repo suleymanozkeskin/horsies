@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use super::body_scope::BodyScope;
-use super::host::{ChildApp, ChildHostFacts, ChildLogSetup};
+use super::host::{ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
 use super::link::{read_frame, FrameWriter};
 use super::run::HostContext;
@@ -46,19 +46,17 @@ pub(crate) async fn run_isolated_in_process_scoped(
     let writer =
         FrameWriter::start(ours, 16, ProcessExit::Standard).expect("the frame writer starts");
     let context = HostContext {
-        app: Arc::new(ChildApp {
-            code: crate::host::AppCode::of_tasks(registry),
-            host: ChildHostFacts {
-                hostname: IN_PROCESS_HOSTNAME.to_owned(),
-                producer_manifest: super::producer::test_producer_manifest(),
-                log_setup: ChildLogSetup::NoSetup,
-                family: crate::broker::client_family::ClientFamily::Rust,
-                body_scope,
-                handler_child: super::HandlerChildApp::without_handlers(),
-                event_loop: super::EventLoopWatch::RuntimeOnly,
-                exit: ProcessExit::Standard,
-                host_core: HostCoreWatch::NoHostCore,
-            },
+        code: Arc::new(crate::host::AppCode::of_tasks(registry)),
+        host: Arc::new(ChildHostFacts {
+            hostname: IN_PROCESS_HOSTNAME.to_owned(),
+            producer_manifest: super::producer::test_producer_manifest(),
+            log_setup: ChildLogSetup::NoSetup,
+            family: crate::broker::client_family::ClientFamily::Rust,
+            body_scope,
+            handler_child: super::HandlerChildApp::without_handlers(),
+            event_loop: super::EventLoopWatch::RuntimeOnly,
+            exit: ProcessExit::Standard,
+            host_core: HostCoreWatch::NoHostCore,
         }),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),

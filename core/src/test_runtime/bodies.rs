@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
@@ -147,18 +146,13 @@ pub struct RuntimeEnvironment {
     stand_ins: StandIns,
 }
 
-/// The name of the app database entry that the database steps of a test
-/// runtime run on.
-const DATABASE_STEP_APP_DATABASE: &str = "main";
-
 impl RuntimeEnvironment {
     pub(crate) fn new(pool: Arc<crate::db::CorePool>, stand_ins: StandIns) -> Self {
-        let app_database = match AppDatabaseName::parse(DATABASE_STEP_APP_DATABASE) {
-            Ok(name) => name,
-            Err(refused) => panic!("the app database name of the runtime is refused: {refused}"),
-        };
         Self {
-            target: DatabaseStepTarget { pool, app_database },
+            target: DatabaseStepTarget {
+                pool,
+                app_database: crate::workflow_engine::durable::database_step_app_database(),
+            },
             stand_ins,
         }
     }

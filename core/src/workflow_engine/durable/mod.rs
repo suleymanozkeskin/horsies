@@ -30,6 +30,8 @@ mod exactly_once_tests;
 pub mod frontier;
 #[cfg(test)]
 mod host_contract_tests;
+#[cfg(test)]
+mod hosted_step_tests;
 pub mod inline_step;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
@@ -38,6 +40,8 @@ mod origin;
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub mod replay;
+#[cfg(test)]
+mod replay_test_op_tests;
 #[cfg(test)]
 mod run_end_tests;
 pub mod segments;
@@ -78,7 +82,9 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
-pub(crate) use database_step::{execute_database_step, DatabaseStepTarget, DatabaseStepTx};
+pub(crate) use database_step::{
+    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
+};
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
@@ -91,8 +97,8 @@ pub use frontier::{
 };
 pub(crate) use inline_step::{execute_inline_step, reconcile_lost_inline_steps_in_tx};
 pub use inline_step::{
-    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
-    LostInlineRecoveryReport,
+    InlineAttemptFacts, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
+    InlineStepRequest, LostInlineRecoveryReport,
 };
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};

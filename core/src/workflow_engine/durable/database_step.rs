@@ -182,6 +182,22 @@ static ROLLBACK_SAVEPOINT_SCRIPT: SqlScript = SqlScript::new(
 // Public configuration, target, handle, and outcome types
 // ---------------------------------------------------------------------------
 
+/// The name of the app database entry on the horsies database that the
+/// database steps of a wake-up send on.
+const DATABASE_STEP_APP_DATABASE: &str = "main";
+
+/// The app database entry that the database steps of a wake-up send on.
+///
+/// # Panics
+///
+/// Never: the constant is a valid name.
+pub(crate) fn database_step_app_database() -> AppDatabaseName {
+    match AppDatabaseName::parse(DATABASE_STEP_APP_DATABASE) {
+        Ok(name) => name,
+        Err(refused) => panic!("the app database name of the database steps is refused: {refused}"),
+    }
+}
+
 /// Where a durable database step (`kind = 3`, `invocation = 3`) runs: the
 /// horsies database, in one atomic Transaction C.
 #[derive(Clone)]

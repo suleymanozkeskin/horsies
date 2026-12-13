@@ -1,0 +1,376 @@
+//! The operation `ReplayTest` (v9 `ops.replay_test`): the durable function
+//! bodies of this build run over the recorded journals of the live durable
+//! runs, with no side effect.
+//!
+//! - Each live durable run (active or paused) runs the body of its version
+//!   once over its recorded steps, in dry replay mode: the first call beyond
+//!   the journal ends the replay and nothing is written. The body is the one
+//!   that the [`AppCode`] of the client registers for the version, with the
+//!   segment step limit of the version's declaration.
+//! - The first difference (a journal mismatch, a changed step input, a body
+//!   that raises) is the difference of the run. The report groups the runs
+//!   that differ by workflow, version and text.
+//! - A run that the replay could not test (no body for its version, a failed
+//!   read) is listed in [`ReplayReport::could_not_test`], never counted as
+//!   clean.
+//! - It reads on the pools of the client. Dry replay writes no row.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use crate::broker::core_rows::{column, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::InvalidCallCode;
+use crate::client::Connected;
+use crate::core::workflow::WorkflowVersionNumber;
+use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use crate::host::{AppCode, WorkflowCodeKey};
+use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
+use crate::operations::commands::support::{invalid_call, open_pools, read_site};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{CallField, Failure, RefusalCode, RefusalOf, RegisteredName, SubjectTarget};
+use crate::workflow_engine::durable::frontier::dry_replay::{
+    dry_replay_hosted, DryReplayEnd, DryReplayInputs,
+};
+
+/// The fewest runs that one `replay_test` call takes.
+pub const REPLAY_RUNS_MINIMUM: u32 = 1;
+
+/// The most runs that one `replay_test` call takes.
+pub const REPLAY_RUNS_MAXIMUM: u32 = 1_000_000;
+
+/// The most run ids that a group lists.
+pub const REPLAY_GROUP_SAMPLE: usize = 100;
+
+/// The state codes of the live durable runs that run code: active, paused.
+const LIVE_RUN_STATES: [i16; 2] = [1, 2];
+
+static LIVE_DURABLE_RUNS: TypedStatement = TypedStatement::new(
+    "replay_test_live_runs",
+    "SELECT r.id, r.retention_class_id, w.name AS workflow_name, v.version AS workflow_version \
+     FROM horsies.horsies_workflow_runs r \
+     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     WHERE w.form = 2 AND r.state = ANY($1) \
+     ORDER BY r.id \
+     LIMIT $2",
+    &[ParameterType::Int2Array, ParameterType::Int8],
+);
+
+static LIVE_DURABLE_RUN_COUNT: TypedStatement = TypedStatement::new(
+    "replay_test_live_run_count",
+    "SELECT count(*) AS live_runs \
+     FROM horsies.horsies_workflow_runs r \
+     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     WHERE w.form = 2 AND r.state = ANY($1)",
+    &[ParameterType::Int2Array],
+);
+
+/// Live runs of one version that the code would quarantine at the same first
+/// difference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayQuarantineGroup {
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    pub first_difference: String,
+    /// A sample of the affected runs, at most [`REPLAY_GROUP_SAMPLE`].
+    pub runs: Vec<Uuid>,
+    /// Every affected run.
+    pub total: u32,
+}
+
+/// Why a live run could not be replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReplayCouldNotTestReason {
+    /// This build has no code for the run's workflow version.
+    NoBodyInThisBuild,
+    /// Reading the run's recorded steps failed, or the run has no record to
+    /// replay.
+    ReadFailed,
+}
+
+/// Live runs of one version that stopped at the same 1-based `step` for the
+/// same `reason`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayCouldNotTestGroup {
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    pub step: u32,
+    pub reason: ReplayCouldNotTestReason,
+    /// A sample of the affected runs, at most [`REPLAY_GROUP_SAMPLE`].
+    pub runs: Vec<Uuid>,
+    /// Every affected run.
+    pub total: u32,
+}
+
+/// `tested` live runs were replayed; `not_tested` were over `max_runs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayReport {
+    pub tested: u32,
+    pub not_tested: u32,
+    pub groups: Vec<ReplayQuarantineGroup>,
+    pub could_not_test: Vec<ReplayCouldNotTestGroup>,
+}
+
+impl ReplayReport {
+    /// Every live run was tested and none would quarantine.
+    pub fn clean(&self) -> bool {
+        self.not_tested == 0 && self.groups.is_empty() && self.could_not_test.is_empty()
+    }
+}
+
+/// One live run to replay.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveRun {
+    pub(crate) run: WorkflowRunLocation,
+    pub(crate) name: String,
+    pub(crate) version: i16,
+}
+
+/// Replays at most `max_runs` live durable runs with the bodies of the app
+/// code of the client.
+#[derive(Clone)]
+pub struct ReplayTest {
+    code: Arc<AppCode>,
+    max_runs: u32,
+}
+
+impl ReplayTest {
+    /// A replay test of at most `max_runs` runs ([`REPLAY_RUNS_MINIMUM`] to
+    /// [`REPLAY_RUNS_MAXIMUM`]; a call outside it is refused when it runs).
+    pub fn new(code: Arc<AppCode>, max_runs: u32) -> ReplayTest {
+        ReplayTest { code, max_runs }
+    }
+}
+
+impl sealed::Sealed for ReplayTest {}
+
+impl CoreOperation for ReplayTest {
+    const CALL: CallName = CallName::ReplayTest;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
+    type Answer = ReplayReport;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    /// Reads the live runs and the journal of each. Writes nothing.
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ReplayReport> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            if !(REPLAY_RUNS_MINIMUM..=REPLAY_RUNS_MAXIMUM).contains(&self.max_runs) {
+                return Err(invalid_call(
+                    InvalidCallCode::CountOutOfRange,
+                    CallField::MaxRuns,
+                    &format!(
+                        "max_runs {} is outside {REPLAY_RUNS_MINIMUM}..={REPLAY_RUNS_MAXIMUM}",
+                        self.max_runs
+                    ),
+                ));
+            }
+            let pools = open_pools(on, &site)?;
+            let pool = pools.pools().main_shared();
+            let (live, total) = read_live_durable_runs(&pool, self.max_runs)
+                .await
+                .map_err(|error| error.failure(&site))?;
+            let mut tally = Tally::default();
+            for run in &live {
+                let inputs = DryReplayInputs {
+                    pool: &pool,
+                    log: StatementLog::Off,
+                    codec: Arc::clone(on.codec()),
+                    notice_pump: Arc::clone(&pools),
+                    max_steps_per_segment: crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT
+                        as i32,
+                    run: run.run,
+                };
+                tally.note(run, replay_one(&self.code, inputs, run).await);
+            }
+            let replayed = u32::try_from(live.len()).unwrap_or(u32::MAX);
+            Ok(tally.report(total.saturating_sub(replayed)))
+        })
+    }
+}
+
+/// What the replay of one run found, in the terms of the report.
+enum RunFinding {
+    Matched,
+    Differs {
+        text: String,
+    },
+    CouldNotTest {
+        step: u32,
+        reason: ReplayCouldNotTestReason,
+    },
+}
+
+/// Replays `run` over the body that `code` registers for its version.
+async fn replay_one(code: &AppCode, mut inputs: DryReplayInputs<'_>, run: &LiveRun) -> RunFinding {
+    let key = match code_key_of(run) {
+        Some(key) => key,
+        None => return no_body(),
+    };
+    let Some(durable) = code.workflows().durable_code(&key) else {
+        return no_body();
+    };
+    inputs.max_steps_per_segment = durable.max_steps_per_segment.as_engine_limit();
+    match dry_replay_hosted(&inputs, durable.body.as_ref()).await {
+        Ok(DryReplayEnd::Matched { .. }) => RunFinding::Matched,
+        Ok(DryReplayEnd::Differs { text, .. }) => RunFinding::Differs { text },
+        Ok(DryReplayEnd::Failed { steps_replayed, .. }) => RunFinding::CouldNotTest {
+            step: step_after(steps_replayed),
+            reason: ReplayCouldNotTestReason::ReadFailed,
+        },
+        Ok(DryReplayEnd::NotReplayable { .. }) | Err(_) => RunFinding::CouldNotTest {
+            step: 1,
+            reason: ReplayCouldNotTestReason::ReadFailed,
+        },
+    }
+}
+
+fn no_body() -> RunFinding {
+    RunFinding::CouldNotTest {
+        step: 1,
+        reason: ReplayCouldNotTestReason::NoBodyInThisBuild,
+    }
+}
+
+/// The 1-based step after `steps_replayed` recorded steps. Pure.
+fn step_after(steps_replayed: i32) -> u32 {
+    u32::try_from(steps_replayed.max(0))
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// The key of the live run's version in the code registry, when its name and
+/// version are valid. Pure.
+fn code_key_of(run: &LiveRun) -> Option<WorkflowCodeKey> {
+    Some(WorkflowCodeKey {
+        name: RegisteredName::new(run.name.clone()).ok()?,
+        version: WorkflowVersionNumber::new(run.version).ok()?,
+    })
+}
+
+/// The groups of a replay as they grow.
+#[derive(Default)]
+struct Tally {
+    tested: u32,
+    differing: BTreeMap<(String, i16, String), ReplayQuarantineGroup>,
+    untestable: BTreeMap<(String, i16, u32, ReplayCouldNotTestReason), ReplayCouldNotTestGroup>,
+}
+
+impl Tally {
+    fn note(&mut self, run: &LiveRun, finding: RunFinding) {
+        match finding {
+            RunFinding::Matched => self.tested += 1,
+            RunFinding::Differs { text } => {
+                self.tested += 1;
+                let group = self
+                    .differing
+                    .entry((run.name.clone(), run.version, text.clone()))
+                    .or_insert_with(|| ReplayQuarantineGroup {
+                        workflow_name: run.name.clone(),
+                        workflow_version: run.version,
+                        first_difference: text,
+                        runs: Vec::new(),
+                        total: 0,
+                    });
+                group.total += 1;
+                if group.runs.len() < REPLAY_GROUP_SAMPLE {
+                    group.runs.push(run.run.workflow_run_id);
+                }
+            }
+            RunFinding::CouldNotTest { step, reason } => {
+                let group = self
+                    .untestable
+                    .entry((run.name.clone(), run.version, step, reason))
+                    .or_insert_with(|| ReplayCouldNotTestGroup {
+                        workflow_name: run.name.clone(),
+                        workflow_version: run.version,
+                        step,
+                        reason,
+                        runs: Vec::new(),
+                        total: 0,
+                    });
+                group.total += 1;
+                if group.runs.len() < REPLAY_GROUP_SAMPLE {
+                    group.runs.push(run.run.workflow_run_id);
+                }
+            }
+        }
+    }
+
+    fn report(self, not_tested: u32) -> ReplayReport {
+        ReplayReport {
+            tested: self.tested,
+            not_tested,
+            groups: self.differing.into_values().collect(),
+            could_not_test: self.untestable.into_values().collect(),
+        }
+    }
+}
+
+/// The live durable runs to replay (at most `max_runs`) and how many live
+/// durable runs there are.
+///
+/// Errors: [`BrokerError`] when a read failed.
+pub(crate) async fn read_live_durable_runs(
+    pool: &Arc<CorePool>,
+    max_runs: u32,
+) -> Result<(Vec<LiveRun>, u32), BrokerError> {
+    let states = LIVE_RUN_STATES.to_vec();
+    let limit = i64::from(max_runs);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &LIVE_DURABLE_RUNS
+                .bind()
+                .value(&states)
+                .value(&limit)
+                .finish(),
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let mut live = Vec::with_capacity(rows.len());
+    for row in &rows {
+        live.push(LiveRun {
+            run: WorkflowRunLocation {
+                workflow_run_id: column(row, &LIVE_DURABLE_RUNS, "id")?,
+                retention_class_id: column(row, &LIVE_DURABLE_RUNS, "retention_class_id")?,
+            },
+            name: column(row, &LIVE_DURABLE_RUNS, "workflow_name")?,
+            version: column(row, &LIVE_DURABLE_RUNS, "workflow_version")?,
+        });
+    }
+    let counted = pool
+        .query(
+            CheckoutClass::Reserved,
+            &LIVE_DURABLE_RUN_COUNT.bind().value(&states).finish(),
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let count: i64 = match counted.first() {
+        Some(row) => column(row, &LIVE_DURABLE_RUN_COUNT, "live_runs")?,
+        None => 0,
+    };
+    Ok((live, u32::try_from(count).unwrap_or(u32::MAX)))
+}

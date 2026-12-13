@@ -989,8 +989,10 @@ fn boot_and_serve_tasks(
         pid: own_pid,
         rss: read_rss(),
     }));
+    let ChildApp { code, host } = app;
     let context = HostContext {
-        app: Arc::new(app),
+        code: Arc::new(code),
+        host: Arc::new(host),
         writer,
         held_runs,
         wake_ups,
