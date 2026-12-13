@@ -14,6 +14,15 @@
     clippy::unused_result_ok
 )]
 
+pub mod failure;
+pub mod runner;
+pub mod signals;
+pub mod task_send;
+#[cfg(test)]
+pub(crate) mod test_adapter;
+pub mod values;
+pub mod workflow_start;
+
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};

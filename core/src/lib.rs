@@ -45,6 +45,7 @@ pub mod telemetry;
 pub mod test_runtime;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod text_forms;
 pub mod values;
 #[cfg(feature = "web")]
 pub mod web;
