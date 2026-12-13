@@ -23,6 +23,13 @@ use crate::workflow_engine::hooks::target_ids::{
     stored_run_limit_scope, HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM,
     INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
+use conflicts::{
+    compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
+    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, RunLimitDefinition,
+    ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
+};
+
+pub(crate) mod conflicts;
 
 #[cfg(test)]
 mod tests;
@@ -2361,10 +2368,7 @@ async fn refuse_hook_target_rows_over_maximum(
         .query_one(COUNT_HOOK_TARGETS_SQL, &[])
         .await?
         .try_get(0)?;
-    if rows > HOOK_TARGET_ROWS_MAXIMUM {
-        return Err(RegistrationError::EndHookTargetMaximumReached { rows });
-    }
-    Ok(())
+    refuse_hook_target_rows_above_maximum(rows)
 }
 
 struct RegisteredVersionPass1 {
@@ -2414,7 +2418,8 @@ async fn register_worker_in_tx(
             .await?
         {
             let name: String = conflict_row.get(0);
-            return Err(RegistrationError::ScheduleNameOwnedByData { name });
+            // The row is data-owned (owner 2), so this call refuses.
+            refuse_schedule_name_owned_by_data(&name, ScheduleOwner::Data)?;
         }
     }
 
@@ -2610,38 +2615,16 @@ async fn register_worker_in_tx(
                 let stored_key_field: Option<String> = row.get(4);
                 let stored_scope = RunLimitScope::from_i16(row.get(5))?;
 
-                if stored_reuse_us != declared_reuse_us {
-                    return Err(RegistrationError::RunLimitDefinitionConflict {
-                        limit_name: limit.name.clone(),
-                        field: "place_reuse_after",
-                        stored: format!("{stored_reuse_us:?} us"),
-                        declared: format!("{declared_reuse_us:?} us"),
-                    });
-                }
-                if stored_when_full != declared_when_full {
-                    return Err(RegistrationError::RunLimitDefinitionConflict {
-                        limit_name: limit.name.clone(),
-                        field: "when_full",
-                        stored: format!("{:?}", RunLimitWhenFull::from_i16(stored_when_full)?),
-                        declared: format!("{:?}", limit.when_full),
-                    });
-                }
-                if stored_key_field != limit.key_field {
-                    return Err(RegistrationError::RunLimitDefinitionConflict {
-                        limit_name: limit.name.clone(),
-                        field: "key_field",
-                        stored: format!("{stored_key_field:?}"),
-                        declared: format!("{:?}", limit.key_field),
-                    });
-                }
-                if stored_scope != limit.scope {
-                    return Err(RegistrationError::RunLimitDefinitionConflict {
-                        limit_name: limit.name.clone(),
-                        field: "scope",
-                        stored: format!("{stored_scope:?}"),
-                        declared: format!("{:?}", limit.scope),
-                    });
-                }
+                compare_run_limit_definition(
+                    &limit.name,
+                    &RunLimitDefinition {
+                        reuse_micros: stored_reuse_us,
+                        when_full_code: stored_when_full,
+                        key_field: stored_key_field,
+                        scope: stored_scope,
+                    },
+                    &RunLimitDefinition::declared(limit, declared_reuse_us),
+                )?;
                 if live_max_open != limit.initial_max_open {
                     ids.findings
                         .push(RegistrationFinding::RunLimitLiveMaxOpenDiffersFromSeed {
@@ -2720,16 +2703,17 @@ async fn register_worker_in_tx(
                 let existing_id: i32 = row.get(0);
                 let stored_limit_id: Option<i32> = row.get(1);
                 let stored_scope_raw: Option<i16> = row.get(2);
-                if stored_limit_id != run_limit_id || stored_scope_raw != run_limit_scope {
-                    let stored_scope = stored_scope_raw.map(RunLimitScope::from_i16).transpose()?;
-                    return Err(RegistrationError::TaskRunLimitConflict {
-                        task_name: task.name.clone(),
-                        stored_limit_id,
-                        stored_scope,
-                        declared_limit_id: run_limit_id,
-                        declared_scope: task.run_limit.as_ref().map(|b| b.scope),
-                    });
-                }
+                compare_task_run_limit(
+                    &task.name,
+                    TaskRunLimitBinding {
+                        limit_id: stored_limit_id,
+                        scope_code: stored_scope_raw,
+                    },
+                    TaskRunLimitBinding {
+                        limit_id: run_limit_id,
+                        scope_code: run_limit_scope,
+                    },
+                )?;
                 tx.execute(
                     "UPDATE horsies.horsies_task_names \
                      SET options_id = $2, \
@@ -2940,68 +2924,32 @@ async fn register_worker_in_tx(
                 let stored_deadline: (i16, Option<i64>) = (row.get(7), row.get(8));
                 let stored_signal_ids: Option<Vec<i32>> = row.get(9);
 
-                if stored_queue_id != wake_up_queue_id {
-                    return Err(RegistrationError::VersionDefinitionConflict {
-                        workflow_name: wv.workflow_name.clone(),
-                        version: wv.version,
-                        field: "wake_up_queue_id",
-                        detail: format!("stored {stored_queue_id}, declared {wake_up_queue_id}"),
-                    });
-                }
-                if stored_priority != wv.wake_up_priority {
-                    return Err(RegistrationError::VersionDefinitionConflict {
-                        workflow_name: wv.workflow_name.clone(),
-                        version: wv.version,
-                        field: "wake_up_priority",
-                        detail: format!(
-                            "stored {stored_priority}, declared {}",
-                            wv.wake_up_priority
-                        ),
-                    });
-                }
-                if stored_mode != mode_code {
-                    return Err(RegistrationError::VersionDefinitionConflict {
-                        workflow_name: wv.workflow_name.clone(),
-                        version: wv.version,
-                        field: "execution_mode",
-                        detail: format!(
-                            "stored {:?}, declared {:?}",
-                            ExecutionMode::from_i16(stored_mode)?,
-                            wv.execution_mode
-                        ),
-                    });
-                }
-                if stored_limit_id != run_limit_id || stored_scope != run_limit_scope {
-                    return Err(RegistrationError::VersionDefinitionConflict {
-                        workflow_name: wv.workflow_name.clone(),
-                        version: wv.version,
-                        field: "run_limit",
-                        detail: format!(
-                            "stored ({stored_limit_id:?}, {stored_scope:?}), declared ({run_limit_id:?}, {run_limit_scope:?})"
-                        ),
-                    });
-                }
-                if stored_deadline != (run_deadline_kind, run_deadline_micros) {
-                    return Err(RegistrationError::VersionDefinitionConflict {
-                        workflow_name: wv.workflow_name.clone(),
-                        version: wv.version,
-                        field: "run_deadline",
-                        detail: format!(
-                            "stored (kind, µs) {stored_deadline:?}, declared {:?}",
-                            (run_deadline_kind, run_deadline_micros)
-                        ),
-                    });
-                }
-                if stored_signal_ids != signal_name_ids {
-                    return Err(RegistrationError::VersionDefinitionConflict {
-                        workflow_name: wv.workflow_name.clone(),
-                        version: wv.version,
-                        field: "signal_name_ids",
-                        detail: format!(
-                            "stored {stored_signal_ids:?}, declared {signal_name_ids:?}"
-                        ),
-                    });
-                }
+                compare_version_definition(
+                    &wv.workflow_name,
+                    wv.version,
+                    &VersionDefinition {
+                        wake_up_queue_id: stored_queue_id,
+                        wake_up_priority: stored_priority,
+                        execution_mode_code: stored_mode,
+                        run_limit: TaskRunLimitBinding {
+                            limit_id: stored_limit_id,
+                            scope_code: stored_scope,
+                        },
+                        run_deadline: stored_deadline,
+                        signal_name_ids: stored_signal_ids,
+                    },
+                    &VersionDefinition {
+                        wake_up_queue_id,
+                        wake_up_priority: wv.wake_up_priority,
+                        execution_mode_code: mode_code,
+                        run_limit: TaskRunLimitBinding {
+                            limit_id: run_limit_id,
+                            scope_code: run_limit_scope,
+                        },
+                        run_deadline: (run_deadline_kind, run_deadline_micros),
+                        signal_name_ids: signal_name_ids.clone(),
+                    },
+                )?;
 
                 RegisteredVersionPass1 {
                     workflow_version_id,
@@ -3247,11 +3195,9 @@ async fn register_worker_in_tx(
             )
             .await?
         {
-            let owner: i16 = owner_row.get(0);
-            if owner == 2 {
-                return Err(RegistrationError::ScheduleNameOwnedByData {
-                    name: sched.name.clone(),
-                });
+            let owner_code: i16 = owner_row.get(0);
+            if let Some(owner) = ScheduleOwner::of_stored(owner_code) {
+                refuse_schedule_name_owned_by_data(&sched.name, owner)?;
             }
         }
 
@@ -3491,16 +3437,17 @@ async fn takeover_dead_task_registrations_in_tx(
             ),
             None => (None, None),
         };
-        if stored_limit_id != declared_limit_id || stored_scope_raw != declared_scope_raw {
-            let stored_scope = stored_scope_raw.map(RunLimitScope::from_i16).transpose()?;
-            return Err(RegistrationError::TaskRunLimitConflict {
-                task_name: task.name.clone(),
-                stored_limit_id,
-                stored_scope,
-                declared_limit_id,
-                declared_scope: task.run_limit.as_ref().map(|b| b.scope),
-            });
-        }
+        compare_task_run_limit(
+            &task.name,
+            TaskRunLimitBinding {
+                limit_id: stored_limit_id,
+                scope_code: stored_scope_raw,
+            },
+            TaskRunLimitBinding {
+                limit_id: declared_limit_id,
+                scope_code: declared_scope_raw,
+            },
+        )?;
 
         let queue_id = match &task.queue_name {
             Some(qname) => Some(lookup_queue_id(tx, qname, &empty_queues).await?),

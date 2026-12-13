@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use crate::broker::client_family::ClientFamily;
 use crate::broker::terminalization::truncate_utf8_to_bytes;
+use crate::check::blueprint::BuiltBlueprint;
 use crate::check::problem_code::CheckProblemCode;
 use crate::client::{ClientConfig, ClientConfigData};
 use crate::host::AppCode;
@@ -174,6 +175,8 @@ pub struct ClientInputs {
     pub code: AppCode,
     /// The problems of the checks that only the host can run.
     pub host_problems: Vec<CheckProblem>,
+    /// The graphs that the builders gave for their check inputs.
+    pub blueprints: Vec<BuiltBlueprint>,
 }
 
 /// Inputs that passed every static check. Only the code of [`crate::check`]

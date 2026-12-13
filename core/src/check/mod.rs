@@ -12,9 +12,18 @@
     clippy::unused_result_ok
 )]
 
+pub mod blueprint;
+pub mod client;
+pub mod merge;
+pub mod origin;
 pub mod problem_code;
+pub(crate) mod rules;
 pub mod types;
 
+pub use blueprint::BuiltBlueprint;
+pub use client::{check_client, check_definitions, DefinitionInputs};
+pub use merge::merge_problems;
+pub use origin::CheckOrigin;
 pub use problem_code::CheckProblemCode;
 pub use types::{
     CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedClient, ClientInputs,
@@ -22,5 +31,7 @@ pub use types::{
     CHECK_PROBLEM_LIST_MAXIMUM, CHECK_TEXT_MAXIMUM_BYTES,
 };
 
+#[cfg(test)]
+mod static_tests;
 #[cfg(test)]
 mod tests;
