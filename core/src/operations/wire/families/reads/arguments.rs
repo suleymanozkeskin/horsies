@@ -1,0 +1,401 @@
+//! The arguments of the reads and the waits on the wire: the bound of a wait,
+//! a page, a step address, the definition of a step, a sent signal, a change
+//! token, a page cursor and an output position.
+//!
+//! Each reads into the final typed value of its operation at this boundary.
+//! The two opaque texts (a change token, a page cursor) cross in their text
+//! form; a text that does not read is the `InvalidCall` code of its text form
+//! error, on the argument `after`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::broker::repeat::{ChangeTokenText, PageCursorText, TextFormError, TextFormKind};
+use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
+use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
+use crate::catalog::InvalidCallCode;
+use crate::core::defaults::PAGE_MAXIMUM;
+use crate::operations::reads::PageAsked;
+use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::scalars::{Int, Span, Text};
+use crate::operations::wire::shape::{
+    Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
+};
+use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, NameKind,
+    NamedTarget, RegisteredName,
+};
+use crate::wire_request;
+use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
+use crate::workflow_engine::signals::SentSignalRef;
+
+use super::codes::{StoredInteger, StoredSmallint};
+
+/// The most microseconds of a wait. v9 states no maximum of `max_wait` (above
+/// 0, no maximum); the bound is the widest JSON integer, about 285 years.
+pub const WAIT_MICROS_MAXIMUM: i64 = JSON_INTEGER_MAXIMUM;
+
+/// The bound of a wait: above zero, at most [`WAIT_MICROS_MAXIMUM`]
+/// microseconds. Zero is refused here, with `DurationOutOfRange`, so the
+/// connect of a wait never runs with a bound of zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxWait(pub Duration);
+
+impl WireShape for MaxWait {
+    const SHAPE: WireType = <Span<WAIT_MICROS_MAXIMUM> as WireShape>::SHAPE;
+}
+
+impl ReadWire for MaxWait {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let Span(length) = Span::<WAIT_MICROS_MAXIMUM>::read(from)?;
+        match length.is_zero() {
+            true => Err(from.refuse(
+                InvalidCallCode::DurationOutOfRange,
+                "max_wait must be above 0",
+            )),
+            false => Ok(Self(length)),
+        }
+    }
+}
+
+impl From<MaxWait> for Duration {
+    fn from(wait: MaxWait) -> Self {
+        wait.0
+    }
+}
+
+/// The chunk number of an output position: 0 (from the first chunk) to the
+/// largest stored chunk number.
+type OutputPositionNumber = Int<0, { i32::MAX as i64 }>;
+
+/// The chunk after which an output wait reads (0: from the first chunk). A
+/// negative position, or one past the stored chunk numbers, is refused with
+/// `CountOutOfRange`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputPosition(pub i32);
+
+impl WireShape for OutputPosition {
+    const SHAPE: WireType = <OutputPositionNumber as WireShape>::SHAPE;
+}
+
+impl ReadWire for OutputPosition {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let Int(number) = OutputPositionNumber::read(from)?;
+        i32::try_from(number)
+            .map(Self)
+            .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+    }
+}
+
+impl From<OutputPosition> for i32 {
+    fn from(position: OutputPosition) -> Self {
+        position.0
+    }
+}
+
+/// Raises the defect of an answer that the wire cannot write: an opaque text
+/// that the core made and cannot encode.
+fn raise_unwritable() -> ! {
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::Dispatch),
+        cause: DefectCause::ContractBroken {
+            what: ContractDefect::WireAnswerNotWritable,
+        },
+    }
+    .raise()
+}
+
+/// The value refusal of a text that does not read as its text form.
+fn text_form_refused(from: &Reader<'_>, error: &TextFormError) -> ReadFailure {
+    from.refuse(error.invalid_call_code(), error.to_string())
+}
+
+/// A change token on the wire: its opaque text form (`ct_...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeTokenWire(pub ChangeToken);
+
+impl WireShape for ChangeTokenWire {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TextFormKind::ChangeToken.max_bytes(),
+    };
+}
+
+impl ReadWire for ChangeTokenWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = ChangeTokenText::parse(from.text()?)
+            .map_err(|error| text_form_refused(from, &error))?;
+        ChangeToken::from_bytes(&text.0)
+            .map(Self)
+            .map_err(|error| from.refuse(InvalidCallCode::TextFormMalformed, error.to_string()))
+    }
+}
+
+impl WriteWire for ChangeTokenWire {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        match ChangeTokenText(self.0.to_bytes().to_vec()).to_text() {
+            Ok(text) => Value::String(text),
+            Err(_) => raise_unwritable(),
+        }
+    }
+}
+
+impl From<ChangeTokenWire> for ChangeToken {
+    fn from(token: ChangeTokenWire) -> Self {
+        token.0
+    }
+}
+
+impl From<Option<ChangeTokenWire>> for ChangeAfter {
+    fn from(token: Option<ChangeTokenWire>) -> Self {
+        match token {
+            Some(token) => ChangeAfter::Token(token.0),
+            None => ChangeAfter::NotSeenYet,
+        }
+    }
+}
+
+/// A page cursor on the wire: its opaque text form (`pc_...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageCursorWire(pub PageCursorText);
+
+impl WireShape for PageCursorWire {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TextFormKind::PageCursor.max_bytes(),
+    };
+}
+
+impl ReadWire for PageCursorWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        PageCursorText::parse(from.text()?)
+            .map(Self)
+            .map_err(|error| text_form_refused(from, &error))
+    }
+}
+
+impl WriteWire for PageCursorWire {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        match self.0.to_text() {
+            Ok(text) => Value::String(text),
+            Err(_) => raise_unwritable(),
+        }
+    }
+}
+
+/// The number of items of a page: 1 to `PAGE_MAXIMUM`. Another number is
+/// refused with `CountOutOfRange`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageSize(pub usize);
+
+/// The range of a page size on the wire.
+type PageSizeNumber = Int<1, { PAGE_MAXIMUM as i64 }>;
+
+impl WireShape for PageSize {
+    const SHAPE: WireType = <PageSizeNumber as WireShape>::SHAPE;
+}
+
+impl ReadWire for PageSize {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let Int(size) = PageSizeNumber::read(from)?;
+        usize::try_from(size)
+            .map(Self)
+            .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+    }
+}
+
+/// The page that a list read asks for: its size, and the cursor of the page
+/// before it (none: the first page).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageArguments {
+    pub size: PageSize,
+    pub after: Option<PageCursorWire>,
+}
+
+wire_request!(PageArguments {
+    size: PageSize => CallField::PageSize,
+    after: Option<PageCursorWire> => CallField::After,
+});
+
+impl From<PageArguments> for PageAsked {
+    fn from(page: PageArguments) -> Self {
+        PageAsked {
+            size: page.size.0,
+            after: page.after.map(|cursor| cursor.0),
+        }
+    }
+}
+
+/// The tag of a step address that names a graph node.
+const STEP_NODE: &str = "node";
+/// The tag of a step address that names a step number.
+const STEP_NUMBER: &str = "number";
+
+/// A graph node id on the wire.
+type NodeIdText = Text<GRAPH_NODE_ID_MAX_BYTES>;
+
+/// The step that a read names: a graph node id, or the step number that the
+/// run stores (`StepSelector`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepAddress(pub StepSelector);
+
+impl WireShape for StepAddress {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: "kind",
+        variants: &[
+            WireVariant {
+                tag: STEP_NODE,
+                fields: &[WireField {
+                    name: STEP_NODE,
+                    ty: <NodeIdText as WireShape>::SHAPE,
+                    presence: Presence::Required,
+                }],
+            },
+            WireVariant {
+                tag: STEP_NUMBER,
+                fields: &[WireField {
+                    name: STEP_NUMBER,
+                    ty: <StoredInteger as WireShape>::SHAPE,
+                    presence: Presence::Required,
+                }],
+            },
+        ],
+    };
+}
+
+impl ReadWire for StepAddress {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let kind = from.member("kind")?;
+        match kind.text()? {
+            STEP_NODE => {
+                from.only_members(&["kind", STEP_NODE])?;
+                let Text(node) = read_member::<NodeIdText>(from, STEP_NODE, CallField::Step)?;
+                Ok(Self(StepSelector::ByNodeId(node)))
+            }
+            STEP_NUMBER => {
+                from.only_members(&["kind", STEP_NUMBER])?;
+                let Int(number) = read_member::<StoredInteger>(from, STEP_NUMBER, CallField::Step)?;
+                i32::try_from(number)
+                    .map(|number| Self(StepSelector::BySeq(number)))
+                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+            }
+            _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+        }
+    }
+}
+
+impl From<StepAddress> for StepSelector {
+    fn from(address: StepAddress) -> Self {
+        address.0
+    }
+}
+
+/// The kind of the definition of a task step.
+const DEFINITION_TASK: &str = "task";
+/// The kind of the definition of a child workflow step.
+const DEFINITION_WORKFLOW: &str = "workflow";
+
+/// The definition that a step read expects of its step: a task (or a
+/// database step task) or a workflow, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepDefinition(pub NamedTarget);
+
+impl WireShape for StepDefinition {
+    const SHAPE: WireType = WireType::Record(&[
+        WireField {
+            name: "kind",
+            ty: WireType::Choice(&[DEFINITION_TASK, DEFINITION_WORKFLOW]),
+            presence: Presence::Required,
+        },
+        WireField {
+            name: "name",
+            ty: <RegisteredName as WireShape>::SHAPE,
+            presence: Presence::Required,
+        },
+    ]);
+}
+
+impl ReadWire for StepDefinition {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.only_members(&["kind", "name"])?;
+        let kind_member = from.member("kind")?;
+        let kind = match kind_member.text()? {
+            DEFINITION_TASK => NameKind::Task,
+            DEFINITION_WORKFLOW => NameKind::Workflow,
+            _ => return Err(kind_member.shape(ShapeCause::VariantUnknown)),
+        };
+        let name = read_member::<RegisteredName>(from, "name", CallField::Step)?;
+        Ok(Self(NamedTarget { kind, name }))
+    }
+}
+
+impl From<StepDefinition> for NamedTarget {
+    fn from(definition: StepDefinition) -> Self {
+        definition.0
+    }
+}
+
+/// The retention class of a run, as the run stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionClassNumber(pub i16);
+
+impl WireShape for RetentionClassNumber {
+    const SHAPE: WireType = <StoredSmallint as WireShape>::SHAPE;
+}
+
+impl ReadWire for RetentionClassNumber {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let Int(class) = StoredSmallint::read(from)?;
+        i16::try_from(class)
+            .map(Self)
+            .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+    }
+}
+
+/// The workflow run that got a signal: its id and the retention class that
+/// names its leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiverArguments {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: RetentionClassNumber,
+}
+
+wire_request!(ReceiverArguments {
+    workflow_run_id: Uuid => CallField::Sent,
+    retention_class_id: RetentionClassNumber => CallField::Sent,
+});
+
+/// A sent signal that a reply wait names: the receiver and the dedup digest
+/// of the signal (`SentSignalRef`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SentSignalArguments {
+    pub receiver: ReceiverArguments,
+    pub dedup_digest: Uuid,
+}
+
+wire_request!(SentSignalArguments {
+    receiver: ReceiverArguments => CallField::Sent,
+    dedup_digest: Uuid => CallField::Sent,
+});
+
+impl From<SentSignalArguments> for SentSignalRef {
+    fn from(sent: SentSignalArguments) -> Self {
+        SentSignalRef {
+            receiver: WorkflowRunLocation {
+                workflow_run_id: sent.receiver.workflow_run_id,
+                retention_class_id: sent.receiver.retention_class_id.0,
+            },
+            dedup_digest: sent.dedup_digest,
+        }
+    }
+}
