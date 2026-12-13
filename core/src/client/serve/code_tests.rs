@@ -132,7 +132,6 @@ async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code(
 
     let session_url = session.url().to_owned();
     let refused = serve_refused_on(config, empty_definitions(), |document| {
-        document["database"]["pgbouncer_transaction_mode"] = json!(true);
         document["database"]["session_database"] = json!({"kind": "SEPARATE", "url": session_url});
     })
     .await;
