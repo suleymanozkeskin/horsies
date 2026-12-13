@@ -192,9 +192,15 @@ impl ReadWire for PatternDocument {
         let pattern = match from.json() {
             serde_json::Value::String(text) => parse_schedule_pattern(text)
                 .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))?,
-            document => serde_json::from_value::<SchedulePattern>(document.clone()).map_err(
-                |error| from.refuse(InvalidCallCode::TextFormMalformed, error.to_string()),
-            )?,
+            document @ (serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => {
+                serde_json::from_value::<SchedulePattern>(document.clone()).map_err(|error| {
+                    from.refuse(InvalidCallCode::TextFormMalformed, error.to_string())
+                })?
+            }
         };
         canonical_pattern_text(&pattern)
             .map(|_| Self(pattern))
