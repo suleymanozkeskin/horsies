@@ -25,6 +25,7 @@ pub mod feed;
 pub mod list;
 pub mod operation;
 pub mod ops;
+pub mod repeat;
 pub(crate) mod prepare;
 pub mod reads;
 pub mod refusal_sets;
