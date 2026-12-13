@@ -26,10 +26,14 @@ pub enum CheckProblemCode {
     NodeValueUsedOutsideInput,
     /// The check problem `NODE_INPUT_NOT_A_DEPENDENCY`.
     NodeInputNotADependency,
+    /// A graph node reads the value of a node that its `waits_for` does not require to succeed.
+    NodeValueNotRequiredByWaitsFor,
     /// The check problem `NODE_OF_ANOTHER_BUILDER`.
     NodeOfAnotherBuilder,
     /// The check problem `QUORUM_ABOVE_DEPENDENCY_COUNT`.
     QuorumAboveDependencyCount,
+    /// A quorum of 0: a quorum must be at least 1.
+    QuorumNotAboveZero,
     /// The check problem `GRAPH_TOO_MANY_NODES`.
     GraphTooManyNodes,
     /// The check problem `GRAPH_BUILDER_READS_CLOCK`.
@@ -68,6 +72,8 @@ pub enum CheckProblemCode {
     RetryCodeNamedTwice,
     /// The check problem `VALUE_OUT_OF_BOUND`.
     ValueOutOfBound,
+    /// A duration is not a whole number of microseconds.
+    DurationNotWholeMicroseconds,
     /// The check problem `NAME_INVALID`.
     NameInvalid,
     /// The check problem `DEFINITION_REFERENCED_NOT_LISTED`.
@@ -76,6 +82,8 @@ pub enum CheckProblemCode {
     DefinitionListAboveMaximum,
     /// The check problem `DATABASE_URL_MALFORMED`.
     DatabaseUrlMalformed,
+    /// The pooler session URL is the same URL as the database URL.
+    PoolerSessionUrlEqualsDatabaseUrl,
     /// The check problem `WORKFLOW_POLICY_MISSING`.
     WorkflowPolicyMissing,
     /// The check problem `WORKER_HAS_NO_CHILD_PROCESSES`.
@@ -258,12 +266,4 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
     ServerConnectionLimitUnreadable,
-    /// A graph node reads the value of a node that its `waits_for` does not require to succeed.
-    NodeValueNotRequiredByWaitsFor,
-    /// A quorum of 0: a quorum must be at least 1.
-    QuorumNotAboveZero,
-    /// The pooler session URL is the same URL as the database URL.
-    PoolerSessionUrlEqualsDatabaseUrl,
-    /// A duration is not a whole number of microseconds.
-    DurationNotWholeMicroseconds,
 }
