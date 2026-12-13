@@ -30,7 +30,7 @@ use crate::operations::{
 };
 use crate::refusal::{Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
-use crate::workflow_engine::signals::{PreparedSignal, SignalSendRequest};
+use crate::workflow_engine::signals::{PreparedSignal, SignalSendRequest, SignalTargetKnowledge};
 
 /// Where the signal is written.
 #[derive(Debug, Clone)]
@@ -58,6 +58,22 @@ pub enum SignalInCallerAnswer {
     Outboxed { call: DeferredCallRecord },
 }
 
+/// The signal of `request`, prepared. For a run that the call did not find,
+/// the class of the request is the class that holds the call. Pure.
+///
+/// Errors: the [`Refusal`] of a request that its bounds refuse.
+fn prepared_for(
+    request: SignalSendRequest,
+    knowledge: SignalTargetKnowledge,
+) -> Result<PreparedSignal, Refusal> {
+    let holding_class_id = request.target.retention_class_id;
+    let prepared = SignalWorkflow::prepare(request)?.into_prepared();
+    Ok(match knowledge {
+        SignalTargetKnowledge::Located => prepared,
+        SignalTargetKnowledge::NotYetLocated => prepared.for_run_not_yet_located(holding_class_id),
+    })
+}
+
 impl SignalWorkflowInCaller {
     /// The signal of `request`, held on the horsies database of the caller's
     /// connection. Pure.
@@ -65,10 +81,11 @@ impl SignalWorkflowInCaller {
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
     pub fn on_horsies(
         request: SignalSendRequest,
+        knowledge: SignalTargetKnowledge,
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalWorkflow::prepare(request)?.into_prepared(),
+            prepared: prepared_for(request, knowledge)?,
             storage: Storage::Horsies { app_database },
         })
     }
@@ -77,9 +94,13 @@ impl SignalWorkflowInCaller {
     /// `outbox`. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub fn on_outbox(request: SignalSendRequest, outbox: AppOutbox) -> Result<Self, Refusal> {
+    pub fn on_outbox(
+        request: SignalSendRequest,
+        knowledge: SignalTargetKnowledge,
+        outbox: AppOutbox,
+    ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalWorkflow::prepare(request)?.into_prepared(),
+            prepared: prepared_for(request, knowledge)?,
             storage: Storage::Outbox(outbox),
         })
     }

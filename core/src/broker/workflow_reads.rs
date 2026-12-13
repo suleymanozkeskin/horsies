@@ -826,6 +826,25 @@ pub enum WorkflowReadError {
     Broker(#[from] BrokerError),
 }
 
+impl WorkflowReadError {
+    /// The error as a failure of the database layer, for a caller whose reads
+    /// have no other cause: the other variants are the errors of reads that
+    /// take a name, a key, a page or a codec, so a read of a location never
+    /// makes them.
+    pub(crate) fn into_broker(self) -> BrokerError {
+        match self {
+            Self::Broker(error) => error,
+            other @ (Self::Page(_)
+            | Self::InvalidWorkflowName { .. }
+            | Self::InvalidKey { .. }
+            | Self::Codec(_)) => BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "workflow_reads_locate_in",
+                reason: other.to_string(),
+            }),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Leaf-named SQL builders (ALWAYS predicate on BOTH primary-key columns)
 // ---------------------------------------------------------------------------
@@ -1117,6 +1136,57 @@ pub struct WorkflowRunLocation {
     pub retention_class_id: i16,
 }
 
+/// The result of probing the retention classes for one workflow run.
+struct ClassProbe {
+    found_class: Option<i16>,
+    class_hint: Option<i16>,
+    missing_leaf_classes: HashSet<i16>,
+}
+
+/// Probes the leaf of each workflow retention class for the run.
+async fn probe_classes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<ClassProbe, WorkflowReadError> {
+    let live_row = probe_wake_up_queue_in(tx, log, workflow_run_id, deadline).await?;
+    let class_hint = live_row.as_ref().map(|(class_id, _)| *class_id);
+    let classes = load_workflow_classes_in(tx, log, class_hint, deadline).await?;
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    let mut found_class: Option<i16> = None;
+    for (class_id, meta) in &classes {
+        let leaf_name =
+            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
+        let probe = query_leaf_with_savepoint(
+            tx,
+            log,
+            "workflow_reads_locate_by_id",
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?;
+        match probe {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(rows) if rows.is_empty() => {}
+            LeafProbe::Rows(_) => {
+                found_class = Some(*class_id);
+                break;
+            }
+        }
+    }
+    Ok(ClassProbe {
+        found_class,
+        class_hint,
+        missing_leaf_classes,
+    })
+}
+
 /// Finds the retention class of a workflow run by its id.
 ///
 /// The class of a run never changes, so a write path may locate the run here
@@ -1138,38 +1208,9 @@ pub async fn locate_workflow_run(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
-    let class_hint = live_row.as_ref().map(|(class_id, _)| *class_id);
-    let classes = load_workflow_classes_in(&mut tx, log, class_hint, deadline).await?;
-    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
-    let mut found_class: Option<i16> = None;
-    for (class_id, meta) in &classes {
-        let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
-        let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
-        let probe = query_leaf_with_savepoint(
-            &mut tx,
-            log,
-            "workflow_reads_locate_by_id",
-            &sql,
-            workflow_run_id,
-            *class_id,
-            deadline,
-        )
-        .await?;
-        match probe {
-            LeafProbe::MissingTable => {
-                missing_leaf_classes.insert(*class_id);
-            }
-            LeafProbe::Rows(rows) if rows.is_empty() => {}
-            LeafProbe::Rows(_) => {
-                found_class = Some(*class_id);
-                break;
-            }
-        }
-    }
+    let probe = probe_classes_in(&mut tx, log, workflow_run_id, deadline).await?;
     roll_back(tx, deadline).await?;
-    match found_class {
+    match probe.found_class {
         Some(retention_class_id) => Ok(WorkflowReadOutcome::Found(WorkflowRunLocation {
             workflow_run_id,
             retention_class_id,
@@ -1179,14 +1220,66 @@ pub async fn locate_workflow_run(
                 &mut conn,
                 log,
                 workflow_run_id,
-                class_hint,
-                &missing_leaf_classes,
+                probe.class_hint,
+                &probe.missing_leaf_classes,
                 deadline,
             )
             .await?;
             Ok(WorkflowReadOutcome::Absent(reason))
         }
     }
+}
+
+/// Finds the retention class of a workflow run by its id inside the open
+/// transaction `tx`: what [`locate_workflow_run`] does on a pool, for a
+/// caller that already holds a transaction (the relay at the apply of a
+/// held call). Reads only; writes nothing and does not end `tx`.
+///
+/// Errors: the failure of a read. Absence is the answer
+/// [`WorkflowReadOutcome::Absent`].
+pub(crate) async fn locate_workflow_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<WorkflowReadOutcome<WorkflowRunLocation>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+    let probe = probe_classes_in(tx, log, workflow_run_id, deadline).await?;
+    if let Some(retention_class_id) = probe.found_class {
+        return Ok(WorkflowReadOutcome::Found(WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        }));
+    }
+    let bound = PROBE_WORKFLOW_COVERING_RANGES
+        .bind()
+        .value(&probe.class_hint)
+        .value(&workflow_run_id)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let mut observations = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let retention_class_id: i16 =
+            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "retention_class_id")
+                .map_err(BrokerError::from)?;
+        observations.push(RangeAbsenceObservation {
+            retention_class_id,
+            state: column(row, &PROBE_WORKFLOW_COVERING_RANGES, "state")
+                .map_err(BrokerError::from)?,
+            purged_at: column(row, &PROBE_WORKFLOW_COVERING_RANGES, "purged_at")
+                .map_err(BrokerError::from)?,
+            leaf_missing_42p01: probe.missing_leaf_classes.contains(&retention_class_id),
+        });
+    }
+    Ok(WorkflowReadOutcome::Absent(
+        classify_covering_ranges(&observations).into(),
+    ))
 }
 
 /// Reads and `ValueCodec`-decodes the stored input payload of a workflow run.
@@ -3386,8 +3479,8 @@ mod tests {
     use crate::broker::registries::{
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        SegmentLimit, SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+        SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -3497,7 +3590,7 @@ mod tests {
             workflow_versions: vec![
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.graph".to_owned(),
-                    segment_limit: SegmentLimit::NoSegments,
+                    body: WorkflowVersionBody::Graph,
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -3506,13 +3599,15 @@ mod tests {
                     run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
-                    observed_definitions: vec![],
-                    sent_definitions: vec![],
                     signals: vec![],
                 },
                 WorkflowVersionDeclaration {
                     workflow_name: "reads.durable".to_owned(),
-                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+                    body: WorkflowVersionBody::DurableFunction {
+                        segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                        observed_definitions: vec![],
+                        sent_definitions: vec![],
+                    },
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -3521,8 +3616,6 @@ mod tests {
                     run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
-                    observed_definitions: vec![],
-                    sent_definitions: vec![],
                     signals: vec![],
                 },
             ],

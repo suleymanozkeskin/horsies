@@ -220,12 +220,15 @@ impl WireCallerOperation for SignalWorkflowInCaller {
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
-            let signal = build::signal(request.call, context, contract_of::<Self>()).await?;
+            let (signal, knowledge) =
+                build::signal_in_caller(request.call, context, contract_of::<Self>()).await?;
             let held = match on.database {
                 CallerDatabase::Horsies => {
-                    SignalWorkflowInCaller::on_horsies(signal, on.record_name)
+                    SignalWorkflowInCaller::on_horsies(signal, knowledge, on.record_name)
                 }
-                CallerDatabase::App(outbox) => SignalWorkflowInCaller::on_outbox(signal, outbox),
+                CallerDatabase::App(outbox) => {
+                    SignalWorkflowInCaller::on_outbox(signal, knowledge, outbox)
+                }
             };
             held.map_err(BuildFailure::Refused)
         })

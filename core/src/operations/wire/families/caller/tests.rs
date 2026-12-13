@@ -328,6 +328,63 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
 }
 
 #[tokio::test]
+async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_found_at_apply() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let payload = b"\"yes\"";
+    let args = on_horsies(json!({
+        "run": run.to_string(),
+        "workflow": DURABLE,
+        "signal": { "name": "approval", "payload": whole(payload) },
+    }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let (answer, _) = answered(
+        call_in(
+            &client,
+            "signal_workflow_in_caller",
+            args,
+            payload,
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(answer["kind"], "held", "{answer}");
+    caller.commit().await;
+    let command_id: Uuid = answer["call"]["command_id"]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .expect("the command id of the held call");
+    let stored: Vec<u8> = crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT payload FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            &[&command_id],
+        )
+        .await
+        .expect("the held row")
+        .get(0);
+    let decoded = crate::broker::outbox::decode_held_signal_payload(
+        crate::broker::outbox::HeldSignalKind::Signal,
+        &stored,
+    )
+    .expect("the held signal decodes");
+    let crate::broker::outbox::HeldSignalCommand::Signal {
+        target,
+        target_knowledge,
+        ..
+    } = decoded
+    else {
+        panic!("a held signal");
+    };
+    assert_eq!(target.workflow_run_id, run);
+    assert_eq!(
+        target_knowledge,
+        crate::workflow_engine::signals::SignalTargetKnowledge::NotYetLocated
+    );
+}
+
+#[tokio::test]
 async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
     let h = harness().await;
     let client = client_on(h.db.url());

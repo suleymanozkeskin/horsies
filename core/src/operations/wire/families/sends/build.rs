@@ -19,6 +19,7 @@
 use uuid::Uuid;
 
 use crate::broker::registries::RetentionFamily;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::{TaskSendBatch, TaskSendItem, TaskSendTrace};
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::operations::prepare::refusal_at_prepare;
@@ -29,15 +30,17 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest, TaskItem, TaskTarget, WorkflowItem, WorkflowTarget,
 };
 use crate::operations::wire::families::sends::resolve::{
-    build_site, id_source, mint_failure, retention_class_id, retention_class_ids, send_config,
-    start_config, workflow_location, IdSource,
+    build_site, holding_class_of_workflow_calls, id_source, mint_failure, retention_class_id,
+    retention_class_ids, send_config, start_config, workflow_location, IdSource,
 };
 use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
-use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal::{
+    Failure, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
+};
 use crate::workflow_engine::signals::{
-    SignalDedup, SignalMatchKey, SignalOrStartRequest, SignalSendRequest,
+    SignalDedup, SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
@@ -379,6 +382,58 @@ pub(crate) async fn signal(
         dedup,
         request_id,
     })
+}
+
+/// The signal request of `request` for a caller's transaction: its run
+/// located when the call finds it. A run that the call does not find may
+/// start in the caller's own transaction, so the signal is held with no
+/// location and the relay finds the run when it applies the signal; the class
+/// of the request is then the class that holds the call.
+///
+/// Errors: as [`workflow_rerun`], except that a run that is not found
+/// (`RunNotFound`, `RunNotFoundMayStillCommit`) is no refusal.
+pub(crate) async fn signal_in_caller(
+    request: SignalWorkflowRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<(SignalSendRequest, SignalTargetKnowledge), BuildFailure> {
+    let call = contract.call;
+    let run = request.run;
+    let located = workflow_location(context.connected, call, run).await;
+    let (location, knowledge) = match located {
+        Ok(location) => (location, SignalTargetKnowledge::Located),
+        Err(Failure::Refused {
+            kind: RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit,
+            ..
+        }) => {
+            let holding = holding_class_of_workflow_calls(context.connected, call)
+                .await
+                .map_err(|failure| contract.refused(workflow_target(run), failure))?;
+            (
+                WorkflowRunLocation {
+                    workflow_run_id: run.uuid(),
+                    retention_class_id: holding,
+                },
+                SignalTargetKnowledge::NotYetLocated,
+            )
+        }
+        Err(failure) => return Err(contract.refused(workflow_target(run), failure)),
+    };
+    let ids = id_source(context, call).await?;
+    let request_id = ids
+        .required_id(request.request)
+        .map_err(|error| mint_failure(error, call))?;
+    let (match_key, dedup) = signal_keys(&request.signal);
+    let signal = SignalSendRequest {
+        target: location,
+        expected_workflow_name: request.workflow.as_str().to_owned(),
+        signal_name: request.signal.name.0,
+        payload: request.signal.payload.0,
+        match_key,
+        dedup,
+        request_id,
+    };
+    Ok((signal, knowledge))
 }
 
 /// The signal-or-start request of `request`: its start prepared (the id of

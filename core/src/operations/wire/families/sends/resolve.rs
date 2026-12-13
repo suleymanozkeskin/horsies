@@ -122,6 +122,46 @@ pub(crate) async fn retention_class_id(
     column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))
 }
 
+/// The workflow class of the lowest id.
+static FIRST_WORKFLOW_CLASS: TypedStatement = TypedStatement::new(
+    "wire_first_workflow_class",
+    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+     WHERE family = $1 ORDER BY retention_class_id LIMIT 1",
+    &[ParameterType::Int2],
+);
+
+/// The retention class of the row that holds a call about a workflow run that
+/// the call did not find: the workflow class of the lowest id. The class of
+/// the run is not known (the run may start in the caller's own transaction),
+/// and a held call needs a registered workflow class to take its id range.
+///
+/// Errors: `DeployError(RETENTION_CLASS_NOT_REGISTERED)` when no worker
+/// registered a workflow class; the failure of the read.
+pub(crate) async fn holding_class_of_workflow_calls(
+    on: &Connected,
+    call: CallName,
+) -> Result<i16, Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    let pool = pools.main();
+    let deadline = pool.caller_work_deadline();
+    let family_code = RetentionFamily::Workflow.as_i16();
+    let mut connection = checkout_batch(pool, &FIRST_WORKFLOW_CLASS, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let bound = FIRST_WORKFLOW_CLASS.bind().value(&family_code).finish();
+    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+            "no worker registered a workflow retention class",
+        ));
+    };
+    column(&row, &FIRST_WORKFLOW_CLASS, "retention_class_id").map_err(|error| error.failure(&site))
+}
+
 /// The ids of the retention classes of `family` that `retentions` name, in
 /// the order of `retentions`: one read for each distinct retention (at most
 /// one for each item of a batch).

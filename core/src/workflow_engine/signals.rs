@@ -186,10 +186,23 @@ pub(crate) enum SignalNameKind {
     EndRequest { reason: String },
 }
 
+/// Whether the run that a signal names was found when the call was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalTargetKnowledge {
+    /// The run exists: its retention class names its leaves.
+    Located,
+    /// The call found no run of that id. The run may start in the caller's
+    /// own transaction, so the call is held and the relay finds the run when
+    /// it applies the signal. The class of the target is then the class that
+    /// holds the call (the signal command row), never the class of the run.
+    NotYetLocated,
+}
+
 /// A validated signal with its digests, ready for the send transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSignal {
     pub(crate) target: WorkflowRunLocation,
+    pub(crate) target_knowledge: SignalTargetKnowledge,
     pub(crate) expected_workflow_name: Option<String>,
     pub(crate) name: SignalNameKind,
     pub(crate) payload_plain: Vec<u8>,
@@ -203,6 +216,20 @@ pub struct PreparedSignal {
 impl PreparedSignal {
     pub fn target(&self) -> WorkflowRunLocation {
         self.target
+    }
+
+    /// Whether the call found the target run.
+    pub fn target_knowledge(&self) -> SignalTargetKnowledge {
+        self.target_knowledge
+    }
+
+    /// The signal, for a run that the call did not find: the relay finds the
+    /// run when it applies the signal, and `holding_class_id` is the retention
+    /// class of the row that holds the call. Pure.
+    pub fn for_run_not_yet_located(mut self, holding_class_id: i16) -> Self {
+        self.target.retention_class_id = holding_class_id;
+        self.target_knowledge = SignalTargetKnowledge::NotYetLocated;
+        self
     }
 
     pub fn request_id(&self) -> Uuid {
@@ -259,6 +286,7 @@ pub fn prepare_signal(
     };
     Ok(PreparedSignal {
         target: request.target,
+        target_knowledge: SignalTargetKnowledge::Located,
         expected_workflow_name: Some(request.expected_workflow_name),
         name: SignalNameKind::Declared(request.signal_name),
         payload_digest: signal_payload_digest(&request.payload),
@@ -277,6 +305,7 @@ pub fn prepare_signal(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeldSignalParts {
     pub target: WorkflowRunLocation,
+    pub target_knowledge: SignalTargetKnowledge,
     pub expected_workflow_name: String,
     pub signal_name: String,
     pub payload_plain: Vec<u8>,
@@ -292,6 +321,7 @@ impl PreparedSignal {
     pub(crate) fn from_held(parts: HeldSignalParts) -> Self {
         Self {
             target: parts.target,
+            target_knowledge: parts.target_knowledge,
             expected_workflow_name: Some(parts.expected_workflow_name),
             name: SignalNameKind::Declared(parts.signal_name),
             payload_digest: signal_payload_digest(&parts.payload_plain),

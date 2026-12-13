@@ -285,7 +285,11 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
     let bound = PayloadBound::Registered { limit_bytes };
     let values = encode_held_values(codec, prepared, command_id, bound)?;
     let (_, expected_workflow_name) = declared_signal_of(prepared);
-    let payload = encode_signal_payload(prepared.target, expected_workflow_name, &values)?;
+    let payload = encode_signal_payload(
+        (prepared.target, prepared.target_knowledge),
+        expected_workflow_name,
+        &values,
+    )?;
     let entry = (command_id, prepared.target.retention_class_id);
     let range = resolve_range(run, entry).await?;
     let caller_transaction = insert_held_row(run, entry, range, payload).await?;
@@ -316,7 +320,11 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
     let command_id = prepared.request_id;
     let values = encode_held_values(codec, prepared, command_id, PayloadBound::StoredMaximum)?;
     let (_, expected_workflow_name) = declared_signal_of(prepared);
-    let payload = encode_signal_payload(prepared.target, expected_workflow_name, &values)?;
+    let payload = encode_signal_payload(
+        (prepared.target, prepared.target_knowledge),
+        expected_workflow_name,
+        &values,
+    )?;
     let statement =
         app_outbox_insert_statement(outbox, command_id, CallerCommandKind::Signal, payload)
             .map_err(held_statement_error)?;

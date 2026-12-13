@@ -27,7 +27,9 @@ use crate::refusal::{CallerStatementCause, RefusalCode, RefusalKind};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
+use crate::workflow_engine::signals::{
+    SignalDedup, SignalMatchKey, SignalSendRequest, SignalTargetKnowledge,
+};
 
 static CHECKOUT: TypedStatement =
     TypedStatement::new("held_signal_tests_checkout", "SELECT 1", &[]);
@@ -79,7 +81,12 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
-    let op = SignalWorkflowInCaller::on_horsies(request(&h, run_id, None), app_name()).expect("op");
+    let op = SignalWorkflowInCaller::on_horsies(
+        request(&h, run_id, None),
+        SignalTargetKnowledge::Located,
+        app_name(),
+    )
+    .expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let answer = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
         .await
@@ -100,8 +107,12 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
         "rolled back by the caller"
     );
 
-    let again =
-        SignalWorkflowInCaller::on_horsies(request(&h, run_id, None), app_name()).expect("op");
+    let again = SignalWorkflowInCaller::on_horsies(
+        request(&h, run_id, None),
+        SignalTargetKnowledge::Located,
+        app_name(),
+    )
+    .expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let SignalInCallerAnswer::Held(held) =
         dispatch_caller(&on, again, &mut caller, &FaultSeam::Production)
@@ -126,7 +137,10 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let req = request(&h, run_id, None);
     let command_id = req.request_id;
-    let make = || SignalWorkflowInCaller::on_horsies(req.clone(), app_name()).expect("op");
+    let make = || {
+        SignalWorkflowInCaller::on_horsies(req.clone(), SignalTargetKnowledge::Located, app_name())
+            .expect("op")
+    };
 
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     dispatch_caller(&on, make(), &mut caller, &FaultSeam::Production)
@@ -192,7 +206,8 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
         .expect("outbox table");
     let req = request(&h, run_id, None);
     let command_id = req.request_id;
-    let op = SignalWorkflowInCaller::on_outbox(req, outbox).expect("op");
+    let op =
+        SignalWorkflowInCaller::on_outbox(req, SignalTargetKnowledge::Located, outbox).expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let SignalInCallerAnswer::Outboxed { call } =
         dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
@@ -274,7 +289,12 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
         fail_on: "outbox_held_caller_command_insert",
         state: "40001",
     };
-    let op = SignalWorkflowInCaller::on_horsies(request(&h, run_id, None), app_name()).expect("op");
+    let op = SignalWorkflowInCaller::on_horsies(
+        request(&h, run_id, None),
+        SignalTargetKnowledge::Located,
+        app_name(),
+    )
+    .expect("op");
     let refused = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
         .await
         .expect_err("the statement failed");
@@ -305,9 +325,12 @@ async fn a_class_that_is_not_a_workflow_class_is_a_deploy_refusal_inside_the_cal
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
-    let op =
-        SignalWorkflowInCaller::on_horsies(request(&h, run_id, Some(h.task_class_id)), app_name())
-            .expect("op");
+    let op = SignalWorkflowInCaller::on_horsies(
+        request(&h, run_id, Some(h.task_class_id)),
+        SignalTargetKnowledge::Located,
+        app_name(),
+    )
+    .expect("op");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let refused = dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
         .await
