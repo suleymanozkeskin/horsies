@@ -2,7 +2,9 @@
 //! `(queue, execution)` streams the live workers serve.
 //!
 //! The read executes as a single autocommit statement on [`CorePool`], so it
-//! observes one consistent database snapshot and one `horsies_now()`.
+//! observes one consistent database snapshot and one `horsies_now()`. Its
+//! stream part probes the claim index once for each attempt route, so its
+//! cost follows the number of routes and not the number of waiting entries.
 
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
@@ -28,7 +30,7 @@ const LIVE_WINDOW_SECONDS: f64 = WORKER_STATE_LIVE_WINDOW_SECONDS as f64;
 const LIVE_SNAPSHOT_READ_LIMIT: i64 = LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1;
 const PENDING_STREAM_READ_LIMIT: i64 = PENDING_STREAM_LIMIT as i64 + 1;
 
-static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
+pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
     "class_coverage_read",
     "WITH recent AS ( \
          SELECT \
@@ -65,12 +67,15 @@ static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
          ORDER BY r.worker_id, r.snapshot_at DESC \
      ), \
      streams AS ( \
-         SELECT DISTINCT q.name AS queue_name, r.execution_mode \
-         FROM horsies.horsies_attempt_queue e \
-         JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
+         SELECT q.name AS queue_name, r.execution_mode \
+         FROM horsies.horsies_claim_routes r \
          JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-         WHERE e.claimed_at IS NULL \
-           AND e.parked_at IS NULL \
+         WHERE r.kind = 1 \
+           AND EXISTS ( \
+               SELECT 1 FROM horsies.horsies_attempt_queue e \
+               WHERE e.route_id = r.route_id \
+                 AND e.claimed_at IS NULL \
+                 AND e.parked_at IS NULL) \
          ORDER BY q.name, r.execution_mode \
          LIMIT $3 \
      ) \

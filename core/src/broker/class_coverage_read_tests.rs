@@ -5,7 +5,7 @@ use crate::broker::claims::{
 };
 use crate::broker::class_coverage::StreamCoverageState;
 use crate::broker::class_coverage_reads::{
-    read_class_coverage, LIVE_SNAPSHOT_ROW_LIMIT, PENDING_STREAM_LIMIT,
+    read_class_coverage, CLASS_COVERAGE_STMT, LIVE_SNAPSHOT_ROW_LIMIT, PENDING_STREAM_LIMIT,
 };
 use crate::broker::core_rows::{ReadUnit, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
@@ -393,4 +393,62 @@ async fn a_stored_class_outside_the_check_refuses_the_read() {
         }
         other => panic!("expected the read contract refusal, got {other:?}"),
     }
+}
+
+/// With 20,000 waiting entries over the routes of the fixture, the planner
+/// picks the claim index for the stream part on its own and reads no entry
+/// by a sequential scan.
+#[tokio::test]
+async fn the_stream_part_probes_the_pending_class_index() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let task_name_id: i32 = client
+        .query_one(
+            "SELECT task_name_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("task name id")
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_attempt_queue ( \
+                 task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                 origin, suspect_count, retention_class_id \
+             ) SELECT gen_random_uuid(), horsies.horsies_now() - g * interval '1 millisecond', \
+                 r.route_id, $1, 1 + (g % 100)::int, 1, 1, 0, 1, 0, $2 \
+               FROM generate_series(1, 20000) g \
+               JOIN (SELECT route_id, row_number() OVER (ORDER BY route_id) - 1 AS n \
+                     FROM horsies.horsies_claim_routes WHERE kind = 1) r ON r.n = g % 9",
+            &[&task_name_id, &fx.period_14d_class],
+        )
+        .await
+        .expect("seed the waiting entries");
+    client
+        .batch_execute("ANALYZE horsies.horsies_attempt_queue")
+        .await
+        .expect("analyze");
+
+    let literal = CLASS_COVERAGE_STMT
+        .sql()
+        .replace("$1", &WORKER_STATE_LIVE_WINDOW_SECONDS.to_string())
+        .replace("$2", "20001")
+        .replace("$3", "3001");
+    let plan_text: String = client
+        .query(&format!("EXPLAIN {literal}"), &[])
+        .await
+        .expect("explain the class read")
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        plan_text.contains("horsies_attempt_queue_claim"),
+        "{plan_text}"
+    );
+    assert!(
+        !plan_text.contains("Seq Scan on horsies_attempt_queue"),
+        "{plan_text}"
+    );
 }
