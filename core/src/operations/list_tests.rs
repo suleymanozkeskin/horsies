@@ -178,7 +178,7 @@ fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
             waits += 1;
         }
     }
-    assert_eq!(waits, 8, "the eight waits of the list state max_wait");
+    assert_eq!(waits, 11, "the eleven requests of the list that take a max_wait");
 }
 
 #[test]
