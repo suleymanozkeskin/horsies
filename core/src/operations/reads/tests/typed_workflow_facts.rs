@@ -95,6 +95,11 @@ async fn an_unmet_end_join_reads_back_the_nodes_that_did_not_complete_and_their_
 async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kinds() {
     let (h, id) = failed_graph().await;
     let on = connect_plain(h.db.url()).await;
+    let started_at = run(&on, state_of(id))
+        .await
+        .expect("the failed run")
+        .run
+        .started_at;
     let steps = run(
         &on,
         ReadSteps {
@@ -124,6 +129,10 @@ async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kind
     );
     assert_eq!(skipped.end, None);
     for step in &steps.items {
+        assert!(
+            step.recorded_at >= started_at,
+            "a step is recorded after its run started"
+        );
         assert!(
             step.recorded_at <= step.ended_at.unwrap_or(step.recorded_at),
             "a step is recorded before it ends"

@@ -404,6 +404,20 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
     )
     .await
     .expect("append the end marker");
+    let marked = WaitOutput {
+        run: id,
+        expected: ExpectedDefinition::Any,
+        after: 1,
+        max_wait: LONG_WAIT,
+    };
+    let OutputWaitAnswer::Chunks {
+        chunks, end_marker, ..
+    } = run(&on, marked).await.expect("the wait")
+    else {
+        panic!("the end marker answers as chunks");
+    };
+    assert!(chunks.is_empty(), "the end marker is no chunk");
+    assert_eq!(end_marker, Some(2), "the output reached its bound at row 2");
     end_begun_attempt(&fx, id, generation).await;
     let done = WaitOutput {
         run: id,
