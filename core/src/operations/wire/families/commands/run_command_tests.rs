@@ -1,0 +1,190 @@
+//! The commands on one run through `run_wire`: each answers in its wire form,
+//! and each bounded argument is refused on its own argument.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::json;
+
+use super::test_support::{
+    call, client_on, invalid_call_of, quarantine, shape_refused_path, workflow_harness, REASON,
+};
+use crate::client::IdClock;
+use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::operations::wire::test_support::{answered, refused, WireFixture};
+
+/// Microseconds in one minute.
+const MINUTE_MICROS: i64 = 60_000_000;
+
+#[tokio::test]
+async fn a_cancel_of_a_waiting_task_run_answers_command_applied_and_a_second_cancel_is_refused_as_ended(
+) {
+    let fixture = WireFixture::new().await;
+    let run = fixture.send_task_run("plain_task", b"{}").await;
+    let args = json!({"run": run.uuid().to_string(), "scope": "STOP_IF_RUNNING", "reason": REASON});
+    let (answer, values) = answered(fixture.call("cancel_task_run", args.clone(), &[]).await);
+    assert_eq!(answer["effect"], "APPLIED");
+    assert!(answer["applied_at"].is_i64(), "{answer}");
+    assert!(values.is_empty());
+    let record = refused(fixture.call("cancel_task_run", args, &[]).await);
+    assert_eq!(record["class"], "RunAlreadyEnded");
+    assert_eq!(record["end"], "CANCELLED");
+    assert_eq!(record["subject"]["call"], "CANCEL_RUN");
+    assert_eq!(
+        record["subject"]["target"]["run"]["id"],
+        run.uuid().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_reason_that_is_empty_or_above_its_bound_is_refused_on_the_argument_reason() {
+    let fixture = WireFixture::new().await;
+    let run = fixture.send_task_run("plain_task", b"{}").await;
+    for reason in [String::new(), "x".repeat(OPERATOR_REASON_MAXIMUM + 1)] {
+        let args =
+            json!({"run": run.uuid().to_string(), "scope": "STOP_IF_RUNNING", "reason": reason});
+        let record = refused(fixture.call("cancel_task_run", args, &[]).await);
+        assert_eq!(
+            invalid_call_of(&record),
+            ("TEXT_SIZE_OUT_OF_RANGE", "reason")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_scope_that_the_schema_does_not_list_raises_call_shape_refused_at_the_scope() {
+    let fixture = WireFixture::new().await;
+    let run = fixture.send_task_run("plain_task", b"{}").await;
+    let args = json!({"run": run.uuid().to_string(), "scope": "SOMETIMES", "reason": REASON});
+    let path = shape_refused_path(&fixture.client, "cancel_task_run", args).await;
+    assert!(path.starts_with("args.scope"), "{path}");
+}
+
+#[tokio::test]
+async fn a_pause_and_a_resume_of_a_workflow_run_answer_the_effect_of_each_copy() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let args = json!({"run": run.to_string(), "reason": REASON});
+    let (paused, _) = answered(call(&client, "pause_workflow_run", args.clone(), &[]).await);
+    assert_eq!(paused["effect"], "APPLIED");
+    let (again, _) = answered(call(&client, "pause_workflow_run", args.clone(), &[]).await);
+    assert_eq!(again["effect"], "ALREADY_IN_TARGET_STATE");
+    let (resumed, _) = answered(call(&client, "resume_workflow_run", args, &[]).await);
+    assert_eq!(resumed["effect"], "APPLIED");
+    assert!(resumed["applied_at"].is_i64(), "{resumed}");
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_workflow_run_reads_its_running_steps_and_a_later_pause_names_the_state_ending(
+) {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let cancel = json!({"run": run.to_string(), "running_steps": "LET_RUNNING_STEPS_FINISH", "reason": REASON});
+    let (cancelled, _) = answered(call(&client, "cancel_workflow_run", cancel, &[]).await);
+    assert_eq!(cancelled["effect"], "APPLIED");
+    let pause = json!({"run": run.to_string(), "reason": REASON});
+    let record = refused(call(&client, "pause_workflow_run", pause, &[]).await);
+    assert_eq!(record["class"], "CommandNotAllowedInState");
+    assert_eq!(
+        record["state"],
+        json!({"run_kind": "workflow", "state": "ENDING"})
+    );
+}
+
+#[tokio::test]
+async fn a_fail_of_a_workflow_run_that_stops_its_running_steps_applies() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let args =
+        json!({"run": run.to_string(), "running_steps": "STOP_RUNNING_STEPS", "reason": REASON});
+    let (failed, _) = answered(call(&client, "fail_workflow_run", args, &[]).await);
+    assert_eq!(failed["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn an_unblock_names_the_quarantine_by_the_decimal_text_of_its_seq_and_applies() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let current = quarantine(&harness, run).await;
+    let args = json!({
+        "run": run.to_string(),
+        "quarantine": current.event_seq().to_string(),
+        "reason": REASON,
+    });
+    let (unblocked, _) = answered(call(&client, "unblock_workflow_run", args, &[]).await);
+    assert_eq!(unblocked["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn a_quarantine_id_below_one_is_refused_on_the_argument_quarantine() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let args = json!({"run": run.to_string(), "quarantine": "0", "reason": REASON});
+    let record = refused(call(&client, "unblock_workflow_run", args, &[]).await);
+    assert_eq!(
+        invalid_call_of(&record),
+        ("COUNT_OUT_OF_RANGE", "quarantine")
+    );
+}
+
+#[tokio::test]
+async fn an_end_request_of_a_durable_function_run_answers_the_end_of_its_window() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    let args = json!({"run": run.to_string(), "window": MINUTE_MICROS, "reason": REASON});
+    let (recorded, _) = answered(call(&client, "request_workflow_end", args, &[]).await);
+    assert_eq!(recorded["effect"], "APPLIED");
+    assert_eq!(recorded["earlier_request_kept"], false);
+    assert!(recorded["window_ends_at"].is_i64(), "{recorded}");
+}
+
+#[tokio::test]
+async fn an_end_window_of_zero_or_below_is_refused_on_the_argument_window() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    for window in [0, -MINUTE_MICROS] {
+        let args = json!({"run": run.to_string(), "window": window, "reason": REASON});
+        let record = refused(call(&client, "request_workflow_end", args, &[]).await);
+        assert_eq!(
+            invalid_call_of(&record),
+            ("DURATION_OUT_OF_RANGE", "window")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_version_move_of_a_durable_function_run_answers_the_version_that_it_recorded() {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    let args = json!({"run": run.to_string(), "version": 2, "reason": REASON});
+    let (moved, _) = answered(call(&client, "move_workflow_to_version", args, &[]).await);
+    assert_eq!(moved["version"], 2);
+    assert_eq!(moved["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn a_version_of_zero_or_above_the_signed_sixteen_bit_maximum_is_refused_on_the_argument_version(
+) {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    for version in [0, 32_768, 70_000, -1] {
+        let args = json!({"run": run.to_string(), "version": version, "reason": REASON});
+        let record = refused(call(&client, "move_workflow_to_version", args, &[]).await);
+        assert_eq!(invalid_call_of(&record), ("COUNT_OUT_OF_RANGE", "version"));
+    }
+}
