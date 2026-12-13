@@ -49,7 +49,7 @@ impl RunLimitDefinition {
 /// field, scope. Pure.
 ///
 /// Errors: [`RegistrationError::RunLimitDefinitionConflict`] for the first
-/// field that differs; [`RegistrationError::Database`] for a stored
+/// field that differs; [`RegistrationError::StoredCodeUnexpected`] for a stored
 /// `when_full` code that is no member of the enum.
 pub(crate) fn compare_run_limit_definition(
     limit_name: &str,
@@ -108,7 +108,7 @@ pub(crate) struct TaskRunLimitBinding {
 /// declared one. Pure.
 ///
 /// Errors: [`RegistrationError::TaskRunLimitConflict`] when the limit or the
-/// scope differs; [`RegistrationError::Database`] for a stored scope code
+/// scope differs; [`RegistrationError::StoredCodeUnexpected`] for a stored scope code
 /// that is no member of the enum.
 pub(crate) fn compare_task_run_limit(
     task_name: &str,
@@ -149,7 +149,7 @@ pub(crate) struct VersionDefinition {
 /// names. Pure.
 ///
 /// Errors: [`RegistrationError::VersionDefinitionConflict`] for the first
-/// field that differs; [`RegistrationError::Database`] for a stored mode code
+/// field that differs; [`RegistrationError::StoredCodeUnexpected`] for a stored mode code
 /// that is no member of the enum.
 pub(crate) fn compare_version_definition(
     workflow_name: &str,

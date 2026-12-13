@@ -36,8 +36,7 @@ pub use code::RefusalCode;
 pub use convert::{Failure, RefusalOf};
 pub use defect::{
     defect_of_panic, ContractDefect, CoreComponent, DefectCause, DefectCauseCode, DefectSubject,
-    HorsiesDefect, OutsideContract, StoredWhat, UnclassifiedSqlState, UncodedServeRefusal,
-    WirePath,
+    HorsiesDefect, StoredWhat, UnclassifiedSqlState, WirePath,
 };
 pub use ids::{
     BatchIndex, BatchIndexRefused, BoundedRunIds, KeyText, KeyTextRefused, NonEmptyRunIds, RunId,

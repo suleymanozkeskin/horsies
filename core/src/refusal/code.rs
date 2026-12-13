@@ -120,6 +120,82 @@ pub enum RefusalCode {
     EndHookTargetMaximumReached,
     /// `PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads no file; the files are read at the first connect, so this shows at the first call that needs the database. `detail` names the source.
     DatabaseConnectionSettingsUnreadable,
+    /// A run limit of the definitions differs from the run limit that the database stores under its name (reuse time, behavior when full, key field or scope). `detail` names the field.
+    RunLimitDefinitionConflict,
+    /// A task is registered with another run limit or another scope than the database stores for its name.
+    TaskRunLimitConflict,
+    /// A workflow is registered in the other form (graph or durable function) than the database stores for its name.
+    WorkflowFormConflict,
+    /// A workflow version differs from the definition that the database stores under its number. `detail` names the field.
+    VersionDefinitionConflict,
+    /// A code schedule has the name of a schedule that data owns. Code does not take the name over.
+    ScheduleNameOwnedByData,
+    /// A graph workflow version declares a segment step limit. Only a durable function has segments.
+    SegmentLimitOnGraphVersion,
+    /// A durable function version declares no segment step limit.
+    SegmentLimitMissing,
+    /// The host name of the worker process is empty or longer than the registry stores. The worker registers with its host name.
+    WorkerHostNameInvalid,
+    /// A registry table of the database has no free id left. `detail` names the table.
+    RegistryIdRangeExhausted,
+    /// A queued task declares no queue name. `detail` names the task.
+    QueuedTaskWithoutQueueName,
+    /// A queued task declares no execution mode. `detail` names the task.
+    QueuedTaskWithoutExecutionMode,
+    /// A database step task declares a queue name or an execution mode. A database step runs inside its workflow step and has neither.
+    DatabaseStepTaskWithQueueOrExecutionMode,
+    /// A database step task declares a run limit. A database step has none.
+    DatabaseStepTaskWithRunLimit,
+    /// A run hook names a task that is not a queued task. `detail` names the task.
+    EndHookTargetNotQueuedTask,
+    /// A code schedule names a task that is not a queued task as its target. `detail` names the schedule.
+    ScheduleTargetNotQueuedTask,
+    /// A code schedule of a task has a retention class that is not a task retention class. `detail` names the schedule.
+    TaskScheduleRetentionClassNotOfTasks,
+    /// A code schedule of a workflow has a retention class that is not a workflow retention class. `detail` names the schedule.
+    WorkflowScheduleRetentionClassNotOfWorkflows,
+    /// A code schedule of a task has a priority outside the priority range. `detail` names the schedule.
+    SchedulePriorityOutOfRange,
+    /// A graph workflow version declares observed or sent runs. A graph declares only its step definitions.
+    GraphVersionDeclaresObservedOrSentRuns,
+    /// The worker config lists custom queues and the list is empty. A worker serves at least one queue.
+    WorkerServesNoQueue,
+    /// A custom queue of the worker config has an empty name. `detail` gives its position.
+    ServedQueueNameEmpty,
+    /// A custom queue of the worker config has a name that is longer than the registry stores. `detail` gives its position.
+    ServedQueueNameTooLong,
+    /// A custom queue of the worker config has a cap of 0 tasks. A cap is at least 1; pause the queue to stop its claims.
+    ServedQueueCapOfZero,
+    /// The profile asks for `OWN_CORE` placement and the platform is not Linux.
+    WorkerPlacementNotOnLinux,
+    /// The CPUs that the worker process may use cannot be read, so `OWN_CORE` placement cannot be planned.
+    WorkerAllowedCpusUnreadable,
+    /// The profile asks for `OWN_CORE` placement and the CPUs that the worker may use hold fewer than 2 physical cores.
+    WorkerTooFewCoresForOwnCore,
+    /// The sibling threads of a CPU cannot be read, so `OWN_CORE` placement cannot be planned.
+    WorkerCpuTopologyUnreadable,
+    /// The threads of the worker process cannot be listed, so they cannot be placed on their CPUs.
+    WorkerThreadsUnlisted,
+    /// The worker process has more threads than the placement handles.
+    WorkerThreadsAboveMaximum,
+    /// The operating system refused to set the CPUs of a worker thread.
+    WorkerThreadCpusRefused,
+    /// The `ChildProcessStart` hook of a child process failed or ran past its `max_duration`. The worker stops and does not restart the child.
+    ChildStartHookFailed,
+    /// A child process slot used all its boot attempts and no child came up. `detail` names the last failure.
+    ChildBootAttemptsExhausted,
+    /// A child process slot met a defect again and again, with no finished task between them. `detail` names the last one.
+    ChildSlotDefectsRepeated,
+    /// The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget.
+    ChildBaselineOverLimit,
+    /// `LISTEN` on the session URL was accepted and the `NOTIFY` did not arrive in time. The URL does not keep session state (for example a transaction pooler). Set a direct or session-pooled session URL.
+    SessionUrlKeepsNoSessionState,
+    /// `LISTEN` on the relay of an app database was accepted and a `NOTIFY` through the app database URL did not arrive in time. The URL goes through a transaction pooler or reaches another database.
+    AppDatabaseRelayListenNotDelivered,
+    /// The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes.
+    ListenerSubscriptionLimitReached,
+    /// Two workflow declarations have the same name. A workflow is declared once.
+    WorkflowListedTwice,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -337,6 +413,10 @@ impl From<TransientCode> for RefusalCode {
 
 impl From<DeployCode> for RefusalCode {
     /// The code of `code` in the flat catalog. Pure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table with one arm for each member of the deploy catalog"
+    )]
     fn from(code: DeployCode) -> Self {
         match code {
             DeployCode::DatabaseServerDiskFull => Self::DatabaseServerDiskFull,
@@ -379,6 +459,54 @@ impl From<DeployCode> for RefusalCode {
             DeployCode::DatabaseConnectionSettingsUnreadable => {
                 Self::DatabaseConnectionSettingsUnreadable
             }
+            DeployCode::RunLimitDefinitionConflict => Self::RunLimitDefinitionConflict,
+            DeployCode::TaskRunLimitConflict => Self::TaskRunLimitConflict,
+            DeployCode::WorkflowFormConflict => Self::WorkflowFormConflict,
+            DeployCode::VersionDefinitionConflict => Self::VersionDefinitionConflict,
+            DeployCode::ScheduleNameOwnedByData => Self::ScheduleNameOwnedByData,
+            DeployCode::SegmentLimitOnGraphVersion => Self::SegmentLimitOnGraphVersion,
+            DeployCode::SegmentLimitMissing => Self::SegmentLimitMissing,
+            DeployCode::WorkerHostNameInvalid => Self::WorkerHostNameInvalid,
+            DeployCode::RegistryIdRangeExhausted => Self::RegistryIdRangeExhausted,
+            DeployCode::QueuedTaskWithoutQueueName => Self::QueuedTaskWithoutQueueName,
+            DeployCode::QueuedTaskWithoutExecutionMode => Self::QueuedTaskWithoutExecutionMode,
+            DeployCode::DatabaseStepTaskWithQueueOrExecutionMode => {
+                Self::DatabaseStepTaskWithQueueOrExecutionMode
+            }
+            DeployCode::DatabaseStepTaskWithRunLimit => Self::DatabaseStepTaskWithRunLimit,
+            DeployCode::EndHookTargetNotQueuedTask => Self::EndHookTargetNotQueuedTask,
+            DeployCode::ScheduleTargetNotQueuedTask => Self::ScheduleTargetNotQueuedTask,
+            DeployCode::TaskScheduleRetentionClassNotOfTasks => {
+                Self::TaskScheduleRetentionClassNotOfTasks
+            }
+            DeployCode::WorkflowScheduleRetentionClassNotOfWorkflows => {
+                Self::WorkflowScheduleRetentionClassNotOfWorkflows
+            }
+            DeployCode::SchedulePriorityOutOfRange => Self::SchedulePriorityOutOfRange,
+            DeployCode::GraphVersionDeclaresObservedOrSentRuns => {
+                Self::GraphVersionDeclaresObservedOrSentRuns
+            }
+            DeployCode::WorkerServesNoQueue => Self::WorkerServesNoQueue,
+            DeployCode::ServedQueueNameEmpty => Self::ServedQueueNameEmpty,
+            DeployCode::ServedQueueNameTooLong => Self::ServedQueueNameTooLong,
+            DeployCode::ServedQueueCapOfZero => Self::ServedQueueCapOfZero,
+            DeployCode::WorkerPlacementNotOnLinux => Self::WorkerPlacementNotOnLinux,
+            DeployCode::WorkerAllowedCpusUnreadable => Self::WorkerAllowedCpusUnreadable,
+            DeployCode::WorkerTooFewCoresForOwnCore => Self::WorkerTooFewCoresForOwnCore,
+            DeployCode::WorkerCpuTopologyUnreadable => Self::WorkerCpuTopologyUnreadable,
+            DeployCode::WorkerThreadsUnlisted => Self::WorkerThreadsUnlisted,
+            DeployCode::WorkerThreadsAboveMaximum => Self::WorkerThreadsAboveMaximum,
+            DeployCode::WorkerThreadCpusRefused => Self::WorkerThreadCpusRefused,
+            DeployCode::ChildStartHookFailed => Self::ChildStartHookFailed,
+            DeployCode::ChildBootAttemptsExhausted => Self::ChildBootAttemptsExhausted,
+            DeployCode::ChildSlotDefectsRepeated => Self::ChildSlotDefectsRepeated,
+            DeployCode::ChildBaselineOverLimit => Self::ChildBaselineOverLimit,
+            DeployCode::SessionUrlKeepsNoSessionState => Self::SessionUrlKeepsNoSessionState,
+            DeployCode::AppDatabaseRelayListenNotDelivered => {
+                Self::AppDatabaseRelayListenNotDelivered
+            }
+            DeployCode::ListenerSubscriptionLimitReached => Self::ListenerSubscriptionLimitReached,
+            DeployCode::WorkflowListedTwice => Self::WorkflowListedTwice,
         }
     }
 }

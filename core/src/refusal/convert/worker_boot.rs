@@ -2,9 +2,8 @@
 //! does: the schema install, the session check and the listener.
 //!
 //! The v9 answer of `serve` holds `InvalidCall`, `DeployError` and
-//! `TransientError`. A cause with an exact code in that catalog gets it. A
-//! cause with none is the defect `RefusalOutsideCallContract` with its
-//! [`UncodedServeRefusal`]: no cause is mapped to a near code.
+//! `TransientError`. A cause that the deployment or its environment makes has
+//! its own code; a cause that the client check refuses first is a defect.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,22 +17,13 @@
 use crate::broker::migrations::SchemaInstallError;
 use crate::broker::process_listener::{CheckInterruption, ListenError, SessionCheckFailure};
 use crate::catalog::{DeployCode, TransientCode};
+use crate::db::{ListenerStartFailure, SubscribeError};
 use crate::operations::CallSite;
-use crate::refusal::convert::database::{database_failure, defect};
-use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, OutsideContract, RefusalKind, UncodedServeRefusal,
+use crate::refusal::convert::database::{
+    connect_error_failure, database_failure, defect, driver_error_failure, transient_refusal,
 };
-
-/// The defect of a refusal of `serve` that the catalog has no code for.
-pub(crate) fn uncoded(cause: UncodedServeRefusal) -> Failure {
-    defect(
-        DefectCause::RefusalOutsideCallContract {
-            refusal: OutsideContract::Uncoded(cause),
-        },
-        CoreComponent::Conversion,
-    )
-}
+use crate::refusal::convert::{Failure, RefusalOf};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind};
 
 /// The defect of a worker setting that the check of the client passed and
 /// the worker start refused.
@@ -79,14 +69,43 @@ impl RefusalOf for SchemaInstallError {
 }
 
 impl RefusalOf for ListenError {
-    fn failure(self, _site: &CallSite) -> Failure {
+    fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
             ListenError::NoSessionUrl => refused_after_the_check(),
             ListenError::PlanRefused(_) => {
                 deploy(DeployCode::DatabaseConnectionSettingsUnreadable, &detail)
             }
-            ListenError::Subscribe(_) => uncoded(UncodedServeRefusal::ListenerSubscriptionRefused),
+            ListenError::Subscribe(refused) => refused.failure(site),
+        }
+    }
+}
+
+impl RefusalOf for SubscribeError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            SubscribeError::ListenerStopped => connection_lost(&detail),
+            SubscribeError::SubscriptionLimit { .. } => {
+                deploy(DeployCode::ListenerSubscriptionLimitReached, &detail)
+            }
+            SubscribeError::StartFailed { cause } => listener_start_failure(&cause, site),
+            SubscribeError::TimedOut { .. } => {
+                transient_refusal(TransientCode::DatabaseStatementTimedOut, &detail)
+            }
+        }
+    }
+}
+
+/// The failure of a listener that could not start for a subscription: its
+/// connection, its `LISTEN` statement, or the bound of that statement.
+fn listener_start_failure(cause: &ListenerStartFailure, site: &CallSite) -> Failure {
+    let detail = cause.to_string();
+    match cause {
+        ListenerStartFailure::Connect(error) => connect_error_failure(error, site),
+        ListenerStartFailure::Listen(error) => driver_error_failure(error, site, &detail),
+        ListenerStartFailure::ListenTimedOut { .. } => {
+            transient_refusal(TransientCode::DatabaseStatementTimedOut, &detail)
         }
     }
 }
@@ -102,9 +121,10 @@ pub(crate) fn interruption_failure(interruption: CheckInterruption) -> Failure {
 
 impl RefusalOf for SessionCheckFailure {
     fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
         match self {
             SessionCheckFailure::NotCapable { .. } => {
-                uncoded(UncodedServeRefusal::SessionUrlKeepsNoSessionState)
+                deploy(DeployCode::SessionUrlKeepsNoSessionState, &detail)
             }
             SessionCheckFailure::PoolSettings(error) => error.failure(site),
             SessionCheckFailure::SessionPool(failure) | SessionCheckFailure::Notify(failure) => {

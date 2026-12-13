@@ -396,8 +396,11 @@ mod tests {
                 WorkerExitCode::DeploymentProblem,
             ),
             (
-                WorkerError::Registration(RegistrationError::Database(
-                    "connection lost".to_owned(),
+                WorkerError::Registration(RegistrationError::Statement(
+                    crate::db::StatementFailure::NotSent {
+                        statement: "registry transaction",
+                        cause: crate::db::NotSentCause::ConnectionClosed,
+                    },
                 )),
                 WorkerBootCause::DatabaseUnavailable,
                 WorkerExitCode::DatabaseUnreachable,

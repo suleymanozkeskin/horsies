@@ -19,8 +19,7 @@ use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair};
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    HorsiesDefect, OutsideContract, Refusal, RefusalCode, RefusalDetail, RefusalKind,
-    RefusalSubject,
+    HorsiesDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
 };
 use crate::test_runtime::CrashPoint;
 
@@ -138,9 +137,7 @@ pub(crate) fn refusal_of_failure(
         Failure::Defect(defect) => defect.raise(),
         Failure::Refused { kind, detail } => match allowed.contains(&kind.code()) {
             true => Refusal::new(kind, subject, detail),
-            false => dispatch_defect(DefectCause::RefusalOutsideCallContract {
-                refusal: OutsideContract::of_code(kind.code()),
-            }),
+            false => dispatch_defect(DefectCause::RefusalOutsideCallContract { code: kind.code() }),
         },
     }
 }

@@ -188,7 +188,23 @@ impl RegistryConflict {
             | RegistrationError::WorkerNotRegistered { .. }
             | RegistrationError::WorkerNotLive { .. }
             | RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. }
-            | RegistrationError::Database(_)) => Err(NotAConflict::OtherRefusal(other)),
+            | RegistrationError::Statement(_)
+            | RegistrationError::StoredCodeUnexpected { .. }
+            | RegistrationError::HostNameInvalid { .. }
+            | RegistrationError::RegistryIdRangeExhausted { .. }
+            | RegistrationError::QueueNotRegistered { .. }
+            | RegistrationError::WorkflowListedTwice { .. }
+            | RegistrationError::QueuedTaskWithoutQueueName { .. }
+            | RegistrationError::QueuedTaskWithoutExecutionMode { .. }
+            | RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode { .. }
+            | RegistrationError::DatabaseStepTaskWithRunLimit { .. }
+            | RegistrationError::EndHookTargetNotQueuedTask { .. }
+            | RegistrationError::ScheduleTargetNotQueuedTask { .. }
+            | RegistrationError::TaskScheduleRetentionClassNotOfTasks { .. }
+            | RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows { .. }
+            | RegistrationError::SchedulePriorityOutOfRange { .. }
+            | RegistrationError::GraphVersionDeclaresObservedOrSentRuns { .. }
+            | RegistrationError::InvariantBroken(_)) => Err(NotAConflict::OtherRefusal(other)),
         }
     }
 }

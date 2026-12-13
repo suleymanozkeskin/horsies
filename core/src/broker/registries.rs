@@ -19,6 +19,7 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
+use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
 use crate::workflow_engine::hooks::target_ids::{
     stored_run_limit_scope, HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM,
     INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
@@ -124,9 +125,10 @@ impl ExecutionMode {
             1 => Ok(Self::Isolated),
             2 => Ok(Self::SharedAsync),
             3 => Ok(Self::SharedThread),
-            other => Err(RegistrationError::Database(format!(
-                "unknown execution_mode code {other}"
-            ))),
+            other => Err(RegistrationError::StoredCodeUnexpected {
+                column: "execution_mode",
+                code: other,
+            }),
         }
     }
 }
@@ -148,9 +150,10 @@ impl TaskKind {
         match code {
             1 => Ok(Self::Queued),
             2 => Ok(Self::DatabaseStep),
-            other => Err(RegistrationError::Database(format!(
-                "unknown task kind code {other}"
-            ))),
+            other => Err(RegistrationError::StoredCodeUnexpected {
+                column: "task kind",
+                code: other,
+            }),
         }
     }
 }
@@ -172,9 +175,10 @@ impl WorkflowForm {
         match code {
             1 => Ok(Self::Graph),
             2 => Ok(Self::DurableFunction),
-            other => Err(RegistrationError::Database(format!(
-                "unknown workflow form code {other}"
-            ))),
+            other => Err(RegistrationError::StoredCodeUnexpected {
+                column: "workflow form",
+                code: other,
+            }),
         }
     }
 }
@@ -198,9 +202,10 @@ impl RunLimitScope {
             1 => Ok(Self::WholeLimit),
             2 => Ok(Self::InputField),
             3 => Ok(Self::CreatingRun),
-            other => Err(RegistrationError::Database(format!(
-                "unknown run_limit_scope code {other}"
-            ))),
+            other => Err(RegistrationError::StoredCodeUnexpected {
+                column: "run_limit_scope",
+                code: other,
+            }),
         }
     }
 }
@@ -222,9 +227,10 @@ impl RunLimitWhenFull {
         match code {
             1 => Ok(Self::Wait),
             2 => Ok(Self::Refuse),
-            other => Err(RegistrationError::Database(format!(
-                "unknown when_full code {other}"
-            ))),
+            other => Err(RegistrationError::StoredCodeUnexpected {
+                column: "when_full",
+                code: other,
+            }),
         }
     }
 }
@@ -274,9 +280,10 @@ impl RetentionFamily {
         match code {
             1 => Ok(Self::Task),
             2 => Ok(Self::Workflow),
-            other => Err(RegistrationError::Database(format!(
-                "unknown retention family code {other}"
-            ))),
+            other => Err(RegistrationError::StoredCodeUnexpected {
+                column: "retention family",
+                code: other,
+            }),
         }
     }
 }
@@ -992,19 +999,136 @@ pub enum RegistrationError {
     )]
     EndHookTargetRunLimitKeyedByInputField { target: HookTargetSpec },
 
+    /// A statement of the registration failed. The transaction committed
+    /// nothing, unless the failure says the outcome is unknown.
     #[error("database error during registry operation: {0}")]
-    Database(String),
+    Statement(StatementFailure),
+
+    /// A column of the registry holds a code outside its closed set.
+    #[error("the registry column `{column}` holds the unknown code {code}")]
+    StoredCodeUnexpected { column: &'static str, code: i16 },
+
+    /// The host name of the worker process is empty or longer than the
+    /// registry stores.
+    #[error("the worker host name has {bytes} bytes; the registry stores 1 to {maximum}")]
+    HostNameInvalid { bytes: usize, maximum: usize },
+
+    /// A registry table has no free id left.
+    #[error("{table}.{column} has no free id left (next={next})")]
+    RegistryIdRangeExhausted {
+        table: String,
+        column: String,
+        next: i64,
+    },
+
+    /// A task or a workflow version names a queue that no worker registered.
+    #[error("referenced queue `{queue_name}` is not registered")]
+    QueueNotRegistered { queue_name: String },
+
+    /// Two workflow declarations have the same name.
+    #[error("duplicate workflow declaration `{workflow_name}`")]
+    WorkflowListedTwice { workflow_name: String },
+
+    /// A queued task declares no queue name.
+    #[error("queued task `{task_name}` must declare queue_name")]
+    QueuedTaskWithoutQueueName { task_name: String },
+
+    /// A queued task declares no execution mode.
+    #[error("queued task `{task_name}` must declare execution_mode")]
+    QueuedTaskWithoutExecutionMode { task_name: String },
+
+    /// A database step task declares a queue name or an execution mode.
+    #[error("database step task `{task_name}` cannot declare queue_name or execution_mode")]
+    DatabaseStepTaskWithQueueOrExecutionMode { task_name: String },
+
+    /// A database step task declares a run limit.
+    #[error("database step task `{task_name}` cannot declare a run_limit")]
+    DatabaseStepTaskWithRunLimit { task_name: String },
+
+    /// A run hook names a task that is not a queued task.
+    #[error("hook target task `{task_name}` must be a queued task")]
+    EndHookTargetNotQueuedTask { task_name: String },
+
+    /// A code schedule names a task that is not a queued task.
+    #[error("schedule `{schedule_name}` task target `{task_name}` must be a queued task")]
+    ScheduleTargetNotQueuedTask {
+        schedule_name: String,
+        task_name: String,
+    },
+
+    /// A schedule of a task has a retention class of another family.
+    #[error("task schedule `{schedule_name}` must use a task retention class")]
+    TaskScheduleRetentionClassNotOfTasks { schedule_name: String },
+
+    /// A schedule of a workflow has a retention class of another family.
+    #[error("workflow schedule `{schedule_name}` must use a workflow retention class")]
+    WorkflowScheduleRetentionClassNotOfWorkflows { schedule_name: String },
+
+    /// A schedule priority is outside the priority range.
+    #[error(
+        "schedule `{schedule_name}` priority {priority} is outside {MIN_PRIORITY}..={MAX_PRIORITY}"
+    )]
+    SchedulePriorityOutOfRange {
+        schedule_name: String,
+        priority: i16,
+    },
+
+    /// A graph version declares observed or sent runs.
+    #[error(
+        "graph workflow `{workflow_name}` version {version} may only declare step_definitions"
+    )]
+    GraphVersionDeclaresObservedOrSentRuns { workflow_name: String, version: i16 },
+
+    /// The registration code broke one of its own invariants.
+    #[error("the registration broke an invariant: {0}")]
+    InvariantBroken(RegistryInvariant),
 }
 
+/// The invariants of the registration code that a value of the registry
+/// types cannot hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RegistryInvariant {
+    /// A queue permit pool was asked for with no queue id.
+    #[error("a queue permit pool requires a queue id")]
+    PermitPoolWithoutQueue,
+    /// A value name was asked for with an owner kind other than a task or a
+    /// workflow.
+    #[error("the value owner kind {code} is neither a task nor a workflow")]
+    ValueOwnerKindUnknown { code: i16 },
+}
+
+/// The name that a statement of the registration transaction has in a
+/// [`StatementFailure`]: the transaction runs its statements on one
+/// connection of the caller, outside the pool's statement runner.
+const REGISTRY_STATEMENT: &str = "registry transaction";
+
 impl From<tokio_postgres::Error> for RegistrationError {
+    /// A server ERROR is a refusal (nothing committed); any other driver
+    /// failure leaves the outcome unknown, because the commit may have run.
     fn from(error: tokio_postgres::Error) -> Self {
-        Self::Database(error.to_string())
+        let failure = match error.as_db_error().cloned() {
+            Some(server) => match error_scope(&server) {
+                ErrorScope::Statement => StatementFailure::StatementRefused {
+                    statement: REGISTRY_STATEMENT,
+                    cause: RefusalCause::Server(Box::new(server)),
+                },
+                ErrorScope::Session => StatementFailure::OutcomeUnknown {
+                    statement: REGISTRY_STATEMENT,
+                    cause: UnknownOutcomeCause::SessionTerminated(Box::new(server)),
+                },
+            },
+            None => StatementFailure::OutcomeUnknown {
+                statement: REGISTRY_STATEMENT,
+                cause: UnknownOutcomeCause::ConnectionLost(error),
+            },
+        };
+        Self::Statement(failure)
     }
 }
 
-impl From<crate::db::StatementFailure> for RegistrationError {
-    fn from(error: crate::db::StatementFailure) -> Self {
-        Self::Database(error.to_string())
+impl From<StatementFailure> for RegistrationError {
+    fn from(error: StatementFailure) -> Self {
+        Self::Statement(error)
     }
 }
 
@@ -1229,31 +1353,29 @@ fn validate_task_declaration(task: &TaskDeclaration) -> Result<(), RegistrationE
     match task.kind {
         TaskKind::Queued => {
             let Some(queue_name) = task.queue_name.as_deref() else {
-                return Err(RegistrationError::InvalidDeclaration(format!(
-                    "queued task `{}` must declare queue_name",
-                    task.name
-                )));
+                return Err(RegistrationError::QueuedTaskWithoutQueueName {
+                    task_name: task.name.clone(),
+                });
             };
             validate_non_empty_text("task queue_name", queue_name, QUEUE_NAME_MAX_BYTES)?;
             if task.execution_mode.is_none() {
-                return Err(RegistrationError::InvalidDeclaration(format!(
-                    "queued task `{}` must declare execution_mode",
-                    task.name
-                )));
+                return Err(RegistrationError::QueuedTaskWithoutExecutionMode {
+                    task_name: task.name.clone(),
+                });
             }
         }
         TaskKind::DatabaseStep => {
             if task.queue_name.is_some() || task.execution_mode.is_some() {
-                return Err(RegistrationError::InvalidDeclaration(format!(
-                    "database step task `{}` cannot declare queue_name or execution_mode",
-                    task.name
-                )));
+                return Err(
+                    RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode {
+                        task_name: task.name.clone(),
+                    },
+                );
             }
             if task.run_limit.is_some() {
-                return Err(RegistrationError::InvalidDeclaration(format!(
-                    "database step task `{}` cannot declare a run_limit",
-                    task.name
-                )));
+                return Err(RegistrationError::DatabaseStepTaskWithRunLimit {
+                    task_name: task.name.clone(),
+                });
             }
         }
     }
@@ -1275,11 +1397,13 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         return Err(RegistrationError::ClusterCapWithPrefetch);
     }
 
-    validate_non_empty_text(
-        "worker hostname",
-        &req.worker.hostname,
-        REGISTRY_NAME_MAX_BYTES,
-    )?;
+    let host_name_bytes = req.worker.hostname.len();
+    if host_name_bytes == 0 || host_name_bytes > REGISTRY_NAME_MAX_BYTES {
+        return Err(RegistrationError::HostNameInvalid {
+            bytes: host_name_bytes,
+            maximum: REGISTRY_NAME_MAX_BYTES,
+        });
+    }
     validate_non_empty_text(
         "worker process_name",
         &req.worker.process_name,
@@ -1363,10 +1487,9 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     for wf in &req.workflows {
         validate_non_empty_text("workflow name", &wf.name, REGISTRY_NAME_MAX_BYTES)?;
         if workflow_forms.insert(wf.name.as_str(), wf.form).is_some() {
-            return Err(RegistrationError::InvalidDeclaration(format!(
-                "duplicate workflow declaration `{}`",
-                wf.name
-            )));
+            return Err(RegistrationError::WorkflowListedTwice {
+                workflow_name: wf.name.clone(),
+            });
         }
         let mut sig_names = HashSet::new();
         for sig in &wf.signals {
@@ -1527,13 +1650,17 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
             } => {
                 validate_non_empty_text("schedule task_name", task_name, REGISTRY_NAME_MAX_BYTES)?;
                 if sched.retention_class.family != RetentionFamily::Task {
-                    return Err(RegistrationError::InvalidDeclaration(format!(
-                        "task schedule `{}` must use a task retention class",
-                        sched.name
-                    )));
+                    return Err(RegistrationError::TaskScheduleRetentionClassNotOfTasks {
+                        schedule_name: sched.name.clone(),
+                    });
                 }
-                if let Some(p) = priority {
-                    validate_priority("schedule", *p)?;
+                if let Some(priority) = priority {
+                    if !(MIN_PRIORITY..=MAX_PRIORITY).contains(priority) {
+                        return Err(RegistrationError::SchedulePriorityOutOfRange {
+                            schedule_name: sched.name.clone(),
+                            priority: *priority,
+                        });
+                    }
                 }
                 if let Some(d) = deadline_after {
                     let _ = duration_to_micros("schedule deadline_after", *d)?;
@@ -1546,10 +1673,11 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     REGISTRY_NAME_MAX_BYTES,
                 )?;
                 if sched.retention_class.family != RetentionFamily::Workflow {
-                    return Err(RegistrationError::InvalidDeclaration(format!(
-                        "workflow schedule `{}` must use a workflow retention class",
-                        sched.name
-                    )));
+                    return Err(
+                        RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows {
+                            schedule_name: sched.name.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -1584,10 +1712,10 @@ async fn next_smallint_id(
 ) -> Result<i16, RegistrationError> {
     let sql = format!("SELECT COALESCE(MAX({column})::integer, 0) + 1 FROM horsies.{table}");
     let next: i32 = tx.query_one(&sql, &[]).await?.get(0);
-    i16::try_from(next).map_err(|_| {
-        RegistrationError::InvalidDeclaration(format!(
-            "{table}.{column} exhausted smallint range (next={next})"
-        ))
+    i16::try_from(next).map_err(|_| RegistrationError::RegistryIdRangeExhausted {
+        table: table.to_owned(),
+        column: column.to_owned(),
+        next: i64::from(next),
     })
 }
 
@@ -1598,10 +1726,10 @@ async fn next_int_id(
 ) -> Result<i32, RegistrationError> {
     let sql = format!("SELECT COALESCE(MAX({column})::bigint, 0) + 1 FROM horsies.{table}");
     let next: i64 = tx.query_one(&sql, &[]).await?.get(0);
-    i32::try_from(next).map_err(|_| {
-        RegistrationError::InvalidDeclaration(format!(
-            "{table}.{column} exhausted integer range (next={next})"
-        ))
+    i32::try_from(next).map_err(|_| RegistrationError::RegistryIdRangeExhausted {
+        table: table.to_owned(),
+        column: column.to_owned(),
+        next,
     })
 }
 
@@ -1666,11 +1794,9 @@ async fn ensure_permit_pool(
     let stripe_count = resolve_stripe_count("permit pool", permit_limit, configured_stripes)?;
     let existing = match kind {
         PermitPoolKind::Queue => {
-            let qid = queue_id.ok_or_else(|| {
-                RegistrationError::InvalidDeclaration(
-                    "queue permit pool requires queue_id".to_owned(),
-                )
-            })?;
+            let qid = queue_id.ok_or(RegistrationError::InvariantBroken(
+                RegistryInvariant::PermitPoolWithoutQueue,
+            ))?;
             tx.query_opt(
                 "SELECT pool_id, permit_limit, stripe_count \
                  FROM horsies.horsies_queue_permit_pools \
@@ -1921,9 +2047,9 @@ async fn lookup_queue_id(
         )
         .await?
     else {
-        return Err(RegistrationError::InvalidDeclaration(format!(
-            "referenced queue `{queue_name}` is not registered"
-        )));
+        return Err(RegistrationError::QueueNotRegistered {
+            queue_name: queue_name.to_owned(),
+        });
     };
     Ok(row.get(0))
 }
@@ -2210,9 +2336,9 @@ async fn ensure_value_name(
             .await?
         }
         other => {
-            return Err(RegistrationError::InvalidDeclaration(format!(
-                "invalid value owner_kind {other}"
-            )));
+            return Err(RegistrationError::InvariantBroken(
+                RegistryInvariant::ValueOwnerKindUnknown { code: other },
+            ));
         }
     };
     match existing {
@@ -2245,9 +2371,9 @@ async fn hook_target_key(
         } => {
             let (task_name_id, task_kind) = lookup_task_info(tx, task_name).await?;
             if task_kind != TaskKind::Queued {
-                return Err(RegistrationError::InvalidDeclaration(format!(
-                    "hook target task `{task_name}` must be a queued task"
-                )));
+                return Err(RegistrationError::EndHookTargetNotQueuedTask {
+                    task_name: task_name.clone(),
+                });
             }
             let stored = deadline.stored().map_err(|cause| {
                 RegistrationError::InvalidDeclaration(format!(
@@ -2870,10 +2996,10 @@ async fn register_worker_in_tx(
         if workflow_form == WorkflowForm::Graph
             && (!wv.observed_definitions.is_empty() || !wv.sent_definitions.is_empty())
         {
-            return Err(RegistrationError::InvalidDeclaration(format!(
-                "graph workflow `{}` version {} may only declare step_definitions",
-                wv.workflow_name, wv.version
-            )));
+            return Err(RegistrationError::GraphVersionDeclaresObservedOrSentRuns {
+                workflow_name: wv.workflow_name.clone(),
+                version: wv.version,
+            });
         }
         check_segment_limit_form(wv, workflow_form)?;
         let wake_up_queue_id = lookup_queue_id(tx, &wv.wake_up_queue, &ids.queues).await?;
@@ -3215,10 +3341,10 @@ async fn register_worker_in_tx(
             } => {
                 let (tid, tkind) = lookup_task_info(tx, task_name).await?;
                 if tkind != TaskKind::Queued {
-                    return Err(RegistrationError::InvalidDeclaration(format!(
-                        "schedule `{}` task target `{task_name}` must be a queued task",
-                        sched.name
-                    )));
+                    return Err(RegistrationError::ScheduleTargetNotQueuedTask {
+                        schedule_name: sched.name.clone(),
+                        task_name: task_name.clone(),
+                    });
                 }
                 let deadline_us = match deadline_after {
                     Some(d) => Some(duration_to_micros("schedule deadline_after", *d)?),
@@ -3375,7 +3501,7 @@ async fn register_worker_in_tx(
 ///
 /// Errors: [`RegistrationError::WorkerNotRegistered`] (no row),
 /// [`RegistrationError::WorkerNotLive`] (`dead_at` set),
-/// [`RegistrationError::Database`].
+/// [`RegistrationError::Statement`].
 async fn ensure_worker_is_live(
     tx: &Transaction<'_>,
     worker_id: i32,
