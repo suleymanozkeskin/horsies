@@ -200,8 +200,7 @@ pub use child_frames::{
     IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
     ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
-    WakeUpStuckFrame,
+    ShortageErrno, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{

@@ -269,7 +269,14 @@ mod tests {
     /// and `::test_a_profile_with_no_children_resolves_to_the_floor`.
     #[test]
     fn the_parent_pool_follows_every_seat_of_the_worker() {
-        for (count, connections) in [(0, 13), (1, 13), (130, 13), (131, 14), (200, 20), (1000, 20)] {
+        for (count, connections) in [
+            (0, 13),
+            (1, 13),
+            (130, 13),
+            (131, 14),
+            (200, 20),
+            (1000, 20),
+        ] {
             assert_eq!(
                 parent_pool_connections(count).get(),
                 connections,

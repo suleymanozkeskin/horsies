@@ -204,7 +204,8 @@ pub(super) async fn registration_findings(
                 incident_record_days: column(row, &CLUSTER_REGISTRATION, "incident_record_days")?,
                 request_record_days: column(row, &CLUSTER_REGISTRATION, "request_record_days")?,
                 batches_at_once: column(row, &CLUSTER_REGISTRATION, "batches_at_once")?,
-                lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                lock_entries_for_other_apps:
+                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
             registered_by: column(row, &CLUSTER_REGISTRATION, "registered_by")?,
         };
