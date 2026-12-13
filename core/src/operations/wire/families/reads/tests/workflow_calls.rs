@@ -15,7 +15,7 @@ use super::support::{id_text, invalid_call_of, publishes_one, WorkflowWorld};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
 
 /// The arguments of a page read of `run`: `size` items after `after`.
-fn page_of(run: uuid::Uuid, size: i64, after: Value) -> Value {
+fn page_of(run: uuid::Uuid, size: i64, after: &Value) -> Value {
     json!({
         "run": id_text(run),
         "expected": null,
@@ -82,7 +82,7 @@ async fn a_workflow_published_value_crosses_in_a_value_slot_with_its_publish_cou
 async fn a_steps_page_crosses_its_steps_and_a_cursor_text_that_reads_the_next_page() {
     let world = WorkflowWorld::new().await;
     let id = world.ended_graph_run().await;
-    let (first, _values) = answered(world.call("read_steps", page_of(id, 2, json!(null))).await);
+    let (first, _values) = answered(world.call("read_steps", page_of(id, 2, &json!(null))).await);
     let items = first["items"].as_array().expect("a list");
     assert_eq!(items.len(), 2, "{first}");
     assert_eq!(items[0]["step_seq"], 0);
@@ -93,7 +93,7 @@ async fn a_steps_page_crosses_its_steps_and_a_cursor_text_that_reads_the_next_pa
     assert!(cursor.starts_with("pc_"), "{cursor}");
     let (second, _values) = answered(
         world
-            .call("read_steps", page_of(id, 2, json!(cursor)))
+            .call("read_steps", page_of(id, 2, &json!(cursor)))
             .await,
     );
     let items = second["items"].as_array().expect("a list");
@@ -112,7 +112,7 @@ async fn a_page_size_outside_one_to_the_page_maximum_is_a_count_out_of_range_of_
         ("read_steps", 1_001),
         ("read_history", 0),
     ] {
-        let reply = world.call(op, page_of(id, size, json!(null))).await;
+        let reply = world.call(op, page_of(id, size, &json!(null))).await;
         let (code, field) = invalid_call_of(&refused(reply));
         assert_eq!(
             (code.as_str(), field.as_str()),
@@ -196,7 +196,7 @@ async fn a_history_page_crosses_the_events_of_the_run_in_order() {
     let id = world.ended_graph_run().await;
     let (answer, _values) = answered(
         world
-            .call("read_history", page_of(id, 1_000, json!(null)))
+            .call("read_history", page_of(id, 1_000, &json!(null)))
             .await,
     );
     let items = answer["items"].as_array().expect("a list");
@@ -226,10 +226,10 @@ async fn a_history_page_crosses_the_events_of_the_run_in_order() {
 async fn a_history_read_given_a_cursor_of_the_steps_is_a_cursor_of_another_list_of_after() {
     let world = WorkflowWorld::new().await;
     let id = world.ended_graph_run().await;
-    let (steps, _values) = answered(world.call("read_steps", page_of(id, 1, json!(null))).await);
+    let (steps, _values) = answered(world.call("read_steps", page_of(id, 1, &json!(null))).await);
     let cursor = steps["next"].clone();
     assert!(cursor.is_string(), "{steps}");
-    let reply = world.call("read_history", page_of(id, 10, cursor)).await;
+    let reply = world.call("read_history", page_of(id, 10, &cursor)).await;
     let (code, field) = invalid_call_of(&refused(reply));
     assert_eq!(
         (code.as_str(), field.as_str()),

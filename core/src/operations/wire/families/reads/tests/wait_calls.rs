@@ -143,7 +143,7 @@ async fn a_reply_wait_crosses_the_state_of_the_receiver_when_its_bound_passes() 
 
 /// The arguments of each wait, with the bound `max_wait`. The waits are refused
 /// before any read, so the ids name no run.
-fn every_wait(max_wait: Value) -> Vec<(&'static str, Value)> {
+fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
     let run = id_text(uuid::Uuid::nil());
     let token = ChangeTokenText(
         ChangeToken::of_state_change_seq(uuid::Uuid::nil(), 1)
@@ -193,7 +193,7 @@ fn every_wait(max_wait: Value) -> Vec<(&'static str, Value)> {
 async fn every_wait_refuses_a_bound_of_zero_or_below_as_a_duration_out_of_range_of_max_wait() {
     let fixture = WireFixture::new().await;
     for max_wait in [json!(0), json!(-1)] {
-        for (op, args) in every_wait(max_wait.clone()) {
+        for (op, args) in every_wait(&max_wait) {
             let (code, field) = invalid_call_of(&refused(fixture.call(op, args, &[]).await));
             assert_eq!(
                 (code.as_str(), field.as_str()),
