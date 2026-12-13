@@ -424,7 +424,7 @@ async fn record_begin_replays_a_recorded_value_and_asks_for_no_compute() {
                     RecordBegun::ComputeNow(slot) => {
                         computes.fetch_add(1, Ordering::SeqCst);
                         let between = ctx.now().await;
-                        assert!(matches!(between, Err(DurableBodyError::InvalidCall(_))));
+                        assert!(matches!(between, Err(DurableBodyError::Quarantine(_))));
                         let _stored = ctx
                             .record_finish(slot, RecordComputed::Value(b"\"v\"".to_vec()))
                             .await?;

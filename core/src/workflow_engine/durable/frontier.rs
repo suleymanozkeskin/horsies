@@ -4104,13 +4104,7 @@ impl DurableContext {
         op: &DurableReplayOp,
     ) -> Result<ReplayDecision, DurableBodyError> {
         if self.pending_record.is_some() {
-            crate::refusal::HorsiesDefect {
-                subject: crate::refusal::DefectSubject::Component(
-                    crate::refusal::CoreComponent::DurableContext,
-                ),
-                cause: crate::refusal::DefectCause::DurableContextCallWhileAnotherRuns,
-            }
-            .raise();
+            return Err(crate::host::CallWhileAnotherRuns.body_error());
         }
         let advanced = self.cursor.advance(op);
         if self.dry_replay {

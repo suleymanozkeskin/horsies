@@ -103,10 +103,11 @@ pub enum InvalidDurableCall {
     EndHookDeadlineRefused { detail: String },
     /// A value that the wire of the call refused, with the code and the
     /// argument that the wire names.
-    #[error("{detail}")]
+    #[error("{detail} ({})", code.as_str())]
     WireValueRefused {
         code: InvalidCallCode,
-        field: CallField,
+        /// The argument that the wire names, when it names one.
+        field: Option<CallField>,
         detail: String,
     },
     // The causes below have no v9 code yet.
@@ -190,7 +191,12 @@ impl InvalidDurableCall {
             Self::EndHookDeadlineRefused { .. } => {
                 coded(InvalidCallCode::DurationOutOfRange, CallField::EndHooks)
             }
-            Self::WireValueRefused { code, field, .. } => coded(*code, *field),
+            Self::WireValueRefused {
+                code,
+                field: Some(field),
+                ..
+            } => coded(*code, *field),
+            Self::WireValueRefused { field: None, .. } => V9Code::NotInV9,
             Self::StepHandleNotInSegment { .. }
             | Self::RunLimitKeyMissingAtRun { .. }
             | Self::DeclaredErrorCodeRefused(_)
@@ -388,7 +394,7 @@ mod tests {
             (
                 InvalidDurableCall::WireValueRefused {
                     code: InvalidCallCode::NameInvalid,
-                    field: CallField::Name,
+                    field: Some(CallField::Name),
                     detail: String::new(),
                 },
                 coded(InvalidCallCode::NameInvalid, CallField::Name),

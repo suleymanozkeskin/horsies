@@ -178,21 +178,13 @@ fn reply_of_unread(unread: CallUnread) -> ContextReply {
             meta_path(&shape.path),
             shape.cause.words()
         ))),
-        CallUnread::Value(refused) => match refused.field {
-            Some(field) => ContextReply::Failed(DurableBodyError::InvalidCall(
-                InvalidDurableCall::WireValueRefused {
-                    code: refused.code,
-                    field,
-                    detail: meta_path(&refused.detail),
-                },
-            )),
-            None => ContextReply::Defect(HorsiesDefect {
-                subject: DefectSubject::Component(CoreComponent::DurableContext),
-                cause: DefectCause::ContractBroken {
-                    what: ContractDefect::WireValueRefusedWithoutField,
-                },
-            }),
-        },
+        CallUnread::Value(refused) => ContextReply::Failed(DurableBodyError::InvalidCall(
+            InvalidDurableCall::WireValueRefused {
+                code: refused.code,
+                field: refused.field,
+                detail: meta_path(&refused.detail),
+            },
+        )),
         CallUnread::RecordSlotNotHeld { number } => ContextReply::Defect(shape_defect(&format!(
             "{META_PATH}.slot (no record begin of this body holds the slot {number})"
         ))),
