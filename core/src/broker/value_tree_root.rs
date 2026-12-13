@@ -114,10 +114,101 @@ async fn class_meta_on(
     })
 }
 
+/// The answer of the read of the tree facts of one task run.
+enum FactsRead {
+    Facts(TaskRunTreeFacts),
+    RunMissing,
+    LeafMissing { leaf_name: String },
+}
+
+/// Reads the tree facts of the task run row on `conn`, in the leaf `task_runs_leaf`.
+async fn read_tree_facts_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    task_runs_leaf: &str,
+    deadline: WorkDeadline,
+) -> Result<FactsRead, BrokerError> {
+    let rows = match query_unnamed_on(
+        conn,
+        log,
+        TASK_RUN_TREE_FACTS_STATEMENT,
+        &task_run_tree_facts_sql(task_runs_leaf),
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            return Ok(FactsRead::LeafMissing {
+                leaf_name: task_runs_leaf.to_owned(),
+            });
+        }
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    let Some(row) = rows.first() else {
+        return Ok(FactsRead::RunMissing);
+    };
+    Ok(FactsRead::Facts(TaskRunTreeFacts {
+        workflow_run_id: decode_uuid_option(row, TASK_RUN_TREE_FACTS_STATEMENT, "workflow_run_id")?,
+        rerun_root_task_run_id: decode_uuid_option(
+            row,
+            TASK_RUN_TREE_FACTS_STATEMENT,
+            "rerun_root_task_run_id",
+        )?,
+    }))
+}
+
+/// The answer of the read of the root of one owning workflow run.
+enum OwnerRootRead {
+    Root(Option<Uuid>),
+    OwnerMissing,
+    LeafMissing { leaf_name: String },
+}
+
+/// Reads the root of the workflow run `workflow_run_id` on `conn`, in the leaf
+/// `workflow_runs_leaf`.
+async fn read_owner_root_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    workflow_runs_leaf: &str,
+    deadline: WorkDeadline,
+) -> Result<OwnerRootRead, BrokerError> {
+    let rows = match query_unnamed_on(
+        conn,
+        log,
+        WORKFLOW_RUN_ROOT_STATEMENT,
+        &workflow_run_root_sql(workflow_runs_leaf),
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&workflow_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            return Ok(OwnerRootRead::LeafMissing {
+                leaf_name: workflow_runs_leaf.to_owned(),
+            });
+        }
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    let Some(row) = rows.first() else {
+        return Ok(OwnerRootRead::OwnerMissing);
+    };
+    let root = decode_uuid_option(row, WORKFLOW_RUN_ROOT_STATEMENT, "root_workflow_run_id")?;
+    Ok(OwnerRootRead::Root(root))
+}
+
 /// Reads the codec root of one task run on `conn`: its task run row, then,
 /// for a run that a workflow run owns, the row of that workflow run.
 ///
-/// Read only. It reads at most three statements and no more. It never
+/// Read only. It reads at most two statements and no more. It never
 /// answers with the owning workflow run as the root.
 pub(crate) async fn read_task_run_tree_root_on(
     conn: &mut PooledConnection,
@@ -129,35 +220,19 @@ pub(crate) async fn read_task_run_tree_root_on(
     let meta = class_meta_on(conn, log, retention_class_id, deadline).await?;
     let task_runs_leaf =
         retention_leaf_name("horsies_task_runs", task_run_id, retention_class_id, meta)?;
-    let rows = match query_unnamed_on(
+    let facts = match read_tree_facts_on(
         conn,
         log,
-        TASK_RUN_TREE_FACTS_STATEMENT,
-        &task_run_tree_facts_sql(&task_runs_leaf),
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&task_run_id, &retention_class_id],
+        task_run_id,
+        retention_class_id,
+        &task_runs_leaf,
         deadline,
     )
-    .await
+    .await?
     {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            return Ok(TreeRootRead::LeafMissing {
-                leaf_name: task_runs_leaf,
-            });
-        }
-        Err(failure) => return Err(BrokerError::from(failure)),
-    };
-    let Some(row) = rows.first() else {
-        return Ok(TreeRootRead::RunMissing);
-    };
-    let facts = TaskRunTreeFacts {
-        workflow_run_id: decode_uuid_option(row, TASK_RUN_TREE_FACTS_STATEMENT, "workflow_run_id")?,
-        rerun_root_task_run_id: decode_uuid_option(
-            row,
-            TASK_RUN_TREE_FACTS_STATEMENT,
-            "rerun_root_task_run_id",
-        )?,
+        FactsRead::Facts(facts) => facts,
+        FactsRead::RunMissing => return Ok(TreeRootRead::RunMissing),
+        FactsRead::LeafMissing { leaf_name } => return Ok(TreeRootRead::LeafMissing { leaf_name }),
     };
     let Some(workflow_run_id) = facts.workflow_run_id else {
         return Ok(TreeRootRead::Root(root_of_task_run(
@@ -172,38 +247,24 @@ pub(crate) async fn read_task_run_tree_root_on(
         retention_class_id,
         meta,
     )?;
-    let owner_rows = match query_unnamed_on(
+    match read_owner_root_on(
         conn,
         log,
-        WORKFLOW_RUN_ROOT_STATEMENT,
-        &workflow_run_root_sql(&workflow_runs_leaf),
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&workflow_run_id, &retention_class_id],
+        workflow_run_id,
+        retention_class_id,
+        &workflow_runs_leaf,
         deadline,
     )
-    .await
+    .await?
     {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            return Ok(TreeRootRead::LeafMissing {
-                leaf_name: workflow_runs_leaf,
-            });
-        }
-        Err(failure) => return Err(BrokerError::from(failure)),
-    };
-    let Some(owner_row) = owner_rows.first() else {
-        return Ok(TreeRootRead::OwnerMissing { workflow_run_id });
-    };
-    let owner_root = decode_uuid_option(
-        owner_row,
-        WORKFLOW_RUN_ROOT_STATEMENT,
-        "root_workflow_run_id",
-    )?;
-    Ok(TreeRootRead::Root(root_of_task_run(
-        task_run_id,
-        facts,
-        owner_root,
-    )))
+        OwnerRootRead::Root(owner_root) => Ok(TreeRootRead::Root(root_of_task_run(
+            task_run_id,
+            facts,
+            owner_root,
+        ))),
+        OwnerRootRead::OwnerMissing => Ok(TreeRootRead::OwnerMissing { workflow_run_id }),
+        OwnerRootRead::LeafMissing { leaf_name } => Ok(TreeRootRead::LeafMissing { leaf_name }),
+    }
 }
 
 /// The answer of [`codec_root_of_task_run_on`].
