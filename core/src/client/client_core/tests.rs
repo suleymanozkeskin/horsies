@@ -1,0 +1,946 @@
+//! The handle of a client against PostgreSQL: the lazy connect (one attempt
+//! for every waiting call, no kept failure, a bound of the call itself), the
+//! schema refusals of an app, close in each stage, the guards, the turned-off
+//! sends and starts, and the notice handlers.
+
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::join_all;
+use futures::FutureExt;
+
+use super::*;
+use crate::broker::migrations::install_lock_key;
+use crate::broker::PoolProfile;
+use crate::client::{
+    ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread, LogFormat,
+    MetricsPort, OtlpEndpoint, TelemetrySettings,
+};
+use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::history::rerun::{CallerResult, CallerStatement, SqlStateOf};
+use crate::core::PostgresConfig;
+use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
+use crate::operations::{sealed, CallCopy, CallOrigin, LostReplyRepair, OperationFuture};
+use crate::refusal::{RefusalCode, SubjectTarget};
+use crate::broker::registries::ClusterSettingsDeclaration;
+use crate::test_support::TestDatabase;
+use crate::worker::executor::child_host::ChildStartHook;
+use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use crate::worker_manifest::SchedulerChoice;
+
+/// The refusals that the test operations may answer: the refusals of a
+/// connect, and the refusal of turned-off sends and starts.
+const CONNECT_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::DatabaseSchemaObjectMissing,
+    RefusalCode::DatabaseOfOtherClientFamily,
+    RefusalCode::DatabaseSchemaNewerThanClient,
+    RefusalCode::DatabaseLockWaitTimedOut,
+    RefusalCode::DatabasePoolWaitTimedOut,
+    RefusalCode::DatabaseUnreachable,
+    RefusalCode::SendsAndStartsTurnedOff,
+];
+
+/// The most connections of a client of [`small_config`]: its pool.
+const SMALL_POOL: i64 = 4;
+
+pub(crate) fn small_config(url: &str) -> PostgresConfig {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_size = 4;
+    config.max_overflow = 0;
+    config.pool_timeout_seconds = 5;
+    config
+}
+
+pub(crate) fn empty_definitions() -> AppDefinitions {
+    AppDefinitions {
+        retention_classes: Vec::new(),
+        error_codes: Vec::new(),
+        run_limits: Vec::new(),
+        tasks: Vec::new(),
+        workflows: Vec::new(),
+        workflow_versions: Vec::new(),
+        code_schedules: Vec::new(),
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 8_388_608,
+            cluster_cap: None,
+            cluster_cap_stripes: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 30,
+            request_record_days: 1,
+            batches_at_once: 4,
+        },
+    }
+}
+
+pub(crate) fn app_code() -> AppCode {
+    AppCode::new(AppCodeParts {
+        tasks: crate::core::TaskRegistry::new(),
+        database_steps: BTreeMap::new(),
+        workflows: WorkflowCode::new(),
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    })
+}
+
+pub(crate) fn checked_on(config: PostgresConfig, sends: SendsAndStarts, worker: WorkerChoice) -> CheckedClient {
+    let data = ClientConfigData {
+        database: config.clone(),
+        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
+            .expect("no app database is a valid set"),
+        worker,
+        scheduler: SchedulerChoice::NoScheduler,
+        telemetry: TelemetrySettings {
+            logs: LogFormat::Text,
+            metrics: MetricsPort::Off,
+            otlp_trace: OtlpEndpoint::Off,
+        },
+        codec: AppCodec::PlainValues,
+        sends_and_starts: sends,
+    };
+    let connect = ConnectInputs::parse(config, PoolProfile::Producer)
+        .expect("the settings of the test parse");
+    CheckedClient::for_test(
+        ClientFamily::Rust,
+        ClientConfig::of_checked(data, connect),
+        empty_definitions(),
+        app_code(),
+    )
+}
+
+fn client_on(url: &str) -> ClientCore {
+    ClientCore::create(checked_on(
+        small_config(url),
+        SendsAndStarts::Allowed,
+        WorkerChoice::NoWorker,
+    ))
+}
+
+// ---- Test operations ----
+
+macro_rules! probe_operation {
+    ($name:ident, $call:expr) => {
+        /// A call that answers the address of the connection that it ran on.
+        struct $name;
+
+        impl sealed::Sealed for $name {}
+
+        impl CoreOperation for $name {
+            const CALL: CallName = $call;
+            const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+            type Answer = usize;
+
+            fn target(&self) -> SubjectTarget {
+                SubjectTarget::NoTarget
+            }
+
+            fn lost_reply(&self) -> LostReplyRepair {
+                LostReplyRepair::ReadOnly
+            }
+
+            fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, usize> {
+                let address = std::ptr::from_ref(on) as usize;
+                Box::pin(async move { Ok(address) })
+            }
+        }
+    };
+}
+
+probe_operation!(ProbeWait, CallName::Wait);
+probe_operation!(ProbeSend, CallName::Send);
+probe_operation!(ProbeSendBatch, CallName::SendBatch);
+probe_operation!(ProbeStart, CallName::Start);
+probe_operation!(ProbeStartBatch, CallName::StartBatch);
+probe_operation!(ProbeSignalOrStart, CallName::SignalOrStart);
+probe_operation!(ProbeRerun, CallName::Rerun);
+
+macro_rules! probe_caller_operation {
+    ($name:ident, $call:expr) => {
+        /// A call in the caller's transaction that answers nothing.
+        struct $name;
+
+        impl sealed::Sealed for $name {}
+
+        impl CallerOperation for $name {
+            const CALL: CallName = $call;
+            const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+            type Answer = ();
+
+            fn target(&self) -> SubjectTarget {
+                SubjectTarget::NoTarget
+            }
+
+            fn apply<'a, T: CallerTransaction>(
+                self,
+                _on: &'a Connected,
+                _caller: &'a mut T,
+            ) -> OperationFuture<'a, ()> {
+                Box::pin(async move { Ok(()) })
+            }
+        }
+    };
+}
+
+probe_caller_operation!(CallerSend, CallName::Send);
+probe_caller_operation!(CallerSendBatch, CallName::SendBatch);
+probe_caller_operation!(CallerStart, CallName::Start);
+probe_caller_operation!(CallerStartBatch, CallName::StartBatch);
+probe_caller_operation!(CallerSignalOrStart, CallName::SignalOrStart);
+probe_caller_operation!(CallerRerun, CallName::Rerun);
+probe_caller_operation!(CallerWait, CallName::Wait);
+
+/// A caller transaction that no statement reaches.
+struct NoStatements;
+
+#[derive(Debug, thiserror::Error)]
+#[error("no statement runs on this transaction")]
+struct NoStatementsRan;
+
+impl CallerTransaction for NoStatements {
+    type Error = NoStatementsRan;
+
+    async fn run(&mut self, _statement: &CallerStatement) -> Result<CallerResult, NoStatementsRan> {
+        Err(NoStatementsRan)
+    }
+
+    fn sql_state(_error: &NoStatementsRan) -> SqlStateOf {
+        SqlStateOf::NotADatabaseError
+    }
+}
+
+/// A wait that ends when `close` cancels the calls of its client, as the
+/// waits of the operation families do.
+struct WaitsForClose;
+
+impl sealed::Sealed for WaitsForClose {}
+
+impl CoreOperation for WaitsForClose {
+    const CALL: CallName = CallName::Wait;
+    const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+    type Answer = ();
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            on.calls().cancelled().await;
+            Err(Failure::Defect(HorsiesDefect {
+                subject: DefectSubject::Call(CallName::Wait),
+                cause: DefectCause::ClientClosedDuringCall,
+            }))
+        })
+    }
+}
+
+/// A write that holds the close of the pools until it ends.
+struct SlowWrite {
+    ended: Arc<AtomicBool>,
+}
+
+impl sealed::Sealed for SlowWrite {}
+
+impl CoreOperation for SlowWrite {
+    const CALL: CallName = CallName::Send;
+    const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+    type Answer = ();
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            let ConnectedScope::Client(connection) = on.scope() else {
+                panic!("a client scope");
+            };
+            let (_pools, _write) = connection
+                .core()
+                .pools_for_write()
+                .expect("the pools of a connected client open");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            self.ended.store(true, Ordering::Release);
+            Ok(())
+        })
+    }
+}
+
+// ---- Helpers ----
+
+/// The defect that a call raised, or `None` when it did not panic.
+async fn defect_of<F, A>(call: F) -> Option<HorsiesDefect>
+where
+    F: std::future::Future<Output = A>,
+{
+    match AssertUnwindSafe(call).catch_unwind().await {
+        Ok(_answered) => None,
+        Err(payload) => Some(crate::refusal::defect_of_panic(
+            payload,
+            DefectSubject::Component(CoreComponent::ClientHandle),
+        )),
+    }
+}
+
+/// The server connections to the database of `database` other than the
+/// connection of the test itself.
+async fn other_backends(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .expect("count the backends")
+        .get(0)
+}
+
+/// A session that holds the install lock in exclusive mode until `release`.
+struct InstallLockHolder {
+    session: tokio_postgres::Client,
+}
+
+impl InstallLockHolder {
+    async fn take(database: &TestDatabase) -> InstallLockHolder {
+        let session = database.connect().await;
+        session
+            .query_one("SELECT pg_advisory_lock($1)", &[&install_lock_key()])
+            .await
+            .expect("hold the install lock");
+        InstallLockHolder { session }
+    }
+
+    async fn release(self) {
+        self.session
+            .query_one("SELECT pg_advisory_unlock($1)", &[&install_lock_key()])
+            .await
+            .expect("release the install lock");
+    }
+}
+
+fn is_connecting(client: &ClientCore) -> bool {
+    matches!(&*client.shared.stage.lock(), ClientStage::Connecting(_))
+}
+
+fn is_connected(client: &ClientCore) -> bool {
+    matches!(&*client.shared.stage.lock(), ClientStage::Connected(_))
+}
+
+fn is_not_connected(client: &ClientCore) -> bool {
+    matches!(&*client.shared.stage.lock(), ClientStage::NotConnected)
+}
+
+/// Polls `reached` every 20 ms until it holds, for at most 20 s.
+async fn until(what: &str, mut reached: impl FnMut() -> bool) {
+    let waited = tokio::time::timeout(Duration::from_secs(20), async {
+        while !reached() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "{what} within 20 s");
+}
+
+// ---- The lazy connect ----
+
+#[tokio::test]
+async fn a_first_call_connects_and_a_later_call_runs_on_the_same_connection() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    assert!(is_not_connected(&client));
+
+    let first = client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    let second = client.run(ProbeWait, CallForm::Async).await.expect("runs");
+
+    assert_eq!(first, second);
+    assert!(is_connected(&client));
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn fifty_concurrent_first_calls_run_one_connect() {
+    let database = TestDatabase::create().await;
+    let client = Arc::new(client_on(database.url()));
+
+    let answers = join_all((0..50).map(|_| {
+        let client = Arc::clone(&client);
+        async move { client.run(ProbeWait, CallForm::Async).await }
+    }))
+    .await;
+
+    let addresses: Vec<usize> = answers
+        .into_iter()
+        .map(|answer| answer.expect("every call connects"))
+        .collect();
+    assert!(addresses.windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(
+        other_backends(&database).await <= SMALL_POOL,
+        "one connect holds the connections of one pool"
+    );
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_first_caller_that_drops_its_future_does_not_stop_the_connect() {
+    let database = TestDatabase::create().await;
+    let holder = InstallLockHolder::take(&database).await;
+    let client = Arc::new(client_on(database.url()));
+
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(300),
+        client.run(ProbeWait, CallForm::Async),
+    )
+    .await;
+    assert!(dropped.is_err(), "the connect waits for the install lock");
+    assert!(is_connecting(&client), "the connect goes on");
+    holder.release().await;
+
+    until("the connect ends", || is_connected(&client)).await;
+    let answer = client.run(ProbeWait, CallForm::Async).await;
+    assert!(answer.is_ok());
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_connects_again() {
+    let database = TestDatabase::create().await;
+    let holder = InstallLockHolder::take(&database).await;
+    let mut config = small_config(database.url());
+    config.pool_timeout_seconds = 1;
+    let client = Arc::new(ClientCore::create(checked_on(
+        config,
+        SendsAndStarts::Allowed,
+        WorkerChoice::NoWorker,
+    )));
+
+    let answers = join_all((0..3).map(|_| {
+        let client = Arc::clone(&client);
+        async move { client.run(ProbeWait, CallForm::Async).await }
+    }))
+    .await;
+
+    for answer in answers {
+        let refusal = answer.expect_err("the install lock is held past the wait");
+        assert_eq!(refusal.code(), RefusalCode::DatabaseLockWaitTimedOut);
+        assert_eq!(refusal.subject.call, CallName::Wait);
+    }
+    assert!(is_not_connected(&client), "a failed connect is not kept");
+    holder.release().await;
+    let again = client.run(ProbeWait, CallForm::Async).await;
+    assert!(again.is_ok(), "{again:?}");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_call_with_its_own_bound_shorter_than_the_connect_answers_pool_wait_timed_out_at_its_bound(
+) {
+    let database = TestDatabase::create().await;
+    let holder = InstallLockHolder::take(&database).await;
+    let client = client_on(database.url());
+
+    let begun = Instant::now();
+    let refused = client
+        .run_waiting(
+            ProbeWait,
+            CallForm::Async,
+            ConnectWait::UpTo(Duration::from_millis(300)),
+        )
+        .await
+        .expect_err("the connect is slower than the bound");
+
+    assert_eq!(refused.code(), RefusalCode::DatabasePoolWaitTimedOut);
+    assert!(begun.elapsed() < Duration::from_secs(3));
+    assert!(is_connecting(&client), "the connect goes on for the others");
+    holder.release().await;
+    let answer = client.run(ProbeWait, CallForm::Async).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+// ---- The admission of an app ----
+
+#[tokio::test]
+async fn an_app_on_an_empty_database_is_refused_as_a_missing_schema_and_writes_no_schema() {
+    let database = TestDatabase::create_empty().await;
+    let client = client_on(database.url());
+
+    let refused = client
+        .run(ProbeSend, CallForm::Async)
+        .await
+        .expect_err("an app never installs");
+
+    assert_eq!(refused.code(), RefusalCode::DatabaseSchemaObjectMissing);
+    assert_eq!(refused.subject.call, CallName::Send);
+    let present: bool = database
+        .client()
+        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
+        .await
+        .expect("read the catalog")
+        .get(0);
+    assert!(!present, "the app wrote no schema");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_app_on_a_database_of_another_family_is_refused() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            &[],
+        )
+        .await
+        .expect("record another family");
+    let client = client_on(database.url());
+
+    let refused = client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect_err("another family refuses the app");
+
+    assert_eq!(refused.code(), RefusalCode::DatabaseOfOtherClientFamily);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time) \
+             VALUES (2, 'a later version', now(), '\\x00'::bytea, 0)",
+            &[],
+        )
+        .await
+        .expect("record a later version of the chain");
+    let client = client_on(database.url());
+
+    let refused = client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect_err("a newer chain refuses the app");
+
+    assert_eq!(refused.code(), RefusalCode::DatabaseSchemaNewerThanClient);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+// ---- Close ----
+
+#[tokio::test]
+async fn a_close_of_a_client_that_never_connected_opens_nothing_and_a_second_close_answers_already_closed(
+) {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    assert_eq!(client.close().await, CloseOutcome::NeverConnected);
+    assert_eq!(client.close().await, CloseOutcome::AlreadyClosed);
+    assert_eq!(other_backends(&database).await, 0);
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_call_after_close_is_the_client_used_after_close_defect() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    let _closed = client.close().await;
+
+    let defect = defect_of(client.run(ProbeWait, CallForm::Async))
+        .await
+        .expect("a call after close panics");
+
+    assert_eq!(defect.cause, DefectCause::ClientUsedAfterClose);
+    assert_eq!(defect.subject, DefectSubject::Call(CallName::Wait));
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    client.run(ProbeWait, CallForm::Async).await.expect("connects");
+
+    let outcome = client.close().await;
+
+    assert!(
+        matches!(outcome, CloseOutcome::Closed { .. }),
+        "{outcome:?}"
+    );
+    let mut left = other_backends(&database).await;
+    for _ in 0..100 {
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        left = other_backends(&database).await;
+    }
+    assert_eq!(left, 0, "the pools of the client are closed");
+    assert_eq!(client.close().await, CloseOutcome::AlreadyClosed);
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_write_in_flight_ends_before_the_pools_close() {
+    let database = TestDatabase::create().await;
+    let client = Arc::new(client_on(database.url()));
+    client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    let ended = Arc::new(AtomicBool::new(false));
+    let write = tokio::spawn({
+        let client = Arc::clone(&client);
+        let ended = Arc::clone(&ended);
+        async move { client.run(SlowWrite { ended }, CallForm::Async).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!ended.load(Ordering::Acquire));
+
+    let outcome = client.close().await;
+
+    assert!(
+        ended.load(Ordering::Acquire),
+        "the write ended before close returned"
+    );
+    assert!(matches!(
+        outcome,
+        CloseOutcome::Closed {
+            pools: PoolsCloseOutcome::Closed
+        }
+    ));
+    write
+        .await
+        .expect("the write task ends")
+        .expect("the write answers");
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_wait_in_flight_at_close_ends_with_the_client_closed_during_call_defect() {
+    let database = TestDatabase::create().await;
+    let client = Arc::new(client_on(database.url()));
+    client.run(ProbeWait, CallForm::Async).await.expect("connects");
+    let waiting = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { defect_of(client.run(WaitsForClose, CallForm::Async)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let _closed = tokio::time::timeout(Duration::from_secs(10), client.close())
+        .await
+        .expect("close returns");
+
+    let defect = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the wait ends at close")
+        .expect("the waiting task ends")
+        .expect("the wait raises");
+    assert_eq!(defect.cause, DefectCause::ClientClosedDuringCall);
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_waiting_call_with_the_defect(
+) {
+    let database = TestDatabase::create().await;
+    let holder = InstallLockHolder::take(&database).await;
+    let before = other_backends(&database).await;
+    let client = Arc::new(client_on(database.url()));
+    let waiting = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { defect_of(client.run(ProbeWait, CallForm::Async)).await }
+    });
+    until("the connect runs", || is_connecting(&client)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), client.close())
+        .await
+        .expect("close returns while the connect waits for the install lock");
+
+    assert!(
+        matches!(outcome, CloseOutcome::Closed { .. }),
+        "{outcome:?}"
+    );
+    let defect = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the waiting call ends at close")
+        .expect("the waiting task ends")
+        .expect("the waiting call raises");
+    assert_eq!(defect.cause, DefectCause::ClientClosedDuringCall);
+    let mut left = other_backends(&database).await;
+    for _ in 0..50 {
+        if left <= before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        left = other_backends(&database).await;
+    }
+    assert!(
+        left <= before,
+        "the connect left {left} connections; {before} before it"
+    );
+    holder.release().await;
+    database.drop().await;
+}
+
+// ---- The guards ----
+
+#[tokio::test]
+async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    let defect = defect_of(client.run(
+        ProbeWait,
+        CallForm::Blocking(HostLoopOnThread::LoopRuns),
+    ))
+    .await
+    .expect("the guard raises");
+
+    assert_eq!(defect.cause, DefectCause::BlockingClientOnEventLoop);
+    assert_eq!(defect.subject, DefectSubject::Call(CallName::Wait));
+    assert!(is_not_connected(&client), "the guard ran before the connect");
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        with_host_callback_mark(|| client.run(ProbeWait, CallForm::Async).now_or_never())
+    }));
+
+    let payload = panicked.expect_err("the guard raises on the first poll");
+    let defect = crate::refusal::defect_of_panic(
+        payload,
+        DefectSubject::Component(CoreComponent::ClientHandle),
+    );
+    assert_eq!(defect.cause, DefectCause::ClientCallInsideHostCallback);
+    assert!(is_not_connected(&client));
+    database.drop().await;
+}
+
+// ---- Turned-off sends and starts ----
+
+macro_rules! turned_off_through_run {
+    ($client:expr, $($op:ident => $call:expr),+ $(,)?) => {
+        $(
+            let refused = $client
+                .run($op, CallForm::Async)
+                .await
+                .expect_err("a creating call is refused");
+            assert_eq!(refused.code(), RefusalCode::SendsAndStartsTurnedOff);
+            assert_eq!(refused.subject.call, $call);
+        )+
+    };
+}
+
+macro_rules! turned_off_through_run_caller {
+    ($client:expr, $($op:ident => $call:expr),+ $(,)?) => {
+        $(
+            let refused = $client
+                .run_caller($op, &mut NoStatements, CallForm::Async)
+                .await
+                .expect_err("a creating call is refused");
+            assert_eq!(refused.code(), RefusalCode::SendsAndStartsTurnedOff);
+            assert_eq!(refused.subject.call, $call);
+        )+
+    };
+}
+
+#[tokio::test]
+async fn each_creating_call_is_refused_through_run_when_sends_and_starts_are_turned_off() {
+    let database = TestDatabase::create().await;
+    let client = ClientCore::create(checked_on(
+        small_config(database.url()),
+        SendsAndStarts::TurnedOff,
+        WorkerChoice::NoWorker,
+    ));
+
+    turned_off_through_run!(
+        client,
+        ProbeSend => CallName::Send,
+        ProbeSendBatch => CallName::SendBatch,
+        ProbeStart => CallName::Start,
+        ProbeStartBatch => CallName::StartBatch,
+        ProbeSignalOrStart => CallName::SignalOrStart,
+        ProbeRerun => CallName::Rerun,
+    );
+    let answered = client.run(ProbeWait, CallForm::Async).await;
+    assert!(answered.is_ok(), "a call that creates no run still runs");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
+    let database = TestDatabase::create().await;
+    let client = ClientCore::create(checked_on(
+        small_config(database.url()),
+        SendsAndStarts::TurnedOff,
+        WorkerChoice::NoWorker,
+    ));
+
+    turned_off_through_run_caller!(
+        client,
+        CallerSend => CallName::Send,
+        CallerSendBatch => CallName::SendBatch,
+        CallerStart => CallName::Start,
+        CallerStartBatch => CallName::StartBatch,
+        CallerSignalOrStart => CallName::SignalOrStart,
+        CallerRerun => CallName::Rerun,
+    );
+    assert!(is_not_connected(&client), "a refused call connects nothing");
+    let answered = client
+        .run_caller(CallerWait, &mut NoStatements, CallForm::Async)
+        .await;
+    assert!(answered.is_ok(), "a call that creates no run still runs");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+// ---- The call mode of a run ----
+
+#[tokio::test]
+async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
+    struct ReadsMode;
+    impl sealed::Sealed for ReadsMode {}
+    impl CoreOperation for ReadsMode {
+        const CALL: CallName = CallName::Wait;
+        const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
+        type Answer = (CallOrigin, CallCopy);
+        fn target(&self) -> SubjectTarget {
+            SubjectTarget::NoTarget
+        }
+        fn lost_reply(&self) -> LostReplyRepair {
+            LostReplyRepair::ReadOnly
+        }
+        fn apply<'a>(
+            self,
+            _on: &'a Connected,
+            mode: CallMode,
+        ) -> OperationFuture<'a, (CallOrigin, CallCopy)> {
+            Box::pin(async move { Ok((mode.origin, mode.copy)) })
+        }
+    }
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    let (origin, copy) = client
+        .run(ReadsMode, CallForm::Async)
+        .await
+        .expect("runs");
+
+    assert_eq!(origin, CallOrigin::App);
+    assert_eq!(copy, CallCopy::First);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+// ---- The notice handlers ----
+
+fn worker_choice() -> WorkerChoice {
+    use crate::worker_manifest::tests::{manifest, named, parsed};
+    let profile = serde_json::json!({
+        "shared_async": {"kind": "NO_CHILDREN"},
+        "isolated": {"kind": "NO_CHILDREN"},
+        "shared_thread": {"kind": "NO_CHILDREN"},
+        "pool": {"max_size": {"kind": "FROM_SEATS"}},
+        "claim": {
+            "per_queue_per_pass": {"kind": "TASKS", "tasks": 1},
+            "claimed_per_worker": {"kind": "NO_LIMIT"}
+        },
+        "drain_timeout_ms": 5000,
+        "preload": "NO_PRELOAD",
+        "parent_cpu": "SHARED"
+    });
+    let document = manifest(&serde_json::json!({ "only": profile }), &named("only"));
+    WorkerChoice::Worker(Box::new(parsed(&document)))
+}
+
+#[tokio::test]
+async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    let defect = defect_of(async {
+        client.register_notice_handler(|_set| Ok(()))
+    })
+    .await
+    .expect("the registration raises");
+
+    assert_eq!(defect.cause, DefectCause::NoticeHandlerWithoutWorker);
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_started_defect() {
+    let database = TestDatabase::create().await;
+    let client = ClientCore::create(checked_on(
+        small_config(database.url()),
+        SendsAndStarts::Allowed,
+        worker_choice(),
+    ));
+    let registered = client.register_notice_handler(|set| {
+        set.add_blocking::<crate::events::FeedNotice>("first".to_owned(), |_event| Ok(()))
+    });
+    assert_eq!(registered, Ok(()));
+    let taken = client.take_notice_handlers().expect("the set is open");
+    assert_eq!(taken.len(), 1);
+
+    let defect = defect_of(async {
+        client.register_notice_handler(|_set| Ok(()))
+    })
+    .await
+    .expect("the registration raises");
+
+    assert_eq!(defect.cause, DefectCause::NoticeHandlerAfterServeStarted);
+    assert!(client.take_notice_handlers().is_none());
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refused() {
+    let database = TestDatabase::create().await;
+    let client = ClientCore::create(checked_on(
+        small_config(database.url()),
+        SendsAndStarts::Allowed,
+        worker_choice(),
+    ));
+    let add = |set: &mut EventHandlerSet| {
+        set.add_blocking::<crate::events::FeedNotice>("same".to_owned(), |_event| Ok(()))
+    };
+    assert_eq!(client.register_notice_handler(add), Ok(()));
+
+    let refused = client.register_notice_handler(add);
+
+    assert!(
+        matches!(refused, Err(EventHandlerRefused::RepeatedName { .. })),
+        "{refused:?}"
+    );
+    let taken = client.take_notice_handlers().expect("the set is open");
+    assert_eq!(taken.len(), 1);
+    database.drop().await;
+}

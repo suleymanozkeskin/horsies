@@ -121,15 +121,24 @@ pub(crate) async fn settle<A>(
             }
             lost(subject)
         }
-        Applied::Failed(Failure::Defect(defect)) => defect.raise(),
-        Applied::Failed(Failure::Refused { kind, detail }) => {
-            match allowed.contains(&kind.code()) {
-                true => Err(Refusal::new(kind, subject, detail)),
-                false => {
-                    dispatch_defect(DefectCause::RefusalOutsideCallContract { code: kind.code() })
-                }
-            }
-        }
+        Applied::Failed(failure) => Err(refusal_of_failure(failure, subject, allowed)),
+    }
+}
+
+/// The refusal of a failure of a call: the failure with the subject of the
+/// call. A defect is raised; a refusal outside `allowed` is the defect
+/// [`DefectCause::RefusalOutsideCallContract`].
+pub(crate) fn refusal_of_failure(
+    failure: Failure,
+    subject: RefusalSubject,
+    allowed: &[RefusalCode],
+) -> Refusal {
+    match failure {
+        Failure::Defect(defect) => defect.raise(),
+        Failure::Refused { kind, detail } => match allowed.contains(&kind.code()) {
+            true => Refusal::new(kind, subject, detail),
+            false => dispatch_defect(DefectCause::RefusalOutsideCallContract { code: kind.code() }),
+        },
     }
 }
 

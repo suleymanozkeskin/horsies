@@ -202,6 +202,27 @@ impl Connected {
     pub(crate) fn scope(&self) -> &ConnectedScope {
         &self.scope
     }
+
+    /// Closes the pools that this value owns, after the writes in flight end
+    /// ([`crate::broker::pools::CoreHandle::close`]). The pools of a wake-up
+    /// child belong to the child, so this value closes none of them.
+    pub(crate) async fn close_own_pools(&self) -> OwnPoolsClosed {
+        match &self.scope {
+            ConnectedScope::Client(connection) => {
+                OwnPoolsClosed::Closed(connection.core().close().await)
+            }
+            ConnectedScope::WakeUpChild { .. } => OwnPoolsClosed::NoneOwned,
+        }
+    }
+}
+
+/// What [`Connected::close_own_pools`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnPoolsClosed {
+    /// The value owns its pools, and this is what their close found.
+    Closed(crate::broker::pools::CloseOutcome),
+    /// The pools belong to another owner; nothing was closed.
+    NoneOwned,
 }
 
 #[cfg(test)]
@@ -212,18 +233,13 @@ impl Connected {
         use crate::broker::client_family::ClientFamily;
         use crate::broker::connect::{connect_process, ConnectingProcess};
         use crate::core::value_codec::NoValueCodec;
-        use crate::manifest::SchemaMode;
 
         let mut config = crate::core::PostgresConfig::from_database_url(url);
         config.pool_size = 4;
         config.max_overflow = 0;
-        let connection = connect_process(
-            &config,
-            ClientFamily::Rust,
-            ConnectingProcess::App {
-                schema: SchemaMode::ObserveOnly,
-            },
-        )
+        let inputs = crate::client::ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
+            .expect("the settings of the test database parse");
+        let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
         .await
         .expect("an app connects to the migrated test database");
         Connected::new(
