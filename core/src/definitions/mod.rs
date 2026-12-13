@@ -15,8 +15,9 @@
 pub use crate::broker::registries::{
     ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
     HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentLimit,
-    SegmentStepLimit, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentStepLimit,
+    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 pub use crate::worker::from_manifest::AppDefinitions;

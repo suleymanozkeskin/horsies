@@ -42,8 +42,8 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, SegmentLimit,
-    WorkerIdentity, WorkflowDeclaration, WorkflowVersionDeclaration,
+    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
+    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
@@ -153,7 +153,7 @@ async fn start_fixture() -> StartFixture {
         }],
         workflow_versions: vec![WorkflowVersionDeclaration {
             workflow_name: GRAPH.to_owned(),
-            segment_limit: SegmentLimit::NoSegments,
+            body: WorkflowVersionBody::Graph,
             version: 1,
             wake_up_queue: "default".to_owned(),
             wake_up_priority: 50,
@@ -162,8 +162,6 @@ async fn start_fixture() -> StartFixture {
             run_deadline: WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
-            observed_definitions: vec![],
-            sent_definitions: vec![],
             signals: vec![],
         }],
         code_schedules: vec![],

@@ -23,9 +23,9 @@ use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest, RunLimitDeclaration,
-    RunLimitScope, RunLimitWhenFull, SegmentLimit, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionDeclaration,
+    RunLimitScope, RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -73,11 +73,12 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             .iter()
             .map(|name| TaskDeclaration {
                 name: (*name).to_owned(),
-                kind: TaskKind::Queued,
-                queue_name: Some("default".to_owned()),
-                execution_mode: Some(ExecutionMode::SharedAsync),
+                placement: TaskPlacement::Queued {
+                    queue_name: "default".to_owned(),
+                    execution_mode: ExecutionMode::SharedAsync,
+                    run_limit: None,
+                },
                 options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                run_limit: None,
                 published_value_names: Vec::new(),
             })
             .collect(),
@@ -106,11 +107,9 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: None,
                 run_deadline: WorkflowRunDeadline::NoDeadline,
-                segment_limit: SegmentLimit::NoSegments,
+                body: WorkflowVersionBody::Graph,
                 run_hooks: Vec::new(),
                 step_definitions: Vec::new(),
-                observed_definitions: Vec::new(),
-                sent_definitions: Vec::new(),
                 signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
             })
             .collect(),
@@ -1123,15 +1122,15 @@ async fn a_task_that_binds_another_run_limit_is_the_task_run_limit_conflict() {
     let config = config_of(harness.db.url());
     let mut stored = own_registry();
     stored.run_limits = vec![limit(RunLimitWhenFull::Wait)];
-    stored.tasks[0].run_limit = Some(crate::broker::registries::RunLimitBinding {
+    stored.tasks[0].set_run_limit(Some(crate::broker::registries::RunLimitBinding {
         limit_name: "lim.live".to_owned(),
         scope: RunLimitScope::WholeLimit,
-    });
+    }));
     register(&harness, &stored).await;
     let same = run(&harness, &stored, &config, None, &[]).await;
     assert!(conflicts_of(&same).is_empty(), "{same:?}");
     let mut changed = stored.clone();
-    changed.tasks[0].run_limit = None;
+    changed.tasks[0].set_run_limit(None);
     let found = run(&harness, &changed, &config, None, &[]).await;
     assert!(
         conflicts_of(&found)
@@ -1173,8 +1172,8 @@ fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeSchedu
             task_name: "t.live".to_owned(),
             priority: None,
             deadline_after: None,
+            retention: retention.kind,
         },
-        retention_class: retention,
         pattern: "every 60s".to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
@@ -1270,7 +1269,7 @@ async fn a_live_worker_with_another_task_mode_is_workers_disagree_on_task_mode()
         "{same:?}"
     );
     let mut changed = stored.clone();
-    changed.tasks[0].execution_mode = Some(ExecutionMode::Isolated);
+    changed.tasks[0].set_execution_mode(ExecutionMode::Isolated);
     let found = run(&harness, &changed, &config, None, &[]).await;
     assert!(
         found

@@ -37,9 +37,10 @@ use super::wake_up_tests::{
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
-    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, SegmentLimit,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+    test_durable_body, ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::{SeatEndCode, WorkflowRunState};
 use crate::core::history::reads::detail::DecodedValue;
@@ -88,11 +89,12 @@ pub(super) fn app_definitions(
         .iter()
         .map(|&(name, mode)| TaskDeclaration {
             name: name.to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some("default".to_owned()),
-            execution_mode: Some(mode),
+            placement: TaskPlacement::Queued {
+                queue_name: "default".to_owned(),
+                execution_mode: mode,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::from_encoded(options_of(mode).to_vec()),
-            run_limit: None,
             published_value_names: Vec::new(),
         })
         .collect();
@@ -123,9 +125,9 @@ const fn options_of(mode: ExecutionMode) -> &'static [u8] {
 fn version_of(workflow: Workflow) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: workflow.name.to_owned(),
-        segment_limit: match workflow.form {
-            WorkflowForm::Graph => SegmentLimit::NoSegments,
-            WorkflowForm::DurableFunction => TEST_DURABLE_SEGMENT_LIMIT,
+        body: match workflow.form {
+            WorkflowForm::Graph => WorkflowVersionBody::Graph,
+            WorkflowForm::DurableFunction => test_durable_body(),
         },
         version: 1,
         wake_up_queue: "default".to_owned(),
@@ -135,8 +137,6 @@ fn version_of(workflow: Workflow) -> WorkflowVersionDeclaration {
         run_deadline: WorkflowRunDeadline::NoDeadline,
         run_hooks: Vec::new(),
         step_definitions: workflow.steps,
-        observed_definitions: Vec::new(),
-        sent_definitions: Vec::new(),
         signals: Vec::new(),
     }
 }

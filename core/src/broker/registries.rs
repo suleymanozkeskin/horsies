@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
+use crate::check::CheckProblemCode;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
 use crate::workflow_engine::hooks::target_ids::{
@@ -495,14 +496,37 @@ impl SegmentStepLimit {
     }
 }
 
-/// The segment limit of a workflow version declaration. The core has no
-/// default: the client gives the limit of every durable function version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SegmentLimit {
+/// The form of a workflow version declaration, with what only that form
+/// carries. The core has no default segment limit: the client gives the limit
+/// of every durable function version. A graph version has no segments and no
+/// observed or sent runs, so a graph with a segment limit, a durable function
+/// with none, and a graph with observed or sent runs cannot be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowVersionBody {
     /// A graph version: it has no segments.
-    NoSegments,
-    /// A durable function version, with its step limit.
-    Steps(SegmentStepLimit),
+    Graph,
+    /// A durable function version.
+    DurableFunction {
+        /// The step limit of one segment. Not stored: the worker's child
+        /// reads it from its own declaration of the version.
+        segment_limit: SegmentStepLimit,
+        /// The runs that the version waits on by reference
+        /// (`WaitEdgeKind::Observed`).
+        observed_definitions: Vec<WaitTarget>,
+        /// The runs that the version starts and does not wait on (no wait
+        /// edge).
+        sent_definitions: Vec<WaitTarget>,
+    },
+}
+
+impl WorkflowVersionBody {
+    /// The form of the version.
+    pub const fn form(&self) -> WorkflowForm {
+        match self {
+            Self::Graph => WorkflowForm::Graph,
+            Self::DurableFunction { .. } => WorkflowForm::DurableFunction,
+        }
+    }
 }
 
 /// The step limit that the tests of the core give a durable function version.
@@ -510,11 +534,15 @@ pub enum SegmentLimit {
 pub(crate) const TEST_DURABLE_SEGMENT_STEPS: SegmentStepLimit =
     SegmentStepLimit(crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT);
 
-/// The segment limit that the tests of the core give a durable function
-/// version.
+/// The body that the tests of the core give a durable function version.
 #[cfg(test)]
-pub(crate) const TEST_DURABLE_SEGMENT_LIMIT: SegmentLimit =
-    SegmentLimit::Steps(TEST_DURABLE_SEGMENT_STEPS);
+pub(crate) fn test_durable_body() -> WorkflowVersionBody {
+    WorkflowVersionBody::DurableFunction {
+        segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+        observed_definitions: Vec::new(),
+        sent_definitions: Vec::new(),
+    }
+}
 
 /// The longest deadline length that a definition stores (a hook deadline or a
 /// run deadline): 100,000 years of 365.25 days. Reason: a deadline is a
@@ -674,17 +702,96 @@ impl TaskOptionsSpec {
     }
 }
 
+/// Where a task runs and what it carries, by its kind. A queued task has a
+/// queue and an execution mode and may be bound to a run limit; a database
+/// step task has none of them, so the states of a queued task with no queue
+/// and of a database step task with a queue, a mode or a run limit cannot be
+/// written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPlacement {
+    /// A task that a worker claims from a queue (`TaskKind::Queued`).
+    Queued {
+        queue_name: String,
+        execution_mode: ExecutionMode,
+        run_limit: Option<RunLimitBinding>,
+    },
+    /// A task that runs inside the transaction of its workflow's wake-up
+    /// (`TaskKind::DatabaseStep`).
+    DatabaseStep,
+}
+
 /// Task declaration for `horsies_task_names`, `horsies_task_options`,
 /// `horsies_claim_routes`, and `horsies_value_names`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDeclaration {
     pub name: String,
-    pub kind: TaskKind,
-    pub queue_name: Option<String>,
-    pub execution_mode: Option<ExecutionMode>,
+    pub placement: TaskPlacement,
     pub options: TaskOptionsSpec,
-    pub run_limit: Option<RunLimitBinding>,
     pub published_value_names: Vec<String>,
+}
+
+impl TaskDeclaration {
+    /// The kind of the task, as `horsies_task_names.kind` stores it.
+    pub const fn kind(&self) -> TaskKind {
+        match self.placement {
+            TaskPlacement::Queued { .. } => TaskKind::Queued,
+            TaskPlacement::DatabaseStep => TaskKind::DatabaseStep,
+        }
+    }
+
+    /// The queue of a queued task; none for a database step task.
+    pub fn queue_name(&self) -> Option<&str> {
+        match &self.placement {
+            TaskPlacement::Queued { queue_name, .. } => Some(queue_name),
+            TaskPlacement::DatabaseStep => None,
+        }
+    }
+
+    /// The execution mode of a queued task; none for a database step task.
+    pub const fn execution_mode(&self) -> Option<ExecutionMode> {
+        match &self.placement {
+            TaskPlacement::Queued { execution_mode, .. } => Some(*execution_mode),
+            TaskPlacement::DatabaseStep => None,
+        }
+    }
+
+    /// The run limit binding of a queued task; none for a task with no
+    /// limit and for a database step task.
+    pub const fn run_limit(&self) -> Option<&RunLimitBinding> {
+        match &self.placement {
+            TaskPlacement::Queued { run_limit, .. } => run_limit.as_ref(),
+            TaskPlacement::DatabaseStep => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl TaskDeclaration {
+    /// Sets the run limit of a queued task. Panics for a database step task,
+    /// which has none: a test that asks for it has a bug.
+    pub(crate) fn set_run_limit(&mut self, binding: Option<RunLimitBinding>) {
+        match &mut self.placement {
+            TaskPlacement::Queued { run_limit, .. } => *run_limit = binding,
+            TaskPlacement::DatabaseStep => panic!("a database step task has no run limit"),
+        }
+    }
+
+    /// Sets the queue of a queued task. Panics for a database step task.
+    pub(crate) fn set_queue_name(&mut self, queue: &str) {
+        match &mut self.placement {
+            TaskPlacement::Queued { queue_name, .. } => *queue_name = queue.to_owned(),
+            TaskPlacement::DatabaseStep => panic!("a database step task has no queue"),
+        }
+    }
+
+    /// Sets the execution mode of a queued task. Panics for a database step
+    /// task.
+    pub(crate) fn set_execution_mode(&mut self, mode: ExecutionMode) {
+        match &mut self.placement {
+            TaskPlacement::Queued { execution_mode, .. } => *execution_mode = mode,
+            TaskPlacement::DatabaseStep => panic!("a database step task has no execution mode"),
+        }
+    }
 }
 
 /// Declared user signal on a workflow (`horsies_signal_names`).
@@ -718,15 +825,10 @@ pub struct WorkflowVersionDeclaration {
     pub run_limit: Option<RunLimitBinding>,
     /// The run deadline of the definition; part of the version's definition.
     pub run_deadline: WorkflowRunDeadline,
-    /// The step limit of one segment: [`SegmentLimit::Steps`] for a durable
-    /// function version, [`SegmentLimit::NoSegments`] for a graph version.
-    /// Not stored: the worker's child reads it from its own declaration of
-    /// the version.
-    pub segment_limit: SegmentLimit,
+    /// The form of the version and what only that form carries.
+    pub body: WorkflowVersionBody,
     pub run_hooks: Vec<HookTargetSpec>,
     pub step_definitions: Vec<WaitTarget>,
-    pub observed_definitions: Vec<WaitTarget>,
-    pub sent_definitions: Vec<WaitTarget>,
     /// The names of the signals that this version accepts (its workflow
     /// declares each). A durable function version also accepts the built-in
     /// end request, which the registration adds. Stored once with the
@@ -735,7 +837,55 @@ pub struct WorkflowVersionDeclaration {
     pub signals: Vec<String>,
 }
 
+#[cfg(test)]
 impl WorkflowVersionDeclaration {
+    /// The runs that the version waits on by reference, to change. Panics for
+    /// a graph, which has none: a test that asks for it has a bug.
+    pub(crate) fn observed_definitions_mut(&mut self) -> &mut Vec<WaitTarget> {
+        match &mut self.body {
+            WorkflowVersionBody::DurableFunction {
+                observed_definitions,
+                ..
+            } => observed_definitions,
+            WorkflowVersionBody::Graph => panic!("a graph version has no observed runs"),
+        }
+    }
+
+    /// The runs that the version starts and does not wait on, to change.
+    /// Panics for a graph.
+    pub(crate) fn sent_definitions_mut(&mut self) -> &mut Vec<WaitTarget> {
+        match &mut self.body {
+            WorkflowVersionBody::DurableFunction {
+                sent_definitions, ..
+            } => sent_definitions,
+            WorkflowVersionBody::Graph => panic!("a graph version has no sent runs"),
+        }
+    }
+}
+
+impl WorkflowVersionDeclaration {
+    /// The runs that the version waits on by reference; none for a graph.
+    pub fn observed_definitions(&self) -> &[WaitTarget] {
+        match &self.body {
+            WorkflowVersionBody::Graph => &[],
+            WorkflowVersionBody::DurableFunction {
+                observed_definitions,
+                ..
+            } => observed_definitions,
+        }
+    }
+
+    /// The runs that the version starts and does not wait on; none for a
+    /// graph.
+    pub fn sent_definitions(&self) -> &[WaitTarget] {
+        match &self.body {
+            WorkflowVersionBody::Graph => &[],
+            WorkflowVersionBody::DurableFunction {
+                sent_definitions, ..
+            } => sent_definitions,
+        }
+    }
+
     /// Returns the deduplicated static wait edges derived from `step_definitions`
     /// (`WaitEdgeKind::Step`) and `observed_definitions` (`WaitEdgeKind::Observed`).
     /// `sent_definitions` produce no wait edges.
@@ -747,7 +897,7 @@ impl WorkflowVersionDeclaration {
                 target: target.clone(),
             });
         }
-        for target in &self.observed_definitions {
+        for target in self.observed_definitions() {
             edges.insert(WaitEdgeSpec {
                 edge_kind: WaitEdgeKind::Observed,
                 target: target.clone(),
@@ -757,16 +907,21 @@ impl WorkflowVersionDeclaration {
     }
 }
 
-/// Target of a code-owned schedule (`horsies_schedule_definitions`).
+/// Target of a code-owned schedule (`horsies_schedule_definitions`), with the
+/// retention kind of the runs it fires. The family of the retention class is
+/// the family of the target, so a task schedule with a workflow retention
+/// class and a workflow schedule with a task class cannot be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleTargetSpec {
     Task {
         task_name: String,
         priority: Option<i16>,
         deadline_after: Option<Duration>,
+        retention: RetentionKind,
     },
     Workflow {
         workflow_name: String,
+        retention: RetentionKind,
     },
 }
 
@@ -775,7 +930,6 @@ pub enum ScheduleTargetSpec {
 pub struct CodeScheduleDeclaration {
     pub name: String,
     pub target: ScheduleTargetSpec,
-    pub retention_class: RetentionClassDeclaration,
     pub pattern: String,
     pub time_zone: String,
     pub catch_up: i32,
@@ -783,6 +937,23 @@ pub struct CodeScheduleDeclaration {
     pub request_digest: Uuid,
     pub next_fire_at: DateTime<Utc>,
     pub config_hash: [u8; 32],
+}
+
+impl CodeScheduleDeclaration {
+    /// The retention class of the runs that the schedule fires: the kind of
+    /// the target, in the family of the target.
+    pub const fn retention_class(&self) -> RetentionClassDeclaration {
+        match &self.target {
+            ScheduleTargetSpec::Task { retention, .. } => RetentionClassDeclaration {
+                family: RetentionFamily::Task,
+                kind: *retention,
+            },
+            ScheduleTargetSpec::Workflow { retention, .. } => RetentionClassDeclaration {
+                family: RetentionFamily::Workflow,
+                kind: *retention,
+            },
+        }
+    }
 }
 
 /// The cap of the running tasks of the whole cluster. The stripes of its
@@ -966,14 +1137,6 @@ pub enum RegistrationError {
     )]
     SignalOnGraphWorkflow { workflow_name: String },
 
-    /// A graph version that declares a segment step limit.
-    #[error("graph workflow `{workflow_name}` version {version} declares a segment step limit")]
-    SegmentLimitOnGraphVersion { workflow_name: String, version: i16 },
-
-    /// A durable function version that declares no segment step limit.
-    #[error("durable function `{workflow_name}` version {version} declares no segment step limit")]
-    SegmentLimitMissing { workflow_name: String, version: i16 },
-
     #[error("run limit wait cycle detected: {cycle}")]
     RunLimitWaitCycle { cycle: String },
 
@@ -1040,59 +1203,14 @@ pub enum RegistrationError {
     #[error("referenced queue `{queue_name}` is not registered")]
     QueueNotRegistered { queue_name: String },
 
-    /// Two workflow declarations have the same name.
-    #[error("duplicate workflow declaration `{workflow_name}`")]
-    WorkflowListedTwice { workflow_name: String },
-
-    /// A queued task declares no queue name.
-    #[error("queued task `{task_name}` must declare queue_name")]
-    QueuedTaskWithoutQueueName { task_name: String },
-
-    /// A queued task declares no execution mode.
-    #[error("queued task `{task_name}` must declare execution_mode")]
-    QueuedTaskWithoutExecutionMode { task_name: String },
-
-    /// A database step task declares a queue name or an execution mode.
-    #[error("database step task `{task_name}` cannot declare queue_name or execution_mode")]
-    DatabaseStepTaskWithQueueOrExecutionMode { task_name: String },
-
-    /// A database step task declares a run limit.
-    #[error("database step task `{task_name}` cannot declare a run_limit")]
-    DatabaseStepTaskWithRunLimit { task_name: String },
-
-    /// A run hook names a task that is not a queued task.
-    #[error("hook target task `{task_name}` must be a queued task")]
-    EndHookTargetNotQueuedTask { task_name: String },
-
-    /// A code schedule names a task that is not a queued task.
-    #[error("schedule `{schedule_name}` task target `{task_name}` must be a queued task")]
-    ScheduleTargetNotQueuedTask {
-        schedule_name: String,
-        task_name: String,
+    /// The registry refused a declaration that a rule of the client check
+    /// refuses first: a client that passed the check never writes it. At
+    /// `serve` it is the defect `WorkerSettingsRefusedAfterCheck`.
+    #[error("the check rule {} refuses this declaration first: {detail}", crate::catalog::CodeEnum::wire_value(.rule))]
+    RefusedByCheckRule {
+        rule: CheckProblemCode,
+        detail: String,
     },
-
-    /// A schedule of a task has a retention class of another family.
-    #[error("task schedule `{schedule_name}` must use a task retention class")]
-    TaskScheduleRetentionClassNotOfTasks { schedule_name: String },
-
-    /// A schedule of a workflow has a retention class of another family.
-    #[error("workflow schedule `{schedule_name}` must use a workflow retention class")]
-    WorkflowScheduleRetentionClassNotOfWorkflows { schedule_name: String },
-
-    /// A schedule priority is outside the priority range.
-    #[error(
-        "schedule `{schedule_name}` priority {priority} is outside {MIN_PRIORITY}..={MAX_PRIORITY}"
-    )]
-    SchedulePriorityOutOfRange {
-        schedule_name: String,
-        priority: i16,
-    },
-
-    /// A graph version declares observed or sent runs.
-    #[error(
-        "graph workflow `{workflow_name}` version {version} may only declare step_definitions"
-    )]
-    GraphVersionDeclaresObservedOrSentRuns { workflow_name: String, version: i16 },
 
     /// The registration code broke one of its own invariants.
     #[error("the registration broke an invariant: {0}")]
@@ -1356,36 +1474,13 @@ fn validate_cluster_settings(
 
 fn validate_task_declaration(task: &TaskDeclaration) -> Result<(), RegistrationError> {
     validate_non_empty_text("task name", &task.name, REGISTRY_NAME_MAX_BYTES)?;
-    match task.kind {
-        TaskKind::Queued => {
-            let Some(queue_name) = task.queue_name.as_deref() else {
-                return Err(RegistrationError::QueuedTaskWithoutQueueName {
-                    task_name: task.name.clone(),
-                });
-            };
+    match &task.placement {
+        TaskPlacement::Queued { queue_name, .. } => {
             validate_non_empty_text("task queue_name", queue_name, QUEUE_NAME_MAX_BYTES)?;
-            if task.execution_mode.is_none() {
-                return Err(RegistrationError::QueuedTaskWithoutExecutionMode {
-                    task_name: task.name.clone(),
-                });
-            }
         }
-        TaskKind::DatabaseStep => {
-            if task.queue_name.is_some() || task.execution_mode.is_some() {
-                return Err(
-                    RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode {
-                        task_name: task.name.clone(),
-                    },
-                );
-            }
-            if task.run_limit.is_some() {
-                return Err(RegistrationError::DatabaseStepTaskWithRunLimit {
-                    task_name: task.name.clone(),
-                });
-            }
-        }
+        TaskPlacement::DatabaseStep => {}
     }
-    if let Some(binding) = &task.run_limit {
+    if let Some(binding) = task.run_limit() {
         validate_non_empty_text(
             "task run_limit name",
             &binding.limit_name,
@@ -1492,10 +1587,8 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     let mut workflow_forms = HashMap::new();
     for wf in &req.workflows {
         validate_non_empty_text("workflow name", &wf.name, REGISTRY_NAME_MAX_BYTES)?;
-        if workflow_forms.insert(wf.name.as_str(), wf.form).is_some() {
-            return Err(RegistrationError::WorkflowListedTwice {
-                workflow_name: wf.name.clone(),
-            });
+        if let Some(first_form) = workflow_forms.insert(wf.name.as_str(), wf.form) {
+            return Err(workflow_listed_twice(&wf.name, first_form, wf.form));
         }
         let mut sig_names = HashSet::new();
         for sig in &wf.signals {
@@ -1596,9 +1689,9 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
             }
         }
         for (list_name, list) in [
-            ("step_definitions", &wv.step_definitions),
-            ("observed_definitions", &wv.observed_definitions),
-            ("sent_definitions", &wv.sent_definitions),
+            ("step_definitions", wv.step_definitions.as_slice()),
+            ("observed_definitions", wv.observed_definitions()),
+            ("sent_definitions", wv.sent_definitions()),
         ] {
             if list.len() > WORKFLOW_DEFINITION_LIST_MAXIMUM {
                 return Err(RegistrationError::InvalidDeclaration(format!(
@@ -1647,24 +1740,24 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                 sched.name, input_len
             )));
         }
-        let _ = sched.retention_class.kind.leaf_days()?;
+        let _ = sched.retention_class().kind.leaf_days()?;
         match &sched.target {
             ScheduleTargetSpec::Task {
                 task_name,
                 priority,
                 deadline_after,
+                ..
             } => {
                 validate_non_empty_text("schedule task_name", task_name, REGISTRY_NAME_MAX_BYTES)?;
-                if sched.retention_class.family != RetentionFamily::Task {
-                    return Err(RegistrationError::TaskScheduleRetentionClassNotOfTasks {
-                        schedule_name: sched.name.clone(),
-                    });
-                }
                 if let Some(priority) = priority {
                     if !(MIN_PRIORITY..=MAX_PRIORITY).contains(priority) {
-                        return Err(RegistrationError::SchedulePriorityOutOfRange {
-                            schedule_name: sched.name.clone(),
-                            priority: *priority,
+                        return Err(RegistrationError::RefusedByCheckRule {
+                            rule: CheckProblemCode::ValueOutOfBound,
+                            detail: format!(
+                                "schedule `{}` priority {priority} is outside \
+                                 {MIN_PRIORITY}..={MAX_PRIORITY}",
+                                sched.name
+                            ),
                         });
                     }
                 }
@@ -1672,19 +1765,12 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     let _ = duration_to_micros("schedule deadline_after", *d)?;
                 }
             }
-            ScheduleTargetSpec::Workflow { workflow_name } => {
+            ScheduleTargetSpec::Workflow { workflow_name, .. } => {
                 validate_non_empty_text(
                     "schedule workflow_name",
                     workflow_name,
                     REGISTRY_NAME_MAX_BYTES,
                 )?;
-                if sched.retention_class.family != RetentionFamily::Workflow {
-                    return Err(
-                        RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows {
-                            schedule_name: sched.name.clone(),
-                        },
-                    );
-                }
             }
         }
         if !schedule_names.insert(sched.name.as_str()) {
@@ -2209,28 +2295,41 @@ fn validate_version_signals(wv: &WorkflowVersionDeclaration) -> Result<(), Regis
     Ok(())
 }
 
-/// Checks that the segment limit of `wv` fits the form of its workflow: a
-/// durable function version has a step limit and a graph version has none.
-/// Pure.
-fn check_segment_limit_form(
+/// Checks that the form of the version `wv` is the form of its workflow.
+/// A client that passed the check never writes a version of another form than
+/// its workflow: `WORKFLOW_FORM_MISMATCH` refuses it. Pure.
+fn check_version_form(
     wv: &WorkflowVersionDeclaration,
     form: WorkflowForm,
 ) -> Result<(), RegistrationError> {
-    match (form, wv.segment_limit) {
-        (WorkflowForm::DurableFunction, SegmentLimit::Steps(_))
-        | (WorkflowForm::Graph, SegmentLimit::NoSegments) => Ok(()),
-        (WorkflowForm::DurableFunction, SegmentLimit::NoSegments) => {
-            Err(RegistrationError::SegmentLimitMissing {
-                workflow_name: wv.workflow_name.clone(),
-                version: wv.version,
-            })
-        }
-        (WorkflowForm::Graph, SegmentLimit::Steps(_)) => {
-            Err(RegistrationError::SegmentLimitOnGraphVersion {
-                workflow_name: wv.workflow_name.clone(),
-                version: wv.version,
-            })
-        }
+    let version_form = wv.body.form();
+    match version_form == form {
+        true => Ok(()),
+        false => Err(RegistrationError::RefusedByCheckRule {
+            rule: CheckProblemCode::WorkflowFormMismatch,
+            detail: format!(
+                "workflow `{}` is a {form:?} and its version {} is a {version_form:?}",
+                wv.workflow_name, wv.version
+            ),
+        }),
+    }
+}
+
+/// The refusal of two workflow declarations that carry one name: the same
+/// form is `WORKFLOW_NAME_REPEATED`, another form is `WORKFLOW_FORM_MISMATCH`.
+/// Pure.
+fn workflow_listed_twice(
+    name: &str,
+    first_form: WorkflowForm,
+    second_form: WorkflowForm,
+) -> RegistrationError {
+    let rule = match first_form == second_form {
+        true => CheckProblemCode::WorkflowNameRepeated,
+        false => CheckProblemCode::WorkflowFormMismatch,
+    };
+    RegistrationError::RefusedByCheckRule {
+        rule,
+        detail: format!("workflow `{name}` is declared as {first_form:?} and as {second_form:?}"),
     }
 }
 
@@ -2377,8 +2476,9 @@ async fn hook_target_key(
         } => {
             let (task_name_id, task_kind) = lookup_task_info(tx, task_name).await?;
             if task_kind != TaskKind::Queued {
-                return Err(RegistrationError::EndHookTargetNotQueuedTask {
-                    task_name: task_name.clone(),
+                return Err(RegistrationError::RefusedByCheckRule {
+                    rule: CheckProblemCode::EndHookTargetNotQueuedTask,
+                    detail: format!("hook target task `{task_name}` must be a queued task"),
                 });
             }
             let stored = deadline.stored().map_err(|cause| {
@@ -2771,9 +2871,10 @@ async fn register_worker_in_tx(
                 let new_id = next_int_id(tx, "horsies_run_limits", "run_limit_id").await?;
                 tx.execute(
                     "INSERT INTO horsies.horsies_run_limits ( \
-                         run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope \
+                         run_limit_id, max_open, initial_max_open, place_reuse_after, when_full, name, \
+                         key_field, scope \
                      ) VALUES ( \
-                         $1, $2, \
+                         $1, $2, $2, \
                          CASE WHEN $3::bigint IS NULL THEN NULL \
                               ELSE ($3::bigint || ' microseconds')::interval \
                          END, \
@@ -2799,11 +2900,11 @@ async fn register_worker_in_tx(
     // 10. Task options, task names, attempt routes, and task published value names.
     for task in &req.tasks {
         let options_id = ensure_task_options(tx, &task.options, &mut ids.task_options).await?;
-        let queue_id = match &task.queue_name {
+        let queue_id = match task.queue_name() {
             Some(qname) => Some(lookup_queue_id(tx, qname, &ids.queues).await?),
             None => None,
         };
-        let (run_limit_id, run_limit_scope) = match &task.run_limit {
+        let (run_limit_id, run_limit_scope) = match task.run_limit() {
             Some(binding) => {
                 let limit_id =
                     lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?;
@@ -2818,8 +2919,8 @@ async fn register_worker_in_tx(
             }
             None => (None, None),
         };
-        let kind_code = task.kind.as_i16();
-        let mode_code = task.execution_mode.map(ExecutionMode::as_i16);
+        let kind_code = task.kind().as_i16();
+        let mode_code = task.execution_mode().map(ExecutionMode::as_i16);
 
         let existing = tx
             .query_opt(
@@ -2891,7 +2992,7 @@ async fn register_worker_in_tx(
         };
         ids.task_names.insert(task.name.clone(), task_name_id);
 
-        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode) {
+        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
             let _ = ensure_attempt_route(tx, qid, mode, &mut ids.attempt_routes).await?;
             if mode != ExecutionMode::Isolated {
                 let _ =
@@ -2999,15 +3100,7 @@ async fn register_worker_in_tx(
         Vec::with_capacity(req.workflow_versions.len());
     for wv in &req.workflow_versions {
         let (workflow_id, workflow_form) = lookup_workflow_info(tx, &wv.workflow_name).await?;
-        if workflow_form == WorkflowForm::Graph
-            && (!wv.observed_definitions.is_empty() || !wv.sent_definitions.is_empty())
-        {
-            return Err(RegistrationError::GraphVersionDeclaresObservedOrSentRuns {
-                workflow_name: wv.workflow_name.clone(),
-                version: wv.version,
-            });
-        }
-        check_segment_limit_form(wv, workflow_form)?;
+        check_version_form(wv, workflow_form)?;
         let wake_up_queue_id = lookup_queue_id(tx, &wv.wake_up_queue, &ids.queues).await?;
         let (run_limit_id, run_limit_scope) = match &wv.run_limit {
             Some(binding) => {
@@ -3299,7 +3392,7 @@ async fn register_worker_in_tx(
     let mut listed_schedule_ids: Vec<i32> = Vec::with_capacity(req.code_schedules.len());
     for sched in &req.code_schedules {
         let retention_class_id =
-            ensure_retention_class(tx, sched.retention_class, &mut ids.retention_classes).await?;
+            ensure_retention_class(tx, sched.retention_class(), &mut ids.retention_classes).await?;
 
         let existing_name = tx
             .query_opt(
@@ -3344,12 +3437,16 @@ async fn register_worker_in_tx(
                 task_name,
                 priority,
                 deadline_after,
+                ..
             } => {
                 let (tid, tkind) = lookup_task_info(tx, task_name).await?;
                 if tkind != TaskKind::Queued {
-                    return Err(RegistrationError::ScheduleTargetNotQueuedTask {
-                        schedule_name: sched.name.clone(),
-                        task_name: task_name.clone(),
+                    return Err(RegistrationError::RefusedByCheckRule {
+                        rule: CheckProblemCode::ScheduleTargetNotQueuedTask,
+                        detail: format!(
+                            "schedule `{}` task target `{task_name}` must be a queued task",
+                            sched.name
+                        ),
                     });
                 }
                 let deadline_us = match deadline_after {
@@ -3358,7 +3455,7 @@ async fn register_worker_in_tx(
                 };
                 (1, Some(tid), None, *priority, deadline_us)
             }
-            ScheduleTargetSpec::Workflow { workflow_name } => {
+            ScheduleTargetSpec::Workflow { workflow_name, .. } => {
                 let (wid, _) = lookup_workflow_info(tx, workflow_name).await?;
                 (2, None, Some(wid), None, None)
             }
@@ -3562,7 +3659,7 @@ async fn takeover_dead_task_registrations_in_tx(
 
         let stored_limit_id: Option<i32> = existing.get(0);
         let stored_scope_raw: Option<i16> = existing.get(1);
-        let (declared_limit_id, declared_scope_raw) = match &task.run_limit {
+        let (declared_limit_id, declared_scope_raw) = match task.run_limit() {
             Some(binding) => (
                 Some(lookup_run_limit_id(tx, &binding.limit_name, &empty_limits).await?),
                 Some(binding.scope.as_i16()),
@@ -3581,15 +3678,15 @@ async fn takeover_dead_task_registrations_in_tx(
             },
         )?;
 
-        let queue_id = match &task.queue_name {
+        let queue_id = match task.queue_name() {
             Some(qname) => Some(lookup_queue_id(tx, qname, &empty_queues).await?),
             None => None,
         };
         let options_id = ensure_task_options(tx, &task.options, &mut options_cache).await?;
-        let kind_code = task.kind.as_i16();
-        let mode_code = task.execution_mode.map(ExecutionMode::as_i16);
+        let kind_code = task.kind().as_i16();
+        let mode_code = task.execution_mode().map(ExecutionMode::as_i16);
 
-        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode) {
+        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
             let _ = ensure_attempt_route(tx, qid, mode, &mut attempt_route_cache).await?;
             if mode != ExecutionMode::Isolated {
                 let _ = ensure_attempt_route(

@@ -21,7 +21,9 @@ use super::wake_up_tests::{ended_workflow_run, start_when_open, steps_of, workfl
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, SegmentLimit, SegmentStepLimit, WorkflowForm};
+use crate::broker::registries::{
+    ExecutionMode, SegmentStepLimit, WorkflowForm, WorkflowVersionBody,
+};
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
@@ -58,7 +60,11 @@ fn segment_worker(database: &TestDatabase, pid_directory: &TestDir, limit: u32) 
             steps: Vec::new(),
         }],
     );
-    app.workflow_versions[0].segment_limit = SegmentLimit::Steps(limit);
+    app.workflow_versions[0].body = WorkflowVersionBody::DurableFunction {
+        segment_limit: limit,
+        observed_definitions: Vec::new(),
+        sent_definitions: Vec::new(),
+    };
     RunningWorker::start(manifest, app)
 }
 

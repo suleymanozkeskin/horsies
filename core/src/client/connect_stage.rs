@@ -140,7 +140,7 @@ pub(crate) fn name_capacity_of(definitions: &AppDefinitions) -> usize {
     let task_names: usize = definitions
         .tasks
         .iter()
-        .map(|task| 1 + usize::from(task.queue_name.is_some()) + task.published_value_names.len())
+        .map(|task| 1 + usize::from(task.queue_name().is_some()) + task.published_value_names.len())
         .sum();
     let workflow_names: usize = definitions
         .workflows

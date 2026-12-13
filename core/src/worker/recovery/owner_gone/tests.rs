@@ -11,8 +11,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -108,11 +108,12 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
         run_limits: vec![],
         tasks: vec![TaskDeclaration {
             name: "task.reap".to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some("capped-q".to_owned()),
-            execution_mode: Some(ExecutionMode::Isolated),
+            placement: TaskPlacement::Queued {
+                queue_name: "capped-q".to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::from_encoded(b"opts".to_vec()),
-            run_limit: None,
             published_value_names: vec![],
         }],
         workflows: vec![WorkflowDeclaration {
@@ -123,7 +124,11 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
         }],
         workflow_versions: vec![WorkflowVersionDeclaration {
             workflow_name: "wf.reap".to_owned(),
-            segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+            body: WorkflowVersionBody::DurableFunction {
+                segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                observed_definitions: vec![],
+                sent_definitions: vec![],
+            },
             version: 1,
             wake_up_queue: "capped-q".to_owned(),
             wake_up_priority: 50,
@@ -132,8 +137,6 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
-            observed_definitions: vec![],
-            sent_definitions: vec![],
             signals: vec![],
         }],
         code_schedules: vec![],

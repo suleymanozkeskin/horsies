@@ -34,8 +34,8 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_LIMIT,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
 use crate::broker::workflow_start::{
@@ -60,7 +60,11 @@ pub(super) const STEP_SUCCEEDED: i16 = 4;
 pub(super) fn durable_version(name: &str) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: name.to_owned(),
-        segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+        body: WorkflowVersionBody::DurableFunction {
+            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+            observed_definitions: Vec::new(),
+            sent_definitions: Vec::new(),
+        },
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,
@@ -69,8 +73,6 @@ pub(super) fn durable_version(name: &str) -> WorkflowVersionDeclaration {
         run_deadline: WorkflowRunDeadline::NoDeadline,
         run_hooks: Vec::new(),
         step_definitions: vec![WaitTarget::Task(ECHO_TASK.to_owned())],
-        observed_definitions: Vec::new(),
-        sent_definitions: Vec::new(),
         signals: Vec::new(),
     }
 }

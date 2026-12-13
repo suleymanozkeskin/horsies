@@ -22,8 +22,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
@@ -364,11 +364,12 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
         run_limits: vec![],
         tasks: vec![TaskDeclaration {
             name: "task.fault".to_owned(),
-            kind: TaskKind::Queued,
-            queue_name: Some("fault-q".to_owned()),
-            execution_mode: Some(ExecutionMode::Isolated),
+            placement: TaskPlacement::Queued {
+                queue_name: "fault-q".to_owned(),
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+            },
             options: TaskOptionsSpec::from_encoded(b"opts".to_vec()),
-            run_limit: None,
             published_value_names: vec![],
         }],
         workflows: vec![WorkflowDeclaration {
@@ -379,7 +380,11 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
         }],
         workflow_versions: vec![WorkflowVersionDeclaration {
             workflow_name: "wf.fault".to_owned(),
-            segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+            body: WorkflowVersionBody::DurableFunction {
+                segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                observed_definitions: vec![],
+                sent_definitions: vec![],
+            },
             version: 1,
             wake_up_queue: "fault-q".to_owned(),
             wake_up_priority: 50,
@@ -388,8 +393,6 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
-            observed_definitions: vec![],
-            sent_definitions: vec![],
             signals: vec![],
         }],
         code_schedules: vec![],

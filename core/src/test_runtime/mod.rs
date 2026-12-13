@@ -327,7 +327,7 @@ fn wrap_database_steps(
     stand_ins: &StandIns,
 ) {
     for task in &definitions.tasks {
-        if task.kind != TaskKind::DatabaseStep {
+        if task.kind() != TaskKind::DatabaseStep {
             continue;
         }
         let Ok(name) = RegisteredName::new(task.name.clone()) else {
@@ -510,7 +510,7 @@ impl TestRuntime {
             .definitions
             .tasks
             .iter()
-            .any(|task| task.name == task_name && task.kind == TaskKind::DatabaseStep);
+            .any(|task| task.name == task_name && task.kind() == TaskKind::DatabaseStep);
         if !declared {
             return Err(StandInRefused::NoDatabaseStepTask {
                 task_name: task_name.to_owned(),
@@ -525,7 +525,7 @@ impl TestRuntime {
             .definitions
             .tasks
             .iter()
-            .any(|task| task.name == task_name && task.kind == TaskKind::Queued);
+            .any(|task| task.name == task_name && task.kind() == TaskKind::Queued);
         match declared {
             true => Ok(()),
             false => Err(StandInRefused::NoQueuedTask {

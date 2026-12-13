@@ -86,6 +86,7 @@ impl RefusalOf for RegistrationError {
             | RegistrationError::ClusterCapWithPrefetch
             | RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. }
             | RegistrationError::RunLimitBindingScopeConflict { .. }
+            | RegistrationError::RefusedByCheckRule { .. }
             | RegistrationError::InvalidDeclaration(_) => refused_after_the_check(),
             RegistrationError::RunLimitDefinitionConflict { .. } => {
                 deploy(DeployCode::RunLimitDefinitionConflict, &detail)
@@ -102,12 +103,6 @@ impl RefusalOf for RegistrationError {
             RegistrationError::ScheduleNameOwnedByData { .. } => {
                 deploy(DeployCode::ScheduleNameOwnedByData, &detail)
             }
-            RegistrationError::SegmentLimitOnGraphVersion { .. } => {
-                deploy(DeployCode::SegmentLimitOnGraphVersion, &detail)
-            }
-            RegistrationError::SegmentLimitMissing { .. } => {
-                deploy(DeployCode::SegmentLimitMissing, &detail)
-            }
             RegistrationError::EndHookTargetMaximumReached { .. } => {
                 deploy(DeployCode::EndHookTargetMaximumReached, &detail)
             }
@@ -117,43 +112,8 @@ impl RefusalOf for RegistrationError {
             RegistrationError::RegistryIdRangeExhausted { .. } => {
                 deploy(DeployCode::RegistryIdRangeExhausted, &detail)
             }
-            RegistrationError::WorkflowListedTwice { .. } => {
-                deploy(DeployCode::WorkflowListedTwice, &detail)
-            }
             RegistrationError::QueueNotRegistered { .. } => {
                 deploy(DeployCode::QueueNotRegistered, &detail)
-            }
-            RegistrationError::QueuedTaskWithoutQueueName { .. } => {
-                deploy(DeployCode::QueuedTaskWithoutQueueName, &detail)
-            }
-            RegistrationError::QueuedTaskWithoutExecutionMode { .. } => {
-                deploy(DeployCode::QueuedTaskWithoutExecutionMode, &detail)
-            }
-            RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode { .. } => deploy(
-                DeployCode::DatabaseStepTaskWithQueueOrExecutionMode,
-                &detail,
-            ),
-            RegistrationError::DatabaseStepTaskWithRunLimit { .. } => {
-                deploy(DeployCode::DatabaseStepTaskWithRunLimit, &detail)
-            }
-            RegistrationError::EndHookTargetNotQueuedTask { .. } => {
-                deploy(DeployCode::EndHookTargetNotQueuedTask, &detail)
-            }
-            RegistrationError::ScheduleTargetNotQueuedTask { .. } => {
-                deploy(DeployCode::ScheduleTargetNotQueuedTask, &detail)
-            }
-            RegistrationError::TaskScheduleRetentionClassNotOfTasks { .. } => {
-                deploy(DeployCode::TaskScheduleRetentionClassNotOfTasks, &detail)
-            }
-            RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows { .. } => deploy(
-                DeployCode::WorkflowScheduleRetentionClassNotOfWorkflows,
-                &detail,
-            ),
-            RegistrationError::SchedulePriorityOutOfRange { .. } => {
-                deploy(DeployCode::SchedulePriorityOutOfRange, &detail)
-            }
-            RegistrationError::GraphVersionDeclaresObservedOrSentRuns { .. } => {
-                deploy(DeployCode::GraphVersionDeclaresObservedOrSentRuns, &detail)
             }
         }
     }
@@ -286,21 +246,16 @@ impl RefusalOf for PlacementRefused {
 
 impl RefusalOf for ServedQueuesRefused {
     fn failure(self, _site: &CallSite) -> Failure {
-        let detail = self.to_string();
         match self {
-            ServedQueuesRefused::NoQueue => deploy(DeployCode::WorkerServesNoQueue, &detail),
-            ServedQueuesRefused::NameEmpty { .. } => {
-                deploy(DeployCode::ServedQueueNameEmpty, &detail)
-            }
-            ServedQueuesRefused::NameTooLong { .. } => {
-                deploy(DeployCode::ServedQueueNameTooLong, &detail)
-            }
-            ServedQueuesRefused::CapOfZero { .. } => {
-                deploy(DeployCode::ServedQueueCapOfZero, &detail)
-            }
-            // The client check refuses a repeated queue name first
-            // (`QUEUE_NAME_REPEATED`).
-            ServedQueuesRefused::NameRepeated { .. } => refused_after_the_check(),
+            // Each of these is refused first by a rule of the client check:
+            // `WORKER_SERVES_NO_QUEUE`, `NAME_INVALID` (an empty or a too long
+            // name), `QUEUE_NAME_REPEATED` and `VALUE_OUT_OF_BOUND` (a cap of
+            // 0).
+            ServedQueuesRefused::NoQueue
+            | ServedQueuesRefused::NameEmpty { .. }
+            | ServedQueuesRefused::NameTooLong { .. }
+            | ServedQueuesRefused::NameRepeated { .. }
+            | ServedQueuesRefused::CapOfZero { .. } => refused_after_the_check(),
         }
     }
 }

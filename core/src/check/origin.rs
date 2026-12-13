@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 124 codes of the closed catalog"
+        reason = "one arm for each of the 129 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -159,6 +159,11 @@ impl CheckProblemCode {
             CheckProblemCode::QuorumNotAboveZero => CheckOrigin::CoreStatic,
             CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeMicroseconds => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkerServesNoQueue => CheckOrigin::CoreStatic,
+            CheckProblemCode::EndHookTargetNotQueuedTask => CheckOrigin::CoreStatic,
+            CheckProblemCode::ScheduleTargetNotQueuedTask => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkflowNameRepeated => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkflowFormMismatch => CheckOrigin::CoreStatic,
         }
     }
 }

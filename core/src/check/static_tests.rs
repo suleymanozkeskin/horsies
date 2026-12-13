@@ -20,12 +20,12 @@ use serde_json::{json, Value};
 use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
-    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
-    TEST_DURABLE_SEGMENT_LIMIT,
+    test_durable_body, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
+    ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
+    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::BuiltInCode;
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
@@ -77,11 +77,12 @@ impl BlockingTaskFn for Blocking {
 fn task(name: &str, mode: ExecutionMode) -> TaskDeclaration {
     TaskDeclaration {
         name: name.to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some("default".to_owned()),
-        execution_mode: Some(mode),
+        placement: TaskPlacement::Queued {
+            queue_name: "default".to_owned(),
+            execution_mode: mode,
+            run_limit: None,
+        },
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-        run_limit: None,
         published_value_names: Vec::new(),
     }
 }
@@ -95,18 +96,16 @@ fn version(name: &str, steps: Vec<WaitTarget>, signals: &[&str]) -> WorkflowVers
         execution_mode: ExecutionMode::SharedAsync,
         run_limit: None,
         run_deadline: WorkflowRunDeadline::AfterDue(Duration::from_secs(3_600)),
-        segment_limit: crate::broker::registries::SegmentLimit::NoSegments,
+        body: WorkflowVersionBody::Graph,
         run_hooks: Vec::new(),
         step_definitions: steps,
-        observed_definitions: Vec::new(),
-        sent_definitions: Vec::new(),
         signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
     }
 }
 
 fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
-    durable.segment_limit = TEST_DURABLE_SEGMENT_LIMIT;
+    durable.body = test_durable_body();
     AppDefinitions {
         retention_classes: Vec::new(),
         error_codes: vec!["MY_ERROR".to_owned()],
@@ -171,7 +170,7 @@ fn key(name: &str) -> WorkflowCodeKey {
 fn code_of(defs: &AppDefinitions) -> AppCode {
     let mut tasks = TaskRegistry::new();
     for declared in &defs.tasks {
-        let body = match declared.execution_mode {
+        let body = match declared.execution_mode() {
             Some(ExecutionMode::SharedThread) => RegisteredTask::Blocking {
                 task: Arc::new(Blocking),
                 metadata: TaskMetadata::default(),
@@ -665,7 +664,7 @@ rule_case!(
     RunLimitWaitCycle,
     |f| {
         f.defs.run_limits = vec![limit("lim", RunLimitScope::WholeLimit)];
-        f.defs.tasks[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
+        f.defs.tasks[0].set_run_limit(bind("lim", RunLimitScope::WholeLimit));
         f.defs.workflow_versions[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
     }
 );
@@ -888,15 +887,12 @@ fn schedule(name: &str, input: Vec<u8>) -> CodeScheduleDeclaration {
             task_name: "t.b".to_owned(),
             priority: None,
             deadline_after: None,
-        },
-        retention_class: RetentionClassDeclaration {
-            family: RetentionFamily::Task,
-            kind: RetentionKind::Forever,
+            retention: RetentionKind::Forever,
         },
         pattern: "* * * * *".to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input,
+        input: input,
         request_digest: uuid::Uuid::nil(),
         next_fire_at: chrono::Utc::now(),
         config_hash: [0; 32],
@@ -938,7 +934,7 @@ rule_case!(
     RunLimitKeyOnEndHookTarget,
     |f| {
         f.defs.run_limits = vec![limit("lim", RunLimitScope::InputField)];
-        f.defs.tasks[1].run_limit = bind("lim", RunLimitScope::InputField);
+        f.defs.tasks[1].set_run_limit(bind("lim", RunLimitScope::InputField));
         f.defs.workflow_versions[0].run_hooks = vec![hook("t.b")];
     }
 );
@@ -948,7 +944,7 @@ rule_case!(
     RunLimitScopeInvalid,
     |f| {
         f.defs.run_limits = vec![limit("lim", RunLimitScope::WholeLimit)];
-        f.defs.tasks[1].run_limit = bind("lim", RunLimitScope::CreatingRun);
+        f.defs.tasks[1].set_run_limit(bind("lim", RunLimitScope::CreatingRun));
     }
 );
 
@@ -966,7 +962,7 @@ rule_case!(
     ExecutionModeBodyKindMismatch,
     |f| {
         let mut mismatched = clean_definitions();
-        mismatched.tasks[0].execution_mode = Some(ExecutionMode::SharedThread);
+        mismatched.tasks[0].set_execution_mode(ExecutionMode::SharedThread);
         f.code = Some(code_of(&mismatched));
     }
 );
@@ -1226,7 +1222,7 @@ rule_case!(
     RunLimitKeyOnEndHookTarget,
     |f| {
         f.defs.run_limits = vec![limit("lim", RunLimitScope::InputField)];
-        f.defs.tasks[1].run_limit = bind("lim", RunLimitScope::InputField);
+        f.defs.tasks[1].set_run_limit(bind("lim", RunLimitScope::InputField));
         set_node_hooks(&mut f, vec![hook("t.b")]);
     }
 );
@@ -1387,7 +1383,7 @@ rule_case!(
     InlineStepOfLimitedTask,
     |f| {
         f.defs.run_limits = vec![limit("lim", RunLimitScope::WholeLimit)];
-        f.defs.tasks[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
+        f.defs.tasks[0].set_run_limit(bind("lim", RunLimitScope::WholeLimit));
         scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
     }
 );
@@ -1491,4 +1487,141 @@ fn a_blueprint_text_with_a_refused_field_is_a_defect_of_the_client() {
         crate::check::rules::route_of(&problem),
         crate::check::rules::BlueprintProblemRoute::ClientDefect
     );
+}
+
+fn database_step_task(name: &str) -> TaskDeclaration {
+    TaskDeclaration {
+        name: name.to_owned(),
+        placement: TaskPlacement::DatabaseStep,
+        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+        published_value_names: Vec::new(),
+    }
+}
+
+fn custom_queues(queues: Value) -> Value {
+    json!({"kind": "CUSTOM", "queues": queues})
+}
+
+fn queue_of(name: &str, max_concurrency: Value) -> Value {
+    json!({"name": name, "priority": 5, "max_concurrency": max_concurrency})
+}
+
+rule_case!(
+    a_worker_that_lists_no_queue_is_worker_serves_no_queue,
+    WorkerServesNoQueue,
+    |f| {
+        patch(&mut f, &["claim", "queues"], custom_queues(json!([])));
+    }
+);
+
+rule_case!(
+    a_served_queue_with_an_empty_name_is_name_invalid,
+    NameInvalid,
+    |f| {
+        let queue = queue_of("", json!({"kind": "NO_LIMIT"}));
+        patch(&mut f, &["claim", "queues"], custom_queues(json!([queue])));
+    }
+);
+
+rule_case!(
+    a_served_queue_with_a_name_above_the_bound_is_name_invalid,
+    NameInvalid,
+    |f| {
+        let name = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
+        let queue = queue_of(&name, json!({"kind": "NO_LIMIT"}));
+        patch(&mut f, &["claim", "queues"], custom_queues(json!([queue])));
+    }
+);
+
+rule_case!(
+    a_served_queue_with_a_cap_of_zero_is_value_out_of_bound,
+    ValueOutOfBound,
+    |f| {
+        let queue = queue_of("capped", json!({"kind": "TASKS", "tasks": 0}));
+        patch(&mut f, &["claim", "queues"], custom_queues(json!([queue])));
+    }
+);
+
+rule_case!(
+    a_schedule_priority_outside_one_to_a_hundred_is_value_out_of_bound,
+    ValueOutOfBound,
+    |f| {
+        let mut declared = schedule("s", Vec::new());
+        declared.target = ScheduleTargetSpec::Task {
+            task_name: "t.b".to_owned(),
+            priority: Some(0),
+            deadline_after: None,
+            retention: RetentionKind::Forever,
+        };
+        f.defs.code_schedules = vec![declared];
+        f.scheduler = SchedulerChoice::RunScheduler {
+            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        };
+    }
+);
+
+rule_case!(
+    a_hook_on_a_database_step_task_is_end_hook_target_not_queued_task,
+    EndHookTargetNotQueuedTask,
+    |f| {
+        f.defs.tasks.push(database_step_task("t.step"));
+        f.defs.workflow_versions[0].run_hooks = vec![hook("t.step")];
+    }
+);
+
+rule_case!(
+    a_schedule_on_a_database_step_task_is_schedule_target_not_queued_task,
+    ScheduleTargetNotQueuedTask,
+    |f| {
+        f.defs.tasks.push(database_step_task("t.step"));
+        let mut declared = schedule("s", Vec::new());
+        declared.target = ScheduleTargetSpec::Task {
+            task_name: "t.step".to_owned(),
+            priority: None,
+            deadline_after: None,
+            retention: RetentionKind::Forever,
+        };
+        f.defs.code_schedules = vec![declared];
+        f.scheduler = SchedulerChoice::RunScheduler {
+            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        };
+    }
+);
+
+rule_case!(
+    a_workflow_declared_twice_in_one_form_is_workflow_name_repeated,
+    WorkflowNameRepeated,
+    |f| {
+        let again = f.defs.workflows[0].clone();
+        f.defs.workflows.push(again);
+    }
+);
+
+rule_case!(
+    a_workflow_declared_as_a_graph_and_as_a_durable_function_is_workflow_form_mismatch,
+    WorkflowFormMismatch,
+    |f| {
+        let mut other = f.defs.workflows[0].clone();
+        other.form = WorkflowForm::DurableFunction;
+        f.defs.workflows.push(other);
+    }
+);
+
+rule_case!(
+    a_version_of_another_form_than_its_workflow_is_workflow_form_mismatch,
+    WorkflowFormMismatch,
+    |f| {
+        f.defs.workflow_versions[0].body = test_durable_body();
+    }
+);
+
+#[test]
+fn a_workflow_declared_in_two_forms_is_one_mismatch_and_no_repeated_name() {
+    let mut f = Fixture::clean();
+    let mut other = f.defs.workflows[0].clone();
+    other.form = WorkflowForm::DurableFunction;
+    f.defs.workflows.push(other);
+    let found = f.problems();
+    assert!(found.contains(&CheckProblemCode::WorkflowFormMismatch));
+    assert!(!found.contains(&CheckProblemCode::WorkflowNameRepeated));
 }

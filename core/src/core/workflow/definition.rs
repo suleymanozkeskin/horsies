@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::broker::registries::{
     ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, SegmentLimit, SegmentStepLimit, SignalDeclaration, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionDeclaration,
+    RunLimitBinding, SegmentStepLimit, SignalDeclaration, WaitTarget, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::catalog::{GraphBuildStage, InvalidCallCode};
@@ -307,18 +307,14 @@ impl WorkflowDefinitionDecl {
         }
         self.wake_up_policy.validate()?;
 
+        let _ = self.version_body()?;
         match self.kind {
             WorkflowKind::Graph => {
-                if self.max_steps_per_segment.is_some() {
-                    return Err(WorkflowDefinitionError::MaxStepsOnGraphWorkflow);
-                }
                 if !self.signal_names.is_empty() {
                     return Err(WorkflowDefinitionError::SignalOnGraphWorkflow);
                 }
             }
-            WorkflowKind::DurableFunction => {
-                self.segment_limit()?;
-            }
+            WorkflowKind::DurableFunction => {}
         }
 
         if self.end_hooks.len() > HOOKS_PER_SUBJECT_MAXIMUM {
@@ -380,23 +376,36 @@ impl WorkflowDefinitionDecl {
         Ok(())
     }
 
-    /// The segment limit of this declaration: the step limit of a durable
-    /// function, none for a graph.
+    /// The form of this declaration with what only that form carries: the
+    /// step limit and the observed and sent runs of a durable function; a
+    /// graph carries none of them.
     ///
     /// Errors: [`WorkflowDefinitionError::MaxStepsOnGraphWorkflow`] for a
-    /// graph that declares one; [`WorkflowDefinitionError::MaxStepsPerSegmentMissing`]
-    /// for a durable function that declares none;
+    /// graph that declares a step limit;
+    /// [`WorkflowDefinitionError::RunListsOnGraphWorkflow`] for a graph that
+    /// lists observed or sent runs;
+    /// [`WorkflowDefinitionError::MaxStepsPerSegmentMissing`] for a durable
+    /// function that declares no step limit;
     /// [`WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange`] outside
     /// `1..=10,000`.
-    fn segment_limit(&self) -> Result<SegmentLimit, WorkflowDefinitionError> {
+    fn version_body(&self) -> Result<WorkflowVersionBody, WorkflowDefinitionError> {
         match (self.kind, self.max_steps_per_segment) {
-            (WorkflowKind::Graph, None) => Ok(SegmentLimit::NoSegments),
+            (WorkflowKind::Graph, None) => {
+                match self.observed_definitions.is_empty() && self.sent_definitions.is_empty() {
+                    true => Ok(WorkflowVersionBody::Graph),
+                    false => Err(WorkflowDefinitionError::RunListsOnGraphWorkflow),
+                }
+            }
             (WorkflowKind::Graph, Some(_)) => Err(WorkflowDefinitionError::MaxStepsOnGraphWorkflow),
             (WorkflowKind::DurableFunction, None) => {
                 Err(WorkflowDefinitionError::MaxStepsPerSegmentMissing)
             }
             (WorkflowKind::DurableFunction, Some(limit)) => SegmentStepLimit::new(limit)
-                .map(SegmentLimit::Steps)
+                .map(|segment_limit| WorkflowVersionBody::DurableFunction {
+                    segment_limit,
+                    observed_definitions: self.observed_definitions.clone(),
+                    sent_definitions: self.sent_definitions.clone(),
+                })
                 .map_err(
                     |refused| WorkflowDefinitionError::MaxStepsPerSegmentOutOfRange {
                         limit: refused.limit,
@@ -429,11 +438,9 @@ impl WorkflowDefinitionDecl {
             execution_mode: self.execution_mode,
             run_limit: self.run_limit.clone(),
             run_deadline: self.run_deadline,
-            segment_limit: self.segment_limit()?,
+            body: self.version_body()?,
             run_hooks: self.end_hooks.clone(),
             step_definitions: self.step_definitions.clone(),
-            observed_definitions: self.observed_definitions.clone(),
-            sent_definitions: self.sent_definitions.clone(),
             signals: self
                 .signal_names
                 .iter()
@@ -477,6 +484,8 @@ pub enum WorkflowDefinitionError {
     WrongRetentionFamily,
     #[error("max_steps_per_segment applies only to durable function workflows")]
     MaxStepsOnGraphWorkflow,
+    #[error("graph workflows cannot list observed or sent runs")]
+    RunListsOnGraphWorkflow,
     #[error("graph workflows cannot declare user signals")]
     SignalOnGraphWorkflow,
     #[error("a durable function workflow declares no max_steps_per_segment")]
@@ -515,6 +524,7 @@ impl WorkflowDefinitionError {
             Self::WrongRetentionFamily
             | Self::MaxStepsOnGraphWorkflow
             | Self::MaxStepsPerSegmentMissing
+            | Self::RunListsOnGraphWorkflow
             | Self::SignalOnGraphWorkflow => InvalidCallCode::InputRefused,
         }
     }
@@ -683,8 +693,12 @@ mod tests {
         );
         let declared = durable.to_workflow_version_declaration().unwrap();
         assert_eq!(
-            declared.segment_limit,
-            SegmentLimit::Steps(SegmentStepLimit::new(7).unwrap())
+            declared.body,
+            WorkflowVersionBody::DurableFunction {
+                segment_limit: SegmentStepLimit::new(7).unwrap(),
+                observed_definitions: Vec::new(),
+                sent_definitions: Vec::new(),
+            }
         );
         for (given, expected) in [
             (None, WorkflowDefinitionError::MaxStepsPerSegmentMissing),

@@ -1600,8 +1600,8 @@ mod tests {
         use crate::broker::registries::{
             register_worker, ClusterSettingsDeclaration, QueueDeclaration, RegistrationRequest,
             RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
-            WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration,
-            TEST_DURABLE_SEGMENT_LIMIT,
+            WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+            TEST_DURABLE_SEGMENT_STEPS,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1645,7 +1645,11 @@ mod tests {
                 }],
                 workflow_versions: vec![WorkflowVersionDeclaration {
                     workflow_name: "coord.wf".to_owned(),
-                    segment_limit: TEST_DURABLE_SEGMENT_LIMIT,
+                    body: WorkflowVersionBody::DurableFunction {
+                        segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                        observed_definitions: vec![],
+                        sent_definitions: vec![],
+                    },
                     version: 1,
                     wake_up_queue: "default".to_owned(),
                     wake_up_priority: 50,
@@ -1654,8 +1658,6 @@ mod tests {
                     run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
-                    observed_definitions: vec![],
-                    sent_definitions: vec![],
                     signals: vec![],
                 }],
                 code_schedules: vec![],

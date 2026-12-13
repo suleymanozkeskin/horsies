@@ -90,7 +90,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "queues": {
                 "kind": "CUSTOM",
                 "queues": [
-                    {"name": "high", "priority": 1, "max_concurrency": {"kind": "TASKS", "tasks": 0}},
+                    {"name": "high", "priority": 1, "max_concurrency": {"kind": "TASKS", "tasks": 3}},
                     {"name": "low", "priority": 100, "max_concurrency": {"kind": "NO_LIMIT"}}
                 ]
             },

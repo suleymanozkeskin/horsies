@@ -49,7 +49,7 @@ use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
     QueueResumeRequest,
 };
-use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec};
+use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec, TaskPlacement};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::catalog::RunEndKind;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -154,11 +154,12 @@ async fn a_send_is_claimed_at_its_doorbell_well_before_the_safety_poll() {
 fn task_on(name: &str, queue: &str) -> TaskDeclaration {
     TaskDeclaration {
         name: name.to_owned(),
-        kind: TaskKind::Queued,
-        queue_name: Some(queue.to_owned()),
-        execution_mode: Some(ExecutionMode::Isolated),
+        placement: TaskPlacement::Queued {
+            queue_name: queue.to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+        },
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-        run_limit: None,
         published_value_names: Vec::new(),
     }
 }

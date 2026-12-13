@@ -11,9 +11,11 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::{HashMap, HashSet};
+
 use super::found::{repeated, Found};
 use crate::broker::registries::{
-    ScheduleTargetSpec, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES,
+    ScheduleTargetSpec, WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES,
     SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::CheckProblemCode;
@@ -21,7 +23,7 @@ use crate::core::task::error::{CustomCode, CustomCodeRefused};
 use crate::worker::from_manifest::AppDefinitions;
 
 /// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
-fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum: usize) {
+pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum: usize) {
     if name.is_empty() || name.len() > maximum {
         found.add(
             CheckProblemCode::NameInvalid,
@@ -39,7 +41,7 @@ pub(crate) fn name_problems(defs: &AppDefinitions, found: &mut Found) {
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
         name_in_bounds(found, &owner, &task.name, REGISTRY_NAME_MAX_BYTES);
-        if let Some(queue) = &task.queue_name {
+        if let Some(queue) = task.queue_name() {
             name_in_bounds(found, &owner, queue, QUEUE_NAME_MAX_BYTES);
         }
         for value in &task.published_value_names {
@@ -68,8 +70,8 @@ pub(crate) fn name_problems(defs: &AppDefinitions, found: &mut Found) {
         let targets = version
             .step_definitions
             .iter()
-            .chain(&version.observed_definitions)
-            .chain(&version.sent_definitions);
+            .chain(version.observed_definitions())
+            .chain(version.sent_definitions());
         for target in targets {
             name_in_bounds(found, &owner, target.name(), REGISTRY_NAME_MAX_BYTES);
         }
@@ -99,7 +101,7 @@ fn schedule_name_problems(defs: &AppDefinitions, found: &mut Found) {
             ScheduleTargetSpec::Task { task_name, .. } => {
                 name_in_bounds(found, &owner, task_name, REGISTRY_NAME_MAX_BYTES);
             }
-            ScheduleTargetSpec::Workflow { workflow_name } => {
+            ScheduleTargetSpec::Workflow { workflow_name, .. } => {
                 name_in_bounds(found, &owner, workflow_name, REGISTRY_NAME_MAX_BYTES);
             }
         }
@@ -110,9 +112,10 @@ fn repeat_problem(found: &mut Found, code: CheckProblemCode, owner: &str, name: 
     found.add(code, owner, &format!("`{name}` is declared more than once"));
 }
 
-/// The `*_REPEATED` codes: a task, a workflow version, a run limit, a schedule,
-/// a signal and a published value name is declared once.
+/// The `*_REPEATED` codes: a task, a workflow, a workflow version, a run limit,
+/// a schedule, a signal and a published value name is declared once.
 pub(crate) fn repeated_name_problems(defs: &AppDefinitions, found: &mut Found) {
+    workflow_name_problems(defs, found);
     for name in repeated(defs.tasks.iter().map(|task| task.name.as_str())) {
         repeat_problem(found, CheckProblemCode::TaskNameRepeated, "tasks", name);
     }
@@ -146,6 +149,53 @@ pub(crate) fn repeated_name_problems(defs: &AppDefinitions, found: &mut Found) {
         );
     }
     scoped_repeat_problems(defs, found);
+}
+
+/// `WORKFLOW_NAME_REPEATED` for a workflow that two declarations list in one
+/// form, and `WORKFLOW_FORM_MISMATCH` for a name under two forms: two
+/// declarations of one name, or a version whose form is not the form of its
+/// workflow. Each name is reported once for each code.
+fn workflow_name_problems(defs: &AppDefinitions, found: &mut Found) {
+    let mut first_forms: HashMap<&str, WorkflowForm> = HashMap::new();
+    let mut reported: HashSet<(&str, CheckProblemCode)> = HashSet::new();
+    for workflow in &defs.workflows {
+        let name = workflow.name.as_str();
+        let Some(first_form) = first_forms.insert(name, workflow.form) else {
+            continue;
+        };
+        let code = match first_form == workflow.form {
+            true => CheckProblemCode::WorkflowNameRepeated,
+            false => CheckProblemCode::WorkflowFormMismatch,
+        };
+        if reported.insert((name, code)) {
+            found.add(
+                code,
+                "workflows",
+                &format!(
+                    "`{name}` is declared as {first_form:?} and as {:?}",
+                    workflow.form
+                ),
+            );
+        }
+    }
+    for version in &defs.workflow_versions {
+        let name = version.workflow_name.as_str();
+        let version_form = version.body.form();
+        let Some(workflow_form) = first_forms.get(name) else {
+            continue;
+        };
+        if version_form != *workflow_form
+            && reported.insert((name, CheckProblemCode::WorkflowFormMismatch))
+        {
+            found.add(
+                CheckProblemCode::WorkflowFormMismatch,
+                &format!("workflow {name} version {}", version.version),
+                &format!(
+                    "the workflow is a {workflow_form:?} and the version is a {version_form:?}"
+                ),
+            );
+        }
+    }
 }
 
 /// Signal names of one workflow or one version, and published value names of
@@ -197,8 +247,8 @@ pub(crate) fn list_size_problems(defs: &AppDefinitions, found: &mut Found) {
         );
         let lists: [(&str, usize); 4] = [
             ("step_definitions", version.step_definitions.len()),
-            ("observed_definitions", version.observed_definitions.len()),
-            ("sent_definitions", version.sent_definitions.len()),
+            ("observed_definitions", version.observed_definitions().len()),
+            ("sent_definitions", version.sent_definitions().len()),
             ("signals", version.signals.len()),
         ];
         for (list, len) in lists {

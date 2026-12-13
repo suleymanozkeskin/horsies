@@ -313,7 +313,7 @@ fn coordinator_of(
     let bodies =
         RegisteredTaskBodies::from_ids(inputs.definitions.tasks.iter().filter_map(|task| {
             let id = ids.task_names.get(&task.name)?;
-            match (task.kind, task.execution_mode) {
+            match (task.kind(), task.execution_mode()) {
                 (TaskKind::Queued, Some(mode)) => Some((*id, mode)),
                 (TaskKind::Queued, None) | (TaskKind::DatabaseStep, _) => None,
             }

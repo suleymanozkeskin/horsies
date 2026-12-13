@@ -7,12 +7,12 @@ use std::time::Duration;
 use crate::broker::connect::ProcessConnectError;
 use crate::broker::registries::RegistrationError;
 use crate::catalog::{DeployCode, TransientCode};
+use crate::check::CheckProblemCode;
 use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::refusal::{ContractDefect, DefectCause, RefusalKind, StoredWhat};
 use crate::worker::backoff::DatabaseStartFailed;
-use crate::worker::config::ServedQueuesRefused;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
 use crate::worker::executor::slots::board::PoolFailure;
@@ -154,22 +154,7 @@ fn each_registry_conflict_with_the_stored_definitions_has_its_own_deploy_code() 
 
 #[test]
 fn each_registry_refusal_of_the_declarations_has_its_own_deploy_code() {
-    let task = || "t".to_owned();
     let cases = [
-        (
-            RegistrationError::SegmentLimitOnGraphVersion {
-                workflow_name: "w".to_owned(),
-                version: 1,
-            },
-            DeployCode::SegmentLimitOnGraphVersion,
-        ),
-        (
-            RegistrationError::SegmentLimitMissing {
-                workflow_name: "w".to_owned(),
-                version: 1,
-            },
-            DeployCode::SegmentLimitMissing,
-        ),
         (
             RegistrationError::HostNameInvalid {
                 bytes: 0,
@@ -186,79 +171,10 @@ fn each_registry_refusal_of_the_declarations_has_its_own_deploy_code() {
             DeployCode::RegistryIdRangeExhausted,
         ),
         (
-            RegistrationError::WorkflowListedTwice {
-                workflow_name: "w".to_owned(),
-            },
-            DeployCode::WorkflowListedTwice,
-        ),
-        (
             RegistrationError::QueueNotRegistered {
                 queue_name: "q".to_owned(),
             },
             DeployCode::QueueNotRegistered,
-        ),
-        (
-            RegistrationError::QueuedTaskWithoutQueueName { task_name: task() },
-            DeployCode::QueuedTaskWithoutQueueName,
-        ),
-        (
-            RegistrationError::QueuedTaskWithoutExecutionMode { task_name: task() },
-            DeployCode::QueuedTaskWithoutExecutionMode,
-        ),
-        (
-            RegistrationError::DatabaseStepTaskWithQueueOrExecutionMode { task_name: task() },
-            DeployCode::DatabaseStepTaskWithQueueOrExecutionMode,
-        ),
-        (
-            RegistrationError::DatabaseStepTaskWithRunLimit { task_name: task() },
-            DeployCode::DatabaseStepTaskWithRunLimit,
-        ),
-    ];
-    for (error, expected) in cases {
-        assert_eq!(deploy_code_of(registry(error)), expected);
-    }
-}
-
-#[test]
-fn each_registry_refusal_of_a_task_or_schedule_declaration_has_its_own_deploy_code() {
-    let task = || "t".to_owned();
-    let cases = [
-        (
-            RegistrationError::EndHookTargetNotQueuedTask { task_name: task() },
-            DeployCode::EndHookTargetNotQueuedTask,
-        ),
-        (
-            RegistrationError::ScheduleTargetNotQueuedTask {
-                schedule_name: "s".to_owned(),
-                task_name: task(),
-            },
-            DeployCode::ScheduleTargetNotQueuedTask,
-        ),
-        (
-            RegistrationError::TaskScheduleRetentionClassNotOfTasks {
-                schedule_name: "s".to_owned(),
-            },
-            DeployCode::TaskScheduleRetentionClassNotOfTasks,
-        ),
-        (
-            RegistrationError::WorkflowScheduleRetentionClassNotOfWorkflows {
-                schedule_name: "s".to_owned(),
-            },
-            DeployCode::WorkflowScheduleRetentionClassNotOfWorkflows,
-        ),
-        (
-            RegistrationError::SchedulePriorityOutOfRange {
-                schedule_name: "s".to_owned(),
-                priority: 9_999,
-            },
-            DeployCode::SchedulePriorityOutOfRange,
-        ),
-        (
-            RegistrationError::GraphVersionDeclaresObservedOrSentRuns {
-                workflow_name: "w".to_owned(),
-                version: 1,
-            },
-            DeployCode::GraphVersionDeclaresObservedOrSentRuns,
         ),
     ];
     for (error, expected) in cases {
@@ -270,6 +186,26 @@ fn each_registry_refusal_of_a_task_or_schedule_declaration_has_its_own_deploy_co
 fn a_registry_refusal_that_the_check_prevents_is_the_defect_of_a_setting_after_the_check() {
     let refused = [
         RegistrationError::InvalidDeclaration("a name is empty".to_owned()),
+        RegistrationError::RefusedByCheckRule {
+            rule: CheckProblemCode::EndHookTargetNotQueuedTask,
+            detail: "hook target task `t` must be a queued task".to_owned(),
+        },
+        RegistrationError::RefusedByCheckRule {
+            rule: CheckProblemCode::WorkflowNameRepeated,
+            detail: "workflow `w` is declared twice".to_owned(),
+        },
+        RegistrationError::RefusedByCheckRule {
+            rule: CheckProblemCode::WorkflowFormMismatch,
+            detail: "workflow `w` is a graph and its version is a durable function".to_owned(),
+        },
+        RegistrationError::RefusedByCheckRule {
+            rule: CheckProblemCode::ScheduleTargetNotQueuedTask,
+            detail: "schedule `s` targets a database step task".to_owned(),
+        },
+        RegistrationError::RefusedByCheckRule {
+            rule: CheckProblemCode::ValueOutOfBound,
+            detail: "schedule `s` priority 9999 is outside 1..=100".to_owned(),
+        },
         RegistrationError::RunLimitBindingScopeConflict {
             owner: "task `t`".to_owned(),
             limit_name: "l".to_owned(),
@@ -332,43 +268,30 @@ fn a_statement_of_the_registration_goes_through_the_database_failure_rule() {
 }
 
 #[test]
-fn each_cause_of_the_served_queues_has_its_own_deploy_code_and_a_repeat_is_a_check_defect() {
-    let cases = [
-        (Served::NoQueue, DeployCode::WorkerServesNoQueue),
-        (
-            Served::NameEmpty { position: 0 },
-            DeployCode::ServedQueueNameEmpty,
-        ),
-        (
-            Served::NameTooLong {
-                position: 1,
-                bytes: 300,
-            },
-            DeployCode::ServedQueueNameTooLong,
-        ),
-        (
-            Served::CapOfZero {
-                queue: "q".to_owned(),
-            },
-            DeployCode::ServedQueueCapOfZero,
-        ),
+fn each_cause_of_the_served_queues_is_a_check_defect() {
+    let causes = [
+        Served::NoQueue,
+        Served::NameEmpty { position: 0 },
+        Served::NameTooLong {
+            position: 1,
+            bytes: 300,
+        },
+        Served::NameRepeated {
+            position: 1,
+            name: "q".to_owned(),
+        },
+        Served::CapOfZero {
+            queue: "q".to_owned(),
+        },
     ];
-    for (cause, expected) in cases {
+    for cause in causes {
         assert_eq!(
-            deploy_code_of(WorkerStartRefused::ServedQueues(cause)),
-            expected
+            defect_cause_of(WorkerStartRefused::ServedQueues(cause)),
+            DefectCause::ContractBroken {
+                what: ContractDefect::WorkerSettingsRefusedAfterCheck
+            }
         );
     }
-    let repeated = WorkerStartRefused::ServedQueues(Served::NameRepeated {
-        position: 1,
-        name: "q".to_owned(),
-    });
-    assert_eq!(
-        defect_cause_of(repeated),
-        DefectCause::ContractBroken {
-            what: ContractDefect::WorkerSettingsRefusedAfterCheck
-        }
-    );
 }
 
 #[test]

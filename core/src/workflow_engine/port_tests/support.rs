@@ -20,9 +20,10 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration,
     RegisteredIds, RegistrationError, RegistrationRequest, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SegmentLimit,
-    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, WaitTarget, WorkerIdentity,
-    WorkflowDeclaration, WorkflowForm, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_LIMIT,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
+    WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -459,12 +460,13 @@ fn registration_request(
         .tasks
         .into_iter()
         .map(|(name, run_limit)| TaskDeclaration {
-            name,
-            kind: TaskKind::Queued,
-            queue_name: Some("default".to_owned()),
-            execution_mode: Some(ExecutionMode::SharedAsync),
+            name: name,
+            placement: TaskPlacement::Queued {
+                queue_name: "default".to_owned(),
+                execution_mode: ExecutionMode::SharedAsync,
+                run_limit: run_limit,
+            },
             options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-            run_limit,
             published_value_names: Vec::new(),
         })
         .collect();
@@ -472,12 +474,9 @@ fn registration_request(
         cfg.database_step_tasks
             .into_iter()
             .map(|name| TaskDeclaration {
-                name,
-                kind: TaskKind::DatabaseStep,
-                queue_name: None,
-                execution_mode: None,
+                name: name,
+                placement: TaskPlacement::DatabaseStep,
                 options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-                run_limit: None,
                 published_value_names: Vec::new(),
             }),
     );
@@ -548,9 +547,13 @@ fn registration_request(
         }
         ver_decls.push(WorkflowVersionDeclaration {
             workflow_name: wf.name,
-            segment_limit: match wf.form {
-                WorkflowForm::Graph => SegmentLimit::NoSegments,
-                WorkflowForm::DurableFunction => TEST_DURABLE_SEGMENT_LIMIT,
+            body: match wf.form {
+                WorkflowForm::Graph => WorkflowVersionBody::Graph,
+                WorkflowForm::DurableFunction => WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: wf.observed_definitions,
+                    sent_definitions: Vec::new(),
+                },
             },
             version: wf.version,
             wake_up_queue: "default".to_owned(),
@@ -560,8 +563,6 @@ fn registration_request(
             run_deadline: wf.run_deadline,
             run_hooks: wf.run_hooks,
             step_definitions,
-            observed_definitions: wf.observed_definitions,
-            sent_definitions: Vec::new(),
             signals: version_signals,
         });
     }

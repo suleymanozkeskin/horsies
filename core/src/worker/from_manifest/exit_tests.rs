@@ -111,9 +111,9 @@ pub(super) fn manifest_with(
 fn definitions_with(mode: ExecutionMode, options: &str) -> AppDefinitions {
     let mut definitions = definitions();
     for task in &mut definitions.tasks {
-        task.execution_mode = Some(mode);
+        task.set_execution_mode(mode);
         task.options = TaskOptionsSpec::from_encoded(options.as_bytes().to_vec());
-        assert_eq!(task.kind, TaskKind::Queued);
+        assert_eq!(task.kind(), TaskKind::Queued);
     }
     definitions
 }

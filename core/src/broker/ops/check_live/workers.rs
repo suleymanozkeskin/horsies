@@ -74,16 +74,16 @@ pub(super) fn task_disagreements(
     declared: &TaskDeclaration,
 ) -> Vec<LiveFinding> {
     let mut findings = Vec::new();
-    let declared_mode = declared.execution_mode.map(ExecutionMode::as_i16);
+    let declared_mode = declared.execution_mode().map(ExecutionMode::as_i16);
     if registered.execution_mode_code != declared_mode {
         findings.push(LiveFinding::WorkersDisagreeOnTaskMode {
             task: registered.name.clone(),
             registered_mode_code: registered.execution_mode_code,
-            declared_mode: declared.execution_mode,
+            declared_mode: declared.execution_mode(),
             registered_by: registered.registered_by,
         });
     }
-    let queue_differs = registered.queue != declared.queue_name;
+    let queue_differs = registered.queue.as_deref() != declared.queue_name();
     let options_differ = registered.options_digest != declared.options.digest;
     if queue_differs || options_differ {
         findings.push(LiveFinding::WorkersDisagreeOnTaskQueueOrOptions {
