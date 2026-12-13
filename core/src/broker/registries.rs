@@ -976,6 +976,10 @@ pub struct ClusterSettingsDeclaration {
     pub incident_record_days: i16,
     pub request_record_days: i16,
     pub batches_at_once: i32,
+    /// The shared lock table entries that the live check keeps free for the
+    /// applications of the server that are not horsies apps. The server
+    /// checks read it; no column stores it.
+    pub lock_entries_for_other_apps: u32,
 }
 
 impl ClusterSettingsDeclaration {

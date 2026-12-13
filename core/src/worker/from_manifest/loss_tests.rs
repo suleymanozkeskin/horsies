@@ -1794,6 +1794,7 @@ async fn register_lost_worker(database: &TestDatabase) -> i32 {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     register_worker(&mut client, &request)
