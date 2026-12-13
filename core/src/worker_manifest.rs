@@ -808,7 +808,8 @@ pub struct WorkerProfileManifest {
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum QueueConcurrency {
-    /// At most `tasks` RUNNING tasks; 0 pauses the claims of the queue.
+    /// At most `tasks` RUNNING tasks. The check of the queues refuses 0
+    /// (`CapOfZero`); a queue pause stops the claims of a queue.
     Tasks { tasks: QueueConcurrencyLimit },
     /// No limit of the queue; the worker and cluster limits still apply.
     NoLimit,
