@@ -818,8 +818,11 @@ async fn a_signal_to_a_run_that_starts_in_the_same_callers_transaction_finds_its
 ) {
     let world = relay_world().await;
     let start = signal_workflow_start(&world.h);
-    let signal = signal_to(&world.h, start.workflow_run_id)
-        .for_run_not_yet_located(world.h.workflow_class_id);
+    // The class that holds the call is another class than the class of the
+    // run, as it is for a call that does not know its run.
+    let holding_class = world.h.task_class_id;
+    assert_ne!(holding_class, world.h.workflow_class_id);
+    let signal = signal_to(&world.h, start.workflow_run_id).for_run_not_yet_located(holding_class);
     assert_eq!(
         signal.target_knowledge(),
         crate::workflow_engine::signals::SignalTargetKnowledge::NotYetLocated
