@@ -100,7 +100,10 @@ fn task_definition() -> ScheduleDefinition {
         target: ScheduleTarget::Task {
             task_name: "report".to_owned(),
             priority: Some(5),
-            deadline_after: Some(Duration::from_secs(30)),
+            deadline_after: Some(
+                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(30))
+                    .expect("a deadline in whole microseconds"),
+            ),
         },
         plain_input: b"{}".to_vec(),
         retention_class_id: 1,
@@ -168,8 +171,10 @@ fn resume_schedule() -> ResumeSchedule {
 fn fire_schedule() -> FireSchedule {
     FireSchedule {
         name: name("nightly"),
-        fire_time: DateTime::<Utc>::from_timestamp_micros(1_700_000_000_123_456)
-            .expect("an instant"),
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(
+            DateTime::<Utc>::from_timestamp_micros(1_700_000_000_123_456).expect("an instant"),
+        )
+        .expect("a fire time in whole microseconds"),
         command_id: command_id(),
         reason: reason(),
     }

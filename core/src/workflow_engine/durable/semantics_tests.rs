@@ -1398,7 +1398,8 @@ async fn fire_hourly_durable_schedule(
         None,
         &FireScheduleNowRequest {
             name: "hourly.durable".to_owned(),
-            fire_time: next_fire_at,
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+                .expect("a fire time in whole microseconds"),
             command_id: mint_workflow_id().expect("a command id"),
             operator_reason: "fire by hand".to_owned(),
         },

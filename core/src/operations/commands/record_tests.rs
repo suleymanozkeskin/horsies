@@ -56,7 +56,10 @@ fn definition() -> ScheduleDefinition {
         target: ScheduleTarget::Task {
             task_name: "task".to_owned(),
             priority: Some(5),
-            deadline_after: Some(Duration::from_secs(30)),
+            deadline_after: Some(
+                crate::broker::schedules::ScheduleDeadline::new(Duration::from_secs(30))
+                    .expect("a deadline in whole microseconds"),
+            ),
         },
         plain_input: b"{}".to_vec(),
         retention_class_id: 1,
@@ -190,7 +193,8 @@ fn the_record_of_each_schedule_queue_limit_and_worker_command_names_its_operatio
     assert_record(&resume, CallName::ResumeSchedule, "resume_schedule", id);
     let fire = FireSchedule {
         name: name("s"),
-        fire_time: chrono::DateTime::UNIX_EPOCH,
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(chrono::DateTime::UNIX_EPOCH)
+            .expect("a fire time in whole microseconds"),
         command_id: id,
         reason: reason(),
     };

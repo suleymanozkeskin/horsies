@@ -37,7 +37,7 @@ use self::read::{
     NotOfForm, RecordMembers,
 };
 use crate::broker::repeat::WorkerIdText;
-use crate::broker::schedules::ScheduleTarget;
+use crate::broker::schedules::{ScheduleDeadline, ScheduleFireTime, ScheduleTarget};
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::EndingTaskPolicy;
 use crate::core::codec::StrictJsonError;
@@ -598,7 +598,9 @@ fn schedule_target(members: &mut RecordMembers) -> Result<ScheduleTarget, LostCo
             })?,
             deadline_after: target.read(member::DEADLINE_AFTER_MICROSECONDS, |value| {
                 optional_of(value, |present| {
-                    decimal_text_of::<u128>(&present).and_then(duration_of_micros)
+                    decimal_text_of::<u128>(&present)
+                        .and_then(duration_of_micros)
+                        .and_then(|after| ScheduleDeadline::new(after).map_err(|_| NotOfForm))
                 })
             })?,
         },
@@ -651,6 +653,7 @@ fn fire_schedule(members: &mut RecordMembers) -> Result<FireSchedule, LostComman
     })
 }
 
+                .and_then(|time| ScheduleFireTime::new(time).map_err(|_| NotOfForm))
 fn pause_queue(members: &mut RecordMembers) -> Result<PauseQueue, LostCommandRefused> {
     Ok(PauseQueue {
         queue: registered_name(members, member::QUEUE)?,

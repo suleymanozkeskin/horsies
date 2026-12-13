@@ -449,7 +449,6 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::InvalidTimezone { .. }
         | ScheduleError::InvalidCatchUp { .. }
         | ScheduleError::InvalidPriority { .. }
-        | ScheduleError::InvalidDeadlineAfter
         | ScheduleError::InvalidRetentionClassId { .. }
         | ScheduleError::NoComputableNextFire { .. }
         | ScheduleError::ScheduleOwnedByCode { .. }
