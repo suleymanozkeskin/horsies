@@ -45,7 +45,7 @@ use tokio::sync::Semaphore;
 
 use crate::broker::client_family::ClientFamily;
 use crate::caught_future::caught;
-use crate::client::{AttemptHandle, Connected, FaultSeam};
+use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::{AttemptFence, AttemptFenceError};
 use crate::events::AttemptNumber;
 use crate::operations::wire::families::attempts::run_attempt_wire;
@@ -368,17 +368,25 @@ pub struct WorkerAttemptCalls {
     connected: Arc<Connected>,
     family: ClientFamily,
     faults: FaultSeam,
+    app: AttemptApp,
     permits: Semaphore,
 }
 
 impl WorkerAttemptCalls {
     /// The runner on `connected` (the pools of the worker parent). The text of
-    /// each refusal follows the client family `family`.
-    pub fn new(connected: Arc<Connected>, family: ClientFamily, faults: FaultSeam) -> Self {
+    /// each refusal follows the client family `family`. `app` is the client
+    /// that builds the `attempt.app` operations of the calls.
+    pub fn new(
+        connected: Arc<Connected>,
+        family: ClientFamily,
+        faults: FaultSeam,
+        app: AttemptApp,
+    ) -> Self {
         Self {
             connected,
             family,
             faults,
+            app,
             permits: Semaphore::new(ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER),
         }
     }
@@ -399,7 +407,8 @@ impl WorkerAttemptCalls {
             CallOrigin::Attempt(attempt),
             Arc::clone(&self.connected),
             self.faults.clone(),
-        );
+        )
+        .serving_app(self.app.clone());
         match caught(run_attempt_wire(call, &handle, self.family)).await {
             Ok(reply) => AttemptReply::Reply(reply),
             Err(panicked) => {

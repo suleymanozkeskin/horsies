@@ -31,26 +31,29 @@
 
 mod values;
 
+pub(crate) mod relayed;
+
 #[cfg(test)]
 mod tests;
 
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::AttemptHandle;
+use crate::client::{AttemptApp, AttemptHandle, CallForm};
 use crate::operations::attempts::{PublishFromAttempt, ReadPublishedFromAttempt, WriteOutput};
+use crate::operations::list::client_operation_of;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireAnswer, WireOperation,
 };
 use crate::operations::wire::read::{ReadWire, ShapeCause, ShapeRefused, ValueArea};
 use crate::operations::wire::run::{
-    encode_answer, parse_meta, raise_shape, read_request, reply_of,
+    encode_answer, parse_meta, raise_shape, read_request, reply_of, WireHost, WireRequest,
 };
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::NoWaitOperation;
 use crate::refusal::Refusal;
-use crate::worker::executor::protocol::MAX_META_BYTES;
+use crate::worker::executor::protocol::{ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES};
 
 impl WireOperation for WriteOutput {
     const NAME: &'static str = "write_output";
@@ -117,7 +120,7 @@ pub async fn run_attempt_wire(
     handle: &AttemptHandle,
     family: ClientFamily,
 ) -> WireReply {
-    let meta = parse_meta(&call.meta, ATTEMPT_META_MAXIMUM);
+    let meta = parse_meta(&call.meta, ATTEMPT_CALL_META_MAXIMUM);
     let (op, args) = meta.op_and_args();
     let area = ValueArea::new(&call.values);
     let result = match Name::of_text(op) {
@@ -128,15 +131,43 @@ pub async fn run_attempt_wire(
         Some(Name::ReadPublishedFromAttempt) => {
             run_attempt_one::<ReadPublishedFromAttempt>(args, area, handle).await
         }
-        None => raise_shape(
-            None,
-            &ShapeRefused {
-                path: "meta.op".to_owned(),
-                cause: ShapeCause::VariantUnknown,
-            },
-        ),
+        None => run_app_operation(op, args, area, handle).await,
     };
     reply_of(result, family)
+}
+
+/// Runs the operation of the wire name `op` that `attempt.app` offers (a send,
+/// a start, a state read, a command) as the attempt of `handle`. It builds
+/// from the client that serves the worker, and runs with the fence of the
+/// attempt as its origin.
+///
+/// Errors: the refusal of the call. A name that no operation of
+/// `attempt.app` has (an operation that waits, or an unknown one), and a call
+/// of an attempt that no client serves, raise the defect `CallShapeRefused`.
+async fn run_app_operation(
+    op: &str,
+    args: &Value,
+    area: ValueArea<'_>,
+    handle: &AttemptHandle,
+) -> Result<WireAnswer, Refusal> {
+    let unknown = ShapeRefused {
+        path: "meta.op".to_owned(),
+        cause: ShapeCause::VariantUnknown,
+    };
+    let (_, app) = handle.here();
+    let AttemptApp::OfClient(facts) = app else {
+        raise_shape(None, &unknown)
+    };
+    let Some(operation) = client_operation_of(op) else {
+        raise_shape(None, &unknown)
+    };
+    let request = WireRequest {
+        host: WireHost::Attempt { handle, facts },
+        args,
+        area,
+        form: CallForm::Async,
+    };
+    operation.run(request).await
 }
 
 /// Reads the operation `O` from `args` and runs it as the attempt of
@@ -152,6 +183,6 @@ where
     O: WireOperation<Request = O> + NoWaitOperation + ReadWire,
 {
     let operation: O = read_request(O::CALL, args, area, O::REFUSALS)?;
-    let answer = handle.run(operation).await?;
+    let answer = handle.run_here(operation).await?;
     Ok(encode_answer(&answer))
 }

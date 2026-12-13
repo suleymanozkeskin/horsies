@@ -28,12 +28,18 @@
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::{CallForm, CallerTransaction, ClientCore};
+use std::sync::Arc;
+
+use crate::check::CheckedClient;
+use crate::client::{
+    AttemptAppFacts, AttemptHandle, CallForm, CallerTransaction, ClientCore, ConnectWait,
+    Connected, IdClock,
+};
 use crate::operations::list::{caller_operation_of, client_operation_of};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, WireAnswer, WireCallerOperation, WireOperation,
+    BuildContext, BuildFailure, ReachedFrom, WireAnswer, WireCallerOperation, WireOperation,
 };
 use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
@@ -47,9 +53,84 @@ use crate::refusal::{
     RefusalKind, SubjectTarget, WirePath,
 };
 
+/// Who makes a wire call, and so how it connects, builds and runs.
+#[derive(Clone, Copy)]
+pub(crate) enum WireHost<'a> {
+    /// The app: the call runs on the pools of the client.
+    App(&'a ClientCore),
+    /// The body of an attempt: the call runs on the connection of the attempt,
+    /// with the fence of the attempt as its origin, and builds from the
+    /// client that serves the worker.
+    Attempt {
+        handle: &'a AttemptHandle,
+        facts: &'a AttemptAppFacts,
+    },
+}
+
+impl<'a> WireHost<'a> {
+    /// Whether the operation `O` may be called by this host: an attempt calls
+    /// the operations that `attempt.app` offers, and no other.
+    fn admits<O: WireOperation>(self) -> bool {
+        match self {
+            WireHost::App(_) => true,
+            WireHost::Attempt { .. } => matches!(O::REACHED_FROM, ReachedFrom::AppAndAttempt),
+        }
+    }
+
+    /// The connected client for the call `call`, after the guards and the
+    /// check of turned-off sends and starts.
+    ///
+    /// Errors: the refusals of those steps for the subject of `call`.
+    async fn connected(
+        self,
+        call: CallName,
+        allowed: &[crate::refusal::RefusalCode],
+        form: CallForm,
+        wait: ConnectWait,
+    ) -> Result<Arc<Connected>, Refusal> {
+        match self {
+            WireHost::App(core) => core.connected_for_wire(call, allowed, form, wait).await,
+            WireHost::Attempt { handle, facts } => {
+                facts.guarded_subject(call, SubjectTarget::NoTarget, form)?;
+                Ok(handle.here().0)
+            }
+        }
+    }
+
+    /// The checked inputs and the id clock that builds read.
+    fn build_facts(self) -> (&'a CheckedClient, IdClock) {
+        match self {
+            WireHost::App(core) => core.wire_facts(),
+            WireHost::Attempt { facts, .. } => facts.wire_facts(),
+        }
+    }
+
+    /// Runs `operation`: as a call of the app, or as the attempt.
+    async fn run<O: WireOperation>(
+        self,
+        operation: O,
+        form: CallForm,
+        wait: ConnectWait,
+    ) -> Result<O::Answer, Refusal> {
+        match self {
+            WireHost::App(core) => core.run_waiting(operation, form, wait).await,
+            WireHost::Attempt { handle, .. } => operation.run_in_attempt(handle).await,
+        }
+    }
+}
+
 /// What one wire call carries into an operation.
 #[derive(Clone, Copy)]
-pub struct WireRequest<'a> {
+pub(crate) struct WireRequest<'a> {
+    pub(crate) host: WireHost<'a>,
+    pub(crate) args: &'a Value,
+    pub(crate) area: ValueArea<'a>,
+    pub(crate) form: CallForm,
+}
+
+/// What one wire call in the caller's transaction carries into an operation.
+#[derive(Clone, Copy)]
+pub struct CallerWireRequest<'a> {
     pub core: &'a ClientCore,
     pub args: &'a Value,
     pub area: ValueArea<'a>,
@@ -142,13 +223,22 @@ pub(crate) fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
 pub(crate) async fn run_one<O: WireOperation>(
     call: WireRequest<'_>,
 ) -> Result<WireAnswer, Refusal> {
+    if !call.host.admits::<O>() {
+        raise_shape(
+            None,
+            &ShapeRefused {
+                path: "meta.op".to_owned(),
+                cause: ShapeCause::VariantUnknown,
+            },
+        );
+    }
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let wait = O::connect_wait(&request);
     let connected = call
-        .core
-        .connected_for_wire(O::CALL, O::REFUSALS, call.form, wait)
+        .host
+        .connected(O::CALL, O::REFUSALS, call.form, wait)
         .await?;
-    let (checked, ids) = call.core.wire_facts();
+    let (checked, ids) = call.host.build_facts();
     let context = BuildContext {
         connected: &connected,
         checked,
@@ -157,7 +247,7 @@ pub(crate) async fn run_one<O: WireOperation>(
     let operation = O::build(request, &context)
         .await
         .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))?;
-    let answer = call.core.run_waiting(operation, call.form, wait).await?;
+    let answer = call.host.run(operation, call.form, wait).await?;
     Ok(encode_answer(&answer))
 }
 
@@ -166,7 +256,7 @@ pub(crate) async fn run_one<O: WireOperation>(
 /// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
 /// payload.
 pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>(
-    call: WireRequest<'_>,
+    call: CallerWireRequest<'_>,
     caller: &mut T,
 ) -> Result<WireAnswer, Refusal> {
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
@@ -190,6 +280,22 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
         .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))?;
     let answer = call.core.run_caller(operation, caller, call.form).await?;
     Ok(encode_answer(&answer))
+}
+
+/// The wire call of the request `request` of the operation `O`: the writer
+/// that is the inverse of the reader that [`ClientCore::run_wire`] uses. A
+/// client that runs `O` over a wire (the typed Rust client in a task child)
+/// writes its call with it.
+pub fn wire_call_of<O: WireOperation>(request: &O::Request) -> WireCall {
+    let mut out = WireOut::new();
+    let args = request.write(&mut out);
+    let Ok(meta) = serde_json::to_vec(&serde_json::json!({ "op": O::NAME, "args": args })) else {
+        raise_unwritable()
+    };
+    WireCall {
+        meta,
+        values: out.into_values(),
+    }
 }
 
 /// The members of the metadata of a call.
@@ -287,7 +393,7 @@ impl ClientCore {
         let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
         let (op, args) = meta.op_and_args();
         let request = WireRequest {
-            core: self,
+            host: WireHost::App(self),
             args,
             area: ValueArea::new(&call.values),
             form,
@@ -316,7 +422,7 @@ impl ClientCore {
     ) -> WireReply {
         let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
         let (op, args) = meta.op_and_args();
-        let request = WireRequest {
+        let request = CallerWireRequest {
             core: self,
             args,
             area: ValueArea::new(&call.values),

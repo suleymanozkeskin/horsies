@@ -265,11 +265,22 @@ impl TestWorker {
         tasks: &[(&str, ExecutionMode)],
         definitions: AppDefinitions,
     ) -> Self {
+        Self::start_serving_app(children, tasks, definitions, AttemptApp::NoClient).await
+    }
+
+    /// [`TestWorker::start_with`] for a worker whose attempts build their
+    /// `attempt.app` operations from `app`.
+    pub(super) async fn start_serving_app(
+        children: &Children,
+        tasks: &[(&str, ExecutionMode)],
+        definitions: AppDefinitions,
+        app: AttemptApp,
+    ) -> Self {
         let database = TestDatabase::create_empty().await;
         let pid_directory = TestDir::new();
         let command = core_test_child_command(pid_directory.path());
         let manifest = manifest_of(&database, &command, children, tasks);
-        let worker = RunningWorker::start(manifest, definitions);
+        let worker = RunningWorker::start_serving_app(manifest, definitions, app);
         let class = workflow_class(&database).await;
         let pool = session_core_pool_for_test_url(database.url(), 2);
         Self {

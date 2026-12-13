@@ -150,6 +150,7 @@ impl ClientCore {
             family: self.family(),
             codec: config.codec.clone(),
             self_stop: Arc::new(ProcessExitSelfStopHook(ProcessExit::Standard)),
+            app: self.attempt_app(),
             #[cfg(test)]
             loop_fault: Default::default(),
         };

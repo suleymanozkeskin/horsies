@@ -226,6 +226,7 @@ fn flood_of(load: &LoadFixture) -> Flood {
         connected,
         crate::broker::client_family::ClientFamily::Rust,
         FaultSeam::Production,
+        crate::client::AttemptApp::NoClient,
     ));
     let admissions = Admissions::default();
     let line = CountingLine::default();

@@ -39,6 +39,36 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 
+/// The subject of the call, after the guards and the check of turned-off sends
+/// and starts of the client of `shared`.
+///
+/// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
+pub(crate) fn guarded_subject(
+    shared: &ClientShared,
+    call: CallName,
+    target: crate::refusal::SubjectTarget,
+    form: CallForm,
+) -> Result<RefusalSubject, Refusal> {
+    if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
+        raise_defect(DefectSubject::Call(call), cause);
+    }
+    if shared.stage.is_closed() {
+        raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
+    }
+    let subject = RefusalSubject { call, target };
+    let creates = run_creation_of(call);
+    match (shared.checked.config().sends_and_starts(), creates) {
+        (SendsAndStarts::TurnedOff, RunCreation::CreatesRuns) => Err(Refusal::new(
+            RefusalKind::Deploy(DeployCode::SendsAndStartsTurnedOff),
+            subject,
+            RefusalDetail::new("this client turned off sends and starts"),
+        )),
+        (SendsAndStarts::Allowed, _) | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => {
+            Ok(subject)
+        }
+    }
+}
+
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {
     /// `serve` has not started: a registration adds a handler.
@@ -177,23 +207,16 @@ impl ClientCore {
         target: crate::refusal::SubjectTarget,
         form: CallForm,
     ) -> Result<RefusalSubject, Refusal> {
-        if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
-            raise_defect(DefectSubject::Call(call), cause);
-        }
-        if self.shared.stage.is_closed() {
-            raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
-        }
-        let subject = RefusalSubject { call, target };
-        let creates = run_creation_of(call);
-        match (self.shared.checked.config().sends_and_starts(), creates) {
-            (SendsAndStarts::TurnedOff, RunCreation::CreatesRuns) => Err(Refusal::new(
-                RefusalKind::Deploy(DeployCode::SendsAndStartsTurnedOff),
-                subject,
-                RefusalDetail::new("this client turned off sends and starts"),
-            )),
-            (SendsAndStarts::Allowed, _)
-            | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => Ok(subject),
-        }
+        guarded_subject(&self.shared, call, target, form)
+    }
+
+    /// The facts that the attempts of the worker of this client build
+    /// `attempt.app` operations from.
+    pub(crate) fn attempt_app(&self) -> crate::client::AttemptApp {
+        crate::client::AttemptApp::OfClient(crate::client::AttemptAppFacts::new(
+            Arc::clone(&self.shared),
+            self.ids,
+        ))
     }
 
     /// The connected client for the call `call`.

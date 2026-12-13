@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 
 use super::values::{new_command_id, RunningSteps};
 use crate::broker::task_run_cancel::CancelScope;
+use crate::client::AttemptHandle;
 use crate::operations::commands::types::CommandEffect;
 use crate::operations::commands::types::{EndWindow, OperatorReason, VersionNumber};
 use crate::operations::commands::{
@@ -27,7 +28,7 @@ use crate::operations::commands::{
     VersionMoveRecorded, WorkflowCommandFacts,
 };
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
+    AttemptRunFuture, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
 };
 use crate::operations::{CoreOperation, NoWaitOperation};
 use crate::refusal::{CallField, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
@@ -158,6 +159,13 @@ impl WireOperation for CancelTaskRun {
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = CancelTaskRunArgs;
 
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
+
     fn build<'a>(
         request: CancelTaskRunArgs,
         context: &'a BuildContext<'a>,
@@ -180,6 +188,13 @@ impl WireOperation for CancelWorkflowRun {
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = EndingArgs;
 
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
+
     fn build<'a>(request: EndingArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(CancelWorkflowRun {
@@ -195,6 +210,13 @@ impl WireOperation for PauseWorkflowRun {
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = WorkflowRunArgs;
 
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
+
     fn build<'a>(request: WorkflowRunArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(PauseWorkflowRun {
@@ -209,6 +231,13 @@ impl WireOperation for ResumeWorkflowRun {
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = WorkflowRunArgs;
 
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
+
     fn build<'a>(request: WorkflowRunArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(ResumeWorkflowRun {
@@ -222,6 +251,13 @@ impl WireOperation for UnblockWorkflowRun {
     const NAME: &'static str = "unblock_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = UnblockArgs;
+
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
 
     fn build<'a>(request: UnblockArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -238,6 +274,13 @@ impl WireOperation for FailWorkflowRun {
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = EndingArgs;
 
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
+
     fn build<'a>(request: EndingArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(FailWorkflowRun {
@@ -253,6 +296,13 @@ impl WireOperation for RequestWorkflowEnd {
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = RequestEndArgs;
 
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
+
     fn build<'a>(request: RequestEndArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             Ok(RequestWorkflowEnd {
@@ -267,6 +317,13 @@ impl WireOperation for MoveWorkflowToVersion {
     const NAME: &'static str = "move_workflow_to_version";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = MoveToVersionArgs;
+
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(NoWait(self)))
+    }
 
     fn build<'a>(
         request: MoveToVersionArgs,

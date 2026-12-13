@@ -90,6 +90,16 @@ pub(crate) fn checked_on(
     sends: SendsAndStarts,
     worker: WorkerChoice,
 ) -> CheckedClient {
+    checked_with_definitions(config, sends, worker, empty_definitions())
+}
+
+/// The checked inputs of a client that registers `definitions`.
+pub(crate) fn checked_with_definitions(
+    config: PostgresConfig,
+    sends: SendsAndStarts,
+    worker: WorkerChoice,
+    definitions: AppDefinitions,
+) -> CheckedClient {
     let data = ClientConfigData {
         database: config.clone(),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
@@ -109,7 +119,7 @@ pub(crate) fn checked_on(
     CheckedClient::for_test(
         ClientFamily::Rust,
         ClientConfig::of_checked(data, connect),
-        empty_definitions(),
+        definitions,
         app_code(),
     )
 }
