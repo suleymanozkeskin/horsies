@@ -33,10 +33,17 @@
     clippy::unused_result_ok
 )]
 
+mod host_values;
+mod problems;
 mod registry;
+mod registry_conflicts;
 mod routes;
 mod servers;
+mod settings;
+mod workers;
 
+pub use problems::{live_problems_of, live_problems_of_all};
+pub use registry_conflicts::RegistryConflict;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;

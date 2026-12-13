@@ -29,6 +29,8 @@ use conflicts::{
     ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
 };
 
+pub(crate) mod conflicts;
+
 #[cfg(test)]
 mod tests;
 
