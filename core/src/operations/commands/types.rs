@@ -19,7 +19,9 @@ use uuid::Uuid;
 
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM};
-use crate::core::history::identity::uuid7::{is_client_uuid7, mint_task_id, Uuid7Error};
+use crate::core::history::identity::uuid7::{
+    is_client_uuid7, mint_task_id, mint_task_id_at, Uuid7Error,
+};
 use crate::refusal::CallField;
 
 /// Why a text is not an operator reason.
@@ -94,6 +96,13 @@ impl CommandId {
     /// Errors: [`Uuid7Error`] when the clock is outside the UUIDv7 range.
     pub fn mint() -> Result<Self, Uuid7Error> {
         mint_task_id().map(Self)
+    }
+
+    /// A new command id with the time `at` (the clock of a test runtime).
+    ///
+    /// Errors: [`Uuid7Error`] when `at` is outside the UUIDv7 range.
+    pub fn mint_at(at: DateTime<Utc>) -> Result<Self, Uuid7Error> {
+        mint_task_id_at(at.timestamp_millis()).map(Self)
     }
 
     /// The UUID of the command id.
