@@ -39,6 +39,7 @@ use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_bir
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::check_end_hook_declaration;
 
@@ -671,9 +672,29 @@ impl fmt::Display for GraphBuildUserError {
 
 impl std::error::Error for GraphBuildUserError {}
 
+/// Why a graph builder gave no blueprint.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GraphBuildFailure {
+    /// The builder code raised: a user error. The run is quarantined
+    /// `WORKFLOW_CODE_RAISED`.
+    #[error("{0}")]
+    Raised(GraphBuildUserError),
+    /// The builder of a client in another language answered a text that the
+    /// parse refused: a defect of the client. The run is quarantined
+    /// `GRAPH_BUILD_REFUSED`, with the field path.
+    #[error("{0}")]
+    DataRefused(GraphBlueprintDataRefused),
+}
+
+impl From<GraphBuildUserError> for GraphBuildFailure {
+    fn from(error: GraphBuildUserError) -> Self {
+        Self::Raised(error)
+    }
+}
+
 /// The future of one run of a graph builder.
 pub type GraphBuildFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<GraphBlueprint, GraphBuildUserError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<GraphBlueprint, GraphBuildFailure>> + Send + 'a>>;
 
 /// Worker-side builder producing a [`GraphBlueprint`] for a graph workflow
 /// version. The build is asynchronous: a client in another language posts it
@@ -688,7 +709,9 @@ where
     F: Fn(&GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> + Send + Sync,
 {
     fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
-        Box::pin(std::future::ready(self(ctx)))
+        Box::pin(std::future::ready(
+            self(ctx).map_err(GraphBuildFailure::from),
+        ))
     }
 }
 
@@ -1366,10 +1389,18 @@ pub async fn check_graph_inputs(
                 Ok(()) => built.push(bp),
                 Err(probs) => all_problems.extend(probs),
             },
-            Err(err) => all_problems.push(GraphValidationProblem::BuilderRaised {
-                input_index: idx,
-                message: err.message,
-            }),
+            Err(GraphBuildFailure::Raised(err)) => {
+                all_problems.push(GraphValidationProblem::BuilderRaised {
+                    input_index: idx,
+                    message: err.message,
+                });
+            }
+            Err(GraphBuildFailure::DataRefused(refused)) => {
+                all_problems.push(GraphValidationProblem::BuilderRaised {
+                    input_index: idx,
+                    message: refused.to_string(),
+                });
+            }
         }
     }
 

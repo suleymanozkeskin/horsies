@@ -440,3 +440,137 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
 
     h.teardown().await;
 }
+
+/// A text builder (the form of a Python or TypeScript builder) that answers
+/// data that the parse refuses quarantines the run `GRAPH_BUILD_REFUSED`; the
+/// detail names the field path, the run has no step and no shape, and a
+/// builder that answers valid data builds the graph after the unblock.
+mod text_builder {
+    use super::*;
+    use crate::workflow_engine::graph_blueprint_data::{
+        GraphTextBuilder, GraphTextFuture, TextGraphBuilder,
+    };
+    use crate::workflow_engine::graph_runtime::GraphBuildContext;
+    use crate::workflow_engine::quarantine::QuarantineDetail;
+
+    struct FixedText(String);
+
+    impl GraphTextBuilder for FixedText {
+        fn build_text<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphTextFuture<'a> {
+            Box::pin(std::future::ready(Ok(self.0.clone())))
+        }
+    }
+
+    fn one_task_text(extra_field: bool) -> String {
+        let mut body = json!({
+            "task_name": "t.a",
+            "queue_override": null,
+            "priority_override": null,
+            "max_attempts": 1,
+            "static_input_json": null,
+            "input_bindings": [],
+            "publish_as": null,
+            "end_hooks": [],
+            "run_limit_key_field": null,
+            "static_limit_key_text": null,
+        });
+        if extra_field {
+            body["max_atempts"] = json!(2);
+        }
+        let body = json!({"TASK": body});
+        json!({
+            "data_version": 1,
+            "nodes": [{
+                "step_seq": 0,
+                "node_id": "only",
+                "dependencies": [],
+                "join": "ALL_OF",
+                "body": body,
+            }],
+            "end": {
+                "output_step_seq": 0,
+                "completes_when_members": [{"from_step_seq": 0, "allow_failure": false}],
+                "completes_when_rule": "ALL_OF",
+            },
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn refused_data_quarantines_with_the_field_path_and_valid_data_builds() {
+        let mut h = GraphTestHarness::default_harness().await;
+        h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("built")));
+        h.builders.register(
+            "wf.main",
+            1,
+            Arc::new(TextGraphBuilder(FixedText(one_task_text(true)))),
+        );
+        let run = h.start_graph("wf.main", 1, b"{}").await;
+        let (_, outcome) = h.pump_one_wake_up(None).await.expect("the build wake-up");
+        assert!(matches!(
+            outcome,
+            GraphWakeUpOutcome::Quarantined {
+                reason: QuarantineReason::GraphBuildRefused,
+                ..
+            }
+        ));
+        let read = h.read_run(run, None).await.run;
+        assert_eq!(read.build_stage, Some(GraphBuildStage::AwaitingBuild));
+        assert_eq!(read.shape_id, None, "a refused build writes no shape");
+
+        let client = crate::test_support::connect(h.db.url()).await;
+        let steps: i64 = client
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the step rows")
+            .get(0);
+        assert_eq!(steps, 0, "a refused build writes no step");
+        let stored: Vec<u8> = client
+            .query_one(
+                "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the stored detail")
+            .get(0);
+        let QuarantineDetail::GraphBuildRefused {
+            problem_count,
+            problems,
+        } = QuarantineDetail::decode(&stored).expect("a typed detail")
+        else {
+            panic!("expected a refused build");
+        };
+        assert_eq!(problem_count, 1);
+        assert_eq!(problems[0].code.as_str(), "GRAPH_BLUEPRINT_DATA_REFUSED");
+        assert!(
+            problems[0]
+                .text
+                .as_str()
+                .contains("nodes[0].body.TASK.max_atempts"),
+            "{}",
+            problems[0].text.as_str()
+        );
+
+        h.builders.register(
+            "wf.main",
+            1,
+            Arc::new(TextGraphBuilder(FixedText(one_task_text(false)))),
+        );
+        h.command_applies(
+            run,
+            WorkflowRunCommandAction::Unblock {
+                quarantine: QuarantineId::from_event_seq(
+                    read.quarantine_event_seq.expect("quarantine id"),
+                ),
+            },
+        )
+        .await;
+        let _ = h.drive_until_quiescent(None, 40).await;
+        let done = h.read_run(run, None).await.run;
+        assert_eq!(done.state, WorkflowRunState::Completed);
+        assert_eq!(done.build_stage, Some(GraphBuildStage::Built));
+    }
+}

@@ -269,5 +269,8 @@ async fn a_failing_graph_builder_gives_its_user_error() {
         .build(&context)
         .await
         .expect_err("the closure fails");
-    assert_eq!(refused.message, "no graph");
+    assert_eq!(
+        refused,
+        GraphBuildFailure::Raised(GraphBuildUserError::new("no graph"))
+    );
 }

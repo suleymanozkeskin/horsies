@@ -1,0 +1,372 @@
+//! Tests of the parse of graph blueprint data.
+
+use chrono::TimeZone;
+use serde_json::{json, Value};
+
+use super::*;
+use crate::workflow_engine::graph_runtime::validate_graph_blueprint;
+
+fn node(step_seq: i32, node_id: &str, dependencies: Value, join: Value, body: Value) -> Value {
+    json!({
+        "step_seq": step_seq,
+        "node_id": node_id,
+        "dependencies": dependencies,
+        "join": join,
+        "body": body,
+    })
+}
+
+fn task_body() -> Value {
+    json!({"TASK": {
+        "task_name": "fetch",
+        "queue_override": "bulk",
+        "priority_override": 7,
+        "max_attempts": 3,
+        "static_input_json": "{\"day\":\"mon\"}",
+        "input_bindings": [],
+        "publish_as": "fetched",
+        "end_hooks": [
+            {"TASK": {"task_name": "after", "deadline": {"AFTER_END": {"micros": 5000000}}}},
+            {"TASK": {"task_name": "after_forever", "deadline": "NO_DEADLINE"}},
+            {"WORKFLOW_VERSION": {"workflow_name": "audit", "version": 2}},
+        ],
+        "run_limit_key_field": "tenant",
+        "static_limit_key_text": null,
+    }})
+}
+
+fn child_body() -> Value {
+    json!({"CHILD_WORKFLOW": {
+        "workflow_name": "report",
+        "version": null,
+        "priority_override": null,
+        "static_input_json": null,
+        "input_bindings": [
+            {"NODE_VALUE": {"field": "rows", "source_step_seq": 0}},
+            {"VALUES_OF": {"field": "all", "source_step_seqs": [0]}},
+        ],
+        "publish_as": null,
+        "end_hooks": [],
+        "when_parent_ends": "KEEP_RUNNING",
+        "run_limit_key_field": null,
+        "static_limit_key_text": null,
+    }})
+}
+
+fn signal_wait_body() -> Value {
+    json!({"SIGNAL_WAIT": {
+        "signal_name": "approved",
+        "match_key_digest": "00000000-0000-0000-0000-0000000000aa",
+        "until": {"UNTIL": {"instant": "2030-01-02T03:04:05Z"}},
+        "publish_as": "approval",
+    }})
+}
+
+fn every_kind() -> Value {
+    json!({
+        "data_version": 1,
+        "nodes": [
+            node(0, "fetch", json!([]), json!("ALL_OF"), task_body()),
+            node(
+                1,
+                "nap",
+                json!([{"from_step_seq": 0, "allow_failure": false}]),
+                json!("ALL_OF"),
+                json!({"SLEEP": {"target": {"AFTER_DURATION": {"duration_micros": 1500000}}}}),
+            ),
+            node(
+                2,
+                "wait",
+                json!([{"from_step_seq": 1, "allow_failure": true}]),
+                json!("ANY_OF"),
+                signal_wait_body(),
+            ),
+            node(
+                3,
+                "report",
+                json!([
+                    {"from_step_seq": 0, "allow_failure": false},
+                    {"from_step_seq": 2, "allow_failure": true},
+                ]),
+                json!("ALL_OF"),
+                child_body(),
+            ),
+            node(
+                4,
+                "done",
+                json!([
+                    {"from_step_seq": 3, "allow_failure": false},
+                    {"from_step_seq": 2, "allow_failure": false},
+                ]),
+                json!({"QUORUM_OF": {"min_met": 1}}),
+                json!("JOIN"),
+            ),
+        ],
+        "end": {
+            "output_step_seq": 3,
+            "completes_when_members": [
+                {"from_step_seq": 3, "allow_failure": false},
+                {"from_step_seq": 4, "allow_failure": false},
+            ],
+            "completes_when_rule": "ALL_OF",
+        },
+    })
+}
+
+fn parse(value: &Value) -> Result<GraphBlueprint, GraphBlueprintDataRefused> {
+    parse_graph_blueprint_data(&value.to_string())
+}
+
+fn refused_at(value: &Value) -> (String, String) {
+    match parse(value).expect_err("the text is refused") {
+        GraphBlueprintDataRefused::FieldRefused { field_path, cause } => (field_path, cause),
+        other @ GraphBlueprintDataRefused::TextTooLong { .. } => panic!("{other}"),
+    }
+}
+
+/// A text that holds every node kind, join rule, binding, hook target and
+/// timer target parses to the blueprint that its facts name, and the
+/// blueprint passes the validation of the build.
+#[test]
+fn every_node_kind_parses_to_its_blueprint() {
+    let blueprint = parse(&every_kind()).expect("the text parses");
+    assert_eq!(blueprint.nodes.len(), 5);
+
+    let GraphNodeKind::Task(task) = &blueprint.nodes[0].kind else {
+        panic!("node 0 is a task");
+    };
+    assert_eq!(task.task_name, "fetch");
+    assert_eq!(task.queue_override.as_deref(), Some("bulk"));
+    assert_eq!(task.priority_override, Some(7));
+    assert_eq!(task.max_attempts, 3);
+    assert_eq!(
+        task.static_input,
+        Some(encode_plain_json_bytes("{\"day\":\"mon\"}"))
+    );
+    assert_eq!(task.publish_as.as_deref(), Some("fetched"));
+    assert_eq!(task.run_limit_key_field.as_deref(), Some("tenant"));
+    assert_eq!(task.static_limit_key_text, None);
+    assert_eq!(
+        task.end_hooks,
+        vec![
+            HookTargetSpec::Task {
+                task_name: "after".to_owned(),
+                deadline: EndHookDeadline::AfterEnd(Duration::from_secs(5)),
+            },
+            HookTargetSpec::Task {
+                task_name: "after_forever".to_owned(),
+                deadline: EndHookDeadline::NoDeadline,
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name: "audit".to_owned(),
+                version: 2,
+            },
+        ]
+    );
+
+    assert_eq!(
+        blueprint.nodes[1].kind,
+        GraphNodeKind::Sleep(GraphSleepNodeSpec {
+            target: GraphTimerTarget::AfterDuration {
+                duration_micros: 1_500_000
+            }
+        })
+    );
+    assert_eq!(
+        blueprint.nodes[1].dependencies,
+        vec![GraphEdge::succeeded(0)]
+    );
+
+    let GraphNodeKind::SignalWait(wait) = &blueprint.nodes[2].kind else {
+        panic!("node 2 is a signal wait");
+    };
+    assert_eq!(wait.signal_name, "approved");
+    assert_eq!(wait.match_key_digest, Some(Uuid::from_u128(0xaa)));
+    assert_eq!(
+        wait.until,
+        GraphTimerTarget::Until(Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap())
+    );
+    assert_eq!(blueprint.nodes[2].join_rule, GraphJoinRule::AnyOf);
+    assert_eq!(blueprint.nodes[2].dependencies, vec![GraphEdge::ended(1)]);
+
+    let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
+        panic!("node 3 is a child workflow");
+    };
+    assert_eq!(child.workflow_name, "report");
+    assert_eq!(child.version, None);
+    assert_eq!(child.when_parent_ends, ChildAtParentEnd::KeepRunning);
+    assert_eq!(
+        child.input_bindings,
+        vec![
+            NodeInputBinding::NodeValue {
+                field: "rows".to_owned(),
+                source_step_seq: 0
+            },
+            NodeInputBinding::ValuesOf {
+                field: "all".to_owned(),
+                source_step_seqs: vec![0]
+            },
+        ]
+    );
+    assert_eq!(blueprint.nodes[3].join_rule, GraphJoinRule::AllOf);
+    assert_eq!(
+        blueprint.nodes[4].join_rule,
+        GraphJoinRule::QuorumOf { min_met: 1 }
+    );
+    assert_eq!(blueprint.nodes[4].kind, GraphNodeKind::Join);
+    assert_eq!(
+        blueprint.end,
+        GraphEndRule::all_of(
+            Some(3),
+            vec![GraphEdge::succeeded(3), GraphEdge::succeeded(4)]
+        )
+    );
+    assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
+}
+
+/// The three outcome bindings parse to their binding forms.
+#[test]
+fn the_outcome_bindings_parse() {
+    let mut text = every_kind();
+    text["nodes"][3]["body"]["CHILD_WORKFLOW"]["input_bindings"] = json!([
+        {"NODE_OUTCOME": {"field": "a", "source_step_seq": 0}},
+        {"OUTCOMES_OF": {"field": "b", "source_step_seqs": [0]}},
+        {"JOIN_OUTCOMES_OF": {"field": "c", "source_step_seqs": [2]}},
+    ]);
+    let blueprint = parse(&text).expect("the text parses");
+    let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
+        panic!("node 3 is a child workflow");
+    };
+    assert_eq!(
+        child.input_bindings,
+        vec![
+            NodeInputBinding::NodeOutcome {
+                field: "a".to_owned(),
+                source_step_seq: 0
+            },
+            NodeInputBinding::OutcomesOf {
+                field: "b".to_owned(),
+                source_step_seqs: vec![0]
+            },
+            NodeInputBinding::JoinOutcomesOf {
+                field: "c".to_owned(),
+                source_step_seqs: vec![2]
+            },
+        ]
+    );
+}
+
+/// An unknown field is refused with its path.
+#[test]
+fn an_unknown_field_is_refused_with_its_path() {
+    let mut text = every_kind();
+    text["nodes"][0]["body"]["TASK"]["max_atempts"] = json!(3);
+    assert_eq!(
+        refused_at(&text),
+        (
+            "nodes[0].body.TASK.max_atempts".to_owned(),
+            "the field is not part of the form".to_owned()
+        )
+    );
+    let mut text = every_kind();
+    text["extra"] = json!(1);
+    assert_eq!(refused_at(&text).0, "extra");
+}
+
+/// A missing field is refused with its path, and a field that the form
+/// allows to hold `null` is still required.
+#[test]
+fn a_missing_field_is_refused_with_its_path() {
+    let mut text = every_kind();
+    text["nodes"][2]
+        .as_object_mut()
+        .expect("an object")
+        .remove("join");
+    assert_eq!(
+        refused_at(&text),
+        (
+            "nodes[2].join".to_owned(),
+            "the field is missing".to_owned()
+        )
+    );
+    let mut text = every_kind();
+    text["nodes"][0]["body"]["TASK"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("publish_as");
+    assert_eq!(
+        refused_at(&text),
+        (
+            "nodes[0].body.TASK.publish_as".to_owned(),
+            "the field is missing".to_owned()
+        )
+    );
+    let mut text = every_kind();
+    text["end"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("output_step_seq");
+    assert_eq!(refused_at(&text).0, "end.output_step_seq");
+}
+
+/// A value that its field cannot hold is refused at the field, and the cause
+/// never holds the value.
+#[test]
+fn a_value_out_of_its_field_is_refused_without_the_value() {
+    let mut text = every_kind();
+    text["nodes"][0]["body"]["TASK"]["max_attempts"] = json!(40_000);
+    let (path, cause) = refused_at(&text);
+    assert_eq!(path, "nodes[0].body.TASK.max_attempts");
+    assert!(!cause.contains("40000"), "{cause}");
+    let mut text = every_kind();
+    text["nodes"][1]["body"]["SLEEP"]["target"]["AFTER_DURATION"]["duration_micros"] =
+        json!("secret-text");
+    let (path, cause) = refused_at(&text);
+    assert_eq!(
+        path,
+        "nodes[1].body.SLEEP.target.AFTER_DURATION.duration_micros"
+    );
+    assert!(!cause.contains("secret-text"), "{cause}");
+}
+
+/// A kind that the form does not name, and a version that is not the one
+/// version, are refused.
+#[test]
+fn an_unnamed_kind_and_another_version_are_refused() {
+    let mut text = every_kind();
+    text["nodes"][1]["body"] = json!({"NAP": {}});
+    assert_eq!(
+        refused_at(&text),
+        (
+            "nodes[1].body.NAP".to_owned(),
+            "the kind is not part of the form".to_owned()
+        )
+    );
+    let mut text = every_kind();
+    text["data_version"] = json!(2);
+    assert_eq!(refused_at(&text).0, "data_version");
+}
+
+/// A text that is not JSON, and a text with more after the document, are
+/// refused at the document.
+#[test]
+fn a_text_that_is_not_one_document_is_refused() {
+    let broken = parse_graph_blueprint_data("{\"data_version\": 1,").expect_err("refused");
+    assert_eq!(broken.field_path(), ".");
+    let more = format!("{} {{}}", every_kind());
+    let trailing = parse_graph_blueprint_data(&more).expect_err("refused");
+    assert_eq!(trailing.field_path(), ".");
+}
+
+/// A text above the text bound is refused before it is read.
+#[test]
+fn a_text_above_the_bound_is_refused() {
+    let text = " ".repeat(GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM + 1);
+    assert_eq!(
+        parse_graph_blueprint_data(&text),
+        Err(GraphBlueprintDataRefused::TextTooLong {
+            length: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM + 1,
+            maximum: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+        })
+    );
+}
