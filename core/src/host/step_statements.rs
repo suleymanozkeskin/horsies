@@ -1,0 +1,347 @@
+//! The statements of a database step body that runs in a host program.
+//!
+//! A Python or TypeScript database step body holds a connection whose
+//! `execute` and `query` cross to the core as the context call
+//! `StepStatement`. The core runs each statement on the transaction of the
+//! step ([`DatabaseStepTx`]) and answers its rows or its failure.
+//!
+//! The core refuses a statement that ends the transaction or leaves its
+//! savepoint (`COMMIT`, `ROLLBACK` and the like): the step's end owns both.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use tokio_postgres::types::{ToSql, Type};
+use uuid::Uuid;
+
+use crate::db::{ParameterType, StatementFailure};
+use crate::workflow_engine::durable::database_step::DatabaseStepTx;
+
+/// The most rows that one statement answers over the wire. Reason: the
+/// answer crosses to a host thread whole.
+pub const STEP_STATEMENT_ROWS_MAXIMUM: usize = 10_000;
+
+/// The name that the statement log gives a statement of a host body.
+const HOST_STATEMENT_LOG_NAME: &str = "host_database_step_statement";
+
+/// The words that start a statement of transaction control. The step's end
+/// owns the transaction and its savepoint.
+const TRANSACTION_CONTROL_WORDS: [&str; 8] = [
+    "COMMIT",
+    "END",
+    "ROLLBACK",
+    "ABORT",
+    "RELEASE",
+    "SAVEPOINT",
+    "BEGIN",
+    "START",
+];
+
+/// One parameter of a statement: a closed set.
+///
+/// A `Null` parameter is sent as a `text` parameter with no value: a
+/// statement that compares it with a column of another type casts it
+/// (`$1::integer`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepParam {
+    Null,
+    Text(String),
+    /// Raw bytes (`bytea`).
+    Bytes(Vec<u8>),
+    Int64(i64),
+    Float64(f64),
+    Bool(bool),
+    /// JSON text (`jsonb`).
+    Json(String),
+    Timestamp(DateTime<Utc>),
+    Uuid(Uuid),
+}
+
+/// One statement: its SQL and its parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepStatement {
+    pub sql: String,
+    pub params: Vec<StepParam>,
+}
+
+/// One value of a row that a statement answers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepValue {
+    Null,
+    Text(String),
+    Bytes(Vec<u8>),
+    Int64(i64),
+    Float64(f64),
+    Bool(bool),
+    /// JSON text.
+    Json(String),
+    Timestamp(DateTime<Utc>),
+    Uuid(Uuid),
+}
+
+/// One row: its values in column order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRow {
+    pub values: Vec<StepValue>,
+}
+
+/// Why the core does not run or answer a statement. The statement did not
+/// run, except for [`StepStatementRefusal::AnswerTooLarge`] and
+/// [`StepStatementRefusal::ColumnTypeNotSupported`], which refuse the answer
+/// of a statement that ran.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StepStatementRefusal {
+    /// No database step is open, or the token names an earlier one.
+    #[error("no database step is open with this transaction")]
+    NoOpenStep,
+    /// The statement starts with the transaction control word `word`.
+    #[error("a database step statement does not control the transaction: it starts with {word}")]
+    TransactionControl { word: &'static str },
+    /// The statement answered more than [`STEP_STATEMENT_ROWS_MAXIMUM`] rows.
+    #[error("the statement answered {rows} rows, above {STEP_STATEMENT_ROWS_MAXIMUM}")]
+    AnswerTooLarge { rows: usize },
+    /// A column of the answer has a type that the answer form does not hold.
+    #[error("column {column} has the type {type_name}, which a step answer does not hold")]
+    ColumnTypeNotSupported { column: usize, type_name: String },
+}
+
+/// How a statement that reached the server failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepStatementFailure {
+    /// The server refused the statement. The transaction of the step is
+    /// aborted until the step ends.
+    ServerRefused { sqlstate: String, message: String },
+    /// The statement did not reach the server.
+    NotSent { message: String },
+    /// The statement went to the server and the reply was lost.
+    OutcomeUnknown { message: String },
+}
+
+/// What a statement answers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepStatementOutcome {
+    /// The statement ran. A statement with no result set answers no rows.
+    Rows(Vec<StepRow>),
+    /// The statement failed.
+    Failed(StepStatementFailure),
+    /// The core did not run or answer the statement.
+    Refused(StepStatementRefusal),
+}
+
+/// The transaction control word that `sql` starts with, if it has one. Pure.
+pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
+    let first = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default();
+    TRANSACTION_CONTROL_WORDS
+        .into_iter()
+        .find(|word| word.eq_ignore_ascii_case(first))
+}
+
+/// The declared types and the values of `params`, in order. Pure.
+fn bound_params(params: &[StepParam]) -> (Vec<ParameterType>, Vec<Box<dyn ToSql + Sync + Send>>) {
+    let mut types = Vec::with_capacity(params.len());
+    let mut values: Vec<Box<dyn ToSql + Sync + Send>> = Vec::with_capacity(params.len());
+    for param in params {
+        match param {
+            StepParam::Null => {
+                types.push(ParameterType::Text);
+                values.push(Box::new(Option::<String>::None));
+            }
+            StepParam::Text(text) => {
+                types.push(ParameterType::Text);
+                values.push(Box::new(text.clone()));
+            }
+            StepParam::Bytes(bytes) => {
+                types.push(ParameterType::Bytea);
+                values.push(Box::new(bytes.clone()));
+            }
+            StepParam::Int64(number) => {
+                types.push(ParameterType::Int8);
+                values.push(Box::new(*number));
+            }
+            StepParam::Float64(number) => {
+                types.push(ParameterType::Float8);
+                values.push(Box::new(*number));
+            }
+            StepParam::Bool(flag) => {
+                types.push(ParameterType::Bool);
+                values.push(Box::new(*flag));
+            }
+            StepParam::Json(text) => {
+                types.push(ParameterType::Jsonb);
+                values.push(Box::new(JsonText(text.clone())));
+            }
+            StepParam::Timestamp(instant) => {
+                types.push(ParameterType::Timestamptz);
+                values.push(Box::new(*instant));
+            }
+            StepParam::Uuid(id) => {
+                types.push(ParameterType::Uuid);
+                values.push(Box::new(*id));
+            }
+        }
+    }
+    (types, values)
+}
+
+/// JSON text as a `jsonb` parameter: the text goes to the server as written,
+/// and the server refuses text that is not JSON.
+#[derive(Debug)]
+struct JsonText(String);
+
+impl ToSql for JsonText {
+    fn to_sql(
+        &self,
+        _ty: &Type,
+        out: &mut tokio_postgres::types::private::BytesMut,
+    ) -> Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        // The binary form of jsonb is its version byte 1 and the text.
+        out.extend_from_slice(&[1]);
+        out.extend_from_slice(self.0.as_bytes());
+        Ok(tokio_postgres::types::IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSONB
+    }
+
+    tokio_postgres::types::to_sql_checked!();
+}
+
+/// The value of column `column` of `row`. Pure.
+fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepStatementRefusal> {
+    let kind = row.columns()[column].type_().clone();
+    let unsupported = |_| StepStatementRefusal::ColumnTypeNotSupported {
+        column,
+        type_name: kind.name().to_owned(),
+    };
+    macro_rules! read {
+        ($rust:ty, $variant:ident) => {
+            row.try_get::<_, Option<$rust>>(column)
+                .map(|value| value.map_or(StepValue::Null, StepValue::$variant))
+                .map_err(unsupported)
+        };
+    }
+    match kind {
+        Type::BOOL => read!(bool, Bool),
+        Type::INT2 => row
+            .try_get::<_, Option<i16>>(column)
+            .map(|value| value.map_or(StepValue::Null, |n| StepValue::Int64(i64::from(n))))
+            .map_err(unsupported),
+        Type::INT4 => row
+            .try_get::<_, Option<i32>>(column)
+            .map(|value| value.map_or(StepValue::Null, |n| StepValue::Int64(i64::from(n))))
+            .map_err(unsupported),
+        Type::INT8 => read!(i64, Int64),
+        Type::FLOAT4 => row
+            .try_get::<_, Option<f32>>(column)
+            .map(|value| value.map_or(StepValue::Null, |n| StepValue::Float64(f64::from(n))))
+            .map_err(unsupported),
+        Type::FLOAT8 => read!(f64, Float64),
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => read!(String, Text),
+        Type::BYTEA => read!(Vec<u8>, Bytes),
+        Type::UUID => read!(Uuid, Uuid),
+        Type::TIMESTAMPTZ => read!(DateTime<Utc>, Timestamp),
+        Type::JSON | Type::JSONB => row
+            .try_get::<_, Option<serde_json::Value>>(column)
+            .map(|value| value.map_or(StepValue::Null, |json| StepValue::Json(json.to_string())))
+            .map_err(unsupported),
+        other => Err(StepStatementRefusal::ColumnTypeNotSupported {
+            column,
+            type_name: other.name().to_owned(),
+        }),
+    }
+}
+
+/// The rows of `rows` as the answer form. Pure.
+fn step_rows(rows: &[tokio_postgres::Row]) -> Result<Vec<StepRow>, StepStatementRefusal> {
+    if rows.len() > STEP_STATEMENT_ROWS_MAXIMUM {
+        return Err(StepStatementRefusal::AnswerTooLarge { rows: rows.len() });
+    }
+    rows.iter()
+        .map(|row| {
+            (0..row.len())
+                .map(|column| value_of(row, column))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|values| StepRow { values })
+        })
+        .collect()
+}
+
+/// The failure of a statement as the answer form. Pure.
+fn failure_of(failure: &StatementFailure) -> StepStatementFailure {
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            let server = cause.server_error();
+            StepStatementFailure::ServerRefused {
+                sqlstate: server.code().code().to_owned(),
+                message: server.message().to_owned(),
+            }
+        }
+        StatementFailure::NotSent { .. } => StepStatementFailure::NotSent {
+            message: failure.to_string(),
+        },
+        StatementFailure::OutcomeUnknown { .. } => StepStatementFailure::OutcomeUnknown {
+            message: failure.to_string(),
+        },
+    }
+}
+
+/// Runs `statement` on the transaction of the step.
+///
+/// Does not commit, roll back or release the savepoint. A statement that
+/// failed on the server leaves the transaction aborted until the step ends.
+pub async fn run_step_statement(
+    tx: &mut DatabaseStepTx<'_, '_>,
+    statement: &StepStatement,
+) -> StepStatementOutcome {
+    if let Some(word) = transaction_control_word(&statement.sql) {
+        return StepStatementOutcome::Refused(StepStatementRefusal::TransactionControl { word });
+    }
+    let (types, values) = bound_params(&statement.params);
+    let params: Vec<&(dyn ToSql + Sync)> = values
+        .iter()
+        .map(|value| value.as_ref() as &(dyn ToSql + Sync))
+        .collect();
+    match tx
+        .query_sql(HOST_STATEMENT_LOG_NAME, &statement.sql, &types, &params)
+        .await
+    {
+        Ok(rows) => match step_rows(&rows) {
+            Ok(rows) => StepStatementOutcome::Rows(rows),
+            Err(refusal) => StepStatementOutcome::Refused(refusal),
+        },
+        Err(failure) => StepStatementOutcome::Failed(failure_of(&failure)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transaction_control_statement_is_named_by_its_first_word() {
+        for (sql, word) in [
+            ("COMMIT", Some("COMMIT")),
+            ("  rollback to savepoint x", Some("ROLLBACK")),
+            ("release savepoint horsies_db_step_body", Some("RELEASE")),
+            ("Begin", Some("BEGIN")),
+            ("start transaction", Some("START")),
+            ("SELECT 1", None),
+            ("INSERT INTO t VALUES (1)", None),
+            ("", None),
+        ] {
+            assert_eq!(transaction_control_word(sql), word, "{sql}");
+        }
+    }
+}

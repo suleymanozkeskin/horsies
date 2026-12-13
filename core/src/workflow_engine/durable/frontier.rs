@@ -60,7 +60,8 @@ use crate::core::value_codec::{
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::host::{DurableBody, DurableContextHandle};
+use crate::host::hosted_steps::CodeAccess;
+use crate::host::{DurableBody, DurableContextHandle, HostedCode};
 use crate::refusal::BoundedText;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
@@ -74,8 +75,9 @@ use crate::workflow_engine::durable::database_step::{
     DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
 };
 use crate::workflow_engine::durable::inline_step::{
-    execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineStepBodyError, InlineStepConfig,
-    InlineStepOutcome, InlineStepRequest, LostInlineLeaves, LostInlineRun, RunStepCounters,
+    execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineAttemptFacts,
+    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest, LostInlineLeaves,
+    LostInlineRun, RunStepCounters,
 };
 use crate::workflow_engine::durable::linger::{read_linger, LingerReading, LingerWindow};
 use crate::workflow_engine::durable::origin::{
@@ -1095,6 +1097,28 @@ pub struct DurableContext {
     /// Who made the root run of the run's tree (the run's own origin for a
     /// root run).
     root_origin: WorkflowRunOrigin,
+}
+
+impl DurableContext {
+    /// The connection pool of the wake-up.
+    pub(crate) fn pool(&self) -> Arc<CorePool> {
+        Arc::clone(&self.pool)
+    }
+
+    /// The statement log of the wake-up.
+    pub(crate) fn statement_log(&self) -> StatementLog {
+        self.log
+    }
+
+    /// The value codec of the app.
+    pub(crate) fn value_codec(&self) -> Arc<dyn ValueCodec> {
+        Arc::clone(&self.codec)
+    }
+
+    /// The pools of the wake-up child, as the notice pump holds them.
+    pub(crate) fn open_pools(&self) -> Arc<OpenPools> {
+        Arc::clone(&self.notice_pump)
+    }
 }
 
 /// Where the step of an inline or database step call was when the call
@@ -3572,12 +3596,37 @@ impl DurableContext {
         &mut self,
         task_name: &str,
         plain_input: Vec<u8>,
+        config: InlineStepConfig,
+        end_hooks: &[HookTargetSpec],
+        mut body: F,
+    ) -> Result<DurableStepOutcome, DurableBodyError>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
+    {
+        self.inline_step_attempt(
+            task_name,
+            plain_input,
+            config,
+            end_hooks,
+            move |_facts, input| body(input),
+        )
+        .await
+    }
+
+    /// [`Self::inline_step`] for a body that runs as an attempt: it gets the
+    /// facts of the attempt ([`InlineAttemptFacts`]) with its input, so that
+    /// it can fence the calls of its `attempt.app`.
+    pub async fn inline_step_attempt<F, Fut>(
+        &mut self,
+        task_name: &str,
+        plain_input: Vec<u8>,
         mut config: InlineStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
     where
-        F: FnMut(Vec<u8>) -> Fut,
+        F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
         config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
@@ -4539,6 +4588,7 @@ where
         log,
         begun,
         options,
+        CodeAccess::NoCode,
         move |handle: DurableContextHandle| async move {
             let mut context = handle.context().lock().await;
             body(&mut context).await
@@ -4557,9 +4607,18 @@ pub(crate) async fn run_hosted_wake_up(
     log: StatementLog,
     begun: &BegunWakeUp,
     options: &DurableRunOptions,
+    hosted: HostedCode,
     body: &dyn DurableBody,
 ) -> Result<DurableWakeUpReport, BrokerError> {
-    run_driven_wake_up(pool, log, begun, options, |handle| body.run(handle)).await
+    run_driven_wake_up(
+        pool,
+        log,
+        begun,
+        options,
+        CodeAccess::Hosted(Arc::new(hosted)),
+        |handle| body.run(handle),
+    )
+    .await
 }
 
 /// The wake-up driver: everything of a wake-up except the way that the body
@@ -4569,6 +4628,7 @@ async fn run_driven_wake_up<F, Body>(
     log: StatementLog,
     begun: &BegunWakeUp,
     options: &DurableRunOptions,
+    code: CodeAccess,
     drive: F,
 ) -> Result<DurableWakeUpReport, BrokerError>
 where
@@ -4923,7 +4983,7 @@ where
     };
 
     // Phase 2: execute user durable function body over the deterministic replay cursor.
-    let handle = DurableContextHandle::new(context);
+    let handle = DurableContextHandle::with_code(context, code);
     let raw_end = {
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
         CaughtBody::watching(drive(handle.clone()), handle.clone()).await

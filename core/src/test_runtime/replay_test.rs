@@ -202,7 +202,7 @@ pub async fn replay_test(
                 tested += 1;
                 note_difference(&mut groups, run, reason, step_seq, text);
             }
-            Ok(DryReplayEnd::Failed { cause } | DryReplayEnd::NotReplayable { cause }) => {
+            Ok(DryReplayEnd::Failed { cause, .. } | DryReplayEnd::NotReplayable { cause }) => {
                 could_not_test.push(failure_of(run, cause));
             }
             Err(cause) => could_not_test.push(failure_of(run, cause)),

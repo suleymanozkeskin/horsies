@@ -728,7 +728,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
     };
 
     let end = run_isolated_in_process_scoped(
-        Arc::new(registry),
+        registry,
         run,
         BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>),
     )

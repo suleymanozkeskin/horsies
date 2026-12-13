@@ -28,6 +28,11 @@ use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::TaskSendItem;
 use crate::host::context_handle::{CallError, CallFuture, DurableContextHandle};
+use crate::host::hosted_steps::{
+    run_hosted_database_step, run_hosted_inline_step, DatabaseStepCall, HostServices,
+    InlineStepCall, StepTxToken,
+};
+use crate::host::step_statements::{StepStatement, StepStatementOutcome};
 use crate::refusal::HorsiesDefect;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
@@ -54,6 +59,16 @@ pub enum ContextCall {
     RunStep(DurableTaskRequest),
     StartStep(DurableTaskRequest),
     AwaitStep(DurableHandle),
+    /// Runs the registered task body `task_name` as an inline step.
+    RunInlineStep(InlineStepCall),
+    /// Runs the registered database step body `task_name` as a database step.
+    RunDatabaseStep(DatabaseStepCall),
+    /// One statement of the open database step. It does not take the latch of
+    /// the context: it belongs to the `RunDatabaseStep` call in flight.
+    StepStatement {
+        tx: StepTxToken,
+        statement: StepStatement,
+    },
     RunChild(DurableChildRequest),
     StartChild(DurableChildRequest),
     Sleep(DurableSleepRequest),
@@ -115,6 +130,8 @@ pub enum ContextAnswer {
     Done,
     StepOutcome(DurableStepOutcome),
     Handle(DurableHandle),
+    /// The rows or the failure of a database step statement.
+    StepStatement(StepStatementOutcome),
     Bool(bool),
     Time(DateTime<Utc>),
     Id(Uuid),
@@ -155,9 +172,24 @@ pub enum ContextReply {
     clippy::too_many_lines,
     reason = "one arm for each call of the closed set; a split would hide a missing call"
 )]
-fn execute(context: &mut DurableContext, call: ContextCall) -> CallFuture<'_, ContextAnswer> {
+fn execute(
+    context: &mut DurableContext,
+    call: ContextCall,
+    services: HostServices,
+) -> CallFuture<'_, ContextAnswer> {
     Box::pin(async move {
         match call {
+            ContextCall::RunInlineStep(step) => run_hosted_inline_step(context, &services, step)
+                .await
+                .map(ContextAnswer::StepOutcome),
+            ContextCall::RunDatabaseStep(step) => {
+                run_hosted_database_step(context, &services, step)
+                    .await
+                    .map(ContextAnswer::StepOutcome)
+            }
+            ContextCall::StepStatement { tx, statement } => Ok(ContextAnswer::StepStatement(
+                services.open_step.run_statement(tx, statement).await,
+            )),
             ContextCall::RunStep(r) => context.run_task(r).await.map(ContextAnswer::StepOutcome),
             ContextCall::StartStep(r) => context.start_task(r).await.map(ContextAnswer::Handle),
             ContextCall::AwaitStep(h) => context.await_step(h).map(ContextAnswer::StepOutcome),
@@ -269,7 +301,10 @@ fn answer_of_another_call(call: &str, answer: &ContextAnswer) -> ! {
 macro_rules! typed_call {
     ($handle:expr, $call:expr, $name:literal, $variant:ident) => {
         match $handle
-            .run_call(move |context| execute(context, $call))
+            .run_call({
+                let services = $handle.services();
+                move |context| execute(context, $call, services)
+            })
             .await
             .map_err(CallError::into_body_error)?
         {
@@ -279,7 +314,10 @@ macro_rules! typed_call {
     };
     ($handle:expr, $call:expr, $name:literal) => {
         match $handle
-            .run_call(move |context| execute(context, $call))
+            .run_call({
+                let services = $handle.services();
+                move |context| execute(context, $call, services)
+            })
             .await
             .map_err(CallError::into_body_error)?
         {
@@ -291,8 +329,56 @@ macro_rules! typed_call {
 
 impl DurableContextHandle {
     /// Runs one `call` of the wire and gives its reply.
+    ///
+    /// A `StepStatement` call does not take the latch: its statement runs on
+    /// the transaction of the `RunDatabaseStep` call that is in flight.
     pub async fn dispatch_wire(&self, call: ContextCall) -> ContextReply {
-        reply_of(self.run_call(move |context| execute(context, call)).await)
+        if let ContextCall::StepStatement { tx, statement } = call {
+            return ContextReply::Answer(ContextAnswer::StepStatement(
+                self.services().open_step.run_statement(tx, statement).await,
+            ));
+        }
+        let services = self.services();
+        reply_of(
+            self.run_call(move |context| execute(context, call, services))
+                .await,
+        )
+    }
+
+    /// Runs the registered task body `task_name` as an inline step.
+    pub async fn run_inline_step(
+        &self,
+        step: InlineStepCall,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::RunInlineStep(step),
+            "run_inline_step",
+            StepOutcome
+        )
+    }
+
+    /// Runs the registered database step body `task_name` as a database step.
+    pub async fn run_database_step(
+        &self,
+        step: DatabaseStepCall,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::RunDatabaseStep(step),
+            "run_database_step",
+            StepOutcome
+        )
+    }
+
+    /// Runs one statement on the transaction of the open database step. It
+    /// does not take the latch (see [`Self::dispatch_wire`]).
+    pub async fn step_statement(
+        &self,
+        tx: StepTxToken,
+        statement: StepStatement,
+    ) -> StepStatementOutcome {
+        self.services().open_step.run_statement(tx, statement).await
     }
 
     /// Runs a task as a step and waits for its end.

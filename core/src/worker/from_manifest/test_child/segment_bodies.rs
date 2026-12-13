@@ -18,9 +18,10 @@ use serde_json::Value;
 
 use crate::broker::registries::{SegmentStepLimit, TEST_DURABLE_SEGMENT_STEPS};
 use crate::core::registry::task::TaskRegistry;
+use crate::host::WorkflowCode;
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
-use crate::worker::executor::child_host::ChildWorkflows;
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::from_manifest::test_child::register_test_durable;
 use crate::workflow_engine::durable::DurableBodyResult;
 
 use super::{core_test_child_command, FLOW_OUTPUT};
@@ -78,16 +79,14 @@ fn segment_limit_of(arguments: &[OsString]) -> SegmentStepLimit {
 /// # Panics
 ///
 /// When a name is registered twice: a defect of the test app.
-pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut ChildWorkflows) {
+pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
     let arguments: Vec<OsString> = std::env::args_os().collect();
-    workflows
-        .register_durable(
-            SEGMENT_FLOW,
-            1,
-            segment_limit_of(&arguments),
-            records_flow(),
-        )
-        .expect("the durable function registers");
+    register_test_durable(
+        workflows,
+        SEGMENT_FLOW,
+        segment_limit_of(&arguments),
+        records_flow(),
+    );
 }
 
 /// The number of values that the run input `input` names.

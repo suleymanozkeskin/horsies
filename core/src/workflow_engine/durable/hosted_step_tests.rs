@@ -1,0 +1,581 @@
+//! The wire calls that run registered step bodies, on real wake-ups:
+//! `RunInlineStep`, `RunDatabaseStep` and `StepStatement`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::database_step::{DatabaseStepBodyError, DatabaseStepConfig};
+use super::tests::DurableFixture;
+use super::{
+    run_hosted_wake_up, DurableBodyResult, DurableRunOptions, DurableStepOutcome,
+    DurableTurnOutcome, DurableWakeUpReport, InlineStepConfig,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::task_run_cancel::CancelScope;
+use crate::catalog::QuarantineReason;
+use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use crate::core::registry::task::TaskRegistry;
+use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::host::{
+    current_attempt, AppCode, AppCodeParts, ContextAnswer, ContextCall, ContextReply,
+    DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody, DurableBodyFuture,
+    DurableContextHandle, HostedCode, InlineStepCall, StepConnection, StepConnectionOpened,
+    StepParam, StepRow, StepStatement, StepStatementFailure, StepStatementOutcome,
+    StepStatementRefusal, StepTxToken, StepValue,
+};
+use crate::operations::commands::run_commands::{CancelTaskRun, NoWait};
+use crate::operations::commands::types::{CommandId, OperatorReason};
+use crate::operations::sends::task_send::SendTask;
+use crate::operations::CallOrigin;
+use crate::refusal::{RefusalKind, RegisteredName, TaskRunId};
+use crate::worker::executor::child_host::ChildStartHook;
+use crate::worker::from_manifest::AppCodec;
+use crate::workflow_engine::durable::database_step::DatabaseStepTx;
+use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+use crate::workflow_engine::signals::SignalMatchKey;
+use crate::workflow_engine::wake_up::BegunWakeUp;
+
+const INLINE_TASK: &str = "work.inline";
+const DATABASE_TASK: &str = "work.db";
+const SENT_TASK: &str = "work.echo";
+const INLINE_OUTPUT: &[u8] = b"{\"y\":49}";
+const WAKE_UP_WAIT: Duration = Duration::from_secs(30);
+
+/// What the inline body saw of its attempt.
+#[derive(Default)]
+struct InlineSeen {
+    runs: AtomicUsize,
+    send_committed: Mutex<Option<bool>>,
+    own_run_command: Mutex<Option<RefusalKind>>,
+}
+
+/// An inline step body: it sends a task and tries a command on its own run,
+/// both through its attempt.
+struct InlineBody {
+    seen: Arc<InlineSeen>,
+    task_class: i16,
+}
+
+impl AsyncTaskFn for InlineBody {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let args = args.to_vec();
+        Box::pin(async move {
+            self.seen.runs.fetch_add(1, Ordering::SeqCst);
+            let attempt = current_attempt().expect("the inline step has an attempt in scope");
+            let _input: serde_json::Value = serde_json::from_slice(&args).expect("a JSON input");
+            let CallOrigin::InlineStep(fence) = attempt.fence() else {
+                panic!("an inline step has the inline step fence");
+            };
+            let own_task_run = fence.step_task_run.uuid();
+
+            let item = TaskSendItem::new(SENT_TASK, self.task_class, b"{}".to_vec());
+            let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("prepared");
+            let sent = attempt.run(send).await;
+            *self.seen.send_committed.lock().expect("lock") = Some(sent.is_ok());
+
+            let cancel_own = NoWait(CancelTaskRun {
+                run: TaskRunId::new(own_task_run),
+                scope: CancelScope::StopIfRunning,
+                command_id: CommandId::mint().expect("the clock is in range"),
+                reason: OperatorReason::new("a test".to_owned()).expect("a reason"),
+            });
+            let refused = attempt
+                .run(cancel_own)
+                .await
+                .expect_err("the step's own task run is refused");
+            *self.seen.own_run_command.lock().expect("lock") = Some(refused.kind);
+            RawTaskResult::Ok(ResultBlocks::from_vec(INLINE_OUTPUT.to_vec()))
+        })
+    }
+}
+
+fn app_with(
+    tasks: TaskRegistry,
+    database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>,
+) -> Arc<AppCode> {
+    Arc::new(AppCode::new(AppCodeParts {
+        tasks,
+        database_steps,
+        workflows: crate::host::WorkflowCode::new(),
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    }))
+}
+
+fn inline_registry(seen: &Arc<InlineSeen>, task_class: i16) -> TaskRegistry {
+    let mut registry = TaskRegistry::new();
+    registry
+        .register(
+            INLINE_TASK,
+            RegisteredTask::Async {
+                task: Arc::new(InlineBody {
+                    seen: Arc::clone(seen),
+                    task_class,
+                }),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the task registers");
+    registry
+}
+
+async fn run_with(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    code: &Arc<AppCode>,
+    body: &dyn DurableBody,
+) -> DurableWakeUpReport {
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let run = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        begun,
+        &options,
+        HostedCode {
+            code: Arc::clone(code),
+            database_app: super::database_step_app_database(),
+        },
+        body,
+    );
+    tokio::time::timeout(WAKE_UP_WAIT, run)
+        .await
+        .expect("the wake-up ends within the wait of the test")
+        .expect("the wake-up runs")
+}
+
+fn answered_step(reply: ContextReply) -> DurableStepOutcome {
+    let ContextReply::Answer(ContextAnswer::StepOutcome(outcome)) = reply else {
+        panic!("the step call should answer its outcome, got {reply:?}");
+    };
+    outcome
+}
+
+async fn count_rows(fx: &DurableFixture, sql: &str) -> i64 {
+    fx.db
+        .client()
+        .query_one(sql, &[])
+        .await
+        .expect("the count")
+        .get(0)
+}
+
+/// A body that runs the inline step through the wire call, then a queued task
+/// so that the wake-up suspends.
+fn inline_then_echo(run: Uuid) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let input = format!("{{\"run\":\"{run}\"}}").into_bytes();
+            let reply = ctx
+                .dispatch_wire(ContextCall::RunInlineStep(InlineStepCall {
+                    task_name: INLINE_TASK.to_owned(),
+                    plain_input: input,
+                    config: InlineStepConfig::default(),
+                    end_hooks: Vec::new(),
+                }))
+                .await;
+            let outcome = answered_step(reply);
+            assert_eq!(
+                outcome,
+                DurableStepOutcome::Succeeded(INLINE_OUTPUT.to_vec())
+            );
+            let _echoed = ctx
+                .run_step(super::DurableTaskRequest::new(
+                    SENT_TASK,
+                    b"\"after\"".to_vec(),
+                ))
+                .await?;
+            Ok(DurableBodyResult::Completed(INLINE_OUTPUT.to_vec()))
+        })
+    }
+}
+
+/// An inline step through the wire call runs the body that the app code
+/// registers, with an attempt fenced by the wake-up: its `send` commits, and a
+/// command on its own workflow run is refused. The next wake-up replays the
+/// step from the journal and does not run the body again.
+#[tokio::test]
+async fn an_inline_step_runs_the_registered_body_with_its_fenced_attempt_and_replays_once() {
+    let fx = DurableFixture::new().await;
+    let seen = Arc::new(InlineSeen::default());
+    let code = app_with(inline_registry(&seen, fx.task_rc_id), BTreeMap::new());
+    let run = fx.start_parent(b"{}").await;
+    let body = inline_then_echo(run);
+
+    let before = count_rows(&fx, "SELECT count(*) FROM horsies.horsies_task_runs").await;
+    let first = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &body,
+    )
+    .await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert_eq!(seen.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(*seen.send_committed.lock().expect("lock"), Some(true));
+    assert_eq!(
+        *seen.own_run_command.lock().expect("lock"),
+        Some(RefusalKind::CommandOnOwnRun)
+    );
+    let after = count_rows(&fx, "SELECT count(*) FROM horsies.horsies_task_runs").await;
+    // The inline step's own task run, the body's send and the queued step.
+    assert_eq!(after - before, 3, "the send of the attempt committed");
+
+    // Two tasks are queued: the one that the body of the inline step sent, and
+    // the step of the durable body. The wake-up waits for the second.
+    fx.complete_one_queued_task(b"\"echoed\"").await;
+    fx.complete_one_queued_task(b"\"echoed\"").await;
+    let second = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &body,
+    )
+    .await;
+    assert!(matches!(
+        second.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        seen.runs.load(Ordering::SeqCst),
+        1,
+        "the replay runs no body"
+    );
+}
+
+/// A task that the app code does not register quarantines the run
+/// `WORKFLOW_CODE_RAISED`.
+#[tokio::test]
+async fn an_inline_step_with_no_registered_body_quarantines_the_run() {
+    let fx = DurableFixture::new().await;
+    let code = app_with(TaskRegistry::new(), BTreeMap::new());
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            ctx.run_inline_step(InlineStepCall {
+                task_name: INLINE_TASK.to_owned(),
+                plain_input: b"{}".to_vec(),
+                config: InlineStepConfig::default(),
+                end_hooks: Vec::new(),
+            })
+            .await?;
+            Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+        })
+    };
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &body,
+    )
+    .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let (_state, reason) = fx.read_run_state_and_quarantine(run).await;
+    assert_eq!(
+        reason,
+        Some(QuarantineReason::WorkflowCodeRaised.to_db_code())
+    );
+}
+
+/// What a hosted database step body does with its transaction, in a host that
+/// the test plays: it learns the handle and its statements, and it sends them
+/// through the wire like a bridge does.
+#[derive(Default)]
+struct HostScript {
+    handle: Mutex<Option<DurableContextHandle>>,
+    answers: Mutex<Vec<StepStatementOutcome>>,
+    attempts: AtomicUsize,
+}
+
+struct HostedWriteStep {
+    script: Arc<HostScript>,
+    statements: Vec<Vec<StepStatement>>,
+    declare_after: bool,
+}
+
+impl DatabaseStepBody for HostedWriteStep {
+    fn run<'a, 'tx>(
+        &self,
+        tx: DatabaseStepTx<'a, 'tx>,
+        _plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        let script = Arc::clone(&self.script);
+        let statements: Vec<StepStatement> = self.statements.concat();
+        let declare_after = self.declare_after;
+        Box::pin(async move {
+            script.attempts.fetch_add(1, Ordering::SeqCst);
+            let StepConnectionOpened::Connected(connection) = StepConnection::open(tx) else {
+                panic!("the body runs as a hosted database step");
+            };
+            let token = connection.token();
+            let handle = script
+                .handle
+                .lock()
+                .expect("lock")
+                .clone()
+                .expect("the host has the handle");
+            let host = async {
+                for statement in statements {
+                    let answer = handle.step_statement(token, statement).await;
+                    script.answers.lock().expect("lock").push(answer);
+                }
+                // A statement after the step's end would find no open step;
+                // here the token is still open.
+                Ok::<(), ()>(())
+            };
+            connection.serve_while(host).await.expect("the host runs");
+            match declare_after {
+                true => Err(DatabaseStepBodyError::Declared {
+                    error_code: "APP_DECLARED_ERR".to_owned(),
+                    error_message: Some("the host body declared a failure".to_owned()),
+                    error_data: None,
+                }),
+                false => Ok(b"{\"ok\":1}".to_vec()),
+            }
+        })
+    }
+}
+
+fn statement(sql: &str, params: Vec<StepParam>) -> StepStatement {
+    StepStatement {
+        sql: sql.to_owned(),
+        params,
+    }
+}
+
+fn database_body(script: &Arc<HostScript>) -> impl DurableBody {
+    let script = Arc::clone(script);
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let script = Arc::clone(&script);
+        Box::pin(async move {
+            *script.handle.lock().expect("lock") = Some(ctx.clone());
+            let reply = ctx
+                .dispatch_wire(ContextCall::RunDatabaseStep(DatabaseStepCall {
+                    task_name: DATABASE_TASK.to_owned(),
+                    plain_input: b"{}".to_vec(),
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                }))
+                .await;
+            match answered_step(reply) {
+                DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
+                DurableStepOutcome::Failed { error_code, .. } => Ok(DurableBodyResult::Failed {
+                    error_code,
+                    error_message: None,
+                    error_data: None,
+                }),
+                ended @ (DurableStepOutcome::Cancelled | DurableStepOutcome::Released) => {
+                    panic!("the database step ended as {ended:?}")
+                }
+            }
+        })
+    }
+}
+
+fn database_app(
+    script: &Arc<HostScript>,
+    statements: Vec<StepStatement>,
+    declare: bool,
+) -> Arc<AppCode> {
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("a name"),
+        Arc::new(HostedWriteStep {
+            script: Arc::clone(script),
+            statements: vec![statements],
+            declare_after: declare,
+        }),
+    );
+    app_with(TaskRegistry::new(), steps)
+}
+
+/// A database step through the wire call runs the registered body on the
+/// transaction of the step; the statements of the host reach that transaction
+/// by `StepStatement` and answer their rows, a transaction control statement
+/// is refused, and a token that names no open step is refused.
+#[tokio::test]
+async fn a_database_step_runs_its_registered_body_and_serves_the_statements_of_the_host() {
+    let fx = DurableFixture::new().await;
+    let script = Arc::new(HostScript::default());
+    let code = database_app(
+        &script,
+        vec![
+            statement(
+                "SELECT $1::bigint + 1 AS n, $2::text AS t, $3::boolean AS b, $4::text AS nothing",
+                vec![
+                    StepParam::Int64(41),
+                    StepParam::Text("x".to_owned()),
+                    StepParam::Bool(true),
+                    StepParam::Null,
+                ],
+            ),
+            statement("COMMIT", vec![]),
+        ],
+        false,
+    );
+    let run = fx.start_parent(b"{}").await;
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &database_body(&script),
+    )
+    .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let answers = script.answers.lock().expect("lock").clone();
+    assert_eq!(
+        answers,
+        vec![
+            StepStatementOutcome::Rows(vec![StepRow {
+                values: vec![
+                    StepValue::Int64(42),
+                    StepValue::Text("x".to_owned()),
+                    StepValue::Bool(true),
+                    StepValue::Null,
+                ],
+            }]),
+            StepStatementOutcome::Refused(StepStatementRefusal::TransactionControl {
+                word: "COMMIT"
+            }),
+        ]
+    );
+    let journal = fx.read_run_state_and_quarantine(run).await;
+    assert_eq!(journal.1, None, "the run is not quarantined");
+
+    // The step is closed: its token names no open step.
+    let handle = script.handle.lock().expect("lock").clone().expect("handle");
+    let stale = handle
+        .step_statement(StepTxToken::new(1), statement("SELECT 1", vec![]))
+        .await;
+    assert_eq!(
+        stale,
+        StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep)
+    );
+}
+
+/// A statement that the server refuses answers its SQLSTATE; the body that
+/// declares a failure afterwards ends the step as failed, and the host's
+/// transaction rolls back to the savepoint of the step.
+#[tokio::test]
+async fn a_failed_statement_answers_its_sqlstate_and_a_declared_failure_ends_the_step() {
+    let fx = DurableFixture::new().await;
+    let script = Arc::new(HostScript::default());
+    let code = database_app(&script, vec![statement("SELECT 1/0", vec![])], true);
+    let _run = fx.start_parent(b"{}").await;
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &database_body(&script),
+    )
+    .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Failed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let answers = script.answers.lock().expect("lock").clone();
+    let [StepStatementOutcome::Failed(StepStatementFailure::ServerRefused { sqlstate, .. })] =
+        answers.as_slice()
+    else {
+        panic!("the statement should fail on the server, got {answers:?}");
+    };
+    assert_eq!(sqlstate, "22012");
+    assert_eq!(script.attempts.load(Ordering::SeqCst), 1);
+}
+
+/// A `wait_all` over a member list: one step member and `early` early
+/// signal members, which the handle's `wait_all` takes (v9 `wait_all_list`).
+fn wait_all_list_body(early_signals: usize) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let handle = ctx
+                .start_step(super::DurableTaskRequest::new(SENT_TASK, b"1".to_vec()))
+                .await?;
+            let early: Vec<SignalArrival> = (0..early_signals)
+                .map(|n| SignalArrival::Declared {
+                    name: "approval".to_owned(),
+                    match_key: SignalMatchKey::Key(format!("key-{n}")),
+                })
+                .collect();
+            let until = WaitUntil::Bound(GraphTimerTarget::AfterDuration {
+                duration_micros: 3_600_000_000,
+            });
+            let _answer = ctx
+                .wait_all(vec![WaitMember::Step(handle)], early, until)
+                .await?;
+            Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+        })
+    }
+}
+
+/// A wait list of the most members (`WAIT_MEMBER_MAXIMUM`) opens its wait and
+/// suspends; one member more is refused as an invalid call, and the body
+/// raises the refusal, which quarantines the run.
+#[tokio::test]
+async fn a_wait_all_list_at_its_bound_suspends_and_one_member_over_it_is_refused() {
+    use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+
+    let fx = DurableFixture::new().await;
+    let code = app_with(TaskRegistry::new(), BTreeMap::new());
+    let _run = fx.start_parent(b"{}").await;
+    let at_bound = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &wait_all_list_body(WAIT_MEMBER_MAXIMUM - 1),
+    )
+    .await;
+    assert!(
+        matches!(at_bound.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        at_bound.outcome
+    );
+
+    let fx_over = DurableFixture::new().await;
+    let run_over = fx_over.start_parent(b"{}").await;
+    let over = run_with(
+        &fx_over,
+        &fx_over
+            .claim_and_begin(fx_over.parent_route_id, fx_over.parent_vid)
+            .await,
+        &code,
+        &wait_all_list_body(WAIT_MEMBER_MAXIMUM),
+    )
+    .await;
+    assert!(
+        matches!(over.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        over.outcome
+    );
+    let (_state, reason) = fx_over.read_run_state_and_quarantine(run_over).await;
+    assert_eq!(
+        reason,
+        Some(QuarantineReason::WorkflowCodeRaised.to_db_code())
+    );
+}

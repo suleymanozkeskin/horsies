@@ -100,7 +100,7 @@ where
     F: Fn(&GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> + Send + Sync,
 {
     fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
-        Box::pin(std::future::ready((self.0)(ctx)))
+        Box::pin(std::future::ready((self.0)(ctx).map_err(Into::into)))
     }
 }
 

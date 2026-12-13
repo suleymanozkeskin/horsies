@@ -191,6 +191,7 @@ fn code_of(defs: &AppDefinitions) -> AppCode {
         let _ = match form {
             Some(WorkflowForm::DurableFunction) => workflows.register_durable(
                 key(&declared.workflow_name),
+                crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
                 Arc::new(|_context| -> DurableBodyFuture {
                     Box::pin(async {
                         Ok(DurableBodyResult::Failed {

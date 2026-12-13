@@ -1,8 +1,8 @@
 //! The operator calls of `app.ops`: list runs, the health report, drain a
 //! worker, the registered versions of a workflow and the database time.
 //!
-//! The live check and the replay test are other operations, built with the
-//! check and the durable host.
+//! The live check is another operation, built with the check. The replay test
+//! ([`replay_test::ReplayTest`]) is built with the durable host.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,6 +14,7 @@
 )]
 
 mod convert;
+pub mod replay_test;
 
 #[cfg(test)]
 mod tests;

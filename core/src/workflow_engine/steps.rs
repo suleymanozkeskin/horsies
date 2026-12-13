@@ -66,7 +66,7 @@ use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableW
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, load_graph_shape_in, persist_and_lock_graph_shape_in,
     validate_graph_blueprint, ChildAtParentEnd, DecodedGraphShape, GraphBlueprint,
-    GraphBuildContext, GraphBuilderRegistry, GraphNodeKind, GraphTaskNodeSpec,
+    GraphBuildContext, GraphBuildFailure, GraphBuilderRegistry, GraphNodeKind, GraphTaskNodeSpec,
     GraphValidationProblem, ShapePersistOutcome, DEFAULT_SHAPE_TRIES,
 };
 use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
@@ -1004,12 +1004,25 @@ pub async fn execute_graph_wake_up(
         let build_result = crate::caught_future::caught(builder.build(&build_ctx)).await;
         let blueprint = match build_result {
             Ok(Ok(bp)) => bp,
-            Ok(Err(user_err)) => {
+            Ok(Err(GraphBuildFailure::Raised(user_err))) => {
                 drop(conn);
                 let detail = QuarantineDetail::code_raised(
                     CodePlace::GraphBuilder,
                     &format!("graph builder failed: {user_err}"),
                 );
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
+            }
+            Ok(Err(GraphBuildFailure::DataRefused(refused))) => {
+                drop(conn);
+                tracing::error!(
+                    workflow_run_id = %begun.workflow_run_id,
+                    workflow = %version_meta.workflow_name,
+                    version = version_meta.version,
+                    field_path = refused.field_path(),
+                    "the graph builder of a client answered data that the core refuses: {refused}; \
+                     the build of the client has a defect, and a deploy fixes it"
+                );
+                let detail = graph_blueprint_data_refused_detail(&refused);
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
             Err(_) => {
@@ -2505,6 +2518,20 @@ fn node_hook_refusal_detail(
         }
     }
 }
+
+/// The detail of a graph build whose answered data the parse refused: one
+/// problem, with the field path in its text. Pure.
+fn graph_blueprint_data_refused_detail(
+    refused: &crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused,
+) -> QuarantineDetail {
+    QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
+        GRAPH_BLUEPRINT_DATA_REFUSED_CODE,
+        &refused.to_string(),
+    )))
+}
+
+/// The problem code of graph blueprint data that the parse refused.
+const GRAPH_BLUEPRINT_DATA_REFUSED_CODE: &str = "GRAPH_BLUEPRINT_DATA_REFUSED";
 
 /// The detail of a refused graph build: each problem with its code and its
 /// text. Pure.

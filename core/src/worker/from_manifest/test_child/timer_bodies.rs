@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::core::registry::task::TaskRegistry;
+use crate::host::WorkflowCode;
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
-use crate::worker::executor::child_host::ChildWorkflows;
+use crate::worker::from_manifest::test_child::register_test_durable;
 use crate::workflow_engine::durable::{DurableBodyResult, DurableSleepRequest};
 
 use super::FLOW_OUTPUT;
@@ -32,15 +33,13 @@ pub(in crate::worker::from_manifest) const SLEEP_LENGTH: Duration = Duration::fr
 /// # Panics
 ///
 /// When a name is registered twice: a defect of the test app.
-pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut ChildWorkflows) {
-    workflows
-        .register_durable(
-            SLEEP_FLOW,
-            1,
-            crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
-            sleep_flow(),
-        )
-        .expect("the sleeping durable function registers");
+pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
+    register_test_durable(
+        workflows,
+        SLEEP_FLOW,
+        crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
+        sleep_flow(),
+    );
 }
 
 fn sleep_flow() -> Arc<dyn DurableBody> {
