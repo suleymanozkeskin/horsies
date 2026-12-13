@@ -33,15 +33,20 @@ pub const MAX_REFUSAL_REASON_CHARS: usize = 4096;
 /// more.
 pub const MAX_EVENTS_PER_FRAME: usize = 256;
 /// The most bytes of the wire form of one event in an `events` frame. The
-/// largest wire event of contract 20 has 7,183 bytes (the test
+/// largest wire event of contract 21 has 65,708 bytes (the test
 /// `the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it`
 /// computes it from the closed types of the contract, with every text at its
-/// bound and 6 JSON bytes for each character). It is the end of a workflow run:
-/// a reason of 1,024 characters (6,146 bytes), a declared error code of 128
-/// characters (770 bytes), the ids of a command of a durable run, a run id, a
-/// sequence number and a cause. The bound is 8 KiB (8,192 bytes), which leaves
-/// 1,009 bytes for a field that a later contract version adds.
-pub const MAX_EVENT_WIRE_BYTES: usize = 8 * 1024;
+/// bound and 6 JSON bytes for each character). It is a child process incident
+/// whose suspect groups take the most bytes that the stored incident row
+/// holds (`INCIDENT_SUSPECTS_MAXIMUM`, 65,536 bytes: the wire form of a group
+/// holds the facts of the stored group and none of its field names, so it is
+/// never larger), and 172 bytes for the other fields. The next event in size
+/// is the end of a workflow run with 6,799 bytes (a reason of 1,024
+/// characters and a declared error code of 64 characters). The bound is
+/// 66 KiB (67,584 bytes), which leaves 1,876 bytes for a field that a later
+/// contract version adds. An `events` frame of 256 such events has at most
+/// 16.5 MiB, far inside [`super::header::MAX_BODY_BYTES`].
+pub const MAX_EVENT_WIRE_BYTES: usize = 66 * 1024;
 /// The most event handlers of one handler child, and so the most entries of
 /// one `handler_stats` frame.
 pub const MAX_EVENT_HANDLERS: usize = 32;

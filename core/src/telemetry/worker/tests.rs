@@ -611,7 +611,8 @@ fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
 #[test]
 fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_part() {
     use crate::broker::error::BrokerError;
-    use crate::broker::expiry_and_orphans::DeadlinePassReport;
+    use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
+    use crate::broker::paused_queue_timers::PausedQueueTimerReport;
     use crate::broker::run_limits::ArrivalPassReport;
     use crate::core::history::errors::HistoryError;
     use crate::worker::recovery::{OperationalSweepReport, ReaperPassError};
@@ -627,7 +628,16 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
             expired_waiting_for_limit_place: 1,
             skipped: 9,
         }),
-        wake_up_deadline_pass: None,
+        wake_up_deadline_pass: Some(WakeUpDeadlinePassReport {
+            expired_waiting_for_limit_place: 0,
+            cancelled_by_end_window_waiting_for_limit_place: 0,
+            skipped: 2,
+            paused_queue: PausedQueueTimerReport {
+                entered_ending_by_end_window: 3,
+                entered_ending_by_deadline: 7,
+                skipped: 1,
+            },
+        }),
         arrival_pass: Some(ArrivalPassReport {
             admitted_waiting: 5,
             queued_waiter: 0,
@@ -676,6 +686,14 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
             (texts(&["idle_limit_key_swept"]), 6),
             (texts(&["task_run_expired_before_attempt"]), 2),
             (texts(&["task_run_expired_waiting_for_place"]), 1),
+            (
+                texts(&["workflow_run_ending_by_deadline_while_queue_paused"]),
+                7
+            ),
+            (
+                texts(&["workflow_run_ending_by_end_window_while_queue_paused"]),
+                3
+            ),
         ]
     );
     assert_eq!(

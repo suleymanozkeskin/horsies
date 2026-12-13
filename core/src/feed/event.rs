@@ -26,6 +26,8 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::core::task::error::ErrorCodeText;
+
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
@@ -84,7 +86,17 @@ pub(crate) enum RunOrigin {
 /// carries the data of the error: the outcome of the run holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeclaredErrorCode {
-    pub code: String,
+    pub code: ErrorCodeText,
+}
+
+#[cfg(test)]
+impl DeclaredErrorCode {
+    /// The declared error of `text`, which a test gives as an error code text.
+    pub(crate) fn of(text: &str) -> Self {
+        Self {
+            code: ErrorCodeText::parse(text).expect("the test gives an error code text"),
+        }
+    }
 }
 
 /// Why a task run ended, by the end kind. The declared error is its code
@@ -314,25 +326,37 @@ pub(crate) enum IncidentExecutionMode {
     SharedThread,
 }
 
-/// A run that was a suspect of an incident.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SuspectRun {
-    Task(Uuid),
-    Workflow(Uuid),
+/// The suspects of one incident that share a definition: the task runs of a
+/// task name, or the workflow runs of a workflow name with its version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SuspectGroup {
+    TaskRuns {
+        name: String,
+        count: u32,
+        already_suspects: u32,
+        /// The runs that the incident row kept; fewer than `count` when the
+        /// row kept a sample.
+        runs: Vec<Uuid>,
+    },
+    WorkflowRuns {
+        name: String,
+        version: u16,
+        count: u32,
+        already_suspects: u32,
+        /// The runs that the incident row kept; fewer than `count` when the
+        /// row kept a sample.
+        runs: Vec<Uuid>,
+    },
 }
 
-/// The suspects of one incident that share a definition (a task name, or a
-/// workflow name with its version).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SuspectGroup {
-    pub name: String,
-    /// The workflow version; `None` for a group of task runs.
-    pub workflow_version: Option<u16>,
-    pub count: u32,
-    pub already_suspects: u32,
-    /// The runs that the incident row kept; fewer than `count` when the row
-    /// kept a sample.
-    pub runs: Vec<SuspectRun>,
+impl SuspectGroup {
+    /// The suspects of the group, those that the row kept and those that it
+    /// did not.
+    pub(crate) fn count(&self) -> u32 {
+        match self {
+            Self::TaskRuns { count, .. } | Self::WorkflowRuns { count, .. } => *count,
+        }
+    }
 }
 
 /// The suspects of an incident: the groups, or the named absence after the

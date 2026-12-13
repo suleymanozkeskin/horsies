@@ -118,6 +118,42 @@ impl TelemetryState {
     }
 }
 
+/// The state of the handler child process of the event handlers, as the
+/// snapshot stores it (`horsies_worker_states.handler_child_state`). The
+/// snapshot keeps the stage only: the pid of a running child and the cause of
+/// a child that is down are not stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum HandlerChildSnapshotState {
+    /// The worker runs no handler child.
+    Off = 1,
+    /// A child boots, or waits to boot again.
+    Starting = 2,
+    /// A child sent its ready frame and takes events.
+    Up = 3,
+    /// No child runs.
+    Down = 4,
+}
+
+impl HandlerChildSnapshotState {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    pub fn from_i16(code: i16) -> Result<Self, WorkerStateError> {
+        match code {
+            1 => Ok(Self::Off),
+            2 => Ok(Self::Starting),
+            3 => Ok(Self::Up),
+            4 => Ok(Self::Down),
+            other => Err(WorkerStateError::InvalidCode {
+                field: "handler_child_state",
+                code: other,
+            }),
+        }
+    }
+}
+
 /// One element of the parallel child process arrays in `horsies_worker_states`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildProcessFact {
@@ -152,6 +188,7 @@ pub struct WorkerStateSnapshot {
     /// True uncapped total number of task names without body (>= truncated `tasks_without_body.len()`).
     pub tasks_without_body_count: i32,
     pub telemetry_state: TelemetryState,
+    pub handler_child_state: HandlerChildSnapshotState,
     /// Queues served by this worker (at most [`WORKER_SNAPSHOT_QUEUES_MAXIMUM`] = 100).
     pub queue_ids: Vec<i16>,
     /// Child process facts (deterministically truncated to [`MONITORING_LIST_CAP`] = 64).
@@ -182,6 +219,7 @@ pub struct WorkerStateRow {
     pub child_process_count: i32,
     pub tasks_without_body_count: i32,
     pub telemetry_state: TelemetryState,
+    pub handler_child_state: HandlerChildSnapshotState,
     pub queue_ids: Vec<i16>,
     pub children: Vec<ChildProcessFact>,
     pub tasks_without_body: Vec<i32>,
@@ -319,14 +357,14 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
-         tasks_without_body, hostname, profile_name \
+         tasks_without_body, hostname, profile_name, handler_child_state \
      ) VALUES ( \
          $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
          $11, $12, $13, $14, \
          $15, $16, $17, $18, \
          $19, $20, $21, $22, $23, \
-         $24, $25, $26 \
+         $24, $25, $26, $27 \
      ) \
      RETURNING snapshot_at",
     &[
@@ -356,6 +394,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,   // $24 tasks_without_body
         ParameterType::Text,        // $25 hostname
         ParameterType::Text,        // $26 profile_name
+        ParameterType::Int2,        // $27 handler_child_state
     ],
 );
 
@@ -367,7 +406,7 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
-         tasks_without_body, hostname, profile_name \
+         tasks_without_body, hostname, profile_name, handler_child_state \
      FROM horsies.horsies_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
@@ -384,6 +423,7 @@ pub async fn write_worker_state_snapshot(
 ) -> Result<DateTime<Utc>, WorkerStateError> {
     let normalized = snapshot.validated_and_normalized()?;
     let telemetry_state = normalized.telemetry_state.as_i16();
+    let handler_child_state = normalized.handler_child_state.as_i16();
 
     let mut child_pids = Vec::with_capacity(normalized.children.len());
     let mut child_modes = Vec::with_capacity(normalized.children.len());
@@ -427,6 +467,7 @@ pub async fn write_worker_state_snapshot(
         .value(&normalized.tasks_without_body)
         .value(&normalized.hostname)
         .value(&normalized.profile_name)
+        .value(&handler_child_state)
         .finish();
     log.log(stmt);
     let rows = pool
@@ -461,6 +502,8 @@ pub async fn read_latest_worker_states(
     for row in &rows {
         let telemetry_code: i16 = column(row, stmt, "telemetry_state")?;
         let telemetry_state = TelemetryState::from_i16(telemetry_code)?;
+        let handler_child_code: i16 = column(row, stmt, "handler_child_state")?;
+        let handler_child_state = HandlerChildSnapshotState::from_i16(handler_child_code)?;
 
         let child_pids: Vec<i32> = column(row, stmt, "child_pids")?;
         let child_modes: Vec<i16> = column(row, stmt, "child_modes")?;
@@ -516,6 +559,7 @@ pub async fn read_latest_worker_states(
             child_process_count: column(row, stmt, "child_process_count")?,
             tasks_without_body_count: column(row, stmt, "tasks_without_body_count")?,
             telemetry_state,
+            handler_child_state,
             queue_ids: column(row, stmt, "queue_ids")?,
             children,
             tasks_without_body: column(row, stmt, "tasks_without_body")?,

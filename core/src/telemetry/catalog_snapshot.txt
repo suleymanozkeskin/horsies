@@ -106,7 +106,7 @@ horsies.recovery.rows
   unit: 1
   recorder: worker
   help: Rows that a reaper pass of the worker changed, by action.
-  label action (horsies.recovery.action): "worker_declared_dead" "worker_reaped" "dead_worker_claim_released" "claim_lease_expired" "task_run_expired_before_attempt" "task_run_expired_while_queue_paused" "task_run_expired_waiting_for_place" "workflow_run_expired_waiting_for_place" "workflow_run_cancelled_by_end_window_waiting_for_place" "arrival_admitted" "arrival_queued" "arrival_refused" "workflow_arrival_admitted" "workflow_arrival_queued" "workflow_arrival_refused" "limit_waiter_promoted" "idle_limit_key_swept" "change_waiter_woken" "purged_workflow_runs" "purged_workflow_owned_task_runs" "purged_plain_task_runs" "purged_fact_rows"
+  label action (horsies.recovery.action): "worker_declared_dead" "worker_reaped" "dead_worker_claim_released" "claim_lease_expired" "task_run_expired_before_attempt" "task_run_expired_while_queue_paused" "task_run_expired_waiting_for_place" "workflow_run_expired_waiting_for_place" "workflow_run_cancelled_by_end_window_waiting_for_place" "workflow_run_ending_by_end_window_while_queue_paused" "workflow_run_ending_by_deadline_while_queue_paused" "arrival_admitted" "arrival_queued" "arrival_refused" "workflow_arrival_admitted" "workflow_arrival_queued" "workflow_arrival_refused" "limit_waiter_promoted" "idle_limit_key_swept" "change_waiter_woken" "purged_workflow_runs" "purged_workflow_owned_task_runs" "purged_plain_task_runs" "purged_fact_rows"
 horsies.recovery.pass.failures
   prometheus: horsies_recovery_pass_failures_total
   kind: counter

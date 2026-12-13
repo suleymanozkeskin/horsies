@@ -26,7 +26,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker::worker_state::{read_latest_worker_states, TelemetryState};
+use crate::worker::worker_state::{
+    read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_attempt() {
@@ -61,6 +63,7 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].seats_isolated, 1);
     assert_eq!(rows[0].telemetry_state, TelemetryState::Serving);
+    assert_eq!(rows[0].handler_child_state, HandlerChildSnapshotState::Off);
 
     // The probes and the scrape.
     let (head, body) = get(port, "/readyz").await;

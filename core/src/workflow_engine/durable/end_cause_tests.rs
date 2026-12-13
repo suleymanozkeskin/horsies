@@ -25,18 +25,24 @@ use super::{
     DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
 use crate::broker::registries::WaitTarget;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartItem,
 };
 use crate::catalog::{
-    BuiltInCode, EndingTaskPolicy, RunEndKind, WorkflowFailureCause, WorkflowRunState,
-    WorkflowStateChangeCause,
+    BuiltInCode, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowFailureCause,
+    WorkflowRunState, WorkflowStateChangeCause,
 };
+use crate::db::{CheckoutClass, IsolationLevel};
 use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use crate::workflow_engine::hooks::run_end::{
+    end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::{durable_spec, try_begin_wake_up_of};
@@ -51,6 +57,8 @@ const TOO_LARGE_RESULT_BYTES: usize = 9_000_000;
 const DEADLINE_SECONDS: u64 = 60;
 /// A clock step that passes the deadline and the sleep of the body.
 const PAST_THE_SLEEP_SECONDS: i64 = 61;
+/// A declared error code one byte over the bound of an error code text.
+const OVER_BOUND_DECLARED_CODE_BYTES: usize = 65;
 /// The most wake-ups that one drain runs.
 const DRAIN_BOUND: usize = 8;
 
@@ -66,6 +74,8 @@ async fn harness() -> GraphTestHarness {
 enum BodyEnd {
     ReturnsTooLargeResult,
     ReturnsDeclaredError,
+    ReturnsDeclaredErrorOverTheBound,
+    ReturnsDeclaredErrorOutsideTheCharacterSet,
     SleepsOn,
 }
 
@@ -84,6 +94,16 @@ async fn starts_a_step_sleeps_and_ends(
         }
         BodyEnd::ReturnsDeclaredError => DurableBodyResult::Failed {
             error_code: "USER_ERR".to_owned(),
+            error_message: None,
+            error_data: None,
+        },
+        BodyEnd::ReturnsDeclaredErrorOverTheBound => DurableBodyResult::Failed {
+            error_code: "L".repeat(OVER_BOUND_DECLARED_CODE_BYTES),
+            error_message: None,
+            error_data: None,
+        },
+        BodyEnd::ReturnsDeclaredErrorOutsideTheCharacterSet => DurableBodyResult::Failed {
+            error_code: "user_err".to_owned(),
             error_message: None,
             error_data: None,
         },
@@ -284,9 +304,7 @@ async fn a_durable_return_of_a_declared_error_with_open_steps_ends_with_its_erro
         end_in_the_feed(&h, run).await,
         (
             RunEndKind::Failed,
-            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
-                code: "USER_ERR".to_owned()
-            })
+            WorkflowRunEndCause::DeclaredError(DeclaredErrorCode::of("USER_ERR"))
         )
     );
     h.teardown().await;
@@ -632,4 +650,172 @@ async fn the_database_refuses_an_ending_cause_that_does_not_belong_with_the_endi
         1
     );
     h.teardown().await;
+}
+
+/// Ends `run` through `end_workflow_run_in` with the default cause 18 and no
+/// wake-up, in a transaction that commits when the end is written.
+async fn end_with_the_default_cause(
+    h: &GraphTestHarness,
+    run: Uuid,
+    end_state: WorkflowRunState,
+    policy: Option<i16>,
+) -> Result<WorkflowRunEndWrite, BrokerError> {
+    let end = WorkflowRunEnd {
+        run: WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: h.workflow_class_id,
+        },
+        end_state,
+        wake_up: EndingWakeUp::NoWakeUp,
+        steps_recorded: 0,
+        result_or_error: None,
+        ending_task_policy: policy,
+        ending_cause: WorkflowStateChangeCause::Ended.to_db_code(),
+        operator_reason: None,
+        event_data: None,
+        limit_locks: EndLimitLocks::TakenByTheEnd,
+    };
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = h
+        .pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let written = end_workflow_run_in(&mut tx, StatementLog::Off, &end, deadline).await?;
+    tx.commit(deadline).await.expect("commit");
+    Ok(written)
+}
+
+#[tokio::test]
+async fn an_end_to_cancelled_or_expired_with_the_default_cause_on_a_run_that_is_not_ending_is_refused_by_name(
+) {
+    for end_state in [WorkflowRunState::Cancelled, WorkflowRunState::Expired] {
+        let h = graph_harness().await;
+        let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+        let outcome = end_with_the_default_cause(&h, run, end_state, Some(2)).await;
+        match outcome {
+            Err(BrokerError::EndingCauseMissing {
+                workflow_run_id,
+                end_state: refused_state,
+            }) => {
+                assert_eq!(workflow_run_id, run);
+                assert_eq!(refused_state, end_state);
+            }
+            other => panic!("expected EndingCauseMissing for {end_state:?}, got {other:?}"),
+        }
+        assert_eq!(state_of(&h, run).await, WorkflowRunState::Active);
+        assert_eq!(ending_facts_of(&h, run).await, (None, None));
+        h.teardown().await;
+    }
+}
+
+#[tokio::test]
+async fn the_end_function_refuses_that_end_with_its_own_sqlstate_and_writes_nothing() {
+    let h = graph_harness().await;
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let refused = client
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_workflow_run( \
+                 p_workflow_run_id => $1, p_retention_class_id => $2, p_end_state => 9::smallint, \
+                 p_ending_task_policy => 2::smallint)",
+            &[&run, &h.workflow_class_id],
+        )
+        .await
+        .expect_err("the function refuses the call");
+    let code = refused.code().map(|state| state.code().to_owned());
+    assert_eq!(code.as_deref(), Some("22H01"));
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Active);
+    assert_eq!(ending_facts_of(&h, run).await, (None, None));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_end_to_cancelled_with_the_default_cause_on_a_run_that_is_ending_keeps_the_cause_that_entered_it(
+) {
+    let h = harness().await;
+    let (run, _running) = run_with_a_running_step(&h, None, BodyEnd::SleepsOn).await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, cancel).await;
+    let written = end_with_the_default_cause(&h, run, WorkflowRunState::Cancelled, Some(2)).await;
+    assert!(
+        matches!(written, Ok(WorkflowRunEndWrite::Ended { .. })),
+        "{written:?}"
+    );
+    assert_eq!(
+        stored_ending_cause(&h, run).await,
+        WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code()
+    );
+    h.teardown().await;
+}
+
+/// Ends the body of a run with `first_turn`, turns the run once, and returns
+/// the outcome and the codes of `horsies_error_codes` that no engine catalog
+/// names.
+async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, WorkflowRunState, i64) {
+    let h = harness().await;
+    h.install_test_clock().await;
+    let (run, _running) = run_with_a_running_step(&h, None, first_turn).await;
+    h.advance_clock(PAST_THE_SLEEP_SECONDS).await;
+    let returned = h.durable_turn_of(MAIN, body_ending(first_turn)).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let unknown_codes: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_error_codes \
+             WHERE code = ANY($1::text[])",
+            &[&vec![
+                "L".repeat(OVER_BOUND_DECLARED_CODE_BYTES),
+                "user_err".to_owned(),
+            ]],
+        )
+        .await
+        .expect("the count reads")
+        .get(0);
+    let state = state_of(&h, run).await;
+    h.teardown().await;
+    (returned.outcome, state, unknown_codes)
+}
+
+#[tokio::test]
+async fn a_durable_body_that_fails_with_a_code_over_the_bound_is_quarantined_and_registers_no_code()
+{
+    let (outcome, state, registered) =
+        turn_that_ends_with(BodyEnd::ReturnsDeclaredErrorOverTheBound).await;
+    assert!(
+        matches!(
+            outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(state, WorkflowRunState::Quarantined);
+    assert_eq!(registered, 0);
+}
+
+#[tokio::test]
+async fn a_durable_body_that_fails_with_a_code_outside_the_character_set_is_quarantined_and_registers_no_code(
+) {
+    let (outcome, state, registered) =
+        turn_that_ends_with(BodyEnd::ReturnsDeclaredErrorOutsideTheCharacterSet).await;
+    assert!(
+        matches!(
+            outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(state, WorkflowRunState::Quarantined);
+    assert_eq!(registered, 0);
 }

@@ -25,7 +25,7 @@ use crate::worker::recovery::{
     ReaperPassOptions, ReaperRelayInputs, DEFAULT_OPERATIONAL_SWEEP_BATCH,
 };
 use crate::worker::worker_state::{
-    write_worker_state_snapshot, TelemetryState, WorkerStateSnapshot,
+    write_worker_state_snapshot, HandlerChildSnapshotState, TelemetryState, WorkerStateSnapshot,
 };
 
 fn core_pool_for(url: &str) -> CorePool {
@@ -796,6 +796,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
         child_process_count: 0,
         tasks_without_body_count: 0,
         telemetry_state: TelemetryState::Off,
+        handler_child_state: HandlerChildSnapshotState::Off,
         queue_ids: vec![],
         children: vec![],
         tasks_without_body: vec![],

@@ -49,6 +49,14 @@ pub enum ValueForm {
     Codes(&'static CodeUnion),
     /// A closed type of the contract ([`NamedType`]), by its name.
     Named(&'static str),
+    /// A list of `item` values: at most `max_items` of them, and at most
+    /// `max_wire_bytes` bytes of compact JSON for the whole list (brackets,
+    /// commas and items). Wire: a JSON array.
+    List {
+        item: &'static ValueForm,
+        max_items: usize,
+        max_wire_bytes: usize,
+    },
 }
 
 /// Several code catalogs whose members one value can be. The wire values
@@ -132,6 +140,105 @@ pub struct VariantType {
     pub doc: &'static str,
     /// The fields in wire order; none for a unit variant.
     pub fields: &'static [EventField],
+}
+
+/// A list of at most `MAX_ITEMS` values whose wire form has at most
+/// `MAX_WIRE_BYTES` bytes. Only [`BoundedList::new`] builds one, so every
+/// list has a wire form inside both bounds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedList<T, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize>(Vec<T>);
+
+/// Why a list is not a [`BoundedList`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ListRefusal {
+    #[error("the list has {items} items; the bound is {bound}")]
+    OverItems { items: usize, bound: usize },
+    #[error("the wire form of the list has {bytes} bytes; the bound is {bound}")]
+    OverWireBytes { bytes: usize, bound: usize },
+    #[error("an item of the list has no wire form: {0}")]
+    ItemNotEncodable(#[from] EncodeRefusal),
+}
+
+impl<T: EventValue, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize>
+    BoundedList<T, MAX_ITEMS, MAX_WIRE_BYTES>
+{
+    /// The list of `items`. Pure.
+    ///
+    /// Errors: [`ListRefusal`] for more than `MAX_ITEMS` items, an item with
+    /// no wire form, or a wire form over `MAX_WIRE_BYTES` bytes.
+    pub fn new(items: Vec<T>) -> Result<Self, ListRefusal> {
+        if items.len() > MAX_ITEMS {
+            return Err(ListRefusal::OverItems {
+                items: items.len(),
+                bound: MAX_ITEMS,
+            });
+        }
+        let bytes = wire_bytes_of_items(&items)?;
+        match bytes <= MAX_WIRE_BYTES {
+            true => Ok(Self(items)),
+            false => Err(ListRefusal::OverWireBytes {
+                bytes,
+                bound: MAX_WIRE_BYTES,
+            }),
+        }
+    }
+
+    /// The items.
+    pub fn items(&self) -> &[T] {
+        &self.0
+    }
+}
+
+/// The bytes of the compact JSON of the array of the wire forms of `items`.
+fn wire_bytes_of_items<T: EventValue>(items: &[T]) -> Result<usize, EncodeRefusal> {
+    let wires = items
+        .iter()
+        .map(EventValue::to_wire)
+        .collect::<Result<Vec<WireValue>, EncodeRefusal>>()?;
+    Ok(WireValue::Array(wires).to_string().len())
+}
+
+impl<T: EventValue, const MAX_ITEMS: usize, const MAX_WIRE_BYTES: usize> EventValue
+    for BoundedList<T, MAX_ITEMS, MAX_WIRE_BYTES>
+{
+    const FORM: ValueForm = ValueForm::List {
+        item: &T::FORM,
+        max_items: MAX_ITEMS,
+        max_wire_bytes: MAX_WIRE_BYTES,
+    };
+
+    fn to_wire(&self) -> Result<WireValue, EncodeRefusal> {
+        let wires = self
+            .0
+            .iter()
+            .map(EventValue::to_wire)
+            .collect::<Result<Vec<WireValue>, EncodeRefusal>>()?;
+        Ok(WireValue::Array(wires))
+    }
+
+    fn from_wire(wire: &WireValue) -> Result<Self, DecodeRefusal> {
+        let WireValue::Array(wires) = wire else {
+            return Err(DecodeRefusal::wrong_kind(JsonKind::Array));
+        };
+        if wires.len() > MAX_ITEMS {
+            return Err(DecodeRefusal::new(DecodeCause::ListOverItems {
+                items: wires.len(),
+                bound: MAX_ITEMS,
+            }));
+        }
+        let bytes = wire.to_string().len();
+        if bytes > MAX_WIRE_BYTES {
+            return Err(DecodeRefusal::new(DecodeCause::ListOverWireBytes {
+                bytes,
+                bound: MAX_WIRE_BYTES,
+            }));
+        }
+        wires
+            .iter()
+            .map(T::from_wire)
+            .collect::<Result<Vec<T>, DecodeRefusal>>()
+            .map(Self)
+    }
 }
 
 /// A Rust type that an event field can have.
@@ -227,6 +334,10 @@ pub enum DecodeCause {
     TextOverBound { chars: usize, bound: usize },
     #[error("the text is not a UUID in hyphenated lower-case form")]
     NotCanonicalUuid,
+    #[error("the list has {items} items; the bound is {bound}")]
+    ListOverItems { items: usize, bound: usize },
+    #[error("the list has {bytes} bytes on the wire; the bound is {bound}")]
+    ListOverWireBytes { bytes: usize, bound: usize },
     #[error("{type_name} has no value '{found}'")]
     UnknownName {
         type_name: &'static str,

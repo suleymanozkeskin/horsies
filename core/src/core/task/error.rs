@@ -347,7 +347,10 @@ pub const RESERVED_NON_TASK_CODES: [&str; 1] = ["WORKFLOW_STOPPED"];
 // The text rule of a `retry_for` code. `CustomCode::parse` does not apply it.
 mod code_text;
 
-pub use code_text::{check_error_code_text, CodeTextRefusal};
+pub use code_text::{
+    check_error_code_text, CodeTextRefusal, ErrorCodeText, ErrorCodeTextRefusal,
+    ERROR_CODE_TEXT_MAX_BYTES,
+};
 
 // The codes that a task declares and the `error_code` metric label.
 mod declared;
@@ -369,6 +372,10 @@ pub struct CustomCode(String);
 /// Why a text cannot be a custom error code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CustomCodeRefused {
+    /// The text is not an [`ErrorCodeText`]: it is empty, over 64 bytes, or has
+    /// a byte outside `A-Z`, `0-9` and `_`.
+    #[error("not an error code text: {0}")]
+    Shape(#[from] ErrorCodeTextRefusal),
     /// The text is the name of a built-in code. Python: "is a reserved built-in error code"
     /// (`core/models/tasks.py:304-311`).
     #[error("'{0}' is a reserved built-in error code; pass the built-in code instead")]
@@ -379,9 +386,11 @@ pub enum CustomCodeRefused {
 }
 
 impl CustomCode {
-    /// Build a custom code from its text. Refuses the name of a built-in code and a reserved name.
+    /// Build a custom code from its text. Refuses a text that is not an [`ErrorCodeText`], the name of a built-in
+    /// code, and a reserved name.
     pub fn parse(text: impl Into<String>) -> Result<Self, CustomCodeRefused> {
         let text = text.into();
+        ErrorCodeText::parse(&text)?;
         if let Some(builtin) = BuiltInTaskCode::parse(&text) {
             return Err(CustomCodeRefused::BuiltInName(builtin));
         }
@@ -1126,6 +1135,38 @@ mod tests {
     fn task_error_custom_constructor() {
         let err = TaskError::custom("TOO_LARGE", "payload exceeds 10MB").unwrap();
         assert_eq!(err.error_code, custom_code("TOO_LARGE"));
+    }
+
+    /// A client call that builds a task error with a code that is not an error
+    /// code text is refused with the shape refusal, and a stored error with
+    /// such a code does not read.
+    #[test]
+    fn a_task_error_with_a_code_outside_the_error_code_text_is_refused() {
+        let over_bound = "C".repeat(65);
+        let cases = [
+            ("", ErrorCodeTextRefusal::Empty),
+            (
+                over_bound.as_str(),
+                ErrorCodeTextRefusal::OverBound { bytes: 65 },
+            ),
+            (
+                "rate_limited",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
+            ),
+        ];
+        for (code, refusal) in cases {
+            assert_eq!(
+                TaskError::custom(code, "m").unwrap_err(),
+                CustomCodeRefused::Shape(refusal),
+                "{code:?}"
+            );
+            let stored = format!(r#"{{"error_code":"{code}","message":"m"}}"#);
+            assert!(
+                serde_json::from_str::<TaskError>(&stored).is_err(),
+                "{code:?}"
+            );
+        }
+        assert!(TaskError::custom("C".repeat(64), "m").is_ok());
     }
 
     /// Python stores all four keys, nulls kept, in the field order of the model

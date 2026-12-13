@@ -3687,6 +3687,8 @@ async fn finish_end_workflow_run(
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let written = match end_workflow_run_in(&mut tx, log, &end, deadline).await {
         Ok(written) => written,
+        // The statement failed: the transaction is aborted and is dropped, not rolled back.
+        Err(err @ BrokerError::EndingCauseMissing { .. }) => return Err(err),
         Err(err) => {
             roll_back(tx, deadline).await?;
             return Err(err);

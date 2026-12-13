@@ -233,6 +233,34 @@ fn a_text_that_is_no_task_result_reads_as_return_not_a_task_result() {
     }
 }
 
+/// A child that reports an error whose code is not an error code text (empty,
+/// over 64 bytes, a character outside `A-Z`, `0-9`, `_`) fails the task as
+/// `RETURN_NOT_A_TASK_RESULT`: no registered code has that text. A code of 64
+/// bytes reads as the code of the task.
+#[test]
+fn an_error_code_outside_the_error_code_text_reads_as_return_not_a_task_result() {
+    let claimed = claimed_plain();
+    let envelope_of = |code: &str| {
+        format!(
+            r#"{{"__h_task_result__":true,"ok":null,"err":{{"exception":null,"error_code":"{code}","data":null,"message":"m"}}}}"#
+        )
+    };
+    for code in [
+        "".to_owned(),
+        "C".repeat(65),
+        "rate_limited".to_owned(),
+        "RATE-LIMITED".to_owned(),
+    ] {
+        let end = reported_envelope(&claimed, &envelope_of(&code));
+        let failure = failure_of(&claimed, end, &PayloadPolicy::default());
+        assert_eq!(failure.code, "RETURN_NOT_A_TASK_RESULT", "{code:?}");
+    }
+    let longest = "C".repeat(64);
+    let end = reported_envelope(&claimed, &envelope_of(&longest));
+    let failure = failure_of(&claimed, end, &PayloadPolicy::default());
+    assert_eq!(failure.code, longest);
+}
+
 /// Each end that owes no failure write reads as its own variant.
 #[test]
 fn each_end_that_writes_no_failure_reads_as_its_own_variant() {

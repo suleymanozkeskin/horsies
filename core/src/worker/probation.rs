@@ -48,7 +48,7 @@ pub const MAX_INCIDENT_SUSPECTS: usize = 1_000;
 
 /// Maximum task run IDs serialized per task group inside an incident payload so
 /// the encoded JSON stays comfortably under `INCIDENT_SUSPECTS_MAXIMUM` (64 KiB).
-const MAX_IDS_PER_INCIDENT_GROUP: usize = 64;
+pub const MAX_IDS_PER_INCIDENT_GROUP: usize = 64;
 
 static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
     "probation_record_child_process_incident",
@@ -1424,7 +1424,7 @@ mod tests {
                         && matches!(
                             &incident.suspects,
                             crate::feed::event::IncidentSuspects::Groups(groups)
-                                if groups.iter().map(|group| group.count).sum::<u32>() == 2
+                                if groups.iter().map(|group| group.count()).sum::<u32>() == 2
                         )
             ),
             "the incident packs its worker, its exit value and its suspect count, and its row gives its suspects: {events:?}"

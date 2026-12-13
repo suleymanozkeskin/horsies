@@ -32,11 +32,13 @@ use super::wake_up_tests::{
     assert_nothing_left, durable_definitions, ended_workflow_run, start_when_open, workflow_class,
 };
 use super::*;
+use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::handler_child::HandlerChildStopped;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker::worker_state::{read_latest_worker_states, HandlerChildSnapshotState};
 
 /// The manifest document of a worker whose app has one event handler of the
 /// type `FeedNotice`.
@@ -147,6 +149,36 @@ async fn a_handler_gets_the_end_of_a_task_that_the_parent_commits() {
         stopped.handler_child,
         HandlerChildEnd::Stopped(HandlerChildStopped::Ended)
     );
+    database.drop().await;
+}
+
+/// A worker with a handler child writes the stage of that child in its
+/// snapshot: up once the child sent its ready frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_snapshot_of_a_worker_with_a_handler_child_says_that_the_child_is_up() {
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let document = document_with_handler(database.url(), pid_directory.path());
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    until(
+        "a snapshot row with the handler child up",
+        END_WAIT,
+        || async {
+            read_latest_worker_states(&pool, StatementLog::Off)
+                .await
+                .map(|rows| {
+                    rows.iter()
+                        .any(|row| row.handler_child_state == HandlerChildSnapshotState::Up)
+                })
+                .unwrap_or(false)
+        },
+    )
+    .await;
+    pool.close();
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
     database.drop().await;
 }
 

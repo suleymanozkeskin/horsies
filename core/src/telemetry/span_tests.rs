@@ -12,12 +12,12 @@ use crate::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VALUE_TYPES};
 
 /// The text fields that an event may hold, each with the type of its
 /// variant, its field and its bound in characters: a name of a task, a
-/// workflow, a schedule or a signal (255), the code of a declared error
-/// (128), the reason of an operator command (1,024) and the detail of a
+/// workflow, a schedule, a signal or a suspect group (255), the code of a
+/// declared error (64), the reason of an operator command (1,024) and the detail of a
 /// refused version move, which is made from closed ids (512). A field of
 /// free text (an input, a result, an exception message) is never one of
 /// them.
-const TEXT_FIELDS: [(&str, &str, usize); 10] = [
+const TEXT_FIELDS: [(&str, &str, usize); 12] = [
     ("TaskRunNoticeSent", "task_name", 255),
     ("WorkflowRunNoticeStarted", "workflow_name", 255),
     ("WorkflowRunNoticeEndRequested", "reason", 1_024),
@@ -25,9 +25,11 @@ const TEXT_FIELDS: [(&str, &str, usize); 10] = [
     ("NameFieldKnown", "value", 255),
     ("OptionalReasonPresent", "value", 1_024),
     ("FeedEventNoticeScheduleFireRefused", "schedule", 255),
-    ("FailureNoticeDeclaredError", "code", 128),
-    ("TaskEndCauseNoticeDeclaredError", "code", 128),
-    ("WorkflowEndCauseNoticeDeclaredError", "code", 128),
+    ("SuspectGroupNoticeTaskRuns", "name", 255),
+    ("SuspectGroupNoticeWorkflowRuns", "name", 255),
+    ("FailureNoticeDeclaredError", "code", 64),
+    ("TaskEndCauseNoticeDeclaredError", "code", 64),
+    ("WorkflowEndCauseNoticeDeclaredError", "code", 64),
 ];
 
 /// The text fields of the variants of the contract: the type of each
@@ -48,7 +50,8 @@ fn text_fields_of_the_variants() -> Vec<(String, &'static str, usize)> {
                             | ValueForm::Duration
                             | ValueForm::Time
                             | ValueForm::Codes(_)
-                            | ValueForm::Named(_) => {}
+                            | ValueForm::Named(_)
+                            | ValueForm::List { .. } => {}
                         }
                     }
                 }

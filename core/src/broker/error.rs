@@ -253,6 +253,19 @@ pub enum BrokerError {
     #[error("claim contract violation: {0}")]
     ClaimContract(String),
 
+    /// A call ended a workflow run to cancelled or expired, named no ending
+    /// cause, and the run is not ending, so the run has no cause to store.
+    /// The call is a defect of the caller: the same call meets it again.
+    /// Nothing was written (SQLSTATE `22H01` of `horsies_end_workflow_run`).
+    #[error(
+        "workflow run {workflow_run_id} cannot end in state {end_state:?} with no ending cause: \
+         it is not ending and the call named none"
+    )]
+    EndingCauseMissing {
+        workflow_run_id: Uuid,
+        end_state: crate::catalog::WorkflowRunState,
+    },
+
     /// A statement on a core pool failed with one of the statement layer's
     /// three outcomes. Retryable when its cause may clear
     /// ([`Transience::Transient`]); a closed pool and a statement-pooled URL
@@ -324,6 +337,7 @@ impl BrokerError {
             | Self::HistoryReadContract(_)
             | Self::InvalidClaimArgument(_)
             | Self::ClaimContract(_)
+            | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)
             | Self::RowDecode(_) => false,
         }

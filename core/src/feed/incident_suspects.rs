@@ -24,7 +24,7 @@ use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
 use crate::feed::decode::FactsReadError;
-use crate::feed::event::{SuspectGroup, SuspectRun};
+use crate::feed::event::SuspectGroup;
 use crate::worker::probation::IncidentSuspectsPayload;
 
 /// Why the suspect list of an incident cannot be read. Nothing changed.
@@ -105,17 +105,11 @@ pub(crate) fn suspect_groups_of(
 ) -> Result<Vec<SuspectGroup>, IncidentSuspectsError> {
     let mut groups = Vec::with_capacity(payload.groups.len() + payload.workflow_groups.len());
     for group in &payload.groups {
-        groups.push(SuspectGroup {
+        groups.push(SuspectGroup::TaskRuns {
             name: group.task_name.clone(),
-            workflow_version: None,
             count: group.count,
             already_suspects: group.already_suspects,
-            runs: group
-                .task_run_ids
-                .iter()
-                .copied()
-                .map(SuspectRun::Task)
-                .collect(),
+            runs: group.task_run_ids.clone(),
         });
     }
     for group in &payload.workflow_groups {
@@ -125,17 +119,12 @@ pub(crate) fn suspect_groups_of(
                 workflow_version_id: group.workflow_version_id,
             },
         )?;
-        groups.push(SuspectGroup {
+        groups.push(SuspectGroup::WorkflowRuns {
             name: group.workflow_name.clone(),
-            workflow_version: Some(*version),
+            version: *version,
             count: group.count,
             already_suspects: group.already_suspects,
-            runs: group
-                .workflow_run_ids
-                .iter()
-                .copied()
-                .map(SuspectRun::Workflow)
-                .collect(),
+            runs: group.workflow_run_ids.clone(),
         });
     }
     Ok(groups)

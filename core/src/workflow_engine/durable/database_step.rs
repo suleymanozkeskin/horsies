@@ -67,6 +67,7 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::enqueue::PreparedTaskSend;
+use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -456,13 +457,17 @@ enum BodyEnd {
     Failed(AttemptFailure),
     /// The transaction cannot commit (a lost connection, a transient abort).
     TransactionLost(BrokerError),
+    /// The body declared an error code that is not an [`ErrorCodeText`]: the
+    /// attempt writes nothing, and the durable body gets
+    /// [`DurableBodyError::InvalidCall`].
+    DeclaredCodeRefused(ErrorCodeTextRefusal),
 }
 
 /// The failure that ends one attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AttemptFailure {
     seat_end: SeatEndCode,
-    error_code: String,
+    error_code: ErrorCodeText,
     error_message: Option<String>,
     error_data: Option<Vec<u8>>,
     backend_cancelled: bool,
@@ -1011,13 +1016,16 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
             error_code,
             error_message,
             error_data,
-        }) => BodyEnd::Failed(AttemptFailure {
-            seat_end: SeatEndCode::BodyEnded,
-            error_code,
-            error_message,
-            error_data,
-            backend_cancelled,
-        }),
+        }) => match ErrorCodeText::parse(&error_code) {
+            Ok(error_code) => BodyEnd::Failed(AttemptFailure {
+                seat_end: SeatEndCode::BodyEnded,
+                error_code,
+                error_message,
+                error_data,
+                backend_cancelled,
+            }),
+            Err(refusal) => BodyEnd::DeclaredCodeRefused(refusal),
+        },
         Err(DatabaseStepBodyError::Unhandled(message)) => {
             BodyEnd::Failed(unhandled(message, backend_cancelled))
         }
@@ -1098,7 +1106,7 @@ fn is_time_bound_refusal(failure: &StatementFailure) -> bool {
 fn timed_out(backend_cancelled: bool) -> AttemptFailure {
     AttemptFailure {
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
-        error_code: BuiltInCode::TaskTimeout.as_str().to_owned(),
+        error_code: ErrorCodeText::engine_written(BuiltInCode::TaskTimeout.as_str()),
         error_message: Some("the database step passed its own timeout".to_owned()),
         error_data: None,
         backend_cancelled,
@@ -1108,7 +1116,7 @@ fn timed_out(backend_cancelled: bool) -> AttemptFailure {
 fn unhandled(message: String, backend_cancelled: bool) -> AttemptFailure {
     AttemptFailure {
         seat_end: SeatEndCode::BodyEnded,
-        error_code: BuiltInCode::UnhandledException.as_str().to_owned(),
+        error_code: ErrorCodeText::engine_written(BuiltInCode::UnhandledException.as_str()),
         error_message: Some(message),
         error_data: None,
         backend_cancelled,
@@ -1228,6 +1236,12 @@ async fn end_attempt(
             roll_back_attempt(tx, deadline).await;
             Err(DurableBodyError::Broker(error))
         }
+        BodyEnd::DeclaredCodeRefused(refusal) => {
+            roll_back_attempt(tx, deadline).await;
+            Err(DurableBodyError::InvalidCall(format!(
+                "the database step declared an error code that is refused: {refusal}"
+            )))
+        }
         BodyEnd::Returned(output) => end_returned(tx, call, step, open, output, deadline).await,
         BodyEnd::Failed(failure) => end_failed(tx, call, step, open, failure, deadline).await,
     }
@@ -1253,7 +1267,7 @@ async fn end_returned(
         Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
             let failure = AttemptFailure {
                 seat_end: SeatEndCode::BodyEnded,
-                error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                error_code: ErrorCodeText::engine_written(BuiltInCode::ResultTooLarge.as_str()),
                 error_message: Some(format!(
                     "database step result size {actual} exceeds limit {limit}"
                 )),
@@ -1336,7 +1350,7 @@ async fn end_failed(
         .req
         .config
         .retry
-        .after_failure(open.attempt, &failure.error_code);
+        .after_failure(open.attempt, failure.error_code.as_str());
     match retry {
         AfterFailure::RetryAfter(delay) => {
             let row_end = AttemptRowEnd::Failed {
@@ -1360,7 +1374,7 @@ async fn end_failed(
             Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
                 step_seq: call.req.step_seq,
                 task_run_id: step.task_run_id,
-                error_code: failure.error_code,
+                error_code: failure.error_code.to_string(),
                 error_message: failure.error_message,
                 error_data: failure.error_data,
                 stored_envelope: envelope,
@@ -1461,7 +1475,7 @@ async fn write_final_failure_in(
         unreachable!("the final failure of a database step writes a failed attempt end");
     };
     let envelope = encode_step_error_envelope(
-        &failure.error_code,
+        failure.error_code.as_str(),
         failure.error_message.as_deref(),
         error_data.as_deref(),
     );
@@ -1537,7 +1551,7 @@ async fn end_attempt_row_in(
     {
         end.outcome = RunEndKind::Failed;
         end.ended_how = failure.seat_end;
-        end.error_code = Some(failure.error_code.clone());
+        end.error_code = Some(failure.error_code.to_string());
         end.error_message = failure.error_message.clone();
         end.error_data = error_data;
         end.retry = retry.map(|delay| EndTaskRunRetry {
@@ -2107,7 +2121,8 @@ mod pure_tests {
             BodyEnd::Failed(failure) => Some((failure.error_code.as_str(), failure.seat_end)),
             BodyEnd::Returned(_)
             | BodyEnd::StoppedByWakeUp { .. }
-            | BodyEnd::TransactionLost(_) => None,
+            | BodyEnd::TransactionLost(_)
+            | BodyEnd::DeclaredCodeRefused(_) => None,
         }
     }
 
@@ -2165,6 +2180,46 @@ mod pure_tests {
             );
             assert_eq!(failed_code(&end), Some((code, SeatEndCode::BodyEnded)));
         }
+    }
+
+    #[test]
+    fn a_declared_code_that_is_no_error_code_text_ends_the_attempt_with_its_refusal() {
+        for (code, refusal) in [
+            ("", ErrorCodeTextRefusal::Empty),
+            (
+                "flaky",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
+            ),
+        ] {
+            let declared = Err(DatabaseStepBodyError::Declared {
+                error_code: code.to_owned(),
+                error_message: None,
+                error_data: None,
+            });
+            let end = classify_body_end(
+                run(declared, WatchdogFire::NotFired),
+                StepBound::WakeUpLimit,
+                false,
+            );
+            assert!(
+                matches!(end, BodyEnd::DeclaredCodeRefused(found) if found == refusal),
+                "{code:?}"
+            );
+        }
+        let over_bound = Err(DatabaseStepBodyError::Declared {
+            error_code: "F".repeat(65),
+            error_message: None,
+            error_data: None,
+        });
+        let end = classify_body_end(
+            run(over_bound, WatchdogFire::NotFired),
+            StepBound::WakeUpLimit,
+            false,
+        );
+        assert!(matches!(
+            end,
+            BodyEnd::DeclaredCodeRefused(ErrorCodeTextRefusal::OverBound { bytes: 65 })
+        ));
     }
 
     #[test]

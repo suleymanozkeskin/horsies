@@ -445,13 +445,14 @@ CREATE UNIQUE INDEX horsies_retention_classes_period_identity ON horsies_retenti
 CREATE UNIQUE INDEX horsies_retention_classes_forever_identity ON horsies_retention_classes (family) WHERE kind = 2;
 
 -- One error code text. The engine writes the public names of its own codes; the declared codes of the app are
--- registered beside them.
+-- registered beside them. A code is 1 to 64 bytes of A-Z, 0-9 and _ (API v9), so the wire form of a feed event
+-- (a text of at most 64 characters) holds every registered code.
 CREATE TABLE horsies_error_codes (
     error_code_id integer NOT NULL,
     code text NOT NULL,
     CONSTRAINT horsies_error_codes_pkey PRIMARY KEY (error_code_id),
     CONSTRAINT horsies_error_codes_code_key UNIQUE (code),
-    CONSTRAINT horsies_error_codes_code_length CHECK (octet_length(code) BETWEEN 1 AND 255)
+    CONSTRAINT horsies_error_codes_code_shape CHECK (code ~ '^[A-Z0-9_]{1,64}$')
 );
 
 -- every durable function workflow has the reserved name 'horsies.end_request' (the built-in signal END_REQUEST,
@@ -2556,6 +2557,8 @@ CREATE TABLE horsies_worker_states (
     child_process_count integer NOT NULL, -- the total of the child process list
     tasks_without_body_count integer NOT NULL, -- the total of tasks_without_body
     telemetry_state smallint NOT NULL,    -- the metrics endpoint: 1 off, 2 binding, 3 serving, 4 down
+    handler_child_state smallint NOT NULL, -- the handler child process of the event handlers: 1 off, 2 starting, 3 up,
+                                           -- 4 down
     queue_ids smallint[] NOT NULL,        -- the queues that it serves (horsies_queues)
     child_pids integer[] NOT NULL,        -- the child process list, by position (at most MONITORING_LIST_CAP)
     child_modes smallint[] NOT NULL,      -- 2 shared async, 3 shared thread (1 isolated)
@@ -2575,6 +2578,7 @@ CREATE TABLE horsies_worker_states (
         AND (cpu_millicores IS NULL OR cpu_millicores >= 0)
     ),
     CONSTRAINT horsies_worker_states_telemetry_known CHECK (telemetry_state BETWEEN 1 AND 4),
+    CONSTRAINT horsies_worker_states_handler_child_known CHECK (handler_child_state BETWEEN 1 AND 4),
     CONSTRAINT horsies_worker_states_names CHECK (
         octet_length(hostname) BETWEEN 1 AND 255
         AND (profile_name IS NULL OR profile_name ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$')
@@ -2760,9 +2764,10 @@ ALTER TABLE horsies_partition_ranges
 -- the check is the same text). statement_timeout, lock_timeout and idle_in_transaction_session_timeout stay on the
 -- real clock: they are not domain timers. The test runtime (never in production) replaces both bodies with the real
 -- time plus the offset of its one-row table horsies_test_clock (offset_by interval NOT NULL CHECK (offset_by >=
--- interval '0')); its advance only raises the offset. That table is also the marker of a test schema: the test runtime
--- refuses a database whose schema horsies has relations and no horsies_test_clock table (a production schema), and
--- drops a schema that has the table when no runtime holds the database.
+-- interval '0')); its advance only raises the offset. The marker of a test schema is the comment "horsies test
+-- runtime schema" on the schema horsies, set by the test runtime before it installs: the test runtime refuses a
+-- database whose schema horsies has relations and no such comment (a production schema), and drops a schema that has
+-- the comment when no runtime holds the database.
 CREATE FUNCTION horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT now()';
 CREATE FUNCTION horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
     AS 'SELECT clock_timestamp()';

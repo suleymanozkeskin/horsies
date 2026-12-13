@@ -1,5 +1,5 @@
 {
-  "contract_version": 20,
+  "contract_version": 21,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -773,7 +773,54 @@
           [
             "Absent"
           ],
-          2
+          2,
+          [
+            "Groups",
+            [
+              [
+                "TaskRuns",
+                "jobs.send_mail",
+                3,
+                1,
+                [
+                  "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+                  "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
+                ]
+              ],
+              [
+                "WorkflowRuns",
+                "billing.monthly",
+                2,
+                1,
+                0,
+                [
+                  "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "child_process_incident_dropped_by_retention",
+      "wire": [
+        "FeedNotice",
+        [
+          "ChildProcessIncident",
+          22,
+          1700000000123456789,
+          "SHARED_ASYNC",
+          "OS_SIGNAL",
+          3,
+          [
+            "Present",
+            11
+          ],
+          2,
+          [
+            "DroppedByRetention"
+          ]
         ]
       ]
     },

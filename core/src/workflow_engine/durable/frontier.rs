@@ -102,7 +102,8 @@ use crate::workflow_engine::durable::waits::{
     Phase1Counters, Phase1Wait, WaitInboxItem,
 };
 use crate::workflow_engine::durable::{
-    insert_durable_workflow_event_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
+    insert_durable_workflow_event_in, lookup_engine_error_code_id_in, lookup_error_code_id_in,
+    persist_durable_publish_in_tx, refuse_undeclarable_end_code, stored_error_code_of,
     DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
@@ -1355,7 +1356,8 @@ impl DurableContext {
                         // Record failed step with RUN_LIMIT_FULL!
                         let code = BuiltInCode::RunLimitFull.as_str();
                         let err_id =
-                            lookup_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                            lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline)
+                                .await?;
                         let msg = format!(
                             "task step {:?} refused because run limit {:?} is full",
                             req.task_name, lim_name
@@ -1780,7 +1782,8 @@ impl DurableContext {
             // Enforce max child depth <= WORKFLOW_TREE_DEPTH_MAXIMUM (32).
             if child_depth > WORKFLOW_TREE_DEPTH_MAXIMUM as i16 {
                 let code = BuiltInCode::ChildDepthLimitReached.as_str();
-                let err_id = lookup_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                let err_id =
+                    lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
                 let msg = format!(
                     "child workflow {:?} depth {} exceeds maximum {}",
                     req.workflow_name, child_depth, WORKFLOW_TREE_DEPTH_MAXIMUM
@@ -1968,7 +1971,8 @@ impl DurableContext {
                     "REFUSED" => {
                         let code = BuiltInCode::RunLimitFull.as_str();
                         let err_id =
-                            lookup_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                            lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline)
+                                .await?;
                         let msg = format!(
                             "child workflow {:?} refused because run limit {:?} is full",
                             req.workflow_name, lim_name
@@ -2704,7 +2708,7 @@ impl DurableContext {
                 let mut limit_keys: Vec<Uuid> = Vec::new();
 
                 let stop_code = ERROR_CODE_STOPPED_BY_WORKFLOW_CODE;
-                let _ = lookup_error_code_id_in(&mut tx, self.log, stop_code, deadline).await?;
+                let _ = lookup_engine_error_code_id_in(&mut tx, self.log, stop_code, deadline).await?;
 
                 for row in &qrows {
                     let tid: Uuid = column(row, &PEEK_OPEN_TASK_ATTEMPTS, "task_run_id")?;
@@ -4351,7 +4355,8 @@ impl DurableContext {
                     },
                 ) => {
                     let code = ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD;
-                    let err_id = lookup_error_code_id_in(&mut tx, self.log, code, deadline).await?;
+                    let err_id =
+                        lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
                     let msg = format!(
                         "recorded value {:?} size {} exceeds limit {}",
                         meta.target_name, stored_bytes, limit_bytes
@@ -4822,6 +4827,7 @@ where
     };
     // A wake-up that replays a pending version settles the move first.
     let body_res = settle_move_replay(&mut ctx, body_res).await;
+    let body_res = refuse_undeclarable_end_code(body_res);
 
     let total_steps_recorded =
         phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
@@ -5700,7 +5706,7 @@ async fn drive_ending_drain(
                 let mut limit_ids: Vec<i32> = Vec::new();
                 let mut limit_keys: Vec<Uuid> = Vec::new();
                 let cancel_code = ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING;
-                let _ = lookup_error_code_id_in(&mut tx, log, cancel_code, deadline).await?;
+                let _ = lookup_engine_error_code_id_in(&mut tx, log, cancel_code, deadline).await?;
 
                 for row in &qrows {
                     let tid: Uuid = column(row, &PEEK_OPEN_TASK_ATTEMPTS, "task_run_id")?;
@@ -6006,6 +6012,8 @@ async fn finish_end_durable_run(
         .map_err(BrokerError::from)?;
     let written = match end_workflow_run_in(&mut tx, log, &end, deadline).await {
         Ok(written) => written,
+        // The statement failed: the transaction is aborted and is dropped, not rolled back.
+        Err(err @ BrokerError::EndingCauseMissing { .. }) => return Err(err),
         Err(err) => {
             roll_back(tx, deadline).await?;
             return Err(err);

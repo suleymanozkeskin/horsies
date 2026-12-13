@@ -309,6 +309,7 @@ fn snapshot_loop_of(parts: &ServingParts, shared: &ServeShared<'_>) -> SnapshotL
         dispatched: Arc::clone(shared.dispatched),
         telemetry: parts.telemetry.telemetry.clone(),
         endpoint: parts.telemetry.endpoint.clone(),
+        handler_child: parts.handler.child.view(),
         facts: parts.snapshot_facts.clone(),
         every: parts.snapshot_every,
         pool: Arc::clone(&parts.feed_sequencer.pool),

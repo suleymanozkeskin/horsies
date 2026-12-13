@@ -16,6 +16,7 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{BuiltInCode, WorkflowRunState};
@@ -147,6 +148,8 @@ pub struct WakeUpDeadlinePassReport {
     pub cancelled_by_end_window_waiting_for_limit_place: usize,
     /// Scanned candidates that were promoted, ended, or had missing leaves before locking.
     pub skipped: usize,
+    /// Runs whose timer passed while their due wake-up waited on a paused queue.
+    pub paused_queue: PausedQueueTimerReport,
 }
 
 impl WakeUpDeadlinePassReport {
@@ -336,7 +339,20 @@ pub async fn run_deadline_pass(
 /// row `FOR UPDATE` -> `1213354823` -> `1213354828` -> `horsies_wake_up_queue`)
 /// and ended via `horsies_end_workflow_run` so the waiter row, idempotency key,
 /// packed feed event, and run change notices stay atomic.
+///
+/// The same pass enters the ending of the runs whose timer passed while their
+/// due wake-up waited on a paused queue ([`run_paused_queue_timer_pass`]).
 pub async fn run_wake_up_deadline_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+) -> Result<WakeUpDeadlinePassReport, BrokerError> {
+    let mut report = run_limit_waiter_deadline_pass(pool, log, batch_size).await?;
+    report.paused_queue = run_paused_queue_timer_pass(pool, log, batch_size).await?;
+    Ok(report)
+}
+
+async fn run_limit_waiter_deadline_pass(
     pool: &CorePool,
     log: StatementLog,
     batch_size: i32,
