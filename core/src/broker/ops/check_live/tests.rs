@@ -551,7 +551,7 @@ async fn check_live_bounded_decode_and_codec_check() {
     assert!(DecodeSample::new(DECODE_SAMPLE_MAXIMUM + 1).is_err());
 }
 
-/// A codec that decodes a value only with one root of its context.
+/// A codec that decodes a value with one root of its context, and fails with any other.
 struct RootCodec(uuid::Uuid);
 
 impl ValueCodec for RootCodec {
@@ -562,7 +562,7 @@ impl ValueCodec for RootCodec {
     fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
         match context.root == self.0 {
             true => Some(data.to_vec()),
-            false => None,
+            false => panic!("the codec was given another root than its own"),
         }
     }
 }
