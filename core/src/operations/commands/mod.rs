@@ -20,6 +20,8 @@ mod limits_tests;
 pub mod queues;
 #[cfg(test)]
 mod queues_tests;
+#[cfg(test)]
+mod record_tests;
 pub(crate) mod refusal_sets;
 pub mod run_commands;
 pub mod schedules;
