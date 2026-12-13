@@ -246,9 +246,6 @@ pub enum ContractDefect {
     /// A command id that the database holds for another command was used
     /// again: ids are minted for one command each.
     CommandIdReused,
-    /// A call needs a pool on a separate app database (the answer of a call
-    /// deferred into its outbox), and the connected client holds none.
-    AppDatabasePoolNotHeld,
     /// A typed operation value ran on an attempt whose calls travel to the
     /// worker parent: only a call in its wire form crosses the relay.
     TypedCallOverRelay,

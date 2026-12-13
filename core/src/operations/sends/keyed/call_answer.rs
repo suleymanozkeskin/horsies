@@ -63,7 +63,8 @@ pub enum CallAnswerSource {
     /// name that the client gives its app database; the call must name it.
     Horsies { expected_database: AppDatabaseName },
     /// The call was deferred into the outbox of a separate app database. The
-    /// client opens `pool` on that database; the core opens no app pool.
+    /// build of the call opens `pool` on that database from the declaration
+    /// of the client; the answer closes it after the read.
     App {
         outbox: AppOutbox,
         pool: Arc<CorePool>,
@@ -478,7 +479,10 @@ impl CoreOperation for CallAnswer {
                     call_answer_horsies(pools.main(), log, expected_database, &self.call).await
                 }
                 CallAnswerSource::App { outbox, pool } => {
-                    call_answer_outbox(pools.main(), pool, log, outbox, &self.call).await
+                    let read =
+                        call_answer_outbox(pools.main(), pool, log, outbox, &self.call).await;
+                    pool.close();
+                    read
                 }
             }
             .map_err(|error| error.failure(&site))?;
