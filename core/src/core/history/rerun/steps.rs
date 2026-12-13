@@ -160,6 +160,8 @@ pub enum TaskRerunRefusal {
         run_limit_id: i32,
         limit_name: String,
         limit_key_digest: Uuid,
+        /// The most runs of one key that hold a place at once.
+        max_open: u32,
     },
     IdRangeClosed {
         retention_class_id: i16,

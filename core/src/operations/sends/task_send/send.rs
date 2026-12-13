@@ -1,0 +1,290 @@
+//! The operations `SendTask` and `SendTaskBatch`: v9 `send`, `send_keyed` and
+//! `send_batch` on the client's own pool.
+//!
+//! The value holds the prepared request: validated, value-codec encoded, with
+//! its pre-assigned run ids. Preparing is pure; the write is `apply`.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::enqueue_task::{
+    send_task, send_task_batch, NoticeDrain, SendMode, SendTaskAnswer, SendTaskBatchAnswer,
+};
+use crate::broker::repeat::{
+    repeat_task_send, repeat_task_send_batch, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    TextFormError,
+};
+use crate::catalog::InvalidCallCode;
+use crate::client::Connected;
+use crate::core::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
+    PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
+};
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::task_send::convert::repeat_failure;
+use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
+use crate::operations::{
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
+    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
+};
+use crate::refusal::{
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
+    SubjectTarget, TaskRunId,
+};
+
+/// The site of the prepare step of a call: it reads and writes nothing.
+fn prepare_site(call: CallName) -> CallSite {
+    CallSite {
+        call,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+/// The record that repairs a lost call: the runs it may have created and the
+/// text of its request.
+///
+/// Errors: `InvalidCall(ValueTooLarge)` when the text of the request is above
+/// the byte cap of the lost call text.
+pub(crate) fn lost_call_record(
+    call: CallName,
+    run_ids: Vec<RunId>,
+    text: Result<String, TextFormError>,
+    field: CallField,
+) -> Result<LostCallRecord, Failure> {
+    let too_large = |detail: &str| {
+        Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::ValueTooLarge,
+                field,
+            },
+            detail,
+        )
+    };
+    let text = text.map_err(|error| too_large(&error.to_string()))?;
+    let text = LostCallText::new(text).map_err(|error| too_large(&error.to_string()))?;
+    let ids = BoundedRunIds::new(run_ids).map_err(|error| too_large(&error.to_string()))?;
+    Ok(LostCallRecord::new(call, ids, text))
+}
+
+/// One task send (v9 `send` and `send_keyed`, call `SEND`).
+#[derive(Debug, Clone)]
+pub struct SendTask {
+    prepared: PreparedTaskSend,
+    lost: LostCallRecord,
+}
+
+impl SendTask {
+    /// Prepares the send of `item`: validates it, digests it, encodes its
+    /// input with the codec of `config` and mints its run id when the item has
+    /// none. Writes nothing.
+    ///
+    /// Errors: the refusal that the v9 `send` answers for a call that fails
+    /// its boundary check.
+    pub fn prepare(item: &TaskSendItem, config: &PrepareSendConfig<'_>) -> Result<Self, Refusal> {
+        let site = prepare_site(CallName::Send);
+        let refuse = |failure: Failure, target: SubjectTarget| {
+            refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS)
+        };
+        let prepared = prepare_task_send(item, config)
+            .map_err(|error| refuse(error.failure(&site), SubjectTarget::NoTarget))?;
+        let target = SubjectTarget::Run(RunId::Task(TaskRunId::new(prepared.task_run_id)));
+        let text = OutcomeUnknownTaskSend {
+            send: prepared.clone(),
+        }
+        .to_text();
+        let lost = lost_call_record(
+            CallName::Send,
+            vec![RunId::Task(TaskRunId::new(prepared.task_run_id))],
+            text,
+            CallField::Input,
+        )
+        .map_err(|failure| refuse(failure, target))?;
+        Ok(Self { prepared, lost })
+    }
+
+    /// The prepared request.
+    pub fn prepared(&self) -> &PreparedTaskSend {
+        &self.prepared
+    }
+
+    /// The id of the task run that the send creates.
+    pub fn task_run_id(&self) -> TaskRunId {
+        TaskRunId::new(self.prepared.task_run_id)
+    }
+
+    fn site(&self) -> CallSite {
+        CallSite {
+            call: CallName::Send,
+            access: StatementAccess::Writes,
+            lost_reply: LostReplyRepair::Repeat(self.lost.clone()),
+        }
+    }
+}
+
+impl sealed::Sealed for SendTask {}
+
+impl NoWaitOperation for SendTask {}
+
+impl CoreOperation for SendTask {
+    const CALL: CallName = CallName::Send;
+    const REFUSALS: &'static [RefusalCode] = SEND_REFUSALS;
+    type Answer = SendTaskAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.task_run_id()))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(self.lost.clone())
+    }
+
+    /// Sends the task run in one transaction on the main pool, or, for a
+    /// repeat, finds the first copy by the pre-assigned run id. It never
+    /// checks the sends and starts rule: the client does.
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SendTaskAnswer> {
+        Box::pin(async move {
+            let site = self.site();
+            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+            let drain = NoticeDrain::Pump(&pools);
+            match mode.copy {
+                CallCopy::First => send_task(
+                    pools.main(),
+                    on.statement_log(),
+                    drain,
+                    &self.prepared,
+                    SendMode::Fresh,
+                )
+                .await
+                .map_err(|error| error.failure(&site)),
+                CallCopy::Repeat => {
+                    let outcome =
+                        repeat_task_send(pools.main(), on.statement_log(), drain, &self.prepared)
+                            .await
+                            .map_err(|error| error.failure(&site))?;
+                    repeat_failure(outcome, &[RunId::Task(self.task_run_id())])
+                }
+            }
+        })
+    }
+}
+
+/// One task send batch of 1 to 1,000 items (v9 `send_batch`, call
+/// `SEND_BATCH`).
+#[derive(Debug, Clone)]
+pub struct SendTaskBatch {
+    prepared: PreparedTaskSendBatch,
+    lost: LostCallRecord,
+}
+
+impl SendTaskBatch {
+    /// Prepares the batch: as [`SendTask::prepare`] for each item, with the
+    /// checks that span the items (repeated keys, the total stored size).
+    ///
+    /// Errors: the refusal that the v9 `send_batch` answers for a call that
+    /// fails its boundary check.
+    pub fn prepare(batch: &TaskSendBatch, config: &PrepareSendConfig<'_>) -> Result<Self, Refusal> {
+        let site = prepare_site(CallName::SendBatch);
+        let refuse = |failure: Failure| {
+            refusal_at_prepare(
+                CallName::SendBatch,
+                SubjectTarget::NoTarget,
+                failure,
+                SEND_BATCH_REFUSALS,
+            )
+        };
+        let prepared =
+            prepare_task_send_batch(batch, config).map_err(|error| refuse(error.failure(&site)))?;
+        let ids = prepared
+            .items
+            .iter()
+            .map(|item| RunId::Task(TaskRunId::new(item.task_run_id)))
+            .collect();
+        let text = OutcomeUnknownTaskSendBatch {
+            batch: prepared.clone(),
+        }
+        .to_text();
+        let lost =
+            lost_call_record(CallName::SendBatch, ids, text, CallField::Items).map_err(refuse)?;
+        Ok(Self { prepared, lost })
+    }
+
+    /// The prepared batch.
+    pub fn prepared(&self) -> &PreparedTaskSendBatch {
+        &self.prepared
+    }
+
+    fn run_ids(&self) -> Vec<RunId> {
+        self.prepared
+            .items
+            .iter()
+            .map(|item| RunId::Task(TaskRunId::new(item.task_run_id)))
+            .collect()
+    }
+
+    fn site(&self) -> CallSite {
+        CallSite {
+            call: CallName::SendBatch,
+            access: StatementAccess::Writes,
+            lost_reply: LostReplyRepair::Repeat(self.lost.clone()),
+        }
+    }
+}
+
+impl sealed::Sealed for SendTaskBatch {}
+
+impl CoreOperation for SendTaskBatch {
+    const CALL: CallName = CallName::SendBatch;
+    const REFUSALS: &'static [RefusalCode] = SEND_BATCH_REFUSALS;
+    type Answer = SendTaskBatchAnswer;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(self.lost.clone())
+    }
+
+    /// Sends every item in one transaction on the main pool: every item is
+    /// stored or none is. A repeat finds the first copy by the run ids.
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, SendTaskBatchAnswer> {
+        Box::pin(async move {
+            let site = self.site();
+            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+            let drain = NoticeDrain::Pump(&pools);
+            match mode.copy {
+                CallCopy::First => send_task_batch(
+                    pools.main(),
+                    on.statement_log(),
+                    drain,
+                    &self.prepared,
+                    SendMode::Fresh,
+                )
+                .await
+                .map_err(|error| error.failure(&site)),
+                CallCopy::Repeat => {
+                    let outcome = repeat_task_send_batch(
+                        pools.main(),
+                        on.statement_log(),
+                        drain,
+                        &self.prepared,
+                    )
+                    .await
+                    .map_err(|error| error.failure(&site))?;
+                    repeat_failure(outcome, &self.run_ids())
+                }
+            }
+        })
+    }
+}
