@@ -1,0 +1,165 @@
+//! The answers of the reads and the waits on the wire.
+//!
+//! An answer that is one of several cases is a tagged union (`kind`). A value
+//! that a wait saw (`Seen`) writes its value, its token and the versions that
+//! it skipped as the members of its case.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::output_chunks::OutputChunkRow;
+use crate::broker::workflow_reads::{
+    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowStepRecord,
+};
+use crate::catalog::{TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM, PAGE_MAXIMUM};
+use crate::core::history::reads::detail::TaskRunEndRecord;
+use crate::operations::reads::{
+    EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedRead, ReplyAnswer,
+    StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
+    WorkflowWaitAnswer,
+};
+use crate::operations::wire::scalars::{Int, Items};
+use crate::operations::wire::shape::{ValueSlot, WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::signals::ReplyNotComingCause;
+use crate::{wire_answer, wire_union};
+
+use super::arguments::{ChangeTokenWire, PageCursorWire};
+use super::codes::{unsigned, Code, UnsignedCount};
+
+impl WireShape for PlainValue {
+    const SHAPE: WireType = WireType::Slot {
+        kind: ValueSlot::UserJson,
+        max_bytes: crate::values::STORED_VALUE_MAXIMUM,
+    };
+}
+
+impl WriteWire for PlainValue {
+    fn write(&self, out: &mut WireOut) -> serde_json::Value {
+        out.slot(self.as_bytes())
+    }
+}
+
+/// The publishes of one published value name: 1 at the first publish, at most
+/// the largest stored `integer`.
+type PublishCount = Int<1, { i32::MAX as i64 }>;
+
+wire_union!(PublishedRead, "kind", {
+    PublishedRead::Published(fact) => "published" {
+        value: PlainValue = PlainValue::clone(&fact.value),
+        publish_count: PublishCount = Int(i64::from(fact.publish_count)),
+    },
+    PublishedRead::NotPublishedYet => "not_published_yet" {},
+});
+
+wire_union!(TaskWaitAnswer, "kind", {
+    TaskWaitAnswer::Ended(end) => "ended" {
+        end: TaskRunEndRecord = TaskRunEndRecord::clone(end),
+    },
+    TaskWaitAnswer::TimedOut { last_state } => "timed_out" {
+        last_state: Code<TaskRunStateCode> = Code(*last_state),
+    },
+});
+
+wire_union!(WorkflowWaitAnswer, "kind", {
+    WorkflowWaitAnswer::Ended(detail) => "ended" {
+        detail: WorkflowRunDetail = WorkflowRunDetail::clone(detail),
+    },
+    WorkflowWaitAnswer::TimedOut { state } => "timed_out" {
+        state: Code<WorkflowRunStateCode> = Code(*state),
+    },
+});
+
+wire_union!(StateChangeAnswer, "kind", {
+    StateChangeAnswer::Changed(seen) => "changed" {
+        value: WorkflowRunDetail = WorkflowRunDetail::clone(&seen.value),
+        token: ChangeTokenWire = ChangeTokenWire(seen.token),
+        skipped: UnsignedCount = unsigned(seen.skipped),
+    },
+    StateChangeAnswer::TimedOut { state } => "timed_out" {
+        state: Code<WorkflowRunStateCode> = Code(*state),
+    },
+});
+
+wire_union!(TaskPublishedWaitAnswer, "kind", {
+    TaskPublishedWaitAnswer::Published(seen) => "published" {
+        value: PlainValue = PlainValue::clone(&seen.value),
+        token: ChangeTokenWire = ChangeTokenWire(seen.token),
+        skipped: UnsignedCount = unsigned(seen.skipped),
+    },
+    TaskPublishedWaitAnswer::TimedOut { last_state } => "timed_out" {
+        last_state: Code<TaskRunStateCode> = Code(*last_state),
+    },
+});
+
+wire_union!(WorkflowPublishedWaitAnswer, "kind", {
+    WorkflowPublishedWaitAnswer::Published(seen) => "published" {
+        value: PlainValue = PlainValue::clone(&seen.value),
+        token: ChangeTokenWire = ChangeTokenWire(seen.token),
+        skipped: UnsignedCount = unsigned(seen.skipped),
+    },
+    WorkflowPublishedWaitAnswer::TimedOut { state } => "timed_out" {
+        state: Code<WorkflowRunStateCode> = Code(*state),
+    },
+});
+
+wire_union!(ReplyAnswer, "kind", {
+    ReplyAnswer::Replied(value) => "replied" {
+        value: PlainValue = PlainValue::clone(value),
+    },
+    ReplyAnswer::NotComing { cause, receiver_end } => "not_coming" {
+        cause: Code<ReplyNotComingCause> = Code(*cause),
+        receiver_end: Code<WorkflowRunState> = Code(*receiver_end),
+    },
+    ReplyAnswer::TimedOut { receiver_state } => "timed_out" {
+        receiver_state: Code<WorkflowRunState> = Code(*receiver_state),
+    },
+});
+
+wire_union!(OutputWaitAnswer, "kind", {
+    OutputWaitAnswer::Chunks { chunks, has_more, attempt_ended } => "chunks" {
+        chunks: Items<OutputChunkRow, OUTPUT_READ_CHUNKS_MAXIMUM> = Items(chunks.clone()),
+        has_more: bool = *has_more,
+        attempt_ended: bool = *attempt_ended,
+    },
+    OutputWaitAnswer::Done(end) => "done" {
+        end: TaskRunEndRecord = TaskRunEndRecord::clone(end),
+    },
+    OutputWaitAnswer::TimedOut { last_state } => "timed_out" {
+        last_state: Code<TaskRunStateCode> = Code(*last_state),
+    },
+});
+
+/// The run that one end hook started, as a run id of its kind.
+fn hook_run_id(run: &HookRun) -> RunId {
+    match run {
+        HookRun::Task(id) => RunId::Task(TaskRunId::new(*id)),
+        HookRun::Workflow(id) => RunId::Workflow(WorkflowRunId::new(*id)),
+    }
+}
+
+wire_union!(EndHooksAnswer, "kind", {
+    EndHooksAnswer::Started(runs) => "started" {
+        runs: Items<RunId, HOOKS_PER_SUBJECT_MAXIMUM> = Items(runs.iter().map(hook_run_id).collect()),
+    },
+    EndHooksAnswer::SubjectNotEnded => "subject_not_ended" {},
+});
+
+wire_answer!(Page<WorkflowStepRecord> {
+    items: Items<WorkflowStepRecord, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
+    next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
+});
+
+wire_answer!(Page<WorkflowRunEventRecord> {
+    items: Items<WorkflowRunEventRecord, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
+    next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
+});

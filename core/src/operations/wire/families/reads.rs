@@ -1,5 +1,18 @@
 //! The reads and the waits on the wire (v9 `state`, `input`, `published`,
-//! `attempts`, `steps`, `step`, `end_hooks`, `history` and the waits).
+//! `attempts`, `steps`, `step`, `end_hooks`, `history`, `wait`, `wait_change`,
+//! `wait_published`, `wait_reply` and `wait_output`).
+//!
+//! The request of each operation is the operation itself: its members read
+//! into the final typed value here, so `build` has nothing to resolve. A wait
+//! passes its own bound to the connect of the client.
+//!
+//! | Module | What it states |
+//! |---|---|
+//! | `arguments` | the arguments that are not scalars: the bound of a wait, a page, a step address, the definition of a step, a sent signal, a change token, a page cursor, an output position |
+//! | `codes` | the stored enums (a text of a closed set) and the stored integers |
+//! | `task_records` | the records of a task run, its attempts, its output rows and a stored value |
+//! | `workflow_records` | the records of a workflow run, its steps and its events |
+//! | `answers` | the answers of the operations |
 
 #![deny(
     clippy::too_many_lines,
@@ -10,18 +23,30 @@
     clippy::unused_result_ok
 )]
 
+mod answers;
+mod arguments;
+mod codes;
+mod task_records;
+mod workflow_records;
+
+#[cfg(test)]
+mod tests;
+
 use crate::operations::reads::{
-    ExpectedDefinition, PlainValue, PublishedRead, ReadTaskInput, ReadTaskPublished,
-    ReadWorkflowInput,
+    ExpectedDefinition, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep, ReadStepEndHooks,
+    ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState, ReadWorkflowInput,
+    ReadWorkflowPublished, ReadWorkflowState, WaitChange, WaitChangeAfter, WaitOutput, WaitReply,
+    WaitTaskPublished, WaitTaskRun, WaitWorkflowPublished, WaitWorkflowRun,
 };
-use crate::operations::wire::operation::{
-    built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
-};
-use crate::operations::wire::scalars::Int;
-use crate::operations::wire::shape::{ValueSlot, WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::operations::wire::operation::{ReachedFrom, WireOperation};
+use crate::operations::NoWaitOperation;
 use crate::refusal::{CallField, RegisteredName, TaskRunId, WorkflowRunId};
-use crate::{wire_request, wire_union};
+use crate::wire_request;
+
+use arguments::{
+    ChangeTokenWire, MaxWait, OutputPosition, PageArguments, SentSignalArguments, StepAddress,
+    StepDefinition,
+};
 
 impl From<Option<RegisteredName>> for ExpectedDefinition {
     fn from(name: Option<RegisteredName>) -> Self {
@@ -32,71 +57,266 @@ impl From<Option<RegisteredName>> for ExpectedDefinition {
     }
 }
 
-impl WireShape for PlainValue {
-    const SHAPE: WireType = WireType::Slot {
-        kind: ValueSlot::UserJson,
-        max_bytes: crate::values::STORED_VALUE_MAXIMUM,
+/// States that an operation crosses the wire as its own request: its name,
+/// who reaches it, and for a wait, the bound of its connect.
+macro_rules! wire_read {
+    ($op:ty, $name:literal, waits up to max_wait) => {
+        impl WireOperation for $op {
+            const NAME: &'static str = $name;
+            const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+            type Request = Self;
+
+            fn connect_wait(request: &Self) -> crate::client::ConnectWait {
+                crate::client::ConnectWait::UpTo(request.max_wait)
+            }
+
+            fn build<'a>(
+                request: Self,
+                _context: &'a crate::operations::wire::operation::BuildContext<'a>,
+            ) -> crate::operations::wire::operation::BuildFuture<'a, Self> {
+                crate::operations::wire::operation::built(request)
+            }
+        }
+    };
+    ($op:ty, $name:literal, $reached:expr) => {
+        impl WireOperation for $op {
+            const NAME: &'static str = $name;
+            const REACHED_FROM: ReachedFrom = $reached;
+            type Request = Self;
+
+            fn build<'a>(
+                request: Self,
+                _context: &'a crate::operations::wire::operation::BuildContext<'a>,
+            ) -> crate::operations::wire::operation::BuildFuture<'a, Self> {
+                crate::operations::wire::operation::built(request)
+            }
+        }
     };
 }
 
-impl WriteWire for PlainValue {
-    fn write(&self, out: &mut WireOut) -> serde_json::Value {
-        out.slot(self.as_bytes())
-    }
-}
+wire_request!(ReadTaskState {
+    run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
+});
+wire_read!(ReadTaskState, "read_task_state", ReachedFrom::AppAndAttempt);
+
+wire_request!(ReadWorkflowState {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+});
+wire_read!(
+    ReadWorkflowState,
+    "read_workflow_state",
+    ReachedFrom::AppAndAttempt
+);
 
 wire_request!(ReadTaskInput {
     run: TaskRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Task,
 });
+wire_read!(ReadTaskInput, "read_task_input", ReachedFrom::AppOnly);
 
 wire_request!(ReadWorkflowInput {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
 });
+wire_read!(
+    ReadWorkflowInput,
+    "read_workflow_input",
+    ReachedFrom::AppOnly
+);
 
 wire_request!(ReadTaskPublished {
     run: TaskRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Task,
     value: RegisteredName => CallField::Published,
 });
+wire_read!(
+    ReadTaskPublished,
+    "read_task_published",
+    ReachedFrom::AppAndAttempt
+);
 
-wire_union!(PublishedRead, "kind", {
-    PublishedRead::Published(fact) => "published" {
-        value: PlainValue = PlainValue::clone(&fact.value),
-        publish_count: Int<1, 2_147_483_647> = Int(i64::from(fact.publish_count)),
-    },
-    PublishedRead::NotPublishedYet => "not_published_yet" {},
+wire_request!(ReadWorkflowPublished {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    value: RegisteredName => CallField::Published,
 });
+wire_read!(
+    ReadWorkflowPublished,
+    "read_workflow_published",
+    ReachedFrom::AppAndAttempt
+);
 
-impl WireOperation for ReadTaskInput {
-    const NAME: &'static str = "read_task_input";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
-    type Request = Self;
+wire_request!(ReadAttempts {
+    run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
+});
+wire_read!(ReadAttempts, "read_attempts", ReachedFrom::AppOnly);
 
-    fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(request)
-    }
+wire_request!(ReadSteps {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    page: PageArguments => CallField::PageSize,
+});
+wire_read!(ReadSteps, "read_steps", ReachedFrom::AppOnly);
+
+wire_request!(ReadStep {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    step: StepAddress => CallField::Step,
+    definition: StepDefinition => CallField::Step,
+});
+wire_read!(ReadStep, "read_step", ReachedFrom::AppOnly);
+
+wire_request!(ReadRunEndHooks {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+});
+wire_read!(ReadRunEndHooks, "read_run_end_hooks", ReachedFrom::AppOnly);
+
+wire_request!(ReadStepEndHooks {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    step: StepAddress => CallField::Step,
+});
+wire_read!(
+    ReadStepEndHooks,
+    "read_step_end_hooks",
+    ReachedFrom::AppOnly
+);
+
+wire_request!(ReadHistory {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    page: PageArguments => CallField::PageSize,
+});
+wire_read!(ReadHistory, "read_history", ReachedFrom::AppOnly);
+
+wire_request!(WaitTaskRun {
+    run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitTaskRun, "wait_task_run", waits up to max_wait);
+
+wire_request!(WaitWorkflowRun {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitWorkflowRun, "wait_workflow_run", waits up to max_wait);
+
+wire_request!(WaitChange {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitChange, "wait_change", waits up to max_wait);
+
+wire_request!(WaitChangeAfter {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    after: ChangeTokenWire => CallField::After,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitChangeAfter, "wait_change_after", waits up to max_wait);
+
+wire_request!(WaitTaskPublished {
+    run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
+    value: RegisteredName => CallField::Published,
+    after: Option<ChangeTokenWire> => CallField::After,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitTaskPublished, "wait_task_published", waits up to max_wait);
+
+wire_request!(WaitWorkflowPublished {
+    run: WorkflowRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Workflow,
+    value: RegisteredName => CallField::Published,
+    after: Option<ChangeTokenWire> => CallField::After,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(
+    WaitWorkflowPublished,
+    "wait_workflow_published",
+    waits up to max_wait
+);
+
+wire_request!(WaitReply {
+    sent: SentSignalArguments => CallField::Sent,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitReply, "wait_reply", waits up to max_wait);
+
+wire_request!(WaitOutput {
+    run: TaskRunId => CallField::Run,
+    expected: Option<RegisteredName> => CallField::Task,
+    after: OutputPosition => CallField::After,
+    max_wait: MaxWait => CallField::MaxWait,
+});
+wire_read!(WaitOutput, "wait_output", waits up to max_wait);
+
+/// Whether the wire reaches `O` from the body of an attempt.
+const fn reached_from_attempt<O: WireOperation>() -> bool {
+    matches!(O::REACHED_FROM, ReachedFrom::AppAndAttempt)
 }
 
-impl WireOperation for ReadWorkflowInput {
-    const NAME: &'static str = "read_workflow_input";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
-    type Request = Self;
-
-    fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(request)
-    }
+/// Whether `O`, an operation that waits for nothing, is reached from the body
+/// of an attempt. The bound makes a call with an operation that can wait fail
+/// to compile.
+const fn no_wait_reached_from_attempt<O: NoWaitOperation + WireOperation>() -> bool {
+    reached_from_attempt::<O>()
 }
 
-impl WireOperation for ReadTaskPublished {
-    const NAME: &'static str = "read_task_published";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
-    type Request = Self;
+const _: () = assert!(
+    no_wait_reached_from_attempt::<ReadTaskState>()
+        && no_wait_reached_from_attempt::<ReadWorkflowState>()
+        && no_wait_reached_from_attempt::<ReadTaskPublished>()
+        && no_wait_reached_from_attempt::<ReadWorkflowPublished>(),
+    "each read that waits for nothing is reached from the body of an attempt"
+);
 
-    fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(request)
-    }
-}
+const _: () = assert!(
+    !reached_from_attempt::<ReadTaskInput>()
+        && !reached_from_attempt::<ReadWorkflowInput>()
+        && !reached_from_attempt::<ReadAttempts>()
+        && !reached_from_attempt::<ReadSteps>()
+        && !reached_from_attempt::<ReadStep>()
+        && !reached_from_attempt::<ReadRunEndHooks>()
+        && !reached_from_attempt::<ReadStepEndHooks>()
+        && !reached_from_attempt::<ReadHistory>()
+        && !reached_from_attempt::<WaitTaskRun>()
+        && !reached_from_attempt::<WaitWorkflowRun>()
+        && !reached_from_attempt::<WaitChange>()
+        && !reached_from_attempt::<WaitChangeAfter>()
+        && !reached_from_attempt::<WaitTaskPublished>()
+        && !reached_from_attempt::<WaitWorkflowPublished>()
+        && !reached_from_attempt::<WaitReply>()
+        && !reached_from_attempt::<WaitOutput>(),
+    "each other read and each wait is reached from the app only"
+);
 
-crate::wire_family!(ReadTaskInput, ReadWorkflowInput, ReadTaskPublished);
+crate::wire_family!(
+    ReadTaskState,
+    ReadWorkflowState,
+    ReadTaskInput,
+    ReadWorkflowInput,
+    ReadTaskPublished,
+    ReadWorkflowPublished,
+    ReadAttempts,
+    ReadSteps,
+    ReadStep,
+    ReadRunEndHooks,
+    ReadStepEndHooks,
+    ReadHistory,
+    WaitTaskRun,
+    WaitWorkflowRun,
+    WaitChange,
+    WaitChangeAfter,
+    WaitTaskPublished,
+    WaitWorkflowPublished,
+    WaitReply,
+    WaitOutput,
+);
