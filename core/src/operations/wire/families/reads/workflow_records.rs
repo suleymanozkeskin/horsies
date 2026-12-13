@@ -26,13 +26,13 @@ use uuid::Uuid;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{
-    LiveWakeUpFacts, StepFailureCode, WorkflowRunDetail, WorkflowRunEventRecord,
+    LiveWakeUpFacts, StepFailureCode, WorkflowRunDetail,
     WorkflowRunFailureCause, WorkflowRunFailureRead, WorkflowRunRecord, WorkflowStepKind,
     WorkflowStepOutcomeRead, WorkflowStepRecord, WorkflowStepState,
 };
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
-    PauseReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
+    PauseReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
     WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, KEY_TEXT_PLAIN_MAXIMUM};
@@ -42,7 +42,7 @@ use crate::operations::wire::scalars::Int;
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
-use crate::operations::wire::scalars::{Items, RawBytes, Text};
+use crate::operations::wire::scalars::{Items, Text};
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::{wire_answer, wire_union};
 
@@ -54,10 +54,6 @@ use super::task_records::{text, DefinitionNameText, ErrorCodeText, ErrorMessageT
 
 /// The most commands that a workflow run can allow.
 const ALLOWED_COMMANDS_MAXIMUM: usize = WorkflowCommand::ALL.len();
-
-/// The most bytes of the data of a stored event: the bound of the check
-/// `horsies_workflow_run_events_data_length`.
-pub const WORKFLOW_EVENT_DATA_MAXIMUM: usize = 1_018;
 
 /// A graph node id.
 type NodeIdText = Text<GRAPH_NODE_ID_MAX_BYTES>;
@@ -242,15 +238,4 @@ wire_answer!(WorkflowStepRecord {
     succeeded_dependencies: Option<StoredSmallint> = |step| step.succeeded_dependencies.map(smallint),
     failed_dependencies: Option<StoredSmallint> = |step| step.failed_dependencies.map(smallint),
     outcome: Option<WorkflowStepOutcomeRead> = |step| step.outcome.clone(),
-});
-
-wire_answer!(WorkflowRunEventRecord {
-    workflow_run_id: Uuid = |event| event.workflow_run_id,
-    seq: StoredBigint = |event| bigint(event.seq),
-    at: DateTime<Utc> = |event| event.at,
-    step_seq: Option<StoredInteger> = |event| event.step_seq.map(integer),
-    kind: Code<WorkflowEventKind> = |event| Code(event.kind),
-    code: Option<StoredSmallint> = |event| event.code.map(smallint),
-    data: Option<RawBytes<WORKFLOW_EVENT_DATA_MAXIMUM>> = |event| event.data.clone().map(RawBytes),
-    operator_reason: Option<OperatorReasonText> = |event| event.operator_reason.as_deref().map(text),
 });

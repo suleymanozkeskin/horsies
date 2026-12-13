@@ -14,6 +14,7 @@
 )]
 
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
+use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::catalog::InvalidCallCode;
 use crate::core::history::reads::{validate_page_size, PageRequestError};
 use crate::operations::reads::answers::Page;
@@ -29,17 +30,18 @@ const CURSOR_VERSION: u8 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListKind {
     Steps,
-    Events,
 }
 
 impl ListKind {
     const fn tag(self) -> u8 {
         match self {
             Self::Steps => 6,
-            Self::Events => 7,
         }
     }
 }
+
+/// The tag of the cursor of the history list.
+const HISTORY_CURSOR_TAG: u8 = 7;
 
 /// The page that a call asks for: 1 to `PAGE_MAXIMUM` items, after a cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +95,90 @@ pub(super) fn position_of(kind: ListKind, cursor: &PageCursorText) -> Result<i64
     let position = reader.read_i64().map_err(unread)?;
     reader.finish().map_err(unread)?;
     Ok(position)
+}
+
+/// The cursor that names `position` in the history of a run.
+pub(super) fn history_cursor_at(position: HistoryPosition) -> PageCursorText {
+    let mut payload = Vec::with_capacity(19);
+    payload.push(CURSOR_VERSION);
+    payload.push(HISTORY_CURSOR_TAG);
+    payload.extend_from_slice(&position.at_micros.to_be_bytes());
+    payload.push(position.source.to_code());
+    payload.extend_from_slice(&position.id.to_be_bytes());
+    PageCursorText(payload)
+}
+
+/// The position that `cursor` names in a history.
+///
+/// Errors: `InvalidCall` for the argument `after`: a payload that does not
+/// read, one from a newer format, or a cursor of another list.
+pub(super) fn history_position_of(cursor: &PageCursorText) -> Result<HistoryPosition, Failure> {
+    let unread = |error: TextFormError| {
+        invalid_call(
+            error.invalid_call_code(),
+            CallField::After,
+            &error.to_string(),
+        )
+    };
+    let mut reader = BinaryReader::new(&cursor.0, TextFormKind::PageCursor);
+    let version = reader.read_u8().map_err(unread)?;
+    if version == 0 {
+        return Err(unread(TextFormError::Malformed {
+            expected: TextFormKind::PageCursor,
+            reason: "list cursor version must be >= 1",
+        }));
+    }
+    if version > CURSOR_VERSION {
+        return Err(unread(TextFormError::NewerFormat {
+            expected: TextFormKind::PageCursor,
+            version,
+        }));
+    }
+    if reader.read_u8().map_err(unread)? != HISTORY_CURSOR_TAG {
+        return Err(invalid_call(
+            InvalidCallCode::CursorOfAnotherList,
+            CallField::After,
+            "the page cursor belongs to another list",
+        ));
+    }
+    let at_micros = reader.read_i64().map_err(unread)?;
+    let source_code = reader.read_u8().map_err(unread)?;
+    let id = reader.read_i64().map_err(unread)?;
+    reader.finish().map_err(unread)?;
+    let source = HistorySource::from_code(source_code).ok_or_else(|| {
+        unread(TextFormError::Malformed {
+            expected: TextFormKind::PageCursor,
+            reason: "the history cursor names no source",
+        })
+    })?;
+    Ok(HistoryPosition {
+        at_micros,
+        source,
+        id,
+    })
+}
+
+/// The part of a history that a page asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HistoryWindow {
+    pub size: usize,
+    pub after: Option<HistoryPosition>,
+}
+
+/// The window that `asked` names in a history.
+///
+/// Errors: `InvalidCall` for a size outside `1..=PAGE_MAXIMUM` or a cursor
+/// that does not read as a history cursor.
+pub(super) fn history_window(asked: &PageAsked) -> Result<HistoryWindow, Failure> {
+    validate_page_size(asked.size).map_err(|error: PageRequestError| page_failure(&error))?;
+    let after = match &asked.after {
+        Some(cursor) => Some(history_position_of(cursor)?),
+        None => None,
+    };
+    Ok(HistoryWindow {
+        size: asked.size,
+        after,
+    })
 }
 
 /// The part of a list that a page asks for: its size, and the position that

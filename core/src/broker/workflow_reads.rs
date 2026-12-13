@@ -35,6 +35,7 @@ use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
     PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
     WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowStateChangeCause,
 };
 use crate::feed::event::DeclaredErrorCode;
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
@@ -280,6 +281,10 @@ pub struct WorkflowRunRecord {
     pub quarantined_at: Option<DateTime<Utc>>,
     pub intended_end: Option<WorkflowRunState>,
     pub ending_task_policy: Option<EndingTaskPolicy>,
+    /// The state change cause that entered the ending of the run, or the cause
+    /// of its end for a run that ended with no ending. `None`: the run has
+    /// neither entered ending nor ended.
+    pub ending_cause: Option<WorkflowStateChangeCause>,
     pub pending_version_id: Option<i32>,
     /// The version number of the registered version that `move_to_version`
     /// named (`pending_version_id`).
@@ -833,7 +838,7 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.open_steps, w.failed_steps, w.next_ended_rank, \
              w.pause_reason, w.pause_event_seq, \
              w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
-             w.intended_end, w.ending_task_policy, w.pending_version_id, \
+             w.intended_end, w.ending_task_policy, w.ending_cause, w.pending_version_id, \
              pv.version AS pending_version, \
              w.run_limit_id, w.limit_key_digest, w.request_digest, w.key_digest, \
              w.key_text, w.quarantine_detail, sn.name AS schedule_name, \
@@ -3035,6 +3040,22 @@ fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowRead
     }
 }
 
+/// The typed ending cause of the nullable column `ending_cause`.
+fn decode_ending_cause(row: &Row) -> Result<Option<WorkflowStateChangeCause>, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+    let raw: Option<i16> = row_col(row, STMT, "ending_cause")?;
+    raw.map(|code| {
+        WorkflowStateChangeCause::from_db_code(code).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown ending_cause {code}"),
+            })
+            .into()
+        })
+    })
+    .transpose()
+}
+
 /// The fire source of the nullable column `fired_by`.
 fn decode_fired_by(row: &Row) -> Result<Option<ScheduleFiredBy>, WorkflowReadError> {
     const STMT: &str = "workflow_reads_by_id";
@@ -3194,6 +3215,7 @@ fn decode_workflow_run_row(
         quarantined_at: row_col(row, STMT, "quarantined_at")?,
         intended_end,
         ending_task_policy,
+        ending_cause: decode_ending_cause(row)?,
         pending_version_id: row_col(row, STMT, "pending_version_id")?,
         pending_version: row_col(row, STMT, "pending_version")?,
         run_limit_id,

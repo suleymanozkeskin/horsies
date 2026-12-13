@@ -1221,7 +1221,7 @@ fn ended(
 /// The cause of a failed run that ended with the error code `text`: a code
 /// that horsies wrote for a task or a run, a cause that the engine gives a
 /// failed run, or else a code that the run's own code declared. Pure.
-fn failed_end_cause_of_code(text: &str) -> Result<WorkflowRunEndCause, EventDecodeError> {
+pub(crate) fn failed_end_cause_of_code(text: &str) -> Result<WorkflowRunEndCause, EventDecodeError> {
     Ok(
         match (
             BuiltInCode::from_str_code(text),

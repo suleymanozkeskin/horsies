@@ -11,7 +11,10 @@
 
 use crate::broker::repeat::PageCursorText;
 use crate::catalog::InvalidCallCode;
-use crate::operations::reads::paging::{cursor_at, page_of, position_of, ListKind, PageAsked};
+use crate::broker::workflow_history::{HistoryPosition, HistorySource};
+use crate::operations::reads::paging::{
+    cursor_at, history_cursor_at, history_position_of, page_of, position_of, ListKind, PageAsked,
+};
 use crate::refusal::{CallField, Failure, RefusalKind};
 
 fn asked(size: usize, after: Option<PageCursorText>) -> PageAsked {
@@ -51,11 +54,11 @@ fn a_page_after_a_cursor_starts_past_its_position() {
 
 #[test]
 fn the_last_page_has_no_cursor_and_an_exact_fit_has_none_either() {
-    let after = cursor_at(ListKind::Events, 4);
-    let last = page_of(ListKind::Events, numbers(5), |n| *n, &asked(3, Some(after))).expect("page");
+    let after = cursor_at(ListKind::Steps, 4);
+    let last = page_of(ListKind::Steps, numbers(5), |n| *n, &asked(3, Some(after))).expect("page");
     assert_eq!(last.items, vec![5]);
     assert_eq!(last.next, None);
-    let exact = page_of(ListKind::Events, numbers(4), |n| *n, &asked(4, None)).expect("page");
+    let exact = page_of(ListKind::Steps, numbers(4), |n| *n, &asked(4, None)).expect("page");
     assert_eq!(exact.items.len(), 4);
     assert_eq!(exact.next, None);
 }
@@ -83,7 +86,11 @@ fn a_size_outside_one_to_one_thousand_is_a_count_out_of_range_of_page_size() {
 
 #[test]
 fn a_cursor_of_another_list_is_refused() {
-    let events = cursor_at(ListKind::Events, 1);
+    let events = history_cursor_at(HistoryPosition {
+        at_micros: 1,
+        source: HistorySource::StoredEvent,
+        id: 1,
+    });
     let refusal = page_of(ListKind::Steps, numbers(3), |n| *n, &asked(1, Some(events)))
         .expect_err("another list");
     assert_eq!(
@@ -126,6 +133,47 @@ fn a_cursor_that_does_not_read_is_malformed_or_from_a_newer_format() {
 fn the_cursors_of_the_two_lists_name_different_tags() {
     assert_ne!(
         cursor_at(ListKind::Steps, 1).0[1],
-        cursor_at(ListKind::Events, 1).0[1]
+        history_cursor_at(HistoryPosition {
+            at_micros: 1,
+            source: HistorySource::StoredEvent,
+            id: 1,
+        })
+        .0[1]
+    );
+}
+
+#[test]
+fn a_history_cursor_names_its_time_its_source_and_its_row() {
+    let position = HistoryPosition {
+        at_micros: 1_700_000_000_123_456,
+        source: HistorySource::Signal,
+        id: 42,
+    };
+    let cursor = history_cursor_at(position);
+    assert_eq!(history_position_of(&cursor).expect("a cursor"), position);
+}
+
+#[test]
+fn a_history_cursor_of_the_steps_list_is_a_cursor_of_another_list() {
+    let steps = cursor_at(ListKind::Steps, 1);
+    let refusal = history_position_of(&steps).expect_err("another list");
+    assert_eq!(
+        refused(refusal),
+        invalid(InvalidCallCode::CursorOfAnotherList, CallField::After)
+    );
+}
+
+#[test]
+fn a_history_cursor_with_an_unknown_source_is_malformed() {
+    let mut cursor = history_cursor_at(HistoryPosition {
+        at_micros: 1,
+        source: HistorySource::RunRow,
+        id: 0,
+    });
+    cursor.0[10] = 9;
+    let refusal = history_position_of(&cursor).expect_err("an unknown source");
+    assert_eq!(
+        refused(refusal),
+        invalid(InvalidCallCode::TextFormMalformed, CallField::After)
     );
 }
