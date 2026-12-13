@@ -40,6 +40,7 @@ mod history_events;
 pub mod hooks;
 pub mod input;
 pub mod paging;
+pub mod public_state;
 pub mod published;
 mod refusals;
 pub mod reply;
@@ -62,6 +63,11 @@ pub use history::ReadHistory;
 pub use hooks::{ReadRunEndHooks, ReadStepEndHooks};
 pub use input::{ReadTaskInput, ReadWorkflowInput};
 pub use paging::PageAsked;
+pub use public_state::{
+    OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicTaskRunEnd,
+    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunFacts,
+    PublicWorkflowRunState,
+};
 pub use published::{ReadTaskPublished, ReadWorkflowPublished};
 pub use reply::WaitReply;
 pub use state::{ReadTaskState, ReadWorkflowState};
