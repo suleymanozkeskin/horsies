@@ -57,6 +57,7 @@ fn telemetry_with_queue_and_registry() -> (
     let (on, queue) = TelemetryOn::with_event_queue(
         Arc::clone(&registry),
         NonZeroUsize::new(16).unwrap(),
+        crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
         SentEventTypes::all(),
     )
     .unwrap();
