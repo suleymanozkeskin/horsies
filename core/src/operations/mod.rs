@@ -39,7 +39,8 @@ pub use caller::CallerOperation;
 pub(crate) use dispatch::dispatch;
 pub(crate) use operation::sealed;
 pub use operation::{
-    CoreOperation, NoWaitOperation, OperationFuture, RelayAnswerReader, RelayForm,
+    AttemptOwnOperation, CoreOperation, NoWaitOperation, OperationFuture, RelayAnswerReader,
+    RelayedCall,
 };
 pub use site::{
     CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallRecord, LostCallText,
