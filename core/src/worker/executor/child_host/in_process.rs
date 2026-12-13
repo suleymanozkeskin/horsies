@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use super::body_scope::BodyScope;
-use super::host::{ChildApp, ChildLogSetup, ChildStartHook};
+use super::host::{ChildApp, ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
 use super::link::{read_frame, FrameWriter};
 use super::run::HostContext;
@@ -31,14 +31,14 @@ pub(crate) const IN_PROCESS_HOSTNAME: &str = "in-process-host";
 /// Panics when the run sends any frame other than its result first (a body
 /// that left work alive sends `body_returned`): a defect of the test.
 #[allow(dead_code)]
-pub(crate) async fn run_isolated_in_process(registry: Arc<TaskRegistry>, run: RunFrame) -> RunEnd {
+pub(crate) async fn run_isolated_in_process(registry: TaskRegistry, run: RunFrame) -> RunEnd {
     run_isolated_in_process_scoped(registry, run, BodyScope::NoScope).await
 }
 
 /// [`run_isolated_in_process`] with the body scope `body_scope` around the
 /// body of the run.
 pub(crate) async fn run_isolated_in_process_scoped(
-    registry: Arc<TaskRegistry>,
+    registry: TaskRegistry,
     run: RunFrame,
     body_scope: BodyScope,
 ) -> RunEnd {
@@ -47,18 +47,18 @@ pub(crate) async fn run_isolated_in_process_scoped(
         FrameWriter::start(ours, 16, ProcessExit::Standard).expect("the frame writer starts");
     let context = HostContext {
         app: Arc::new(ChildApp {
-            registry,
-            hostname: IN_PROCESS_HOSTNAME.to_owned(),
-            start_hook: ChildStartHook::NoHook,
-            producer_manifest: super::producer::test_producer_manifest(),
-            log_setup: ChildLogSetup::NoSetup,
-            family: crate::broker::client_family::ClientFamily::Rust,
-            body_scope,
-            handler_child: super::HandlerChildApp::without_handlers(),
-            event_loop: super::EventLoopWatch::RuntimeOnly,
-            exit: ProcessExit::Standard,
-            host_core: HostCoreWatch::NoHostCore,
-            workflows: super::ChildWorkflows::none(),
+            code: crate::host::AppCode::of_tasks(registry),
+            host: ChildHostFacts {
+                hostname: IN_PROCESS_HOSTNAME.to_owned(),
+                producer_manifest: super::producer::test_producer_manifest(),
+                log_setup: ChildLogSetup::NoSetup,
+                family: crate::broker::client_family::ClientFamily::Rust,
+                body_scope,
+                handler_child: super::HandlerChildApp::without_handlers(),
+                event_loop: super::EventLoopWatch::RuntimeOnly,
+                exit: ProcessExit::Standard,
+                host_core: HostCoreWatch::NoHostCore,
+            },
         }),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),

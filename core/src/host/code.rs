@@ -19,6 +19,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::broker::registries::SegmentStepLimit;
 use crate::check::CheckText;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::core::TaskRegistry;
@@ -127,11 +128,19 @@ pub enum CodeRegistrationRefused {
     },
 }
 
+/// The code of one durable function version: its body and the step limit of
+/// its segments, as its declaration gives it.
+#[derive(Clone)]
+pub struct DurableCode {
+    pub body: Arc<dyn DurableBody>,
+    pub max_steps_per_segment: SegmentStepLimit,
+}
+
 /// The bodies of durable functions and the builders of graphs, by workflow
 /// name and version.
 #[derive(Clone, Default)]
 pub struct WorkflowCode {
-    durable: BTreeMap<WorkflowCodeKey, Arc<dyn DurableBody>>,
+    durable: BTreeMap<WorkflowCodeKey, DurableCode>,
     graphs: GraphBuilderRegistry,
 }
 
@@ -141,17 +150,26 @@ impl WorkflowCode {
         Self::default()
     }
 
-    /// Registers `body` as the durable function `key`.
+    /// Registers `body` as the durable function `key`, whose segments record
+    /// at most `max_steps_per_segment` steps (the limit of the version's
+    /// declaration; the engine reads it from here).
     ///
     /// Errors: [`CodeRegistrationRefused::WorkflowCodeRegistered`] when the
     /// version has code already (a durable body or a graph builder).
     pub fn register_durable(
         &mut self,
         key: WorkflowCodeKey,
+        max_steps_per_segment: SegmentStepLimit,
         body: Arc<dyn DurableBody>,
     ) -> Result<(), CodeRegistrationRefused> {
         self.refuse_registered(&key)?;
-        self.durable.insert(key, body);
+        self.durable.insert(
+            key,
+            DurableCode {
+                body,
+                max_steps_per_segment,
+            },
+        );
         Ok(())
     }
 
@@ -197,7 +215,13 @@ impl WorkflowCode {
 
     /// The durable body of `key`, when it has one.
     pub fn durable_body(&self, key: &WorkflowCodeKey) -> Option<Arc<dyn DurableBody>> {
-        self.durable.get(key).map(Arc::clone)
+        self.durable.get(key).map(|code| Arc::clone(&code.body))
+    }
+
+    /// The body and the segment step limit of the durable function `key`,
+    /// when it has code.
+    pub fn durable_code(&self, key: &WorkflowCodeKey) -> Option<DurableCode> {
+        self.durable.get(key).cloned()
     }
 
     /// The graph builder of `key`, when it has one.
@@ -242,6 +266,19 @@ impl AppCode {
         }
     }
 
+    /// The code of an app that has `tasks` and nothing else: no database step,
+    /// no workflow code, no type check, no start hook and plain values.
+    pub fn of_tasks(tasks: TaskRegistry) -> AppCode {
+        AppCode::new(AppCodeParts {
+            tasks,
+            database_steps: BTreeMap::new(),
+            workflows: WorkflowCode::new(),
+            value_types: BTreeMap::new(),
+            child_start: ChildStartHook::NoHook,
+            codec: AppCodec::PlainValues,
+        })
+    }
+
     /// The registered tasks, async and blocking.
     pub fn tasks(&self) -> &TaskRegistry {
         &self.tasks
@@ -273,6 +310,12 @@ impl AppCode {
     /// The start hooks of a child.
     pub fn child_start(&self) -> &ChildStartHook {
         &self.child_start
+    }
+
+    /// Takes the start hooks out, for the one child host that runs them (each
+    /// hook is a `FnOnce`). Leaves [`ChildStartHook::NoHook`] behind.
+    pub fn take_child_start(&mut self) -> ChildStartHook {
+        std::mem::replace(&mut self.child_start, ChildStartHook::NoHook)
     }
 
     /// How the app stores its values.

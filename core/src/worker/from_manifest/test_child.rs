@@ -21,20 +21,26 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
+use crate::broker::registries::{SegmentStepLimit, TEST_DURABLE_SEGMENT_STEPS};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::core::workflow::WorkflowVersionNumber;
 use crate::events::{encode_event, AnyEvent, FeedNotice};
-use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
+use crate::host::{
+    AppCode, AppCodeParts, DurableBody, DurableBodyFuture, DurableContextHandle, WorkflowCode,
+    WorkflowCodeKey,
+};
 use crate::process_exit::ProcessExit;
+use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
-    child_mode, run_child_host, test_producer_manifest, BodyScope, ChildApp, ChildLogSetup,
-    ChildMode, ChildStartHook, ChildWorkflows, EndedAttempt, EndedSpanMaker, EndedSpanScope,
+    child_mode, run_child_host, test_producer_manifest, BodyScope, ChildApp, ChildHostFacts,
+    ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
     EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreWatch,
     CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
     DurableTaskRequest,
@@ -43,6 +49,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
     GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use std::collections::BTreeMap;
 
 pub(super) mod loss_bodies;
 pub(super) mod segment_bodies;
@@ -217,7 +224,7 @@ fn test_app() -> ChildApp {
             )
             .expect("the task registers");
     }
-    let mut workflows = ChildWorkflows::none();
+    let mut workflows = WorkflowCode::new();
     let bodies = [
         (DURABLE_FLOW, durable_flow()),
         (CRASH_ONCE_FLOW, crash_once_flow()),
@@ -232,34 +239,69 @@ fn test_app() -> ChildApp {
         (LEAF_FLOW, leaf_flow()),
     ];
     for (name, body) in bodies {
-        workflows
-            .register_durable(name, 1, TEST_DURABLE_SEGMENT_STEPS, body)
-            .expect("the durable function registers");
+        register_test_durable(&mut workflows, name, TEST_DURABLE_SEGMENT_STEPS, body);
     }
     workflows
-        .register_graph(GRAPH_FLOW, 1, Arc::new(fan_in_graph))
+        .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
         .expect("the graph registers");
     loss_bodies::register(&mut registry, &mut workflows);
     timer_bodies::register(&mut registry, &mut workflows);
     segment_bodies::register(&mut registry, &mut workflows);
-    ChildApp {
-        registry: Arc::new(registry),
-        hostname: "core-test-child".to_owned(),
-        start_hook: ChildStartHook::NoHook,
-        producer_manifest: test_producer_manifest(),
-        log_setup: ChildLogSetup::NoSetup,
-        family: ClientFamily::Rust,
-        body_scope: BodyScope::NoScope,
-        handler_child: HandlerChildApp {
-            handlers: recording_handlers(),
-            start_hook: ChildStartHook::NoHook,
-            ended_spans: EndedSpanScope::MakeSpans(Arc::new(RecordingSpanMaker)),
-        },
-        event_loop: EventLoopWatch::RuntimeOnly,
-        exit: ProcessExit::Standard,
-        host_core: HostCoreWatch::NoHostCore,
+    let code = AppCode::new(AppCodeParts {
+        tasks: registry,
+        database_steps: BTreeMap::new(),
         workflows,
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    });
+    ChildApp {
+        code,
+        host: ChildHostFacts {
+            hostname: "core-test-child".to_owned(),
+            producer_manifest: test_producer_manifest(),
+            log_setup: ChildLogSetup::NoSetup,
+            family: ClientFamily::Rust,
+            body_scope: BodyScope::NoScope,
+            handler_child: HandlerChildApp {
+                handlers: recording_handlers(),
+                start_hook: ChildStartHook::NoHook,
+                ended_spans: EndedSpanScope::MakeSpans(Arc::new(RecordingSpanMaker)),
+            },
+            event_loop: EventLoopWatch::RuntimeOnly,
+            exit: ProcessExit::Standard,
+            host_core: HostCoreWatch::NoHostCore,
+        },
     }
+}
+
+/// The key of version 1 of the workflow `name` in the code registry of the
+/// test child.
+///
+/// # Panics
+///
+/// When `name` is not a registered name: a defect of the test app.
+pub(super) fn test_key(name: &str) -> WorkflowCodeKey {
+    WorkflowCodeKey {
+        name: RegisteredName::new(name.to_owned()).expect("a short workflow name"),
+        version: WorkflowVersionNumber::new(1).expect("1 is a workflow version"),
+    }
+}
+
+/// Registers `body` as version 1 of the durable function `name`.
+///
+/// # Panics
+///
+/// When the name has code already: a defect of the test app.
+pub(super) fn register_test_durable(
+    workflows: &mut WorkflowCode,
+    name: &str,
+    max_steps_per_segment: SegmentStepLimit,
+    body: Arc<dyn DurableBody>,
+) {
+    workflows
+        .register_durable(test_key(name), max_steps_per_segment, body)
+        .expect("the durable function registers");
 }
 
 /// The file in the pid directory where the handler of the test child

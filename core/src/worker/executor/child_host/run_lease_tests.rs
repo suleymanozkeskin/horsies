@@ -22,7 +22,7 @@ use super::cancel_tests::{
     run_frame as cancel_run_frame, shared_run_frame, thread_work, ChildFrames, LONG_TIMEOUT_MS,
     TASK_NAME, WORKER_ID,
 };
-use super::host::{run_child_host, ChildApp, ChildLogSetup, ChildStartHook};
+use super::host::{run_child_host, ChildApp, ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
 use super::host_link::{start_host_frame_link, HostLinkItem};
 use super::host_link_tests::{init_bytes, ISOLATED_KIND};
@@ -558,18 +558,18 @@ fn child_host_probe(fast_return: bool) {
         .register(TASK_NAME, task)
         .expect("one task registers");
     let app = ChildApp {
-        registry: Arc::new(registry),
-        hostname: "run-lease-probe".to_owned(),
-        start_hook: ChildStartHook::NoHook,
-        producer_manifest: super::producer::test_producer_manifest(),
-        log_setup: ChildLogSetup::NoSetup,
-        family: crate::broker::client_family::ClientFamily::Rust,
-        body_scope: super::BodyScope::NoScope,
-        handler_child: super::HandlerChildApp::without_handlers(),
-        event_loop: super::EventLoopWatch::RuntimeOnly,
-        exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
-        host_core: HostCoreWatch::NoHostCore,
-        workflows: super::ChildWorkflows::none(),
+        code: crate::host::AppCode::of_tasks(registry),
+        host: ChildHostFacts {
+            hostname: "run-lease-probe".to_owned(),
+            producer_manifest: super::producer::test_producer_manifest(),
+            log_setup: ChildLogSetup::NoSetup,
+            family: crate::broker::client_family::ClientFamily::Rust,
+            body_scope: super::BodyScope::NoScope,
+            handler_child: super::HandlerChildApp::without_handlers(),
+            event_loop: super::EventLoopWatch::RuntimeOnly,
+            exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
+            host_core: HostCoreWatch::NoHostCore,
+        },
     };
     let args = ChildArgs {
         socket_fd: fd,

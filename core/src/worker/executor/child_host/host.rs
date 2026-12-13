@@ -31,11 +31,10 @@ use super::seats::{
     SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
-use super::workflows::ChildWorkflows;
 use crate::broker::client_family::ClientFamily;
 use crate::core::config::{PostgresConfig, SessionDatabase};
-use crate::core::TaskRegistry;
 use crate::db::KeptOpen;
+use crate::host::AppCode;
 use crate::manifest::{PoolRecycle, ProducerManifest};
 use crate::process_exit::ProcessExit;
 use crate::process_runtime::{
@@ -75,14 +74,21 @@ pub(super) const CHILD_POOL_MAX_AGE: PoolRecycle = PoolRecycle::after_seconds(30
 /// init frame.
 pub const CHILD_START_HOOK_BOUND: Duration = Duration::from_secs(10);
 
-/// What a worker binary gives its child mode: its tasks and the settings a
-/// child reads from the app.
+/// What a worker binary gives its child mode: the code of its app and the
+/// facts of the host program.
 pub struct ChildApp {
-    pub registry: Arc<TaskRegistry>,
+    /// The code of the app: its tasks, the workflow code and the value codec
+    /// of the wake-ups, and the start hooks of a task child.
+    pub code: AppCode,
+    /// The facts of the host program that runs the child.
+    pub host: ChildHostFacts,
+}
+
+/// The facts of the host program of a child: what it is called, which
+/// client it is and how it ends the process. None of them is code of the app.
+pub struct ChildHostFacts {
     /// The host name written with each start.
     pub hostname: String,
-    /// The start hooks that the child runs before it reports ready.
-    pub start_hook: ChildStartHook,
     /// The app's producer manifest. Task code in the child sends through a
     /// handle of it whose pool is the `task_send_pool` of the child's kind
     /// ([`super::child_producer`]).
@@ -96,7 +102,8 @@ pub struct ChildApp {
     /// the client opens for the run ([`super::BodySpans`]).
     pub body_scope: BodyScope,
     /// What a handler child runs: the app's event handlers and the start
-    /// hooks of the handler child. A task child reads neither.
+    /// hooks of the handler child. A task child reads neither. The handlers
+    /// are not part of `AppCode`: `on_notice` registers them after create.
     pub handler_child: HandlerChildApp,
     /// The loops whose block a task child reports: the Rust runtime only,
     /// or also the host program's own event loop. A shared async child
@@ -112,10 +119,6 @@ pub struct ChildApp {
     /// of its core ([`HostCoreWatch`]). A Rust binary gives
     /// [`HostCoreWatch::NoHostCore`]. A handler child does not read it.
     pub host_core: HostCoreWatch,
-    /// The workflow code that the wake-ups of a task child run, and the
-    /// app's value codec ([`ChildWorkflows`]). A handler child does not read
-    /// it.
-    pub workflows: ChildWorkflows,
 }
 
 /// What a child does with the log level of its init frame (the worker's
@@ -914,18 +917,21 @@ fn boot_and_serve(
     reader: FrameReader,
     init: &InitFrame,
 ) -> ChildHostExit {
-    match std::mem::replace(&mut app.log_setup, ChildLogSetup::NoSetup) {
+    match std::mem::replace(&mut app.host.log_setup, ChildLogSetup::NoSetup) {
         ChildLogSetup::NoSetup => {}
         ChildLogSetup::Install(install) => install(init.log_level),
     }
     publish_child_producer(
-        task_send_manifest(&app.producer_manifest, task_send_pool_of(init.child_kind)),
-        app.family,
+        task_send_manifest(
+            &app.host.producer_manifest,
+            task_send_pool_of(init.child_kind),
+        ),
+        app.host.family,
     );
     match hosted_child(init.child_kind) {
         HostedChild::Task(kind) => boot_and_serve_tasks(app, socket, reader, init, kind),
         HostedChild::Handler => {
-            boot_and_serve_handlers(app.handler_child, socket, reader, app.exit)
+            boot_and_serve_handlers(app.host.handler_child, socket, reader, app.host.exit)
         }
     }
 }
@@ -957,19 +963,25 @@ fn boot_and_serve_tasks(
             );
         }
     };
-    let start_hook = std::mem::replace(&mut app.start_hook, ChildStartHook::NoHook);
+    let start_hook = app.code.take_child_start();
     if let Err(exit) = run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
         return exit;
     }
     let held_runs = HeldRuns::default();
-    let (writer, serving, mut frames) =
-        match start_threads(socket, reader, kind, &app.event_loop, &app.exit, &held_runs) {
-            Ok(threads) => threads,
-            Err(error) => {
-                let (cause, error_name, detail) = error.boot_report();
-                return boot_failed(socket, cause, error_name, &detail);
-            }
-        };
+    let (writer, serving, mut frames) = match start_threads(
+        socket,
+        reader,
+        kind,
+        &app.host.event_loop,
+        &app.host.exit,
+        &held_runs,
+    ) {
+        Ok(threads) => threads,
+        Err(error) => {
+            let (cause, error_name, detail) = error.boot_report();
+            return boot_failed(socket, cause, error_name, &detail);
+        }
+    };
     let pid = std::process::id();
     let own_pid =
         ProcessId::new(pid).expect("the OS gives a process a pid from 1 to the largest pid_t");

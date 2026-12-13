@@ -57,7 +57,7 @@ use uuid::Uuid;
 use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
-use super::workflows::{ChildWorkflows, WorkflowCode};
+use super::workflows::{engine_codec_of, wake_up_code_of, WakeUpCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
@@ -65,6 +65,7 @@ use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
+use crate::host::AppCode;
 use crate::host::DurableBody;
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
@@ -266,7 +267,7 @@ pub(super) async fn serve_isolated_wake_up(
     let turn = run_wake_up_turn(
         &core,
         &context.body_hosting,
-        &context.app.workflows,
+        &context.app.code,
         frame,
         WakeUpSeat::Isolated,
         &mut control,
@@ -450,7 +451,7 @@ pub(super) fn give_signal(
 pub(super) async fn run_wake_up_turn(
     core: &Arc<ChildWakeUpCore>,
     hosting: &BodyHosting,
-    workflows: &ChildWorkflows,
+    code: &AppCode,
     frame: WakeUpFrame,
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
@@ -464,10 +465,15 @@ pub(super) async fn run_wake_up_turn(
     let turn = WakeUpTurn {
         core: Arc::clone(core),
         begun: begun_of(&frame),
-        code: workflows.code_of(&frame.workflow_name, frame.workflow_version, frame.form),
+        code: wake_up_code_of(
+            code,
+            &frame.workflow_name,
+            frame.workflow_version,
+            frame.form,
+        ),
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,
-        codec: workflows.engine_codec(),
+        codec: engine_codec_of(code),
         last: last.clone(),
     };
     let factory = |context: WakeUpTurnContext| engine_turn(turn.clone(), context);
@@ -637,7 +643,7 @@ struct WakeUpTurn {
     /// The workflow and the version whose code runs.
     code_name: String,
     code_version: i16,
-    code: WorkflowCode,
+    code: WakeUpCode,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
     last: LastTransaction,
 }
@@ -645,11 +651,11 @@ struct WakeUpTurn {
 /// Runs the engine of the wake-up's form for one run of its body.
 async fn engine_turn(turn: WakeUpTurn, context: WakeUpTurnContext) -> WakeUpBodyDecision {
     match turn.code.clone() {
-        WorkflowCode::Durable {
+        WakeUpCode::Durable {
             body,
             max_steps_per_segment,
         } => durable_turn(turn, body, max_steps_per_segment, context).await,
-        WorkflowCode::Graph(builder) => graph_turn(turn, builder, context).await,
+        WakeUpCode::Graph(builder) => graph_turn(turn, builder, context).await,
     }
 }
 

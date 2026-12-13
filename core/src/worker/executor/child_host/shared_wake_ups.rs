@@ -173,7 +173,7 @@ impl WakeUpOnSeat {
         let end = run_wake_up_turn(
             &self.core,
             &self.context.body_hosting,
-            &self.context.app.workflows,
+            &self.context.app.code,
             frame,
             self.hosts.seat_kind.seat(self.dispatch),
             &mut control,

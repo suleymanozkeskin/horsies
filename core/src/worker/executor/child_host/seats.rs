@@ -219,7 +219,7 @@ fn after_frame(after: &RunAfter) -> ChildAfterFrame {
 /// The host core before the start write of task `task_id`: `ServesOn`
 /// while it runs.
 fn before_start(context: &HostContext, task_id: Uuid) -> RunAfter {
-    match context.app.host_core.read() {
+    match context.app.host.host_core.read() {
         HostCoreState::Running => RunAfter::ServesOn,
         HostCoreState::Stopped(stop) => RunAfter::EndsItself(CoreStopEnd {
             stop,
@@ -231,7 +231,7 @@ fn before_start(context: &HostContext, task_id: Uuid) -> RunAfter {
 /// Check the host core after the body of task `task_id` ended: no finalizing
 /// marker write exists in Protocol v11, so a running host core serves on.
 fn after_body(context: &HostContext, task_id: Uuid) -> RunAfter {
-    match context.app.host_core.read() {
+    match context.app.host.host_core.read() {
         HostCoreState::Running => RunAfter::ServesOn,
         HostCoreState::Stopped(stop) => RunAfter::EndsItself(CoreStopEnd {
             stop,
@@ -523,7 +523,7 @@ pub(super) async fn run_isolated(
         IsolatedWork::Run => match prepare(&context.app, &facts.task_name, &input) {
             Prepared::Ended(end) => end,
             Prepared::Body { task, input } => {
-                let body = context.app.body_scope.open(
+                let body = context.app.host.body_scope.open(
                     &facts,
                     Execution::Isolated,
                     SpanSource {
@@ -1295,6 +1295,7 @@ async fn async_body(
     let scope = RunScope::timed(watch.register(run_ref), facts.task_attempt(), signal);
     let open = context
         .app
+        .host
         .body_scope
         .open(facts, Execution::SharedAsync, span);
     let body = async_body_in(task, input, open.span());
@@ -2307,6 +2308,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
     });
     let open = context
         .app
+        .host
         .body_scope
         .open(facts, Execution::SharedThread, span);
     let ticker = Arc::new(ProgressTicker::new(

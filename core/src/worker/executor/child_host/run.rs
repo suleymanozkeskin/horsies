@@ -151,7 +151,7 @@ fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
 /// `WORKER_RESOLUTION_ERROR`; an input the core's read rule refuses is
 /// `WORKER_SERIALIZATION_ERROR`.
 pub(super) fn prepare(app: &ChildApp, task_name: &str, input: &TaskInputText) -> Prepared {
-    let task = match app.registry.get(task_name) {
+    let task = match app.code.tasks().get(task_name) {
         Ok(task) => task.clone(),
         Err(error) => {
             return Prepared::Ended(error_envelope(TaskError::built_in(

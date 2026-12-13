@@ -21,8 +21,9 @@ use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::host::WorkflowCode;
 use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
-use crate::worker::executor::child_host::ChildWorkflows;
+use crate::worker::from_manifest::test_child::register_test_durable;
 use crate::workflow_engine::durable::{
     DurableBodyResult, DurableStepOutcome, DurableTaskRequest, InlineStepConfig, StepRetry,
 };
@@ -92,7 +93,7 @@ const STEP_ATTEMPTS: i16 = 2;
 /// # Panics
 ///
 /// When a name is registered twice: a defect of the test app.
-pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut ChildWorkflows) {
+pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
     for name in [BLOCKING_TASK, NEIGHBOUR_BLOCKING_TASK] {
         registry
             .register(
@@ -121,9 +122,7 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut ChildWorkflo
         (STUCK_ONCE_FLOW, stuck_once_flow()),
     ];
     for (name, body) in bodies {
-        workflows
-            .register_durable(name, 1, TEST_DURABLE_SEGMENT_STEPS, body)
-            .expect("the durable function registers");
+        register_test_durable(workflows, name, TEST_DURABLE_SEGMENT_STEPS, body);
     }
 }
 
