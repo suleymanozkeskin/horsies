@@ -1,0 +1,114 @@
+//! How an operation crosses the wire: its name, its request, its build.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::future::Future;
+use std::pin::Pin;
+
+use serde_json::Value;
+
+use crate::check::CheckedClient;
+use crate::client::{ConnectWait, Connected, IdClock};
+use crate::operations::wire::read::ReadWire;
+use crate::operations::wire::write::WriteWire;
+use crate::operations::{CallerOperation, CoreOperation};
+use crate::refusal::{Failure, Refusal};
+
+/// Who may run an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachedFrom {
+    /// The app: `ClientCore::run_wire`.
+    AppOnly,
+    /// The app, and the body of an attempt through the relay (a
+    /// `NoWaitOperation`).
+    AppAndAttempt,
+}
+
+/// What a build of an operation reads: the connected client, its checked
+/// inputs and its id clock.
+pub struct BuildContext<'a> {
+    pub connected: &'a Connected,
+    pub checked: &'a CheckedClient,
+    pub ids: IdClock,
+}
+
+/// Why a build did not give an operation.
+#[derive(Debug)]
+pub enum BuildFailure {
+    /// A failure that has no subject yet: the wire gives it the subject of the
+    /// call (no target) and checks it against the refusal set of the call.
+    Failed(Failure),
+    /// A refusal that the build made with its own subject (the prepare step of
+    /// a send).
+    Refused(Refusal),
+}
+
+impl From<Failure> for BuildFailure {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<Refusal> for BuildFailure {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// The future of a build.
+pub type BuildFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BuildFailure>> + Send + 'a>>;
+
+/// A build that cannot fail and reads nothing: the operation is its request.
+pub fn built<'a, T: Send + 'a>(value: T) -> BuildFuture<'a, T> {
+    Box::pin(std::future::ready(Ok(value)))
+}
+
+/// An operation of the client that crosses the wire.
+pub trait WireOperation: CoreOperation<Answer: WriteWire> {
+    /// The wire name: the `op` member of the metadata.
+    const NAME: &'static str;
+    /// Who may run the operation.
+    const REACHED_FROM: ReachedFrom;
+    /// The members of `args`.
+    type Request: ReadWire + Send;
+
+    /// How long a call waits for the lazy connect: a wait with its own bound
+    /// waits at most that long.
+    fn connect_wait(_request: &Self::Request) -> ConnectWait {
+        ConnectWait::ForConnectBound
+    }
+
+    /// Builds the operation from its request. It may read the registry and
+    /// prepare the values; it writes nothing.
+    ///
+    /// Errors: the failure of the build (a refusal of the call, or a defect).
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self>;
+}
+
+/// An operation inside the caller's transaction that crosses the wire.
+pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
+    /// The wire name: the `op` member of the metadata.
+    const NAME: &'static str;
+    /// The members of `args`.
+    type Request: ReadWire + Send;
+
+    /// Builds the operation from its request.
+    ///
+    /// Errors: the failure of the build (a refusal of the call, or a defect).
+    fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self>;
+}
+
+/// The result of one operation on the wire: the answer JSON and its value
+/// area.
+#[derive(Debug)]
+pub struct WireAnswer {
+    pub json: Value,
+    pub values: Vec<u8>,
+}

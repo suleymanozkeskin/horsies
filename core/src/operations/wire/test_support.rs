@@ -1,0 +1,104 @@
+//! The fixtures of the wire tests: a client on a migrated test database that
+//! the tests call by wire form.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::Value;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::client::client_core::tests::{checked_on, small_config};
+use crate::client::{CallForm, ClientCore, SendsAndStarts, WorkerChoice};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::operations::wire::{WireCall, WireReply};
+use crate::refusal::TaskRunId;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// A migrated database and a client on it.
+pub(crate) struct WireFixture {
+    pub(crate) fx: TaskSendFixture,
+    pub(crate) client: ClientCore,
+}
+
+impl WireFixture {
+    /// A fresh database and a client with no worker.
+    pub(crate) async fn new() -> Self {
+        let fx = TaskSendFixture::new().await;
+        let client = ClientCore::create(checked_on(
+            small_config(fx.pool.url()),
+            SendsAndStarts::Allowed,
+            WorkerChoice::NoWorker,
+        ));
+        Self { fx, client }
+    }
+
+    /// The reply of the call `op` with `args` and the value bytes `values`.
+    pub(crate) async fn call(&self, op: &str, args: Value, values: &[u8]) -> WireReply {
+        let meta = serde_json::to_vec(&serde_json::json!({ "op": op, "args": args }))
+            .expect("the metadata writes");
+        let call = WireCall {
+            meta,
+            values: values.to_vec(),
+        };
+        self.client.run_wire(call, CallForm::Async).await
+    }
+
+    /// Sends one run of `task` with `input` and gives its id.
+    pub(crate) async fn send_task_run(&self, task: &str, input: &[u8]) -> TaskRunId {
+        let item = TaskSendItem::new(task, self.fx.period_14d_class, input.to_vec());
+        let prepared =
+            prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare the send");
+        let sent = send_task(
+            &self.fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send the task");
+        match sent.item {
+            SendItemOutcome::Sent { task_run_id, .. } => TaskRunId::new(task_run_id),
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+}
+
+/// The `answer` member and the value bytes of an answered reply.
+pub(crate) fn answered(reply: WireReply) -> (Value, Vec<u8>) {
+    match reply {
+        WireReply::Answered { meta, values } => {
+            let document: Value = serde_json::from_slice(&meta).expect("the answer is JSON");
+            (document["answer"].clone(), values)
+        }
+        WireReply::Refused { meta } => panic!(
+            "an answer was expected, got the refusal {}",
+            String::from_utf8_lossy(&meta)
+        ),
+    }
+}
+
+/// The refusal record of a refused reply.
+pub(crate) fn refused(reply: WireReply) -> Value {
+    match reply {
+        WireReply::Refused { meta } => serde_json::from_slice(&meta).expect("the record is JSON"),
+        WireReply::Answered { meta, .. } => panic!(
+            "a refusal was expected, got the answer {}",
+            String::from_utf8_lossy(&meta)
+        ),
+    }
+}
+
+/// The bytes that the slot `slot` of an answer names in `values`.
+pub(crate) fn slot_bytes<'a>(slot: &Value, values: &'a [u8]) -> &'a [u8] {
+    let offset = usize::try_from(slot["offset"].as_u64().expect("an offset")).expect("fits");
+    let length = usize::try_from(slot["length"].as_u64().expect("a length")).expect("fits");
+    &values[offset..offset + length]
+}

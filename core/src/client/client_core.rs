@@ -145,6 +145,28 @@ impl ClientCore {
         dispatch_caller(&connected, op, caller, &self.faults).await
     }
 
+    /// The connected client for a call that the wire builds from its
+    /// metadata: the guards, the check of turned-off sends and starts and the
+    /// lazy connect of [`ClientCore::run`], with no operation yet (so the
+    /// subject names no target).
+    ///
+    /// Errors: the refusals of those steps for the subject of `call`.
+    pub(crate) async fn connected_for_wire(
+        &self,
+        call: CallName,
+        allowed: &[crate::refusal::RefusalCode],
+        form: CallForm,
+        wait: ConnectWait,
+    ) -> Result<Arc<crate::client::Connected>, Refusal> {
+        let subject = self.guarded_subject(call, crate::refusal::SubjectTarget::NoTarget, form)?;
+        self.connected(call, &subject, allowed, wait).await
+    }
+
+    /// The checked inputs and the id clock of this client, for the wire.
+    pub(crate) fn wire_facts(&self) -> (&CheckedClient, IdClock) {
+        (&self.shared.checked, self.ids)
+    }
+
     /// The subject of the call, after the guards and the check of turned-off
     /// sends and starts.
     ///

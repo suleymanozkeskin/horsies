@@ -143,6 +143,11 @@ pub enum StoredWhat {
 pub enum ContractDefect {
     /// A terminalization statement broke its wire contract.
     TerminalizationContract,
+    /// A request type of the wire refused a value and named no argument of the
+    /// call.
+    WireValueRefusedWithoutField,
+    /// An answer of an operation does not write as the shape that it states.
+    WireAnswerNotWritable,
     /// A staged history row broke its read contract.
     HistoryReadContract,
     /// A claim, release or settle row broke its row contract.

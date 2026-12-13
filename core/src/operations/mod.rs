@@ -22,6 +22,7 @@ pub mod caller;
 pub mod commands;
 pub mod dispatch;
 pub mod feed;
+pub mod list;
 pub mod operation;
 pub mod ops;
 pub(crate) mod prepare;
@@ -29,6 +30,7 @@ pub mod reads;
 pub mod refusal_sets;
 pub mod sends;
 pub mod site;
+pub mod wire;
 
 pub use call_name::CallName;
 pub(crate) use caller::dispatch_caller;
