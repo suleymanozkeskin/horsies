@@ -181,7 +181,7 @@ async fn a_run_of_another_definition_names_the_workflow_that_it_belongs_to() {
 }
 
 #[tokio::test]
-async fn a_signal_to_an_ended_run_names_the_key_of_the_run() {
+async fn a_signal_to_a_cancelled_run_that_is_still_ending_is_refused_as_ending() {
     let h = fixture().await;
     let on = connected(&h).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
@@ -196,9 +196,7 @@ async fn a_signal_to_an_ended_run_names_the_key_of_the_run() {
     let refused = run(&on, op, CallCopy::First).await.expect_err("refused");
     assert_eq!(
         refused.kind,
-        RefusalKind::SignalRefusedWorkflowRunEnded {
-            run_key: RunKey::Unkeyed
-        }
+        RefusalKind::SignalRefusedWorkflowRunEnding
     );
     h.teardown().await;
 }

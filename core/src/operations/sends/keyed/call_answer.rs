@@ -51,7 +51,7 @@ use crate::refusal::{
 /// The name and the capacity of the run limit with the id `$1`.
 static RUN_LIMIT_BY_ID: TypedStatement = TypedStatement::new(
     "call_answer_run_limit_by_id",
-    "SELECT name, max_open FROM horsies_run_limits WHERE run_limit_id = $1",
+    "SELECT name, max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
     &[ParameterType::Int4],
 );
 
