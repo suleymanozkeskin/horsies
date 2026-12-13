@@ -23,7 +23,6 @@ use crate::client::connected::ConnectedScope;
 use crate::client::{Connected, FaultSeam};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
-use crate::manifest::SchemaMode;
 use crate::operations::{dispatch, CallMode, CoreOperation};
 use crate::refusal::{HorsiesDefect, Refusal, RefusalKind, TaskRunId};
 use crate::test_support::sql;
@@ -34,15 +33,11 @@ pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connec
     let mut config = crate::core::PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    let connection = connect_process(
-        &config,
-        ClientFamily::Rust,
-        ConnectingProcess::App {
-            schema: SchemaMode::ObserveOnly,
-        },
-    )
-    .await
-    .expect("an app connects to the migrated test database");
+    let inputs = crate::client::ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
+        .expect("the settings of the test database parse");
+    let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
+        .await
+        .expect("an app connects to the migrated test database");
     Connected::new(ConnectedScope::Client(Box::new(connection)), codec, 8)
 }
 
