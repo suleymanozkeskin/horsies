@@ -63,6 +63,8 @@ pub(crate) mod shared;
 mod values;
 
 #[cfg(test)]
+mod every_call_tests;
+#[cfg(test)]
 mod queue_limit_tests;
 #[cfg(test)]
 mod run_command_tests;
