@@ -160,6 +160,7 @@
 //! This module does no I/O. [`FrameReader`] holds the read buffer of one
 //! channel; everything else is pure.
 
+mod attempt_frames;
 mod bounds;
 mod child_frames;
 mod event_batch;
@@ -177,6 +178,11 @@ mod values;
 #[cfg(test)]
 mod tests;
 
+pub use attempt_frames::{
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
+    CallMetaRefused, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+    ATTEMPT_CALL_META_MAXIMUM,
+};
 pub use bounds::{
     AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
     PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskSendPool,
