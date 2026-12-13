@@ -133,6 +133,8 @@ pub enum StoredWhat {
     ClientFamilyColumn,
     /// The installation row does not decode.
     InstallationRow,
+    /// A stored feed group or one of its events does not decode.
+    FeedGroup,
 }
 
 /// The core invariants that a broken path can break: one variant per
@@ -165,6 +167,21 @@ pub enum ContractDefect {
     ReadAnsweredOutcomeUnknown,
     /// The fault seam of a test runtime changed the type of the answer of an operation.
     FaultSeamChangedAnswer,
+    /// An operator command that names no run found that the sweep may have
+    /// deleted its record: no run id exists to reconcile by.
+    CommandRecordLostWithNoRun,
+    /// A constant of the core is outside the bound of its own type.
+    ConstantOutsideItsBound,
+    /// The broker refused a value that its typed request admits: the type and
+    /// the broker check disagree.
+    TypedValueRefusedByBroker,
+    /// The reserved end request signal was refused by the signal send path.
+    EndRequestSignalRefused,
+    /// A command answered with the answer of another command.
+    CommandAnswerOfAnotherCommand,
+    /// A command id that the database holds for another command was used
+    /// again: ids are minted for one command each.
+    CommandIdReused,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:
