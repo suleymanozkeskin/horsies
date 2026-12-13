@@ -350,7 +350,8 @@ impl OutcomeWriter {
                     fence,
                     task.retention_class_id,
                     Some(result_bytes),
-                );
+                )
+                .with_codec_root(Some(task.tree_root));
                 self.submit_item(task, item, true).await
             }
             ReadEnd::Failed {
@@ -388,7 +389,8 @@ impl OutcomeWriter {
                     Some(error_message),
                     error_data,
                     retry,
-                );
+                )
+                .with_codec_root(Some(task.tree_root));
                 self.submit_item(task, item, false).await
             }
         }
@@ -613,6 +615,7 @@ mod unit_tests {
     fn sample_task() -> ClaimedTask {
         ClaimedTask {
             task_id: Uuid::new_v4(),
+            tree_root: Uuid::new_v4(),
             task_name: "demo.task".to_owned(),
             queue_name: "default".to_owned(),
             claimed_at: Utc::now(),

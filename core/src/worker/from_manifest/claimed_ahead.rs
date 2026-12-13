@@ -142,6 +142,7 @@ mod tests {
                 trace_id: None,
                 trace_carrier: None,
                 rerun_root_task_run_id: None,
+                tree_root: Uuid::nil(),
                 step_seq: None,
                 replaced_attempt: ReplacedAttempt::FirstAttempt,
             },

@@ -142,16 +142,6 @@ pub struct TaskRunRecord {
 }
 
 impl TaskRunRecord {
-    /// Default [`crate::ValueCodec`] root UUID for this task run:
-    /// the owning workflow run for workflow-owned origins (`4, 5, 6`), or the
-    /// task run's own ID for standalone/scheduled/rerun/durable-sent runs.
-    pub const fn default_codec_root(&self) -> Uuid {
-        match self.workflow_run_id {
-            Some(wf_id) => wf_id,
-            None => self.task_run_id,
-        }
-    }
-
     /// Operation chain root ID: `rerun_root_task_run_id` if this run is a rerun,
     /// otherwise its own `task_run_id`.
     pub const fn chain_root_id(&self) -> Uuid {

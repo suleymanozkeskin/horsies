@@ -206,14 +206,23 @@ pub(crate) async fn read_task_run_tree_root_on(
     )))
 }
 
+/// The answer of [`codec_root_of_task_run_on`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CodecRootRead {
+    /// The codec root of the task run.
+    Root(Uuid),
+    /// A leaf that the read needs does not exist: the task run is outside the
+    /// covered ranges.
+    LeafMissing { leaf_name: String },
+}
+
 /// The codec root to use for a value of one task run: `supplied` when the
 /// caller names a root, or else the root that [`read_task_run_tree_root_on`]
 /// reads.
 ///
 /// Errors: a task run or an owning workflow run that the stored data names
-/// has no row, or a leaf is missing. That is a defect of the stored data
-/// (`HistoryReadContract`); the codec root is never replaced by the run's own
-/// id.
+/// has no row. That is a defect of the stored data (`HistoryReadContract`);
+/// the codec root is never replaced by the run's own id.
 pub(crate) async fn codec_root_of_task_run_on(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -221,17 +230,15 @@ pub(crate) async fn codec_root_of_task_run_on(
     retention_class_id: i16,
     supplied: Option<Uuid>,
     deadline: WorkDeadline,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRootRead, BrokerError> {
     if let Some(root) = supplied {
-        return Ok(root);
+        return Ok(CodecRootRead::Root(root));
     }
     match read_task_run_tree_root_on(conn, log, task_run_id, retention_class_id, deadline).await? {
-        TreeRootRead::Root(root) => Ok(root),
+        TreeRootRead::Root(root) => Ok(CodecRootRead::Root(root)),
+        TreeRootRead::LeafMissing { leaf_name } => Ok(CodecRootRead::LeafMissing { leaf_name }),
         TreeRootRead::RunMissing => Err(BrokerError::HistoryReadContract(format!(
             "task run {task_run_id} has a stored value and no task run row"
-        ))),
-        TreeRootRead::LeafMissing { leaf_name } => Err(BrokerError::HistoryReadContract(format!(
-            "the codec root of task run {task_run_id} needs the leaf {leaf_name}, which does not exist"
         ))),
         TreeRootRead::OwnerMissing { workflow_run_id } => {
             Err(BrokerError::HistoryReadContract(format!(

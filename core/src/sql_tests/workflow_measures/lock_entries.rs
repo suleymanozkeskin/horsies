@@ -206,7 +206,7 @@ async fn end_batch(h: &GraphTestHarness, size: usize) {
             exit_facts: None,
             key_digest: None,
             key_digest_known: true,
-            codec_root: Some(running.ctx.root_workflow_run_id),
+            codec_root: Some(running.ctx.tree_root),
             kind: EndTaskRunKind::Completed {
                 result: Some(b"1".to_vec()),
             },

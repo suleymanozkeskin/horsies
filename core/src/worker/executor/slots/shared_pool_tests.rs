@@ -129,6 +129,7 @@ const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000bb";
 fn claimed(execution: ExecutionClass) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
+        tree_root: Uuid::parse_str(TASK).unwrap(),
         task_name: "app.tasks.shared".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),

@@ -800,7 +800,7 @@ impl WorkerCoordinator {
             None,
             retry,
         )
-        .with_codec_root(attempt.rerun_root_task_run_id)
+        .with_codec_root(Some(attempt.tree_root))
     }
 
     /// Executes one wake-up claim -> version check -> begin pass on the
@@ -1500,6 +1500,7 @@ mod tests {
                 let attempt = by_id[&facts.task_run_id].clone();
                 let task = ClaimedTask {
                     task_id: attempt.task_run_id,
+                    tree_root: attempt.task_run_id,
                     task_name: attempt.task_name.clone(),
                     queue_name: "default".to_owned(),
                     claimed_at: attempt.claimed_at,

@@ -45,6 +45,7 @@ use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::periods::aligned_range_for_date;
+use crate::core::value_codec::value_tree_root;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
@@ -1337,6 +1338,10 @@ pub struct TaskRunInputRow {
     pub step_seq: Option<i32>,
     pub invocation: i16,
     pub workflow_run_id: Option<Uuid>,
+    /// The codec root of the task run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]): the root workflow run
+    /// of its owning workflow run, or its rerun chain root, or itself.
+    pub tree_root: Uuid,
     /// The name of the schedule that fired the task run (origin 2): its
     /// stored input is under the schedule's synthetic codec root.
     pub schedule_name: Option<String>,
@@ -2376,6 +2381,10 @@ struct InputLeaf {
     retention_class_id: i16,
     task_runs: String,
     superseded_attempts: String,
+    /// The leaf of the workflow runs of the same tree range. It exists only
+    /// in a workflow retention class; the read names it only for task runs
+    /// that a workflow run owns.
+    workflow_runs: String,
 }
 
 /// `keys` grouped by the leaves of their task runs. Pure.
@@ -2396,6 +2405,12 @@ fn input_keys_by_leaf(
             task_runs: retention_leaf_name("horsies_task_runs", key.task_run_id, class, meta)?,
             superseded_attempts: retention_leaf_name(
                 "horsies_task_run_superseded_attempts",
+                key.task_run_id,
+                class,
+                meta,
+            )?,
+            workflow_runs: retention_leaf_name(
+                "horsies_workflow_runs",
                 key.task_run_id,
                 class,
                 meta,
@@ -2485,9 +2500,10 @@ async fn read_task_run_inputs_of_leaf(
         }
         Err(failure) => return Err(BrokerError::from(failure)),
     };
+    let owner_roots = read_owner_roots_of_leaf(conn, log, leaf, &rows, deadline).await?;
     let mut seen = BTreeSet::new();
     for row in &rows {
-        let parsed = decode_task_run_input_row(row)?;
+        let parsed = decode_task_run_input_row(row, &owner_roots)?;
         let _first_read = seen.insert(parsed.task_run_id);
         let _replaced = outcome.found.insert(parsed.task_run_id, parsed);
     }
@@ -2497,14 +2513,81 @@ async fn read_task_run_inputs_of_leaf(
     Ok(())
 }
 
+/// The root workflow run of each workflow run that owns a task run of `rows`
+/// (the rows of the pre-begin read of `leaf`), by owning workflow run id.
+///
+/// Reads the workflow run leaf only when a row names an owner. A missing
+/// leaf, or an owner with no row, is a defect of the stored data
+/// (`HistoryReadContract`): the task run's tree root cannot be known.
+async fn read_owner_roots_of_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    leaf: &InputLeaf,
+    rows: &[crate::db::Row],
+    deadline: WorkDeadline,
+) -> Result<HashMap<Uuid, Uuid>, BrokerError> {
+    let mut owners: BTreeSet<Uuid> = BTreeSet::new();
+    for row in rows {
+        let owner: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
+        owners.extend(owner);
+    }
+    if owners.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let owner_ids: Vec<Uuid> = owners.into_iter().collect();
+    let sql = format!(
+        "SELECT w.id, w.root_workflow_run_id \
+         FROM horsies.{workflow_runs} w \
+         WHERE w.id = ANY($1::uuid[]) AND w.retention_class_id = $2",
+        workflow_runs = leaf.workflow_runs,
+    );
+    let owner_rows = query_unnamed_on(
+        conn,
+        log,
+        "claims_read_task_run_owner_roots_leaf",
+        &sql,
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&owner_ids, &leaf.retention_class_id],
+        deadline,
+    )
+    .await
+    .map_err(|failure| match is_undefined_table(&failure) {
+        true => BrokerError::HistoryReadContract(format!(
+            "task runs of {} name an owning workflow run, and its leaf {} does not exist",
+            leaf.task_runs, leaf.workflow_runs
+        )),
+        false => BrokerError::from(failure),
+    })?;
+    let mut roots = HashMap::with_capacity(owner_rows.len());
+    for row in &owner_rows {
+        let owner: Uuid = decode_unnamed_col(row, "id")?;
+        let root: Uuid = decode_unnamed_col(row, "root_workflow_run_id")?;
+        roots.insert(owner, root);
+    }
+    Ok(roots)
+}
+
 /// One row of the pre-begin read.
 ///
 /// # Panics
 ///
 /// As [`ReplacedAttempt`] when the probed superseded attempt rows break
 /// their invariants (a defect).
-fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, BrokerError> {
+fn decode_task_run_input_row(
+    row: &crate::db::Row,
+    owner_roots: &HashMap<Uuid, Uuid>,
+) -> Result<TaskRunInputRow, BrokerError> {
     let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
+    let workflow_run_id: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
+    let rerun_root_task_run_id: Option<Uuid> = decode_unnamed_col(row, "rerun_root_task_run_id")?;
+    let owner_root = match workflow_run_id {
+        Some(owner) => Some(owner_roots.get(&owner).copied().ok_or_else(|| {
+            BrokerError::HistoryReadContract(format!(
+                "task run {task_run_id} names workflow run {owner}, whose root was not read"
+            ))
+        })?),
+        None => None,
+    };
     let attempt: i16 = decode_unnamed_col(row, "attempt")?;
     let replaced_attempts: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_attempts")?;
     let replaced_seat_ends: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_seat_ends")?;
@@ -2524,10 +2607,11 @@ fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, Br
         deadline_scope: decode_unnamed_col(row, "deadline_scope")?,
         trace_id: decode_unnamed_col(row, "trace_id")?,
         trace_carrier: decode_unnamed_col(row, "trace_carrier")?,
-        rerun_root_task_run_id: decode_unnamed_col(row, "rerun_root_task_run_id")?,
+        rerun_root_task_run_id,
         step_seq: decode_unnamed_col(row, "step_seq")?,
         invocation: decode_unnamed_col(row, "invocation")?,
-        workflow_run_id: decode_unnamed_col(row, "workflow_run_id")?,
+        workflow_run_id,
+        tree_root: value_tree_root(owner_root, rerun_root_task_run_id, task_run_id),
         schedule_name: decode_unnamed_col(row, "schedule_name")?,
     })
 }

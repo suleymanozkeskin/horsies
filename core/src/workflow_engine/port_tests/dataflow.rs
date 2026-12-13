@@ -179,7 +179,7 @@ async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() 
         let decoded = codec
             .decode(
                 &copied_bytes[1..],
-                &CodecContext::new(CodecRole::Output, ctx.root_workflow_run_id),
+                &CodecContext::new(CodecRole::Output, ctx.tree_root),
             )
             .unwrap();
         assert_eq!(decoded, secret_payload);

@@ -113,6 +113,10 @@ pub struct ClaimedTask {
     /// The trace id that the send stored on the row, for the log records of
     /// the attempt.
     pub trace_id: StoredTraceId,
+    /// The codec root of the task run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]): the root of every
+    /// value that the attempt's end writes.
+    pub tree_root: Uuid,
 }
 
 impl ClaimedTask {

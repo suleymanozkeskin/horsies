@@ -33,16 +33,14 @@
     clippy::unused_result_ok
 )]
 
-/// The `SELECT` columns of a sample of stored task results. `codec_root` is
-/// the id that the end of the task run encoded its result with.
-/// A task run of a workflow tree uses the root workflow run of the tree, a
-/// rerun uses the first task run of its chain, and any other run uses its own
-/// id. A sample that decoded with the task run id would report a false
-/// failure for the first two.
+/// The `SELECT` columns of a sample of stored task results: the three facts
+/// of [`crate::core::value_codec::value_tree_root`], the one rule of the codec
+/// root. The sample reads the facts and applies the rule in Rust; the SQL
+/// holds no second form of it.
 macro_rules! stored_result_sample_columns {
     () => {
         "e.task_run_id, e.result, \
-         coalesce(w.root_workflow_run_id, t.rerun_root_task_run_id, e.task_run_id) AS codec_root "
+         w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id "
     };
 }
 

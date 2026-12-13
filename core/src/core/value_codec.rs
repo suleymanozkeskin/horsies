@@ -598,6 +598,23 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_root_is_the_root_workflow_run_then_the_chain_root_then_the_run_itself() {
+        let own = Uuid::from_u128(1);
+        let chain = Uuid::from_u128(2);
+        let workflow_root = Uuid::from_u128(3);
+        assert_eq!(
+            value_tree_root(Some(workflow_root), Some(chain), own),
+            workflow_root
+        );
+        assert_eq!(
+            value_tree_root(Some(workflow_root), None, own),
+            workflow_root
+        );
+        assert_eq!(value_tree_root(None, Some(chain), own), chain);
+        assert_eq!(value_tree_root(None, None, own), own);
+    }
+
+    #[test]
     fn codec_role_has_all_eleven_variants_and_round_trips() {
         assert_eq!(CodecRole::ALL.len(), 11);
         for role in CodecRole::ALL {

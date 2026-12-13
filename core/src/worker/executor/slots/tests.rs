@@ -31,6 +31,7 @@ fn options(text: &str) -> StoredOptions {
 fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
+        tree_root: Uuid::parse_str(TASK).unwrap(),
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),

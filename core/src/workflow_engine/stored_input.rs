@@ -92,8 +92,9 @@ impl StoredInputOwner<'_> {
 pub(crate) struct StoredTaskInputOwner<'a> {
     pub task_run_id: Uuid,
     pub origin: TaskRunOrigin,
-    /// The owning workflow run of a step or hook task run (origins 4, 5, 6).
-    pub workflow_run_id: Option<Uuid>,
+    /// The codec root of the task run's tree, from
+    /// [`crate::core::value_codec::value_tree_root`].
+    pub tree_root: Uuid,
     /// The name of the schedule that fired the task run (origin 2), read by
     /// its `schedule_name_id`; no path deletes a schedule name.
     pub schedule_name: Option<&'a str>,
@@ -122,16 +123,10 @@ impl StoredTaskInputOwner<'_> {
             | TaskRunOrigin::Rerun
             | TaskRunOrigin::WorkflowStep
             | TaskRunOrigin::SentByDurableFunction => {
-                StoredInputForm::Value(CodecContext::new(CodecRole::Input, self.tree_root()))
+                StoredInputForm::Value(CodecContext::new(CodecRole::Input, self.tree_root))
             }
             TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => StoredInputForm::SubjectReference,
         }
-    }
-
-    /// The codec root of the task run's tree: its owning workflow run, or
-    /// the task run itself when it has none. Pure.
-    pub(crate) fn tree_root(&self) -> Uuid {
-        self.workflow_run_id.unwrap_or(self.task_run_id)
     }
 }
 
@@ -197,7 +192,7 @@ mod pure_tests {
         StoredTaskInputOwner {
             task_run_id: Uuid::from_u128(3),
             origin,
-            workflow_run_id,
+            tree_root: workflow_run_id.unwrap_or(Uuid::from_u128(3)),
             schedule_name: name,
         }
     }
