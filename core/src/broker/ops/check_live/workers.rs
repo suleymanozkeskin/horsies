@@ -1,0 +1,253 @@
+//! The checks of the live check that read the facts of the workers: a live
+//! worker that registered other task or cluster facts than this build
+//! declares, a child process whose exit no worker saw, and task runs of a dead
+//! worker.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use super::{bound, count_of, CheckLiveError, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
+use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::ops::worker_facts::{read_worker_facts, WorkerStateOfRow};
+use crate::broker::registries::{ClusterSettingsDeclaration, ExecutionMode, TaskDeclaration};
+use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::worker::worker_state::ChildState;
+
+static TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
+    "check_live_task_registrations",
+    "SELECT t.name, t.execution_mode, q.name AS queue, o.options_digest, t.registered_by \
+     FROM horsies.horsies_task_names t \
+     JOIN horsies.horsies_workers w ON w.worker_id = t.registered_by AND w.dead_at IS NULL \
+     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+     LEFT JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
+     WHERE t.name = ANY ($1::text[]) \
+     ORDER BY t.name LIMIT $2::bigint",
+    &[ParameterType::TextArray, ParameterType::Int8],
+);
+
+static CLUSTER_REGISTRATION: TypedStatement = TypedStatement::new(
+    "check_live_cluster_registration",
+    "SELECT c.stored_value_limit, c.cluster_cap, c.worker_snapshot_days, c.incident_record_days, \
+            c.request_record_days, c.batches_at_once, c.registered_by \
+     FROM horsies.horsies_cluster_settings c \
+     JOIN horsies.horsies_workers w ON w.worker_id = c.registered_by AND w.dead_at IS NULL",
+    &[],
+);
+
+static DEAD_WORKER_ATTEMPTS: TypedStatement = TypedStatement::new(
+    "check_live_dead_worker_attempts",
+    "SELECT q.worker_id, count(*) AS task_runs \
+     FROM horsies.horsies_attempt_queue q \
+     JOIN horsies.horsies_workers w ON w.worker_id = q.worker_id \
+     WHERE q.state IN (2, 3, 5) AND w.dead_at IS NOT NULL \
+     GROUP BY q.worker_id ORDER BY q.worker_id LIMIT $1::bigint",
+    &[ParameterType::Int8],
+);
+
+/// The task facts that a live worker registered: what the row of a task name
+/// stores.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RegisteredTask {
+    pub name: String,
+    pub execution_mode_code: Option<i16>,
+    pub queue: Option<String>,
+    pub options_digest: Uuid,
+    pub registered_by: i32,
+}
+
+/// The findings that one registered task gives against its declaration, in the
+/// order: mode, then queue and options. Pure.
+pub(super) fn task_disagreements(
+    registered: &RegisteredTask,
+    declared: &TaskDeclaration,
+) -> Vec<LiveFinding> {
+    let mut findings = Vec::new();
+    let declared_mode = declared.execution_mode.map(ExecutionMode::as_i16);
+    if registered.execution_mode_code != declared_mode {
+        findings.push(LiveFinding::WorkersDisagreeOnTaskMode {
+            task: registered.name.clone(),
+            registered_mode_code: registered.execution_mode_code,
+            declared_mode: declared.execution_mode,
+            registered_by: registered.registered_by,
+        });
+    }
+    let queue_differs = registered.queue != declared.queue_name;
+    let options_differ = registered.options_digest != declared.options.digest;
+    if queue_differs || options_differ {
+        findings.push(LiveFinding::WorkersDisagreeOnTaskQueueOrOptions {
+            task: registered.name.clone(),
+            queue_differs,
+            options_differ,
+            registered_by: registered.registered_by,
+        });
+    }
+    findings
+}
+
+/// The cluster settings that a live worker registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RegisteredCluster {
+    pub settings: ClusterSettingsDeclaration,
+    pub registered_by: i32,
+}
+
+/// The names of the cluster settings that differ between the registered and
+/// the declared ones, in field order. The stripe count of the cluster cap is
+/// not stored on the row, so it is not compared. Pure.
+pub(super) fn cluster_differences(
+    registered: &ClusterSettingsDeclaration,
+    declared: &ClusterSettingsDeclaration,
+) -> Vec<&'static str> {
+    let pairs: [(&'static str, bool); 6] = [
+        (
+            "stored_value_limit",
+            registered.stored_value_limit != declared.stored_value_limit,
+        ),
+        (
+            "cluster_cap",
+            registered.cluster_cap != declared.cluster_cap,
+        ),
+        (
+            "worker_snapshot_days",
+            registered.worker_snapshot_days != declared.worker_snapshot_days,
+        ),
+        (
+            "incident_record_days",
+            registered.incident_record_days != declared.incident_record_days,
+        ),
+        (
+            "request_record_days",
+            registered.request_record_days != declared.request_record_days,
+        ),
+        (
+            "batches_at_once",
+            registered.batches_at_once != declared.batches_at_once,
+        ),
+    ];
+    pairs
+        .into_iter()
+        .filter_map(|(field, differs)| differs.then_some(field))
+        .collect()
+}
+
+/// The findings of the facts that live workers registered.
+pub(super) async fn registration_findings(
+    pool: &CorePool,
+    log: StatementLog,
+    tasks: &[TaskDeclaration],
+    cluster: &ClusterSettingsDeclaration,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &TASK_REGISTRATIONS, deadline).await?;
+    let names: Vec<String> = tasks.iter().map(|task| task.name.clone()).collect();
+    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
+    let read = TASK_REGISTRATIONS
+        .bind()
+        .value(&names)
+        .value(&limit)
+        .finish();
+    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let mut findings = Vec::new();
+    for row in &rows {
+        let registered = RegisteredTask {
+            name: column(row, &TASK_REGISTRATIONS, "name")?,
+            execution_mode_code: column(row, &TASK_REGISTRATIONS, "execution_mode")?,
+            queue: column(row, &TASK_REGISTRATIONS, "queue")?,
+            options_digest: column(row, &TASK_REGISTRATIONS, "options_digest")?,
+            registered_by: column(row, &TASK_REGISTRATIONS, "registered_by")?,
+        };
+        if let Some(declared) = tasks.iter().find(|task| task.name == registered.name) {
+            findings.extend(task_disagreements(&registered, declared));
+        }
+    }
+    let mut conn = checkout_batch(pool, &CLUSTER_REGISTRATION, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &CLUSTER_REGISTRATION.bind().finish(),
+        deadline,
+    )
+    .await?;
+    for row in &rows {
+        let registered = RegisteredCluster {
+            settings: ClusterSettingsDeclaration {
+                stored_value_limit: column(row, &CLUSTER_REGISTRATION, "stored_value_limit")?,
+                cluster_cap: column(row, &CLUSTER_REGISTRATION, "cluster_cap")?,
+                cluster_cap_stripes: cluster.cluster_cap_stripes,
+                worker_snapshot_days: column(row, &CLUSTER_REGISTRATION, "worker_snapshot_days")?,
+                incident_record_days: column(row, &CLUSTER_REGISTRATION, "incident_record_days")?,
+                request_record_days: column(row, &CLUSTER_REGISTRATION, "request_record_days")?,
+                batches_at_once: column(row, &CLUSTER_REGISTRATION, "batches_at_once")?,
+            },
+            registered_by: column(row, &CLUSTER_REGISTRATION, "registered_by")?,
+        };
+        let fields = cluster_differences(&registered.settings, cluster);
+        if !fields.is_empty() {
+            findings.push(LiveFinding::WorkersDisagreeOnClusterSettings {
+                fields,
+                registered_by: registered.registered_by,
+            });
+        }
+    }
+    Ok(findings)
+}
+
+/// One finding for each child process that a live worker killed and whose exit
+/// it did not see.
+pub(super) async fn child_exit_findings(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<Vec<LiveFinding>, CheckLiveError> {
+    let facts = read_worker_facts(pool, log).await?;
+    let mut findings = Vec::new();
+    for worker in &facts.reported {
+        let serving = match worker.state {
+            WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
+            WorkerStateOfRow::DeclaredDead { .. } => false,
+        };
+        if !serving {
+            continue;
+        }
+        for child in &worker.snapshot.child_processes {
+            match child.state {
+                ChildState::Killed => findings.push(LiveFinding::ChildProcessExitNotSeen {
+                    worker_id: worker.worker_id,
+                    child_pid: child.pid,
+                }),
+                ChildState::Serving | ChildState::Draining => {}
+            }
+        }
+    }
+    Ok(findings)
+}
+
+/// One finding for each worker that was declared dead and still holds claimed
+/// or begun task runs.
+pub(super) async fn orphaned_task_run_findings(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &DEAD_WORKER_ATTEMPTS, deadline).await?;
+    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM);
+    let read = DEAD_WORKER_ATTEMPTS.bind().value(&limit).finish();
+    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let mut findings = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let task_runs: i64 = column(row, &DEAD_WORKER_ATTEMPTS, "task_runs")?;
+        findings.push(LiveFinding::TaskRunsWithoutLiveWorker {
+            worker_id: column(row, &DEAD_WORKER_ATTEMPTS, "worker_id")?,
+            task_runs: count_of(task_runs),
+        });
+    }
+    Ok(findings)
+}

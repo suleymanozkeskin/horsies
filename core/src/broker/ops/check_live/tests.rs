@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{
-    check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding,
-    SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
+    check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
+    SeparateAppDatabaseConnection, TaskReference, WakeUpTimeLimit, DECODE_SAMPLE_MAXIMUM,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -38,11 +38,14 @@ use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::Execution;
 use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
+use crate::worker::executor::child_host::ChildStartHook;
+use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
@@ -113,12 +116,12 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             .collect(),
         code_schedules: Vec::new(),
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 1_048_576,
+            stored_value_limit: 8_388_608,
             cluster_cap: None,
             cluster_cap_stripes: None,
             worker_snapshot_days: 7,
-            incident_record_days: 7,
-            request_record_days: 7,
+            incident_record_days: 30,
+            request_record_days: 1,
             batches_at_once: 4,
         },
     }
@@ -148,14 +151,41 @@ async fn run(
         codec,
         sample: DecodeSample::new(10).expect("a sample"),
         separate_databases: separate,
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     };
     match check_live(&harness.pool, StatementLog::Off, &inputs)
         .await
         .expect("the live check runs")
     {
         LiveCheckAnswer::Passed => Vec::new(),
-        LiveCheckAnswer::Problems(findings) => findings,
+        LiveCheckAnswer::Problems(findings) => findings
+            .into_iter()
+            .filter(|finding| !depends_on_the_server(finding))
+            .collect(),
     }
+}
+
+/// The code of an app with no task, no workflow and no value type check.
+fn empty_host() -> AppCode {
+    AppCode::new(AppCodeParts {
+        tasks: crate::core::TaskRegistry::new(),
+        database_steps: BTreeMap::new(),
+        workflows: WorkflowCode::new(),
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    })
+}
+
+/// A finding that the settings of the test server decide, not the test.
+fn depends_on_the_server(finding: &LiveFinding) -> bool {
+    matches!(
+        finding,
+        LiveFinding::SynchronousReplicationOff
+            | LiveFinding::IdleTransactionTimeoutOff
+            | LiveFinding::AutovacuumNaptimeAboveOneSecond { .. }
+    )
 }
 
 fn one_task_graph() -> GraphBlueprint {
@@ -446,6 +476,8 @@ async fn codec_findings_of(
         codec,
         sample: DecodeSample::new(sample).expect("a sample"),
         separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     };
     match check_live(&fixture.core, StatementLog::Off, &inputs)
         .await
@@ -703,6 +735,8 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
         codec: None,
         sample: DecodeSample::new(10).expect("a sample"),
         separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     };
 
     let unserved = route_findings_of(&fx, &inputs).await;
@@ -803,4 +837,750 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
     assert_eq!(super::LOCK_ENTRIES_PER_WORKER_BASE, 130);
     assert_eq!(super::LOCK_ENTRIES_PER_WAKE_UP_SEAT, 72);
     let _unused: BTreeMap<u8, u8> = BTreeMap::new();
+}
+
+// ---------------------------------------------------------------------------
+// The producers of the live codes that had no finding.
+// ---------------------------------------------------------------------------
+
+use super::settings::{findings_of_settings, read_server_settings, ServerSettings};
+use crate::broker::registries::{
+    register_worker, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+};
+use crate::check::CheckText;
+use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
+use crate::refusal::RegisteredName;
+use crate::workflow_engine::graph_runtime::{GraphBuildContext, GraphBuilder, GraphChildNodeSpec};
+
+fn standard_settings() -> ServerSettings {
+    ServerSettings {
+        standby_names: "standby".to_owned(),
+        idle_timeout: Duration::from_secs(10),
+        naptime: Duration::from_secs(1),
+    }
+}
+
+#[test]
+fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_finding() {
+    let none = ServerSettings {
+        standby_names: String::new(),
+        ..standard_settings()
+    };
+    assert_eq!(
+        findings_of_settings(&none, WakeUpTimeLimit::NoWorker).len(),
+        1
+    );
+    assert!(findings_of_settings(&standard_settings(), WakeUpTimeLimit::NoWorker).is_empty());
+}
+
+#[test]
+fn an_idle_timeout_of_zero_has_the_idle_transaction_timeout_off_finding() {
+    let off = ServerSettings {
+        idle_timeout: Duration::ZERO,
+        ..standard_settings()
+    };
+    let found = findings_of_settings(&off, WakeUpTimeLimit::OfWorker(Duration::from_secs(60)));
+    assert!(matches!(
+        found.as_slice(),
+        [LiveFinding::IdleTransactionTimeoutOff]
+    ));
+}
+
+#[test]
+fn an_idle_timeout_not_below_the_wake_up_time_limit_has_its_finding() {
+    let found = findings_of_settings(
+        &standard_settings(),
+        WakeUpTimeLimit::OfWorker(Duration::from_secs(10)),
+    );
+    assert!(matches!(
+        found.as_slice(),
+        [LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit { .. }]
+    ));
+    let below = findings_of_settings(
+        &standard_settings(),
+        WakeUpTimeLimit::OfWorker(Duration::from_secs(11)),
+    );
+    assert!(below.is_empty());
+}
+
+#[test]
+fn a_naptime_above_one_second_has_the_autovacuum_finding() {
+    let slow = ServerSettings {
+        naptime: Duration::from_secs(60),
+        ..standard_settings()
+    };
+    let found = findings_of_settings(&slow, WakeUpTimeLimit::NoWorker);
+    assert!(matches!(
+        found.as_slice(),
+        [LiveFinding::AutovacuumNaptimeAboveOneSecond { .. }]
+    ));
+}
+
+#[tokio::test]
+async fn the_settings_read_from_the_server_are_the_settings_of_the_database() {
+    let harness = GraphTestHarness::default_harness().await;
+    let client = crate::test_support::connect(harness.db.url()).await;
+    let name: String = client
+        .query_one("SELECT current_database()", &[])
+        .await
+        .expect("the database name")
+        .get(0);
+    client
+        .execute(
+            &format!("ALTER DATABASE \"{name}\" SET idle_in_transaction_session_timeout = '30s'"),
+            &[],
+        )
+        .await
+        .expect("set the timeout of the scratch database");
+    let fresh = session_core_pool_for_test_url(harness.db.url(), 1);
+    let read = read_server_settings(&fresh, StatementLog::Off)
+        .await
+        .expect("the settings are read");
+    assert_eq!(read.idle_timeout, Duration::from_secs(30));
+    fresh.close();
+    harness.teardown().await;
+}
+
+/// A registry of names that the harness does not register, so a test can
+/// register it and change it.
+fn own_registry() -> RegistrationRequest {
+    declared(&["t.live", "t.live2"], &[("wf.live", &[])])
+}
+
+async fn register(harness: &GraphTestHarness, request: &RegistrationRequest) {
+    let mut client = crate::test_support::connect(harness.db.url()).await;
+    register_worker(&mut client, request)
+        .await
+        .expect("the registration succeeds");
+}
+
+fn conflicts_of(findings: &[LiveFinding]) -> Vec<&RegistryConflict> {
+    findings
+        .iter()
+        .filter_map(|finding| {
+            let LiveFinding::RegistryConflict(conflict) = finding else {
+                return None;
+            };
+            Some(conflict)
+        })
+        .collect()
+}
+
+fn limit(when_full: RunLimitWhenFull) -> RunLimitDeclaration {
+    RunLimitDeclaration {
+        name: "lim.live".to_owned(),
+        initial_max_open: 3,
+        place_reuse_after: None,
+        when_full,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+    }
+}
+
+#[tokio::test]
+async fn a_changed_run_limit_is_the_run_limit_definition_conflict_of_the_registration() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut stored = own_registry();
+    stored.run_limits = vec![limit(RunLimitWhenFull::Wait)];
+    register(&harness, &stored).await;
+    let same = run(&harness, &stored, &config, None, &[]).await;
+    assert!(conflicts_of(&same).is_empty(), "{same:?}");
+    let mut changed = stored.clone();
+    changed.run_limits = vec![limit(RunLimitWhenFull::Refuse)];
+    let found = run(&harness, &changed, &config, None, &[]).await;
+    assert!(
+        matches!(
+            conflicts_of(&found).as_slice(),
+            [RegistryConflict::RunLimitDefinition {
+                field: "when_full",
+                ..
+            }]
+        ),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_task_that_binds_another_run_limit_is_the_task_run_limit_conflict() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut stored = own_registry();
+    stored.run_limits = vec![limit(RunLimitWhenFull::Wait)];
+    stored.tasks[0].run_limit = Some(crate::broker::registries::RunLimitBinding {
+        limit_name: "lim.live".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    });
+    register(&harness, &stored).await;
+    let same = run(&harness, &stored, &config, None, &[]).await;
+    assert!(conflicts_of(&same).is_empty(), "{same:?}");
+    let mut changed = stored.clone();
+    changed.tasks[0].run_limit = None;
+    let found = run(&harness, &changed, &config, None, &[]).await;
+    assert!(
+        conflicts_of(&found)
+            .iter()
+            .any(|conflict| matches!(conflict, RegistryConflict::TaskRunLimit { .. })),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_changed_version_definition_is_the_version_definition_conflict() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let stored = own_registry();
+    register(&harness, &stored).await;
+    let same = run(&harness, &stored, &config, None, &[]).await;
+    assert!(conflicts_of(&same).is_empty(), "{same:?}");
+    let mut changed = stored.clone();
+    changed.workflow_versions[0].wake_up_priority = 60;
+    let found = run(&harness, &changed, &config, None, &[]).await;
+    assert!(
+        conflicts_of(&found).iter().any(|conflict| matches!(
+            conflict,
+            RegistryConflict::VersionDefinition {
+                field: "wake_up_priority",
+                ..
+            }
+        )),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeScheduleDeclaration {
+    CodeScheduleDeclaration {
+        name: name.to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "t.live".to_owned(),
+            priority: None,
+            deadline_after: None,
+        },
+        retention_class: retention,
+        pattern: "every 60s".to_owned(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'{', b'}'],
+        request_digest: uuid::Uuid::from_u128(7),
+        next_fire_at: chrono::Utc::now() + chrono::Duration::hours(1),
+        config_hash: [3; 32],
+    }
+}
+
+use crate::broker::registries::{CodeScheduleDeclaration, ScheduleTargetSpec};
+
+fn task_retention() -> RetentionClassDeclaration {
+    RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Forever,
+    }
+}
+
+#[tokio::test]
+async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned_by_data() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut stored = own_registry();
+    stored.retention_classes = vec![task_retention()];
+    stored.code_schedules = vec![code_schedule("sched.live", task_retention())];
+    register(&harness, &stored).await;
+    let code_owned = run(&harness, &stored, &config, None, &[]).await;
+    assert!(conflicts_of(&code_owned).is_empty(), "{code_owned:?}");
+    let client = crate::test_support::connect(harness.db.url()).await;
+    client
+        .batch_execute(
+            "SET session_replication_role = replica; \
+             UPDATE horsies.horsies_schedule_definitions SET owner = 2, command_id = gen_random_uuid();",
+        )
+        .await
+        .expect("hand the schedule to data");
+    let found = run(&harness, &stored, &config, None, &[]).await;
+    assert!(
+        conflicts_of(&found)
+            .iter()
+            .any(|conflict| matches!(conflict, RegistryConflict::ScheduleNameOwnedByData { .. })),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn hook_target_rows_at_the_maximum_make_the_end_hook_target_maximum_finding() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let stored = own_registry();
+    register(&harness, &stored).await;
+    let below = run(&harness, &stored, &config, None, &[]).await;
+    assert!(conflicts_of(&below).is_empty(), "{below:?}");
+    let client = crate::test_support::connect(harness.db.url()).await;
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_hook_targets \
+                 (hook_target_id, task_name_id, workflow_version_id, deadline_length, kind, deadline_kind) \
+             SELECT nextval('horsies.horsies_hook_target_id'), \
+                    (SELECT min(task_name_id) FROM horsies.horsies_task_names), NULL, \
+                    n * interval '1 microsecond', 1, 1 \
+             FROM generate_series(1, 100001) AS n",
+            &[],
+        )
+        .await
+        .expect("fill the hook targets");
+    let found = run(&harness, &stored, &config, None, &[]).await;
+    assert!(
+        conflicts_of(&found)
+            .iter()
+            .any(|conflict| matches!(conflict, RegistryConflict::EndHookTargetMaximum { .. })),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_live_worker_with_another_task_mode_is_workers_disagree_on_task_mode() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let stored = own_registry();
+    register(&harness, &stored).await;
+    let same = run(&harness, &stored, &config, None, &[]).await;
+    assert!(
+        !same.iter().any(|finding| matches!(
+            finding,
+            LiveFinding::WorkersDisagreeOnTaskMode { .. }
+                | LiveFinding::WorkersDisagreeOnTaskQueueOrOptions { .. }
+                | LiveFinding::WorkersDisagreeOnClusterSettings { .. }
+        )),
+        "{same:?}"
+    );
+    let mut changed = stored.clone();
+    changed.tasks[0].execution_mode = Some(ExecutionMode::Isolated);
+    let found = run(&harness, &changed, &config, None, &[]).await;
+    assert!(
+        found
+            .iter()
+            .any(|finding| matches!(finding, LiveFinding::WorkersDisagreeOnTaskMode { .. })),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_live_worker_with_other_task_options_is_workers_disagree_on_task_queue_or_options() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let stored = own_registry();
+    register(&harness, &stored).await;
+    let mut changed = stored.clone();
+    changed.tasks[0].options = TaskOptionsSpec::from_encoded(b"{\"x\":1}".to_vec());
+    let found = run(&harness, &changed, &config, None, &[]).await;
+    assert!(
+        found.iter().any(|finding| matches!(
+            finding,
+            LiveFinding::WorkersDisagreeOnTaskQueueOrOptions {
+                options_differ: true,
+                ..
+            }
+        )),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_live_worker_with_other_cluster_settings_is_workers_disagree_on_cluster_settings() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let stored = own_registry();
+    register(&harness, &stored).await;
+    let mut changed = stored.clone();
+    changed.cluster_settings.batches_at_once = 9;
+    let found = run(&harness, &changed, &config, None, &[]).await;
+    assert!(found.iter().any(|finding| matches!(
+        finding,
+        LiveFinding::WorkersDisagreeOnClusterSettings { fields, .. } if fields == &vec!["batches_at_once"]
+    )), "{found:?}");
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let config = config_of(fx.pool.url());
+    let request = declared(&[], &[]);
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let before = findings_of(&fx, &inputs).await;
+    assert!(!before
+        .iter()
+        .any(|f| matches!(f, LiveFinding::ChildProcessExitNotSeen { .. })));
+    insert_serving_worker(&client, fx.ids.worker_id, fx.ids.queues["default"]).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states SET child_process_count = 1, \
+             child_pids = ARRAY[4242]::int4[], child_modes = ARRAY[2]::int2[], \
+             child_states = ARRAY[3]::int2[], child_occupants = ARRAY[0]::int2[], \
+             child_stuck = ARRAY[0]::int2[]",
+            &[],
+        )
+        .await
+        .expect("a killed child in the snapshot");
+    let after = findings_of(&fx, &inputs).await;
+    assert!(
+        after.iter().any(|f| matches!(
+            f,
+            LiveFinding::ChildProcessExitNotSeen {
+                child_pid: 4242,
+                ..
+            }
+        )),
+        "{after:?}"
+    );
+}
+
+async fn findings_of(fx: &TaskSendFixture, inputs: &LiveCheckInputs<'_>) -> Vec<LiveFinding> {
+    match check_live(&fx.core, StatementLog::Off, inputs)
+        .await
+        .expect("the live check runs")
+    {
+        LiveCheckAnswer::Passed => Vec::new(),
+        LiveCheckAnswer::Problems(findings) => findings,
+    }
+}
+
+async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":1}"#.to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
+        panic!("expected Sent")
+    };
+    task_run_id
+}
+
+#[tokio::test]
+async fn a_claimed_task_run_of_a_dead_worker_is_task_runs_without_live_worker() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let task_run_id = send_plain_task(&fx).await;
+    let config = config_of(fx.pool.url());
+    let request = declared(&[], &[]);
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+    let claim = "UPDATE horsies.horsies_attempt_queue SET state = 2, worker_id = $2, \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 WHERE task_run_id = $1";
+    client
+        .execute(claim, &[&task_run_id, &fx.ids.worker_id])
+        .await
+        .expect("claim the attempt");
+    let live = findings_of(&fx, &inputs).await;
+    assert!(!live
+        .iter()
+        .any(|f| matches!(f, LiveFinding::TaskRunsWithoutLiveWorker { .. })));
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = alive_at WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("declare the worker dead");
+    let dead = findings_of(&fx, &inputs).await;
+    assert!(
+        dead.iter().any(|f| matches!(
+            f,
+            LiveFinding::TaskRunsWithoutLiveWorker { task_runs: 1, .. }
+        )),
+        "{dead:?}"
+    );
+}
+
+fn inputs_with<'a>(
+    request: &'a RegistrationRequest,
+    config: &'a AppConfig,
+    host: &'a AppCode,
+) -> LiveCheckInputs<'a> {
+    LiveCheckInputs {
+        declared: request,
+        config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host,
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    }
+}
+
+struct RejectsEvery;
+
+impl StoredValueTypeCheck for RejectsEvery {
+    fn check(&self, _stored: &[u8]) -> Result<(), TypeMismatch> {
+        Err(TypeMismatch {
+            detail: CheckText::new("the type changed"),
+        })
+    }
+}
+
+fn host_with(
+    owner: StoredValueOwner,
+    graphs: Vec<(WorkflowCodeKey, Arc<dyn GraphBuilder>)>,
+) -> AppCode {
+    let mut value_types: BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>> =
+        BTreeMap::new();
+    value_types.insert(owner, Arc::new(RejectsEvery));
+    let mut workflows = WorkflowCode::new();
+    for (key, builder) in graphs {
+        workflows
+            .register_graph(&key, builder)
+            .expect("a graph builder");
+    }
+    AppCode::new(AppCodeParts {
+        tasks: crate::core::TaskRegistry::new(),
+        database_steps: BTreeMap::new(),
+        workflows,
+        value_types,
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    })
+}
+
+use std::sync::Arc;
+
+fn name(text: &str) -> RegisteredName {
+    RegisteredName::new(text.to_owned()).expect("a short name")
+}
+
+#[tokio::test]
+async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed() {
+    let fx = TaskSendFixture::new().await;
+    let task_run_id = send_plain_task(&fx).await;
+    fx.end_task_run_completed(task_run_id, fx.period_14d_class)
+        .await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
+            &[&vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
+        )
+        .await
+        .expect("store a plain result");
+    let config = config_of(fx.pool.url());
+    let request = declared(&["plain_task"], &[]);
+    let accepting = empty_host();
+    let rejecting = host_with(StoredValueOwner::TaskOutcome(name("plain_task")), vec![]);
+    let ok = findings_of(&fx, &inputs_with(&request, &config, &accepting)).await;
+    assert!(
+        !ok.iter()
+            .any(|f| matches!(f, LiveFinding::StoredOutcomeTypeChanged { .. })),
+        "{ok:?}"
+    );
+    let changed = findings_of(&fx, &inputs_with(&request, &config, &rejecting)).await;
+    assert!(
+        changed
+            .iter()
+            .any(|f| matches!(f, LiveFinding::StoredOutcomeTypeChanged { .. })),
+        "{changed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_schedule_input_that_the_type_rejects_is_schedule_stored_input_does_not_fit() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut stored = own_registry();
+    stored.retention_classes = vec![task_retention()];
+    stored.code_schedules = vec![code_schedule("sched.input", task_retention())];
+    register(&harness, &stored).await;
+    let accepting = empty_host();
+    let rejecting = host_with(StoredValueOwner::ScheduleInput(name("sched.input")), vec![]);
+    for (host, expected) in [(&accepting, false), (&rejecting, true)] {
+        let inputs = LiveCheckInputs {
+            declared: &stored,
+            config: &config,
+            workload: WorkerWorkloadKind::WithWorkflows,
+            codec: None,
+            sample: DecodeSample::new(10).expect("a sample"),
+            separate_databases: &[],
+            host,
+            wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+        };
+        let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
+            .await
+            .expect("the live check runs");
+        let found = matches!(answer, LiveCheckAnswer::Problems(ref list)
+            if list.iter().any(|f| matches!(f, LiveFinding::ScheduleStoredInputDoesNotFit { .. })));
+        assert_eq!(found, expected);
+    }
+    harness.teardown().await;
+}
+
+fn child_graph(task: &str) -> GraphBlueprint {
+    let _ = task;
+    GraphBlueprint {
+        nodes: vec![GraphNodeSpec::child(
+            0,
+            "call",
+            GraphChildNodeSpec::new("wf.child"),
+            vec![],
+        )],
+        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+    }
+}
+
+#[tokio::test]
+async fn a_builder_that_gives_another_shape_for_a_pending_child_is_builder_with_pending_child_changed(
+) {
+    let mut harness = GraphTestHarness::default_harness().await;
+    harness.register_builder("wf.main", 1, |_| Ok(child_graph("same")));
+    harness.register_builder("wf.child", 1, |_| Ok(one_task_graph()));
+    harness.start_graph("wf.main", 1, b"{}").await;
+    let _built = harness.pump_one_wake_up(None).await;
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    let key = WorkflowCodeKey {
+        name: name("wf.main"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+    };
+    let same_builder: Arc<dyn GraphBuilder> =
+        Arc::new(|_ctx: &GraphBuildContext| Ok(child_graph("same")));
+    let other_builder: Arc<dyn GraphBuilder> =
+        Arc::new(|_ctx: &GraphBuildContext| Ok(one_task_graph()));
+    for (builder, expected) in [(same_builder, false), (other_builder, true)] {
+        let host = host_with(
+            StoredValueOwner::TaskOutcome(name("unused")),
+            vec![(key.clone(), builder)],
+        );
+        let inputs = LiveCheckInputs {
+            declared: &request,
+            config: &config,
+            workload: WorkerWorkloadKind::WithWorkflows,
+            codec: None,
+            sample: DecodeSample::new(10).expect("a sample"),
+            separate_databases: &[],
+            host: &host,
+            wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+        };
+        let answer = check_live(&harness.pool, StatementLog::Off, &inputs)
+            .await
+            .expect("the live check runs");
+        let found = matches!(answer, LiveCheckAnswer::Problems(ref list)
+            if list.iter().any(|f| matches!(f, LiveFinding::BuilderWithPendingChildChanged { .. })));
+        assert_eq!(found, expected);
+    }
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_separate_database_with_an_old_outbox_table_is_app_database_outbox_schema_old() {
+    let harness = GraphTestHarness::default_harness().await;
+    let app = TestDatabase::create_empty().await;
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    let connection = separate_connection("orders", app.url(), polling());
+    let client = crate::test_support::connect(app.url()).await;
+    client
+        .batch_execute(
+            "CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, \
+             queued_at timestamptz NOT NULL DEFAULT now(), kind smallint NOT NULL CHECK (kind BETWEEN 1 AND 5), \
+             payload bytea NOT NULL)",
+        )
+        .await
+        .expect("an old outbox table");
+    let old = run(
+        &harness,
+        &request,
+        &config,
+        None,
+        std::slice::from_ref(&connection),
+    )
+    .await;
+    assert!(
+        old.iter()
+            .any(|f| matches!(f, LiveFinding::AppOutboxSchemaOld { .. })),
+        "{old:?}"
+    );
+    client
+        .batch_execute("DROP TABLE public.horsies_app_outbox")
+        .await
+        .expect("drop");
+    ensure_app_outbox_schema(&connection.pool, &connection.outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let current = run(
+        &harness,
+        &request,
+        &config,
+        None,
+        std::slice::from_ref(&connection),
+    )
+    .await;
+    assert!(
+        !current
+            .iter()
+            .any(|f| matches!(f, LiveFinding::AppOutboxSchemaOld { .. })),
+        "{current:?}"
+    );
+    connection.pool.close();
+    app.drop().await;
+    harness.teardown().await;
+}
+
+#[test]
+fn every_live_finding_has_a_problem_with_a_live_code() {
+    use super::live_problems_of;
+    use crate::check::CheckOrigin;
+    let samples = [
+        LiveFinding::SynchronousReplicationOff,
+        LiveFinding::IdleTransactionTimeoutOff,
+        LiveFinding::ChildProcessExitNotSeen {
+            worker_id: 1,
+            child_pid: 2,
+        },
+        LiveFinding::TaskRunsWithoutLiveWorker {
+            worker_id: 1,
+            task_runs: 2,
+        },
+        LiveFinding::RegistryConflict(RegistryConflict::EndHookTargetMaximum { rows: 5 }),
+        LiveFinding::GraphBuilderRemoved {
+            workflow: "w".to_owned(),
+            version: 1,
+            unbuilt_runs: 2,
+        },
+        LiveFinding::ConnectionLimitUnreadable {
+            server: "s".to_owned(),
+            cause: "c".to_owned(),
+        },
+    ];
+    for finding in &samples {
+        assert_eq!(live_problems_of(finding).code.origin(), CheckOrigin::Live);
+    }
 }

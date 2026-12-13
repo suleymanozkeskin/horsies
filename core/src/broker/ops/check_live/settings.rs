@@ -1,0 +1,104 @@
+//! The checks of the live check that read the settings of the server of the
+//! horsies database: synchronous replication, the idle transaction timeout and
+//! the autovacuum naptime.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use super::{LiveFinding, WakeUpTimeLimit};
+use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::db::{CorePool, TypedStatement};
+
+/// The longest autovacuum naptime that the live check accepts.
+pub const AUTOVACUUM_NAPTIME_LIMIT: Duration = Duration::from_secs(1);
+
+static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
+    "check_live_server_settings",
+    "SELECT (SELECT setting FROM pg_settings WHERE name = 'synchronous_standby_names') \
+                AS standby_names, \
+            (SELECT setting::bigint FROM pg_settings \
+              WHERE name = 'idle_in_transaction_session_timeout') AS idle_timeout_ms, \
+            (SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_naptime') \
+                AS naptime_seconds",
+    &[],
+);
+
+/// The settings of the server that the live check judges, as the server
+/// reports them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ServerSettings {
+    /// `synchronous_standby_names`; empty: no synchronous standby.
+    pub standby_names: String,
+    /// `idle_in_transaction_session_timeout`; zero: off.
+    pub idle_timeout: Duration,
+    /// `autovacuum_naptime`.
+    pub naptime: Duration,
+}
+
+/// The findings that `settings` give, in the order: synchronous replication,
+/// idle timeout off, idle timeout not below the wake-up time limit, naptime.
+/// Pure.
+pub(super) fn findings_of_settings(
+    settings: &ServerSettings,
+    wake_up_time_limit: WakeUpTimeLimit,
+) -> Vec<LiveFinding> {
+    let mut findings = Vec::new();
+    if settings.standby_names.is_empty() {
+        findings.push(LiveFinding::SynchronousReplicationOff);
+    }
+    match (settings.idle_timeout.is_zero(), wake_up_time_limit) {
+        (true, _) => findings.push(LiveFinding::IdleTransactionTimeoutOff),
+        (false, WakeUpTimeLimit::OfWorker(limit)) if settings.idle_timeout >= limit => {
+            findings.push(LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
+                idle_timeout: settings.idle_timeout,
+                wake_up_time_limit: limit,
+            });
+        }
+        (false, WakeUpTimeLimit::OfWorker(_) | WakeUpTimeLimit::NoWorker) => {}
+    }
+    if settings.naptime > AUTOVACUUM_NAPTIME_LIMIT {
+        findings.push(LiveFinding::AutovacuumNaptimeAboveOneSecond {
+            naptime: settings.naptime,
+        });
+    }
+    findings
+}
+
+/// Reads the settings of the server of the horsies database.
+///
+/// Errors: [`BrokerError`] for a failed read or a row outside the statement.
+pub(super) async fn read_server_settings(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<ServerSettings, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &SERVER_SETTINGS, deadline).await?;
+    let rows = query_on(&mut conn, log, &SERVER_SETTINGS.bind().finish(), deadline).await?;
+    let row = one_row(rows, &SERVER_SETTINGS)?;
+    let idle_ms: i64 = column(&row, &SERVER_SETTINGS, "idle_timeout_ms")?;
+    let naptime_s: i64 = column(&row, &SERVER_SETTINGS, "naptime_seconds")?;
+    Ok(ServerSettings {
+        standby_names: column(&row, &SERVER_SETTINGS, "standby_names")?,
+        idle_timeout: Duration::from_millis(idle_ms.unsigned_abs()),
+        naptime: Duration::from_secs(naptime_s.unsigned_abs()),
+    })
+}
+
+/// The findings of the server settings.
+pub(super) async fn setting_findings(
+    pool: &CorePool,
+    log: StatementLog,
+    wake_up_time_limit: WakeUpTimeLimit,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let settings = read_server_settings(pool, log).await?;
+    Ok(findings_of_settings(&settings, wake_up_time_limit))
+}

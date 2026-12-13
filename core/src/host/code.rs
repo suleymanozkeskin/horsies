@@ -185,6 +185,16 @@ impl WorkflowCode {
         }
     }
 
+    /// The name and version of every registered durable body and graph
+    /// builder: durable bodies first, then graphs, each in order.
+    pub fn registered_versions(&self) -> Vec<(&str, i16)> {
+        let durable = self
+            .durable
+            .keys()
+            .map(|key| (key.name.as_str(), key.version.get()));
+        durable.chain(self.graphs.versions()).collect()
+    }
+
     /// The durable body of `key`, when it has one.
     pub fn durable_body(&self, key: &WorkflowCodeKey) -> Option<Arc<dyn DurableBody>> {
         self.durable.get(key).map(Arc::clone)
@@ -240,6 +250,11 @@ impl AppCode {
     /// The body of the database step `name`, when it has one.
     pub fn database_step(&self, name: &RegisteredName) -> Option<Arc<dyn DatabaseStepBody>> {
         self.database_steps.get(name).map(Arc::clone)
+    }
+
+    /// The name of every database step that has a body, in order.
+    pub fn database_step_names(&self) -> impl Iterator<Item = &RegisteredName> {
+        self.database_steps.keys()
     }
 
     /// The code of the workflows.

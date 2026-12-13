@@ -10,13 +10,14 @@
     clippy::unused_result_ok
 )]
 
-use super::{CheckLiveError, LiveCheckInputs, LiveFinding};
+use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{read_worker_facts, WorkerFacts, WorkerStateOfRow};
 use crate::broker::outbox::{verify_separate_app_database, OutboxError};
 use crate::core::config::worker_profile::checked_worker_profiles;
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH};
-use crate::db::{CorePool, TypedStatement};
+use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::worker::connection_fit::{
     connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
     ServerAddress, ServerConnectionFit,
@@ -67,7 +68,7 @@ async fn outbox_findings(
             verify_separate_app_database(pool, &connected.pool, &connected.outbox, log).await;
         let database = connected.database.clone();
         match verified {
-            Ok(()) => {}
+            Ok(()) => findings.extend(outbox_schema_finding(connected, log).await),
             Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }) => {
                 findings.push(LiveFinding::SeparateDatabaseIsHorsiesDatabase { database });
             }
@@ -81,6 +82,103 @@ async fn outbox_findings(
         }
     }
     findings
+}
+
+/// The columns of the outbox table of this build, in order.
+const OUTBOX_COLUMNS: &str = "command_id,queued_at,kind,payload";
+
+/// The definition of the check of the call kinds, as the server prints it.
+const OUTBOX_KIND_CHECK: &str = "CHECK (((kind >= 1) AND (kind <= 8)))";
+
+/// The definition of the check of the payload size, as the server prints it.
+const OUTBOX_PAYLOAD_CHECK: &str =
+    "CHECK (((octet_length(payload) >= 1) AND (octet_length(payload) <= 269484032)))";
+
+/// What an outbox table of this build must be, read in one statement.
+fn outbox_schema_statement() -> TypedStatement {
+    TypedStatement::with_text(
+        "check_live_outbox_schema",
+        "SELECT (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a \
+                 WHERE a.attrelid = to_regclass($1::text) AND a.attnum > 0 \
+                   AND NOT a.attisdropped) AS columns, \
+                (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+                 WHERE c.conrelid = to_regclass($1::text) \
+                   AND c.conname = 'horsies_app_outbox_kind_known') AS kind_check, \
+                (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+                 WHERE c.conrelid = to_regclass($1::text) \
+                   AND c.conname = 'horsies_app_outbox_payload_length') AS payload_check"
+            .to_owned(),
+        &[ParameterType::Text],
+    )
+}
+
+/// What differs between the stored outbox table and the table of this build,
+/// in the order: columns, call kinds, payload size. Pure.
+fn outbox_schema_difference(
+    columns: Option<&str>,
+    kind_check: Option<&str>,
+    payload_check: Option<&str>,
+) -> Option<String> {
+    let differences: Vec<String> = [
+        ("columns", OUTBOX_COLUMNS, columns),
+        ("call kind check", OUTBOX_KIND_CHECK, kind_check),
+        ("payload size check", OUTBOX_PAYLOAD_CHECK, payload_check),
+    ]
+    .into_iter()
+    .filter(|(_, expected, found)| *found != Some(*expected))
+    .map(|(what, expected, found)| format!("{what}: expected {expected}, found {found:?}"))
+    .collect();
+    match differences.is_empty() {
+        true => None,
+        false => Some(differences.join("; ")),
+    }
+}
+
+/// The columns and the two checks of the outbox table, as the server holds them.
+type OutboxSchemaFacts = (Option<String>, Option<String>, Option<String>);
+
+async fn read_outbox_schema(
+    connected: &SeparateAppDatabaseConnection,
+    log: StatementLog,
+) -> Result<OutboxSchemaFacts, BrokerError> {
+    let statement = outbox_schema_statement();
+    let table = format!("{}.horsies_app_outbox", connected.outbox.schema().quoted());
+    let deadline = connected.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&connected.pool, &statement, deadline).await?;
+    let rows = query_on(
+        &mut conn,
+        log,
+        &statement.bind().value(&table).finish(),
+        deadline,
+    )
+    .await?;
+    let row = one_row(rows, &statement)?;
+    Ok((
+        column(&row, &statement, "columns")?,
+        column(&row, &statement, "kind_check")?,
+        column(&row, &statement, "payload_check")?,
+    ))
+}
+
+/// The finding for a separate app database whose outbox table is not the table
+/// of this build; a failed read is an unreadable database.
+async fn outbox_schema_finding(
+    connected: &SeparateAppDatabaseConnection,
+    log: StatementLog,
+) -> Option<LiveFinding> {
+    let database = connected.database.clone();
+    match read_outbox_schema(connected, log).await {
+        Ok((columns, kind_check, payload_check)) => outbox_schema_difference(
+            columns.as_deref(),
+            kind_check.as_deref(),
+            payload_check.as_deref(),
+        )
+        .map(|detail| LiveFinding::AppOutboxSchemaOld { database, detail }),
+        Err(cause) => Some(LiveFinding::AppDatabaseUnreadable {
+            database,
+            cause: cause.to_string(),
+        }),
+    }
 }
 
 /// The connection budget of each profile on each server that it reaches: the
@@ -112,14 +210,10 @@ async fn connection_findings(
         };
     let profiles = match checked_worker_profiles(&inputs.config.worker_profiles) {
         Ok(profiles) => profiles,
-        Err(refusals) => {
-            return refusals
-                .iter()
-                .map(|refusal| LiveFinding::WorkerProfileRefused {
-                    cause: refusal.to_string(),
-                })
-                .collect()
-        }
+        Err(refusals) => panic!(
+            "the worker profiles passed the check of the client and the live check refuses them: \
+             {refusals:?}"
+        ),
     };
     let mut findings = Vec::new();
     for (name, profile) in &profiles {

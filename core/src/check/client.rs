@@ -1,0 +1,116 @@
+//! The two entries of the static check: `check_definitions`, which reads the
+//! definitions, and `check_client`, which also reads the config and is the
+//! only builder of a [`CheckedClient`].
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::client_family::ClientFamily;
+use crate::check::merge::merge_problems;
+use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
+use crate::check::{
+    BuiltBlueprint, CheckPassed, CheckProblem, CheckedClient, ClientInputs, InvalidConfig,
+    ProblemList,
+};
+use crate::client::ClientConfig;
+use crate::host::AppCode;
+use crate::worker::from_manifest::AppDefinitions;
+
+/// What `check_definitions` reads.
+pub struct DefinitionInputs<'a> {
+    pub family: ClientFamily,
+    pub definitions: &'a AppDefinitions,
+    pub code: &'a AppCode,
+    /// The graphs that the builders gave for their check inputs.
+    pub blueprints: &'a [BuiltBlueprint],
+    /// The problems of the checks that only the host can run.
+    pub host_problems: &'a [CheckProblem],
+}
+
+/// The invalid answer of `problems`, or none when the list is empty. The list
+/// keeps its first problems when it is above the bound of a check.
+fn invalid_config_of(problems: Vec<CheckProblem>) -> Option<InvalidConfig> {
+    ProblemList::first_of(problems)
+        .ok()
+        .map(|(list, _omitted)| InvalidConfig { problems: list })
+}
+
+fn count_of(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Checks the definitions without the config: the static rules of the core and
+/// the problems that the host passes in.
+///
+/// Pure. Reads no file, no variable and no database.
+///
+/// Errors: [`InvalidConfig`] with every problem, in the order of
+/// [`merge_problems`].
+///
+/// # Panics
+///
+/// When a blueprint has a structure that no builder of a client makes.
+pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, InvalidConfig> {
+    let core = definition_problems(&DefinitionsUnderCheck {
+        family: input.family,
+        definitions: input.definitions,
+        code: input.code,
+        blueprints: input.blueprints,
+    });
+    let merged = merge_problems(core, input.host_problems.to_vec());
+    match invalid_config_of(merged) {
+        Some(invalid) => Err(invalid),
+        None => Ok(CheckPassed {
+            definitions: count_of(
+                input.definitions.tasks.len()
+                    + input.definitions.workflow_versions.len()
+                    + input.definitions.code_schedules.len(),
+            ),
+            builders_run: count_of(input.blueprints.len()),
+        }),
+    }
+}
+
+/// Checks the config and the definitions of a client, and builds the checked
+/// inputs that `create` takes. It is the only builder of a [`CheckedClient`].
+///
+/// Pure. Reads no file, no variable and no database.
+///
+/// Errors: [`InvalidConfig`] with the problems of the config, of the
+/// definitions and of the host, in the order of [`merge_problems`].
+///
+/// # Panics
+///
+/// When a blueprint has a structure that no builder of a client makes.
+pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig> {
+    let ClientInputs {
+        family,
+        config,
+        definitions,
+        code,
+        host_problems,
+        blueprints,
+    } = inputs;
+    let (connect, mut problems) = config_problems(&config, &definitions);
+    problems.extend(definition_problems(&DefinitionsUnderCheck {
+        family,
+        definitions: &definitions,
+        code: &code,
+        blueprints: &blueprints,
+    }));
+    let merged = merge_problems(problems, host_problems);
+    if let Some(invalid) = invalid_config_of(merged) {
+        return Err(invalid);
+    }
+    let Some(connect) = connect else {
+        panic!("the database settings parse when the check found no problem");
+    };
+    let checked = ClientConfig::of_checked(config, connect);
+    Ok(CheckedClient::new(family, checked, definitions, code))
+}

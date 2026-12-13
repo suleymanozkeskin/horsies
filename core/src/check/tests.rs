@@ -87,3 +87,47 @@ fn the_four_new_live_check_codes_of_the_live_check_are_members() {
         assert!(found, "{text}");
     }
 }
+
+#[test]
+fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
+    use crate::catalog::CodeEnum;
+    let all = CheckProblemCode::VARIANTS;
+    assert_eq!(all.len(), 121);
+    let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
+    assert_eq!(count(CheckOrigin::CoreStatic), 64);
+    assert_eq!(count(CheckOrigin::Client), 26);
+    // 27 live codes of the first design and the 4 codes of the live check that were added.
+    assert_eq!(count(CheckOrigin::Live), 31);
+    assert_eq!(
+        count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),
+        all.len()
+    );
+    let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
+    wire.sort_unstable();
+    wire.dedup();
+    assert_eq!(wire.len(), 121);
+}
+
+fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {
+    CheckProblem::new(code, CheckSeverity::Problem, subject, "d")
+}
+
+#[test]
+fn merged_problems_have_one_order_whatever_the_order_of_the_host_problems() {
+    let core = vec![host_problem(CheckProblemCode::NameInvalid, "b")];
+    let first = host_problem(CheckProblemCode::NodeInputTypeMismatch, "x");
+    let second = host_problem(CheckProblemCode::AppImportRaised, "y");
+    let one = merge_problems(core.clone(), vec![first.clone(), second.clone()]);
+    let other = merge_problems(core, vec![second, first]);
+    assert_eq!(one, other);
+    assert_eq!(one.len(), 3);
+}
+
+#[test]
+fn the_same_problem_found_twice_is_listed_once() {
+    let problem = host_problem(CheckProblemCode::NameInvalid, "b");
+    assert_eq!(
+        merge_problems(vec![problem.clone()], vec![problem]).len(),
+        1
+    );
+}

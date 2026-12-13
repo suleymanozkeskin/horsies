@@ -14,7 +14,8 @@
 use uuid::Uuid;
 
 use super::{
-    DecodeSample, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM, OPEN_RUN_COUNT_MAXIMUM,
+    bound, count_of, DecodeSample, LiveFinding, TaskReference, FINDINGS_PER_CHECK_MAXIMUM,
+    OPEN_RUN_COUNT_MAXIMUM,
 };
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
@@ -146,14 +147,6 @@ static RESULT_SAMPLE: TypedStatement = TypedStatement::new(
      LIMIT $1::bigint",
     &[ParameterType::Int8],
 );
-
-fn bound(count: usize) -> i64 {
-    i64::try_from(count).unwrap_or_else(|_| panic!("the bound {count} passes i64"))
-}
-
-fn count_of(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(0)
-}
 
 /// The findings of the registry checks, in the order of the checks.
 pub(super) async fn registry_findings(

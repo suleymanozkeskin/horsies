@@ -745,6 +745,17 @@ impl GraphBuilderRegistry {
         self.register(workflow_name, version, Arc::new(builder))
     }
 
+    /// The `(workflow_name, version)` of every registered builder, in order.
+    pub fn versions(&self) -> Vec<(&str, i16)> {
+        let mut keys: Vec<(&str, i16)> = self
+            .builders
+            .keys()
+            .map(|(name, version)| (name.as_str(), *version))
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// Looks up the builder for `(workflow_name, version)`.
     pub fn get(&self, workflow_name: &str, version: i16) -> Option<Arc<dyn GraphBuilder>> {
         self.builders
