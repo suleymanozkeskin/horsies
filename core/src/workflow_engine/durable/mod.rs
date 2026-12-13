@@ -35,6 +35,7 @@ mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
 pub mod inline_step;
+pub mod invalid_call;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 mod origin;
@@ -103,6 +104,7 @@ pub use inline_step::{
     InlineAttemptFacts, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
     InlineStepRequest, LostInlineRecoveryReport,
 };
+pub use invalid_call::{InvalidDurableCall, V9Code};
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub use replay::{
