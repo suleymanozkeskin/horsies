@@ -829,6 +829,42 @@ async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_li
     database.drop().await;
 }
 
+/// Every statement that an app connect runs is logged (the statement log
+/// of the config), and none of them writes: the app runs reads and the lock
+/// wait of its admission only.
+#[tokio::test]
+async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
+    let database = TestDatabase::create().await;
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let mut config = small_config(database.url());
+    config.echo = true;
+
+    let connection = connect_process(
+        &inputs_of(config, PoolProfile::Producer),
+        ClientFamily::Rust,
+        ConnectingProcess::App,
+    )
+    .await
+    .expect("the app connects");
+
+    let statements: Vec<String> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .map(|event| event.message)
+        .collect();
+    assert!(!statements.is_empty(), "the statement log is on");
+    for sql in &statements {
+        let words = sql.to_ascii_uppercase();
+        for writing in ["CREATE ", "INSERT ", "UPDATE ", "DELETE ", "ALTER ", "DROP "] {
+            assert!(!words.contains(writing), "{sql}");
+        }
+    }
+    let _closed = connection.close().await;
+    database.drop().await;
+}
+
 /// An app handle on a database whose chain holds a version above this
 /// build's newest is refused as newer, not retryable, and writes nothing.
 #[tokio::test]
