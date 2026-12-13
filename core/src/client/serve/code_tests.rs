@@ -120,7 +120,7 @@ async fn a_custom_queue_with_a_cap_of_zero_is_refused_with_its_own_code() {
 
 /// A session URL on another database never receives the `NOTIFY` of the main
 /// URL: it keeps no session state for the worker.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code() {
     let main = TestDatabase::create().await;
     let session = TestDatabase::create_empty().await;
@@ -130,7 +130,12 @@ async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code(
     config.max_overflow = 0;
     config.pool_timeout_seconds = 5;
 
-    let refused = serve_refused_on(config, empty_definitions(), |_| {}).await;
+    let session_url = session.url().to_owned();
+    let refused = serve_refused_on(config, empty_definitions(), |document| {
+        document["database"]["pgbouncer_transaction_mode"] = json!(true);
+        document["database"]["session_database"] = json!({"kind": "SEPARATE", "url": session_url});
+    })
+    .await;
 
     assert_deploy(&refused, DeployCode::SessionUrlKeepsNoSessionState);
     main.drop().await;
