@@ -43,6 +43,9 @@ pub use trace_link::{
 mod tests;
 
 #[cfg(test)]
+mod action_tests;
+
+#[cfg(test)]
 mod db_tests;
 
 #[cfg(test)]
