@@ -415,6 +415,7 @@ fn route_frame(
             | ParentFrame::CancelRun { .. }
             | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)
+            | ParentFrame::AttemptReply(_)
             | ParentFrame::WorkerEndedSpan(_)
             | ParentFrame::Stop),
         ) => return FrameRoute::Held(Box::new(other)),

@@ -116,6 +116,12 @@ pub(crate) enum ConnectedScope {
         pools: Arc<OpenPools>,
         log: StatementLog,
     },
+    /// The pools of the worker parent: the attempt calls that the children
+    /// relay run here. No listener: only no-wait operations run here.
+    WorkerParent {
+        pools: Arc<OpenPools>,
+        log: StatementLog,
+    },
 }
 
 /// The listener that a waiting operation subscribes on.
@@ -168,7 +174,8 @@ impl Connected {
     pub(crate) fn open_pools(&self) -> Result<Arc<OpenPools>, PoolSettingsError> {
         match &self.scope {
             ConnectedScope::Client(connection) => connection.core().pools(),
-            ConnectedScope::WakeUpChild { pools, .. } => Ok(Arc::clone(pools)),
+            ConnectedScope::WakeUpChild { pools, .. }
+            | ConnectedScope::WorkerParent { pools, .. } => Ok(Arc::clone(pools)),
         }
     }
 
@@ -176,7 +183,9 @@ impl Connected {
     pub(crate) fn statement_log(&self) -> StatementLog {
         match &self.scope {
             ConnectedScope::Client(connection) => connection.statement_log(),
-            ConnectedScope::WakeUpChild { log, .. } => *log,
+            ConnectedScope::WakeUpChild { log, .. } | ConnectedScope::WorkerParent { log, .. } => {
+                *log
+            }
         }
     }
 
@@ -184,7 +193,9 @@ impl Connected {
     pub(crate) fn listener(&self) -> ListenerAccess<'_> {
         match &self.scope {
             ConnectedScope::Client(connection) => ListenerAccess::Listener(connection.listener()),
-            ConnectedScope::WakeUpChild { .. } => ListenerAccess::NoListener,
+            ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => {
+                ListenerAccess::NoListener
+            }
         }
     }
 
@@ -221,7 +232,9 @@ impl Connected {
             ConnectedScope::Client(connection) => {
                 OwnPoolsClosed::Closed(connection.core().close().await)
             }
-            ConnectedScope::WakeUpChild { .. } => OwnPoolsClosed::NoneOwned,
+            ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => {
+                OwnPoolsClosed::NoneOwned
+            }
         }
     }
 }

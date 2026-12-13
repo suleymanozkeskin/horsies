@@ -23,8 +23,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_for_test_url;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{
-    AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, LostReplyArm,
-    RecoveryFailure, RecoveryFuture, TestFaultHooks,
+    AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, HeldFence,
+    LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
 use crate::core::history::rerun::{CallerResult, CallerStatement, CallerTransaction, SqlStateOf};
 use crate::core::lifecycle::AttemptFence;
@@ -495,7 +495,7 @@ async fn a_crash_in_the_callers_transaction_recovers_and_fails_the_caller_transa
 async fn an_attempt_runs_a_no_wait_operation_with_its_own_fence_as_the_origin() {
     let fence = AttemptFence::new(Uuid::nil(), 3, 1, 1).expect("a valid fence");
     let attempt = AttemptHandle::direct(
-        CallOrigin::Attempt(fence),
+        CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         Arc::new(connected()),
         FaultSeam::Production,
     );
@@ -505,11 +505,16 @@ async fn an_attempt_runs_a_no_wait_operation_with_its_own_fence_as_the_origin() 
     assert_eq!(
         *modes.lock().unwrap_or_else(PoisonError::into_inner),
         vec![CallMode {
-            origin: CallOrigin::Attempt(fence),
+            origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
             copy: CallCopy::First
         }]
     );
-    assert_eq!(attempt.fence(), CallOrigin::Attempt(fence));
+    assert_eq!(
+        attempt.fence(),
+        HeldFence::Here(CallOrigin::Attempt(
+            crate::operations::QueuedAttempt::of_own_root(fence)
+        ))
+    );
 }
 
 #[tokio::test]

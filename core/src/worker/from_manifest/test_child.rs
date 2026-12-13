@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{SegmentStepLimit, TEST_DURABLE_SEGMENT_STEPS};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
@@ -34,10 +33,9 @@ use crate::host::{
 use crate::process_exit::ProcessExit;
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
-    child_mode, run_child_host, test_producer_manifest, BodyScope, ChildApp, ChildHostFacts,
-    ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
-    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreWatch,
-    CHILD_MODE_ARGUMENT,
+    child_mode, run_child_host, BodyScope, ChildApp, ChildHostFacts, ChildLogSetup, ChildMode,
+    ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet, EventLoopWatch,
+    HandlerChildApp, HandlerError, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::from_manifest::AppCodec;
@@ -245,6 +243,7 @@ fn test_app() -> ChildApp {
         .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
         .expect("the graph registers");
     loss_bodies::register(&mut registry, &mut workflows);
+    relay_bodies::register(&mut registry);
     timer_bodies::register(&mut registry, &mut workflows);
     segment_bodies::register(&mut registry, &mut workflows);
     let code = AppCode::new(AppCodeParts {
@@ -259,9 +258,7 @@ fn test_app() -> ChildApp {
         code,
         host: ChildHostFacts {
             hostname: "core-test-child".to_owned(),
-            producer_manifest: test_producer_manifest(),
             log_setup: ChildLogSetup::NoSetup,
-            family: ClientFamily::Rust,
             body_scope: BodyScope::NoScope,
             handler_child: HandlerChildApp {
                 handlers: recording_handlers(),

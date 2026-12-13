@@ -1,8 +1,9 @@
 //! How a durable body ends, and the one rule that decides what the end means.
 //!
 //! A host gives one fact: how its body ended ([`HostBodyEnd`]). The core knows
-//! the seal of the context ([`BodySeal`]): open, armed with a suspend, or
-//! sealed by a stop. [`settle_by_seal`] is the one rule over both.
+//! the seal of the context ([`BodySeal`]): open, armed with a suspend, sealed
+//! by a stop, or sealed by a failure that ends the wake-up
+//! ([`EndingFailure`]). [`settle_by_seal`] is the one rule over both.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,7 +15,9 @@
 )]
 
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
-use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableSuspendSignal};
+use crate::workflow_engine::durable::{
+    DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, MoveDifference,
+};
 use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail};
 
 /// The private token of a blocking body's suspend. A client library unwinds
@@ -39,6 +42,78 @@ pub enum HostBodyEnd {
     },
 }
 
+/// A failure of a context call that ends the wake-up whatever the body does
+/// next: the body sees it as the reply of its call, and a body that returns,
+/// raises, or stays pending afterwards does not change it. The first such
+/// failure of a wake-up is kept in the seal.
+///
+/// `Broker` failures are not here: a [`BrokerError`](crate::broker::BrokerError)
+/// has no copy to keep, and its end is the engine's retry of the wake-up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndingFailure {
+    /// The wake-up claim fence was lost.
+    LostClaim,
+    /// The workflow run or its retention leaf no longer exists.
+    RunAbsent,
+    /// A recorded call to another run is deferred to the next wake-up.
+    CallDeferred {
+        step_seq: i32,
+        cause: DeferredCallCause,
+    },
+    /// The run is quarantined with this detail.
+    Quarantine(QuarantineDetail),
+    /// The replay of a pending version differs from the recorded steps.
+    VersionMoveRefused(MoveDifference),
+    /// Another version move committed during the replay.
+    VersionMoveSuperseded,
+}
+
+impl EndingFailure {
+    /// The failure that `error` is, when it ends the wake-up and a seal can
+    /// keep it. The two errors that the seal keeps in other forms
+    /// (`Suspend`, a swallowed suspend, the time limit) and the errors that
+    /// the body handles (`NewSegment`, `WorkflowFailed`, `InvalidCall`) are
+    /// not failures of this kind. Pure.
+    pub fn of_error(error: &DurableBodyError) -> Option<Self> {
+        match error {
+            DurableBodyError::LostClaim => Some(Self::LostClaim),
+            DurableBodyError::RunAbsent => Some(Self::RunAbsent),
+            DurableBodyError::CallDeferred { step_seq, cause } => Some(Self::CallDeferred {
+                step_seq: *step_seq,
+                cause: *cause,
+            }),
+            DurableBodyError::Quarantine(QuarantineDetail::DurableSuspendSwallowed { .. }) => None,
+            DurableBodyError::Quarantine(detail) => Some(Self::Quarantine(detail.clone())),
+            DurableBodyError::VersionMoveRefused(difference) => {
+                Some(Self::VersionMoveRefused(*difference))
+            }
+            DurableBodyError::VersionMoveSuperseded => Some(Self::VersionMoveSuperseded),
+            DurableBodyError::Suspend(_)
+            | DurableBodyError::NewSegment(_)
+            | DurableBodyError::WorkflowFailed { .. }
+            | DurableBodyError::InvalidCall(_)
+            | DurableBodyError::WakeUpTimeLimit { .. }
+            | DurableBodyError::Broker(_) => None,
+        }
+    }
+
+    /// The error that the engine ends the wake-up with. Pure.
+    pub fn into_error(self) -> DurableBodyError {
+        match self {
+            Self::LostClaim => DurableBodyError::LostClaim,
+            Self::RunAbsent => DurableBodyError::RunAbsent,
+            Self::CallDeferred { step_seq, cause } => {
+                DurableBodyError::CallDeferred { step_seq, cause }
+            }
+            Self::Quarantine(detail) => DurableBodyError::Quarantine(detail),
+            Self::VersionMoveRefused(difference) => {
+                DurableBodyError::VersionMoveRefused(difference)
+            }
+            Self::VersionMoveSuperseded => DurableBodyError::VersionMoveSuperseded,
+        }
+    }
+}
+
 /// What the core knows of the context when the body ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BodySeal {
@@ -52,9 +127,13 @@ pub enum BodySeal {
     },
     /// A stop (the time limit or a cancel) sealed the context at `step_seq`.
     Stopped { step_seq: i32 },
+    /// A call failed in a way that ends the wake-up: the end of the body does
+    /// not matter, and the wake-up ends with this failure.
+    Failed(EndingFailure),
 }
 
-/// The meaning of a body end over a seal. Exhaustive: nine cells.
+/// The meaning of a body end over a seal. Exhaustive: twelve cells, the
+/// three ends over a failure that ends the wake-up giving that failure.
 ///
 /// A [`HostBodyEnd::Suspended`] over an open seal is the defect
 /// `SuspendTokenWithoutSuspend`: the token is private to the client library,
@@ -65,6 +144,7 @@ pub fn settle_by_seal(
     seal: BodySeal,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     match (end, seal) {
+        (_, BodySeal::Failed(failure)) => Err(failure.into_error()),
         (HostBodyEnd::Returned(result), BodySeal::Open) => Ok(result),
         (
             HostBodyEnd::Returned(_) | HostBodyEnd::Raised { .. },

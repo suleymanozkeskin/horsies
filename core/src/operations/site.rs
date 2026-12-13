@@ -15,6 +15,7 @@ use crate::core::lifecycle::AttemptFence;
 use crate::operations::CallName;
 use crate::refusal::ids::{BoundedRunIds, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::WakeUpFence;
+use uuid::Uuid;
 
 /// The fence of an inline step of a workflow wake-up: the fence of the wake-up
 /// that runs the step and the two runs that the step names.
@@ -28,13 +29,33 @@ pub struct InlineStepFence {
     pub step_task_run: TaskRunId,
 }
 
+/// A queued attempt: the fence of its claim and the codec root of its run
+/// tree ([`crate::core::value_codec::value_tree_root`]). The attempt carries
+/// the root, so a publish or an output chunk reads no statement for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueuedAttempt {
+    pub fence: AttemptFence,
+    pub tree_root: Uuid,
+}
+
+impl QueuedAttempt {
+    /// The attempt of a run that is its own tree root: a task that a send
+    /// started with no workflow and no rerun chain.
+    pub fn of_own_root(fence: AttemptFence) -> Self {
+        Self {
+            fence,
+            tree_root: fence.task_run_id,
+        }
+    }
+}
+
 /// Who makes a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOrigin {
     /// The app: no run is the caller.
     App,
     /// The body of a queued attempt, fenced by its claim.
-    Attempt(AttemptFence),
+    Attempt(QueuedAttempt),
     /// An inline step of a wake-up, fenced by the wake-up.
     InlineStep(InlineStepFence),
 }

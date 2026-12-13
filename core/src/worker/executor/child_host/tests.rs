@@ -795,6 +795,7 @@ fn child_exit_probe() {
             4,
             exit.clone(),
             super::link::LeaseIntake::HandOnAll,
+            super::relay::ReplyIntake::NotServed,
         )
         .expect("the control thread starts")
     };

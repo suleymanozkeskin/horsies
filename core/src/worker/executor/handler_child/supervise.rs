@@ -32,6 +32,7 @@ use crate::telemetry::labels::EventDropCause;
 use crate::telemetry::worker::{EventBatch, EventQueue};
 use crate::worker::executor::slots::booting::{boot_attempt, BootAttempt, BootTarget};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
+use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
     slot_down_delay, BootEnd, BootFailure, CauseKind, ChildLost, ChildSource, MailboxBound,
     SpawnerHandle,
@@ -63,6 +64,7 @@ impl Supervision {
             ready_bound: self.config.bounds.ready,
             stop: &self.stop.token,
             notices: NoticeRoute::Dropped,
+            attempts: AttemptRoute::NotServed,
         }
     }
 

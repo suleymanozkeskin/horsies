@@ -1662,7 +1662,7 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
                 retention_class_id: class_id,
                 value_name_id,
                 value: b"{\"pct\":50}".to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
                 stored_value_limit: None,
             },
             None,
@@ -1798,7 +1798,7 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
                 retention_class_id: class_id,
                 seq: 1,
                 data: b"chunk-one".to_vec(),
-                codec_root: None,
+                codec_root: fence.task_run_id,
             },
             None,
         )

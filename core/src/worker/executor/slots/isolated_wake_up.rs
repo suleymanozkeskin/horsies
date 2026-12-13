@@ -493,6 +493,7 @@ async fn end_of_frame(
         | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
+        | ChildFrame::AttemptCall(_)
         | ChildFrame::HandlerStats(_)) => other,
     };
     frame_out_of_turn(channel, key, &out_of_turn, answer).await

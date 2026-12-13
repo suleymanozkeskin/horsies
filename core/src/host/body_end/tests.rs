@@ -1,11 +1,11 @@
-//! The nine cells of the rule of a body end, over each seal.
+//! The twelve cells of the rule of a body end, over each seal.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
 use crate::catalog::QuarantineReason;
 use crate::refusal::DefectCause;
-use crate::workflow_engine::durable::DurableSuspendReason;
+use crate::workflow_engine::durable::{DeferredCallCause, DurableSuspendReason};
 
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {
@@ -158,4 +158,66 @@ fn a_raised_error_over_an_open_cursor_quarantines_as_code_raised() {
         }
         other => panic!("a raised error quarantines: {other:?}"),
     }
+}
+
+fn every_end() -> Vec<HostBodyEnd> {
+    vec![
+        HostBodyEnd::Returned(completed()),
+        HostBodyEnd::Suspended,
+        raised(),
+    ]
+}
+
+/// A failure that ends the wake-up gives that failure for each end of the
+/// body: a lost claim is never read as a completed run, a suspend or a
+/// raised error.
+#[test]
+fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() {
+    let failures = [
+        EndingFailure::LostClaim,
+        EndingFailure::RunAbsent,
+        EndingFailure::CallDeferred {
+            step_seq: 3,
+            cause: DeferredCallCause::KeyMovedDuringCall { tries: 2 },
+        },
+        EndingFailure::Quarantine(QuarantineDetail::code_raised(
+            CodePlace::DurableFunctionBody,
+            "the body raised",
+        )),
+        EndingFailure::VersionMoveSuperseded,
+    ];
+    for failure in failures {
+        for end in every_end() {
+            let settled = settle_by_seal(end.clone(), BodySeal::Failed(failure.clone()));
+            let Err(error) = settled else {
+                panic!("{failure:?} over {end:?} must fail");
+            };
+            assert_eq!(EndingFailure::of_error(&error), Some(failure.clone()));
+        }
+    }
+}
+
+#[test]
+fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
+    assert_eq!(
+        EndingFailure::of_error(&DurableBodyError::LostClaim),
+        Some(EndingFailure::LostClaim)
+    );
+    assert_eq!(
+        EndingFailure::of_error(&DurableBodyError::RunAbsent),
+        Some(EndingFailure::RunAbsent)
+    );
+    assert_eq!(
+        EndingFailure::of_error(&DurableBodyError::Quarantine(swallowed_by_return_detail())),
+        None,
+        "a swallowed suspend is kept as a swallow, not as a failure"
+    );
+    assert_eq!(
+        EndingFailure::of_error(&DurableBodyError::InvalidCall("x".to_owned())),
+        None
+    );
+    assert_eq!(
+        EndingFailure::of_error(&DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
+        None
+    );
 }

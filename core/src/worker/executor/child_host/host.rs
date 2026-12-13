@@ -21,7 +21,7 @@ use super::link::{
     read_frame, start_control_thread, write_frame, FrameWriter, LeaseIntake, ReadEnd,
 };
 use super::panic::{install_panic_hook, CatchPanic};
-use super::producer::{publish_child_producer, task_send_manifest, task_send_pool_of};
+use super::relay::{ChildRelay, ReplyIntake};
 use super::role::mark_process_runs_task_bodies;
 use super::rss::read_rss;
 use super::run::HostContext;
@@ -31,11 +31,10 @@ use super::seats::{
     SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
-use crate::broker::client_family::ClientFamily;
 use crate::core::config::{PostgresConfig, SessionDatabase};
 use crate::db::KeptOpen;
 use crate::host::AppCode;
-use crate::manifest::{PoolRecycle, ProducerManifest};
+use crate::manifest::PoolRecycle;
 use crate::process_exit::ProcessExit;
 use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
@@ -84,20 +83,13 @@ pub struct ChildApp {
     pub host: ChildHostFacts,
 }
 
-/// The facts of the host program of a child: what it is called, which
-/// client it is and how it ends the process. None of them is code of the app.
+/// The facts of the host program of a child: what it is called and how it
+/// ends the process. None of them is code of the app.
 pub struct ChildHostFacts {
     /// The host name written with each start.
     pub hostname: String,
-    /// The app's producer manifest. Task code in the child sends through a
-    /// handle of it whose pool is the `task_send_pool` of the child's kind
-    /// ([`super::child_producer`]).
-    pub producer_manifest: ProducerManifest,
     /// What the child does with the log level of its init frame.
     pub log_setup: ChildLogSetup,
-    /// The client family of the binary: the child's broker writes as it and
-    /// checks it before its first write.
-    pub family: ClientFamily,
     /// What the child does around each task body: nothing, or the span that
     /// the client opens for the run ([`super::BodySpans`]).
     pub body_scope: BodyScope,
@@ -357,6 +349,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
             | ParentFrame::CancelRun { .. }
             | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)
+            | ParentFrame::AttemptReply(_)
             | ParentFrame::WorkerEndedSpan(_)
             | ParentFrame::Stop,
         ) => {
@@ -725,6 +718,7 @@ fn start_threads(
 ) -> Result<
     (
         FrameWriter,
+        ChildRelay,
         Serving,
         tokio::sync::mpsc::Receiver<ParentFrame>,
     ),
@@ -734,6 +728,7 @@ fn start_threads(
     let bound =
         MailboxBound::for_seats(NonZeroUsize::new(seats).unwrap_or(NonZeroUsize::MIN)).get();
     let writer = FrameWriter::start(socket.try_clone()?, bound, exit.clone())?;
+    let relay = ChildRelay::new(writer.clone());
     let serving = match (kind, host_loop_watched(kind, event_loop)) {
         (TaskChild::Isolated(_), _) => Serving::Isolated,
         (TaskChild::SharedAsync(_), host) => {
@@ -758,8 +753,9 @@ fn start_threads(
         bound,
         exit.clone(),
         LeaseIntake::Record(clock),
+        ReplyIntake::To(relay.clone()),
     )?;
-    Ok((writer, serving, frames))
+    Ok((writer, relay, serving, frames))
 }
 
 /// Starts one thread per seat of a shared thread child.
@@ -917,13 +913,6 @@ fn boot_and_serve(
         ChildLogSetup::NoSetup => {}
         ChildLogSetup::Install(install) => install(init.log_level),
     }
-    publish_child_producer(
-        task_send_manifest(
-            &app.host.producer_manifest,
-            task_send_pool_of(init.child_kind),
-        ),
-        app.host.family,
-    );
     match hosted_child(init.child_kind) {
         HostedChild::Task(kind) => boot_and_serve_tasks(app, socket, reader, init, kind),
         HostedChild::Handler => {
@@ -964,7 +953,7 @@ fn boot_and_serve_tasks(
         return exit;
     }
     let held_runs = HeldRuns::default();
-    let (writer, serving, mut frames) = match start_threads(
+    let (writer, relay, serving, mut frames) = match start_threads(
         socket,
         reader,
         kind,
@@ -990,6 +979,7 @@ fn boot_and_serve_tasks(
         code: Arc::new(code),
         host: Arc::new(host),
         writer,
+        relay,
         held_runs,
         wake_ups,
         body_hosting: serving.body_hosting(),

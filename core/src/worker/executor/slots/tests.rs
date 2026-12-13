@@ -587,6 +587,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             claim_generation: claimed.claim_generation,
             begun_at: claimed.begun_at,
             retention_class_id: claimed.retention_class_id,
+            tree_root: claimed.tree_root,
             origin: claimed.origin,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),

@@ -307,12 +307,27 @@ pub async fn open_connection(
     }
 }
 
+/// The connections that this process opened, for the tests that count the
+/// connections of a child process.
+#[cfg(test)]
+static CONNECTIONS_OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many database connections this process has opened since it started.
+#[cfg(test)]
+pub(crate) fn connections_opened_in_this_process() -> u64 {
+    CONNECTIONS_OPENED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 async fn connect_once(
     plan: &ConnectPlan,
     config: &Config,
 ) -> Result<(Client, DriverConnection), ConnectError> {
     match tokio::time::timeout(plan.attempt_bound, config.connect(plan.tls.clone())).await {
-        Ok(Ok(pair)) => Ok(pair),
+        Ok(Ok(pair)) => {
+            #[cfg(test)]
+            CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(pair)
+        }
         Ok(Err(error)) => Err(ConnectError::from_driver(plan.masked_url.clone(), error)),
         Err(_elapsed) => Err(ConnectError {
             masked_url: plan.masked_url.clone(),

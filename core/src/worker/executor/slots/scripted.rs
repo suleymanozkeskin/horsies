@@ -212,6 +212,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             claim_generation: task.claim_generation,
             begun_at: task.begun_at,
             retention_class_id: task.retention_class_id,
+            tree_root: task.tree_root,
             origin: task.origin,
             work: IsolatedWork::Run,
             input: input(),

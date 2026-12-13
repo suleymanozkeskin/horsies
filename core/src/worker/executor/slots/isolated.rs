@@ -88,14 +88,14 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
-    CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame, ChildFrame,
-    EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId,
+    AttemptOccupant, CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame,
+    ChildFrame, EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId,
     ResultFrame, RssReading, RunCancelledFrame, RunFrame, TaskTimeoutMs, ISOLATED_LEFTOVER_GRACE,
     STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
-    log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
-    FrameWait, LossCause, MailboxBound, SendFailure, CHANNEL_LOST_GRACE,
+    admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,
+    ExitState, FrameWait, LossCause, MailboxBound, RunFenceFacts, SendFailure, CHANNEL_LOST_GRACE,
 };
 use crate::worker::probation::ChildExitTrigger;
 
@@ -954,6 +954,19 @@ async fn run_one(
         answer.send(AttemptEnd::NotBegun);
         return AfterRun::NothingRan;
     };
+    let held = admit_run(
+        held,
+        &channel.admissions(),
+        RunFenceFacts {
+            occupant: AttemptOccupant::Isolated {
+                task_id: frame.task_id,
+            },
+            claim_generation: frame.claim_generation,
+            worker_id: frame.worker_id,
+            attempt: frame.attempt,
+            tree_root: frame.tree_root,
+        },
+    );
     answer.child_took_it(channel.pid());
     // A refusal of the stored options runs no task code: a cancel of it
     // has nothing to stop, and its writes find the row moved.

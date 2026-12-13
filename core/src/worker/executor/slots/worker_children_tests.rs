@@ -61,6 +61,7 @@ fn facts() -> PoolFacts {
         )
         .unwrap(),
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
+        attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
     }
 }
 

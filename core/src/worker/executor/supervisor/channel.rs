@@ -28,11 +28,14 @@ use tokio::time::Instant;
 use super::exit::{ChildExit, ExitState};
 use super::notice_route::NoticeRoute;
 use super::reception::Reception;
+use super::relay::{
+    Accepted, Admissions, AttemptRoute, ChannelRelay, RelayViolation, ReplyLine, ReplyNotSent,
+};
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::worker::executor::protocol::{
-    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, DispatchNumber,
-    EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame,
-    ProcessId, ReceivedProtocol, RunLease, RunRef,
+    decode_child_frame, encode_parent_frame, AttemptReply, AttemptReplyFrame, ChildFrame,
+    ChildFrameRefusal, DispatchNumber, EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader,
+    MalformedFrame, ParentFrame, ProcessId, ReceivedProtocol, RunLease, RunRef,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -195,6 +198,8 @@ enum Violation {
     MailboxFull {
         bound: usize,
     },
+    /// A call of the attempt relay that the child may not make.
+    Relay(RelayViolation),
     /// An `end_progress` frame of a run whose count is not larger than the
     /// count of the frame queued before it.
     EndProgressNotGrowing {
@@ -209,6 +214,7 @@ impl Violation {
             Self::OverBound(_)
             | Self::Malformed(_)
             | Self::MailboxFull { .. }
+            | Self::Relay(_)
             | Self::EndProgressNotGrowing { .. } => LossCause::ProtocolViolation,
         }
     }
@@ -267,6 +273,7 @@ fn dispatch_of(frame: &ChildFrame) -> Option<DispatchNumber> {
         | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
+        | ChildFrame::AttemptCall(_)
         | ChildFrame::HandlerStats(_) => None,
     }
 }
@@ -357,6 +364,7 @@ async fn read_frames(
     shared: Arc<InboxShared>,
     bound: MailboxBound,
     notices: NoticeRoute,
+    relay: ChannelRelay<WriterLine>,
 ) {
     let mut reader = FrameReader::new();
     let mut last_read_at = Instant::now();
@@ -391,6 +399,18 @@ async fn read_frames(
                     shared.lock().reception.note_frame(Instant::now());
                     notices.deliver(batch);
                     continue;
+                }
+                ChildFrame::AttemptCall(call) => {
+                    // The calls of a body take no place in the inbox of the
+                    // frames about runs: they never wait for each other.
+                    shared.lock().reception.note_frame(Instant::now());
+                    match relay.accept(call) {
+                        Accepted::Started | Accepted::NotAdmitted => continue,
+                        Accepted::Violation(violation) => {
+                            return shared
+                                .end(ReaderEnd::Violation(Violation::Relay(violation)), &reader)
+                        }
+                    }
                 }
                 other => other,
             };
@@ -459,6 +479,59 @@ async fn write_frame(writer: &mut OwnedWriteHalf, encoded: &EncodedFrame<'_>) ->
             }
             Ok(())
         }
+    }
+}
+
+/// The line on which the relay of a channel writes its replies: the writer of
+/// the child's socket, held weakly, so a reply never keeps the socket open.
+#[derive(Clone)]
+pub(super) struct WriterLine {
+    writer: std::sync::Weak<tokio::sync::Mutex<OwnedWriteHalf>>,
+}
+
+impl ReplyLine for WriterLine {
+    fn send(
+        &self,
+        frame: AttemptReplyFrame,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ReplyNotSent>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let Some(writer) = self.writer.upgrade() else {
+                return Err(ReplyNotSent::ChannelGone);
+            };
+            let call_id = frame.call_id;
+            let reply = ParentFrame::AttemptReply(frame);
+            let defect = ParentFrame::AttemptReply(AttemptReplyFrame::new(
+                call_id,
+                &AttemptReply::ParentDefect,
+            ));
+            // A reply that does not fit a frame is answered with the defect
+            // reply, which always fits: the child never waits for ever.
+            let encoded = match encode_parent_frame(&reply) {
+                Ok(encoded) => encoded,
+                Err(too_large) => {
+                    tracing::error!(
+                        call_id = call_id.get(),
+                        error = %too_large,
+                        "the reply of a relayed call does not fit a frame; the child gets a \
+                         parent defect",
+                    );
+                    encode_parent_frame(&defect)
+                        .map_err(|error| ReplyNotSent::WriteFailed(error.to_string()))?
+                }
+            };
+            let written = async {
+                let mut writer = writer.lock().await;
+                write_frame(&mut writer, &encoded).await
+            };
+            match tokio::time::timeout(FRAME_WRITE_BOUND, written).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(ReplyNotSent::WriteFailed(error.to_string())),
+                Err(_elapsed) => Err(ReplyNotSent::WriteFailed(
+                    "the child took no frame within the write bound".to_owned(),
+                )),
+            }
+        })
     }
 }
 
@@ -540,6 +613,8 @@ pub struct ChildChannel {
     id: ChildId,
     pid: ProcessId,
     writer: SharedWriter,
+    /// The runs of this child whose calls the parent runs.
+    admissions: Admissions,
     shared: Arc<InboxShared>,
     reader_task: JoinHandle<()>,
     exit: watch::Receiver<ExitState>,
@@ -565,17 +640,24 @@ impl ChildChannel {
         bound: MailboxBound,
         kill_wait: Duration,
     ) -> io::Result<Self> {
-        Self::attach_routing(spawned, spawner, bound, kill_wait, NoticeRoute::Dropped)
+        Self::attach_routing(
+            spawned,
+            spawner,
+            bound,
+            kill_wait,
+            (NoticeRoute::Dropped, AttemptRoute::NotServed),
+        )
     }
 
     /// As [`ChildChannel::attach`], with the `notice_events` frames of the
-    /// child going to `notices`.
+    /// child going to the first route and its `attempt_call` frames to the
+    /// second.
     pub fn attach_routing(
         spawned: SpawnedChild,
         spawner: SpawnerHandle,
         bound: MailboxBound,
         kill_wait: Duration,
-        notices: NoticeRoute,
+        (notices, attempts): (NoticeRoute, AttemptRoute),
     ) -> io::Result<Self> {
         spawned.socket.set_nonblocking(true)?;
         let stream = tokio::net::UnixStream::from_std(spawned.socket)?;
@@ -590,7 +672,23 @@ impl ChildChannel {
             }),
             notify: Notify::new(),
         });
-        let reader_task = tokio::spawn(read_frames(read_half, Arc::clone(&shared), bound, notices));
+        let writer = Arc::new(tokio::sync::Mutex::new(writer));
+        let admissions = Admissions::default();
+        let relay = ChannelRelay::new(
+            attempts,
+            admissions.clone(),
+            WriterLine {
+                writer: Arc::downgrade(&writer),
+            },
+            spawned.pid.get(),
+        );
+        let reader_task = tokio::spawn(read_frames(
+            read_half,
+            Arc::clone(&shared),
+            bound,
+            notices,
+            relay,
+        ));
         let drop_kill = KillOnDrop {
             child: spawned.id,
             pid: spawned.pid,
@@ -600,7 +698,8 @@ impl ChildChannel {
         Ok(Self {
             id: spawned.id,
             pid: spawned.pid,
-            writer: Arc::new(tokio::sync::Mutex::new(writer)),
+            writer,
+            admissions,
             shared,
             reader_task,
             exit: spawned.exit,
@@ -617,6 +716,12 @@ impl ChildChannel {
 
     pub fn pid(&self) -> ProcessId {
         self.pid
+    }
+
+    /// The runs of this child whose attempt calls the parent runs: the slot
+    /// admits each run it sends.
+    pub fn admissions(&self) -> Admissions {
+        self.admissions.clone()
     }
 
     /// The longest wait for the exit of this child after a `SIGKILL`.

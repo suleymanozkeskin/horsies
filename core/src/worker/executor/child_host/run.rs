@@ -23,6 +23,7 @@ use super::result_blocks::OkEnvelopeBlocks;
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal};
+use crate::client::AttemptHandle;
 use crate::core::codec::user_value::check_input_text;
 use crate::core::codec::{check_json_text, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
@@ -34,7 +35,7 @@ use crate::core::task::result_blocks::{
     result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
 };
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
-use crate::host::AppCode;
+use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::worker::executor::protocol::{
     FailureDetail, ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
 };
@@ -49,6 +50,8 @@ pub(super) struct HostContext {
     /// The facts of the host program.
     pub(super) host: Arc<ChildHostFacts>,
     pub(super) writer: FrameWriter,
+    /// The relay of the attempt calls of the bodies.
+    pub(super) relay: super::relay::ChildRelay,
     /// The runs that the child holds now, which the run lease watch reads.
     pub(super) held_runs: HeldRuns,
     /// The database of the child's wake-ups, or none for a child that runs
@@ -236,6 +239,8 @@ pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
 
 /// The body of blocking task `task_name` (defined in `module`) on the
 /// calling thread, inside `span`, with `attempt`, `cancel`, and `latch`.
+/// The body reads the calls of its attempt as `calls`
+/// ([`crate::host::current_attempt`]).
 pub(super) fn run_blocking_body(
     task: &Arc<dyn crate::core::task::fn_trait::BlockingTaskFn>,
     input: &[u8],
@@ -245,10 +250,11 @@ pub(super) fn run_blocking_body(
     attempt: TaskAttempt,
     cancel: RunCancelSignal,
     latch: BlockingLatch,
+    calls: AttemptHandle,
 ) -> RawTaskResult {
     let body = || {
         in_blocking_run(attempt, cancel, latch, || {
-            as_blocking_body(|| task.execute(input))
+            with_blocking_attempt(calls, || as_blocking_body(|| task.execute(input)))
         })
     };
     match span.in_scope(|| catch_body_panic(body)) {
@@ -257,13 +263,17 @@ pub(super) fn run_blocking_body(
     }
 }
 
-/// The async body of `task` on `input`, polled inside `span`.
+/// The async body of `task` on `input`, polled inside `span`. The body reads
+/// the calls of its attempt as `calls` ([`crate::host::current_attempt`]).
 pub(super) fn async_body_in(
     task: Arc<dyn crate::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
     span: tracing::Span,
+    calls: AttemptHandle,
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
-    CatchPanic::new(async move { task.execute(&input).await }.instrument(span))
+    CatchPanic::new(
+        with_async_attempt(calls, async move { task.execute(&input).await }).instrument(span),
+    )
 }
 
 /// The end of a task whose kind does not fit the seat it reached.

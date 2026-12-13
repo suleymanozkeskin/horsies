@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError
 
 use tokio::sync::Mutex;
 
-use crate::host::body_end::{settle_by_seal, BodySeal, HostBodyEnd};
+use crate::host::body_end::{settle_by_seal, BodySeal, EndingFailure, HostBodyEnd};
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
@@ -129,6 +129,8 @@ struct SealRecord {
     stopped_at: Option<i32>,
     /// The detail of the first call after the suspend, when the body made one.
     swallowed: Option<QuarantineDetail>,
+    /// The first failure of a call that ends the wake-up.
+    failed: Option<EndingFailure>,
 }
 
 /// The record slot that a host holds by number between `record_begin` and its
@@ -191,7 +193,17 @@ impl ContextCell {
                 self.seal_record().stopped_at = Some(*step_seq);
                 self.suspend.arm();
             }
-            Ok(_) | Err(_) => {}
+            Err(error) => {
+                if let Some(failure) = EndingFailure::of_error(error) {
+                    let mut record = self.seal_record();
+                    if record.failed.is_none() {
+                        record.failed = Some(failure);
+                    }
+                    drop(record);
+                    self.suspend.arm();
+                }
+            }
+            Ok(_) => {}
         }
     }
 }
@@ -318,13 +330,18 @@ impl DurableContextHandle {
     async fn seal(&self) -> BodySeal {
         let context = self.inner.context.lock().await;
         let record = self.inner.seal_record();
-        match (record.stopped_at, context.cursor().armed_suspend()) {
-            (Some(step_seq), _) => BodySeal::Stopped { step_seq },
-            (None, Some(signal)) => BodySeal::Suspended {
+        match (
+            record.stopped_at,
+            record.failed.clone(),
+            context.cursor().armed_suspend(),
+        ) {
+            (Some(step_seq), _, _) => BodySeal::Stopped { step_seq },
+            (None, Some(failure), _) => BodySeal::Failed(failure),
+            (None, None, Some(signal)) => BodySeal::Suspended {
                 signal: signal.clone(),
                 swallowed: record.swallowed.clone(),
             },
-            (None, None) => BodySeal::Open,
+            (None, None, None) => BodySeal::Open,
         }
     }
 

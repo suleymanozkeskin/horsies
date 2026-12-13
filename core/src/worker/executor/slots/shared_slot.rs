@@ -92,14 +92,14 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
-    CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, FailureDetail, ParentFrame,
-    ProcessId, RssReading, RunRef, SharedResultFrame,
+    AttemptOccupant, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame, FailureDetail,
+    ParentFrame, ProcessId, RssReading, RunRef, SharedResultFrame,
 };
 #[cfg(test)]
 use crate::worker::executor::supervisor::ChildExit;
 use crate::worker::executor::supervisor::{
-    log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait, LossCause,
-    MailboxBound, SendFailure,
+    admit_run, log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait,
+    LossCause, MailboxBound, RunFenceFacts, SendFailure,
 };
 use crate::worker::probation::ChildExitTrigger;
 
@@ -917,6 +917,20 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             return;
         }
     };
+    let held = admit_run(
+        held,
+        &generation.channel.admissions(),
+        RunFenceFacts {
+            occupant: AttemptOccupant::Shared {
+                dispatch: frame.dispatch,
+                task_id: frame.task_id,
+            },
+            claim_generation: frame.claim_generation,
+            worker_id: frame.worker_id,
+            attempt: frame.attempt,
+            tree_root: frame.tree_root,
+        },
+    );
     answer.child_took_it(channel.pid());
     // The lease is computed right before the send (no wait between), so the
     // child's lease ends no later than the window of the beat watchdog.
@@ -1412,6 +1426,7 @@ async fn on_frame(
         ChildFrame::IsolatedEndPath(_) => Err(BadFrame::WrongKind("isolated_end_path")),
         ChildFrame::HandlerStats(_) => Err(BadFrame::WrongKind("handler_stats")),
         ChildFrame::NoticeEvents(_) => Err(BadFrame::WrongKind("notice_events")),
+        ChildFrame::AttemptCall(_) => Err(BadFrame::WrongKind("attempt_call")),
         ChildFrame::WakeUpEnded(ended) => {
             on_wake_up_report(pool, local, generation, WakeUpReport::Ended(ended))
         }

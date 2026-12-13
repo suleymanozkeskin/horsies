@@ -264,6 +264,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             claim_generation: task.claim_generation,
             begun_at: task.begun_at,
             retention_class_id: task.retention_class_id,
+            tree_root: uuid::Uuid::from_u128(0x7007),
             origin: task.origin,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),

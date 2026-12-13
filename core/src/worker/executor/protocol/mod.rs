@@ -14,7 +14,23 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 12 ([`PROTOCOL_VERSION`]) keeps the framing of version 11 and
+//! Version 13 ([`PROTOCOL_VERSION`]) keeps the framing of version 12 and adds
+//! the attempt relay: a task child opens no database connection, and the calls
+//! of its attempt travel to the worker parent.
+//!
+//! - The child frame `attempt_call` (`call_id`, `dispatch`, `task_id` and
+//!   `call_meta_bytes`): one call of the body of an attempt in the wire form
+//!   of its operation. Its body holds the metadata of the call and then its
+//!   value bytes. The frame carries no fact of the claim: the parent knows the
+//!   worker id, the claim generation and the tree root of each run it holds.
+//! - The parent frame `attempt_reply` (`call_id` and `reply`): the answer of
+//!   the operation (`answered` with its metadata and value bytes, `refused`
+//!   with its refusal record), or `parent_defect` when the parent could not
+//!   run the call.
+//!
+//! A child of version 12 is refused at boot.
+//!
+//! Version 12 ([`PROTOCOL_VERSION`] before version 13) keeps the framing of version 11 and
 //! changes what the handler child gets. The `events` frame carries feed
 //! events (the contract of `crate::events`) and no lifecycle event of the
 //! worker. New frames:
@@ -228,4 +244,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;

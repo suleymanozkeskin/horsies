@@ -1762,7 +1762,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         retention_class_id: fx.period_14d_class,
         seq: 1,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
-        codec_root: None,
+        codec_root: fence1.task_run_id,
     };
     proxy.arm_reset_next_commit_reply();
     let lost = append_output_chunk(&proxy_pool, StatementLog::Off, &chunk1_req, None)
@@ -1801,7 +1801,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
             retention_class_id: fx.period_14d_class,
             seq: 2,
             data: b"second-chunk-0123456".to_vec(),
-            codec_root: None,
+            codec_root: fence1.task_run_id,
         },
         None,
     )
@@ -1884,7 +1884,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
             retention_class_id: fx.period_14d_class,
             seq: 3,
             data: b"stale-bytes".to_vec(),
-            codec_root: None,
+            codec_root: fence1.task_run_id,
         },
         None,
     )
@@ -1920,7 +1920,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
             retention_class_id: fx.period_14d_class,
             seq: 1,
             data: b"attempt2!!".to_vec(),
-            codec_root: None,
+            codec_root: fence2.task_run_id,
         },
         None,
     )
