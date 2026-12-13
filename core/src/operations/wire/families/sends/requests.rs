@@ -1,0 +1,331 @@
+//! The requests of the creating calls on the wire: the members of `args`, as
+//! v9 states the call arguments, with the facts of the definition that the
+//! host client resolves (the queue, the attempts, the run limit and the
+//! retention of the run).
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX,
+    MAX_ATTEMPTS_MIN, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
+};
+use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+use crate::core::workflow::definition::{
+    MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
+};
+use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
+use crate::operations::wire::families::sends::values::{
+    DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire, TraceWire,
+    WorkflowDeadlineWire,
+};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
+use crate::operations::wire::scalars::{Int, Items, Text, UserJson};
+use crate::operations::wire::shape::{WireShape, WireType};
+use crate::refusal::{CallField, KeyText, RegisteredName, TaskRunId, WorkflowRunId};
+use crate::wire_request;
+use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
+
+/// The highest priority of a task run (v9: "priority 1 is the highest (1 to
+/// 100)"). The core states this bound only as a literal of its send check.
+pub const TASK_PRIORITY_HIGHEST: i64 = 1;
+/// The lowest priority of a task run.
+pub const TASK_PRIORITY_LOWEST: i64 = 100;
+
+/// The attempts of a task run: [`MAX_ATTEMPTS_MIN`] to [`MAX_ATTEMPTS_MAX`].
+pub type MaxAttempts = Int<{ MAX_ATTEMPTS_MIN as i64 }, { MAX_ATTEMPTS_MAX as i64 }>;
+/// The priority of a task run.
+pub type TaskPriority = Int<TASK_PRIORITY_HIGHEST, TASK_PRIORITY_LOWEST>;
+/// The wake-up priority of a workflow run.
+pub type WakeUpPriority = Int<{ MIN_WAKE_UP_PRIORITY as i64 }, { MAX_WAKE_UP_PRIORITY as i64 }>;
+/// The version of a workflow.
+pub type WorkflowVersion = Int<{ MIN_WORKFLOW_VERSION as i64 }, { MAX_WORKFLOW_VERSION as i64 }>;
+/// The operator reason of a rerun.
+pub type ReasonText = Text<OPERATOR_REASON_MAXIMUM>;
+
+/// The task of a send and the facts of its definition: v9 `task`, and the
+/// queue (the queue override of a standalone send, or the task's queue as the
+/// host resolves it) and the attempts of the task's retry policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskTarget {
+    pub name: RegisteredName,
+    pub queue: Option<Text<QUEUE_NAME_MAX_BYTES>>,
+    pub max_attempts: MaxAttempts,
+}
+
+wire_request!(TaskTarget {
+    name: RegisteredName => CallField::Task,
+    queue: Option<Text<QUEUE_NAME_MAX_BYTES>> => CallField::Task,
+    max_attempts: MaxAttempts => CallField::Task,
+});
+
+/// One task run to send: the v9 `input`, `key`, `deadline`, `delay`,
+/// `priority` (the queue's priority when the call names none) and `retention`
+/// (the task's retention when the call names none), the run limit that the
+/// task declares, the send time and the run id that the client minted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskItem {
+    pub input: UserJson,
+    pub priority: TaskPriority,
+    pub retention: RetentionWire,
+    pub due: DueWire,
+    pub deadline: Option<TaskDeadlineWire>,
+    pub key: Option<OnceWire>,
+    pub run_limit: Option<RunLimitWire>,
+    pub sent_at: Option<DateTime<Utc>>,
+    pub run: Option<TaskRunId>,
+}
+
+wire_request!(TaskItem {
+    input: UserJson => CallField::Input,
+    priority: TaskPriority => CallField::Priority,
+    retention: RetentionWire => CallField::Retention,
+    due: DueWire => CallField::Delay,
+    deadline: Option<TaskDeadlineWire> => CallField::Deadline,
+    key: Option<OnceWire> => CallField::Key,
+    run_limit: Option<RunLimitWire> => CallField::Task,
+    sent_at: Option<DateTime<Utc>> => CallField::Delay,
+    run: Option<TaskRunId> => CallField::Run,
+});
+
+/// The request of `send_task` (v9 `send`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendTaskRequest {
+    pub task: TaskTarget,
+    pub trace: Option<TraceWire>,
+    pub item: TaskItem,
+}
+
+wire_request!(SendTaskRequest {
+    task: TaskTarget => CallField::Task,
+    trace: Option<TraceWire> => CallField::Input,
+    item: TaskItem => CallField::Input,
+});
+
+/// The request of `send_task_batch` (v9 `send_batch`): one task, 1 to
+/// [`BATCH_ITEM_MAXIMUM`] items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendTaskBatchRequest {
+    pub task: TaskTarget,
+    pub trace: Option<TraceWire>,
+    pub items: Items<TaskItem, BATCH_ITEM_MAXIMUM>,
+}
+
+wire_request!(SendTaskBatchRequest {
+    task: TaskTarget => CallField::Task,
+    trace: Option<TraceWire> => CallField::Input,
+    items: Items<TaskItem, BATCH_ITEM_MAXIMUM> => CallField::Items,
+});
+
+/// The workflow of a start: v9 `workflow`, its name and its version (none:
+/// the newest registered version).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowTarget {
+    pub name: RegisteredName,
+    pub version: Option<WorkflowVersion>,
+}
+
+wire_request!(WorkflowTarget {
+    name: RegisteredName => CallField::Workflow,
+    version: Option<WorkflowVersion> => CallField::Version,
+});
+
+/// One workflow run to start: the v9 `input`, `key`, `deadline`, `delay`,
+/// `priority` (none: the version's wake-up priority) and `retention` (the
+/// version's retention when the call names none), the run limit that the
+/// workflow declares, the start time and the run id that the client minted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowItem {
+    pub input: UserJson,
+    pub priority: Option<WakeUpPriority>,
+    pub retention: RetentionWire,
+    pub due: DueWire,
+    pub deadline: WorkflowDeadlineWire,
+    pub key: Option<OnceWire>,
+    pub run_limit: Option<RunLimitWire>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub run: Option<WorkflowRunId>,
+}
+
+wire_request!(WorkflowItem {
+    input: UserJson => CallField::Input,
+    priority: Option<WakeUpPriority> => CallField::Priority,
+    retention: RetentionWire => CallField::Retention,
+    due: DueWire => CallField::Delay,
+    deadline: WorkflowDeadlineWire => CallField::Deadline,
+    key: Option<OnceWire> => CallField::Key,
+    run_limit: Option<RunLimitWire> => CallField::Workflow,
+    started_at: Option<DateTime<Utc>> => CallField::Delay,
+    run: Option<WorkflowRunId> => CallField::Run,
+});
+
+/// The request of `start_workflow` (v9 `start`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartWorkflowRequest {
+    pub workflow: WorkflowTarget,
+    pub trace: Option<TraceWire>,
+    pub item: WorkflowItem,
+}
+
+wire_request!(StartWorkflowRequest {
+    workflow: WorkflowTarget => CallField::Workflow,
+    trace: Option<TraceWire> => CallField::Input,
+    item: WorkflowItem => CallField::Input,
+});
+
+/// The request of `start_workflow_batch` (v9 `start_batch`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartWorkflowBatchRequest {
+    pub workflow: WorkflowTarget,
+    pub trace: Option<TraceWire>,
+    pub items: Items<WorkflowItem, BATCH_ITEM_MAXIMUM>,
+}
+
+wire_request!(StartWorkflowBatchRequest {
+    workflow: WorkflowTarget => CallField::Workflow,
+    trace: Option<TraceWire> => CallField::Input,
+    items: Items<WorkflowItem, BATCH_ITEM_MAXIMUM> => CallField::Items,
+});
+
+/// The request of `rerun_task_run` (v9 `rerun` and `rerun_keyed` of a task
+/// run): the source, the reason, the key, and the facts of the task's
+/// definition that the new run takes (its retention and its run limit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RerunTaskRunRequest {
+    pub source: TaskRunId,
+    pub reason: ReasonText,
+    pub key: Option<OnceWire>,
+    pub retention: RetentionWire,
+    pub run_limit: Option<RunLimitWire>,
+    pub trace: Option<TraceWire>,
+    pub run: Option<TaskRunId>,
+}
+
+wire_request!(RerunTaskRunRequest {
+    source: TaskRunId => CallField::Source,
+    reason: ReasonText => CallField::Reason,
+    key: Option<OnceWire> => CallField::Key,
+    retention: RetentionWire => CallField::Retention,
+    run_limit: Option<RunLimitWire> => CallField::Source,
+    trace: Option<TraceWire> => CallField::Reason,
+    run: Option<TaskRunId> => CallField::Run,
+});
+
+/// The request of `rerun_workflow_run` (v9 `rerun` and `rerun_keyed` of a
+/// workflow run). `run`: the id of the new run, which is also the id of the
+/// operator command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RerunWorkflowRunRequest {
+    pub source: WorkflowRunId,
+    pub reason: ReasonText,
+    pub key: Option<OnceWire>,
+    pub trace: Option<TraceWire>,
+    pub run: Option<WorkflowRunId>,
+}
+
+wire_request!(RerunWorkflowRunRequest {
+    source: WorkflowRunId => CallField::Source,
+    reason: ReasonText => CallField::Reason,
+    key: Option<OnceWire> => CallField::Key,
+    trace: Option<TraceWire> => CallField::Reason,
+    run: Option<WorkflowRunId> => CallField::Run,
+});
+
+/// The signal of a call: v9 `payload` (its declared name and its value),
+/// `match_key` and `dedup_key`, and the request id that the client minted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalWire {
+    pub name: Text<SIGNAL_NAME_MAXIMUM>,
+    pub payload: PayloadWire,
+    pub match_key: Option<Text<MATCH_KEY_PLAIN_MAXIMUM>>,
+    pub dedup_key: Option<Text<DEDUP_KEY_PLAIN_MAXIMUM>>,
+}
+
+wire_request!(SignalWire {
+    name: Text<SIGNAL_NAME_MAXIMUM> => CallField::Payload,
+    payload: PayloadWire => CallField::Payload,
+    match_key: Option<Text<MATCH_KEY_PLAIN_MAXIMUM>> => CallField::MatchKey,
+    dedup_key: Option<Text<DEDUP_KEY_PLAIN_MAXIMUM>> => CallField::DedupKey,
+});
+
+/// The request of `signal_workflow` (v9 `signal`): the run, the workflow that
+/// the caller's ref names, the signal and the request id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalWorkflowRequest {
+    pub run: WorkflowRunId,
+    pub workflow: RegisteredName,
+    pub signal: SignalWire,
+    pub request: Option<Uuid>,
+}
+
+wire_request!(SignalWorkflowRequest {
+    run: WorkflowRunId => CallField::Run,
+    workflow: RegisteredName => CallField::Run,
+    signal: SignalWire => CallField::Payload,
+    request: Option<Uuid> => CallField::Run,
+});
+
+/// The request of `signal_or_start_workflow` (v9 `signal_or_start`): the
+/// start (its `key` is required) and the signal. The id of the new run is
+/// the request id of the signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalOrStartWorkflowRequest {
+    pub workflow: WorkflowTarget,
+    pub trace: Option<TraceWire>,
+    pub item: WorkflowItem,
+    pub signal: SignalWire,
+}
+
+wire_request!(SignalOrStartWorkflowRequest {
+    workflow: WorkflowTarget => CallField::Workflow,
+    trace: Option<TraceWire> => CallField::Input,
+    item: WorkflowItem => CallField::Input,
+    signal: SignalWire => CallField::Payload,
+});
+
+impl WireShape for KeyText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: IDEMPOTENCY_KEY_MAX_BYTES,
+    };
+}
+
+impl ReadWire for KeyText {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        KeyText::new(from.text()?.to_owned()).map_err(|refused| {
+            from.refuse(
+                crate::catalog::InvalidCallCode::TextSizeOutOfRange,
+                refused.to_string(),
+            )
+        })
+    }
+}
+
+wire_request!(TaskRunForKey {
+    task: RegisteredName => CallField::Task,
+    key: KeyText => CallField::Key,
+});
+
+wire_request!(WorkflowRunForKey {
+    workflow: RegisteredName => CallField::Workflow,
+    key: KeyText => CallField::Key,
+});
+
+/// The request of `call_answer`: the text form of the deferred call
+/// (`DeferredCall.to_text()`), at most [`TEXT_FORM_MAX_DEFERRED_CALL`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallAnswerRequest {
+    pub call: Text<TEXT_FORM_MAX_DEFERRED_CALL>,
+}
+
+wire_request!(CallAnswerRequest {
+    call: Text<TEXT_FORM_MAX_DEFERRED_CALL> => CallField::Call,
+});
