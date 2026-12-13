@@ -281,9 +281,12 @@ async fn a_call_that_waits_when_the_link_ends_and_a_call_after_it_raise_the_link
         tokio::task::yield_now().await;
     }
     relay.end();
-    let later = AssertUnwindSafe(handle.run_wire(wire("later"), ClientFamily::Rust))
-        .catch_unwind()
-        .await;
+    let later = tokio::time::timeout(
+        WAIT,
+        AssertUnwindSafe(handle.run_wire(wire("later"), ClientFamily::Rust)).catch_unwind(),
+    )
+    .await
+    .expect("a call after the end of the link ends at once");
     let waiting = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
     for outcome in [waiting, later] {
         let Err(payload) = outcome else {
