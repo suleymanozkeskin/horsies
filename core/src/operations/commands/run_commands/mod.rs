@@ -30,6 +30,7 @@ use serde_json::json;
 use self::convert::{cancel_outcome, CancelDone, OnRun};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::client::Connected;
+use crate::operations::commands::lost::{cancel_scope_text, member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{command_record, command_site, issuer_of, open_pools};
 use crate::operations::commands::types::{
@@ -114,18 +115,14 @@ impl CoreOperation for CancelTaskRun {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        let scope = match self.scope {
-            CancelScope::StopIfRunning => "STOP_IF_RUNNING",
-            CancelScope::OnlyIfNotRunning => "ONLY_IF_NOT_RUNNING",
-        };
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "cancel_task_run",
+            LostCommandName::CancelTaskRun.as_str(),
             json!({
-                "run": self.run.uuid(),
-                "scope": scope,
-                "command_id": self.command_id.uuid(),
-                "reason": self.reason.as_str(),
+                member::RUN: self.run.uuid(),
+                member::SCOPE: cancel_scope_text(self.scope),
+                member::COMMAND_ID: self.command_id.uuid(),
+                member::REASON: self.reason.as_str(),
             }),
         ))
     }

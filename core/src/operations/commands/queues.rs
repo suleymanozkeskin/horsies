@@ -19,6 +19,7 @@ use crate::broker::queue_pauses::{
 };
 use crate::catalog::DeployCode;
 use crate::client::Connected;
+use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
     command_record, command_site, no_op_time, open_pools, read_site, record_lost_to_retention,
@@ -146,9 +147,9 @@ fn queue_command_fields(
     reason: &OperatorReason,
 ) -> serde_json::Value {
     json!({
-        "queue": queue.as_str(),
-        "command_id": command_id.uuid(),
-        "reason": reason.as_str(),
+        member::QUEUE: queue.as_str(),
+        member::COMMAND_ID: command_id.uuid(),
+        member::REASON: reason.as_str(),
     })
 }
 
@@ -178,7 +179,7 @@ impl CoreOperation for PauseQueue {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "pause_queue",
+            LostCommandName::PauseQueue.as_str(),
             queue_command_fields(&self.queue, self.command_id, &self.reason),
         ))
     }
@@ -232,7 +233,7 @@ impl CoreOperation for ResumeQueue {
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(command_record(
             Self::CALL,
-            "resume_queue",
+            LostCommandName::ResumeQueue.as_str(),
             queue_command_fields(&self.queue, self.command_id, &self.reason),
         ))
     }
