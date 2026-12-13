@@ -90,7 +90,7 @@ async fn a_keyed_send_reads_back_the_text_of_its_idempotency_key() {
 async fn an_idempotency_key_that_the_codec_erased_reads_back_as_erased() {
     let fx = TaskSendFixture::new().await;
     let codec = ErasableCodec::new();
-    let on = connect_app(fx.pool.url(), codec.clone() as Arc<dyn ValueCodec>).await;
+    let on = connect_app(fx.pool.url(), Arc::clone(&codec) as Arc<dyn ValueCodec>).await;
     let keyed = send_keyed(&fx, "order-18", Some(codec.as_ref())).await;
     let before = run(&on, state_of(keyed)).await.expect("the run");
     assert_eq!(

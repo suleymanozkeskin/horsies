@@ -59,7 +59,7 @@ const HISTORY_REFUSALS: &[RefusalCode] = refusal_set![
 ];
 
 /// The failure of a history that could not be built.
-fn build_failure(error: HistoryBuildError) -> Failure {
+fn build_failure(error: &HistoryBuildError) -> Failure {
     match error {
         HistoryBuildError::EndRequestErased(erased) => {
             Failure::refused(RefusalKind::ValueErased, &erased.to_string())
@@ -160,7 +160,7 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
     };
     let rows = history_rows(&ctx, &op, location, window).await?;
     let mut placed =
-        place_events(&detail, &rows, window.after, codec_of(on)).map_err(build_failure)?;
+        place_events(&detail, &rows, window.after, codec_of(on)).map_err(|error| build_failure(&error))?;
     let next = match placed.len() > window.size {
         true => {
             placed.truncate(window.size);

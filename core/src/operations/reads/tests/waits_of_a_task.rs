@@ -18,6 +18,7 @@ use super::support::{
 };
 use super::task_values::{publish_again, publish_progress, register_progress};
 use crate::broker::core_rows::StatementLog;
+use crate::client::Connected;
 use crate::broker::output_chunks::{
     append_output_chunk, append_output_end_marker, AppendOutputChunkRequest,
     AppendOutputEndRequest, OutputChunkData,
@@ -404,20 +405,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
     )
     .await
     .expect("append the end marker");
-    let marked = WaitOutput {
-        run: id,
-        expected: ExpectedDefinition::Any,
-        after: 1,
-        max_wait: LONG_WAIT,
-    };
-    let OutputWaitAnswer::Chunks {
-        chunks, end_marker, ..
-    } = run(&on, marked).await.expect("the wait")
-    else {
-        panic!("the end marker answers as chunks");
-    };
-    assert!(chunks.is_empty(), "the end marker is no chunk");
-    assert_eq!(end_marker, Some(2), "the output reached its bound at row 2");
+    assert_end_marker_after(&on, id, 1, 2).await;
     end_begun_attempt(&fx, id, generation).await;
     let done = WaitOutput {
         run: id,
@@ -489,6 +477,25 @@ async fn a_published_value_read_after_two_publishes_counts_both() {
         }
         PublishedRead::NotPublishedYet => panic!("published twice"),
     }
+}
+
+/// Asserts that a wait for the output of `id` after the row `after` answers no
+/// chunk and the end marker at the row `marker`.
+async fn assert_end_marker_after(on: &Connected, id: TaskRunId, after: i32, marker: i32) {
+    let marked = WaitOutput {
+        run: id,
+        expected: ExpectedDefinition::Any,
+        after,
+        max_wait: LONG_WAIT,
+    };
+    let OutputWaitAnswer::Chunks {
+        chunks, end_marker, ..
+    } = run(on, marked).await.expect("the wait")
+    else {
+        panic!("the end marker answers as chunks");
+    };
+    assert!(chunks.is_empty(), "the end marker is no chunk");
+    assert_eq!(end_marker, Some(marker), "the output reached its bound");
 }
 
 /// Ends the begun attempt of `run` as completed.
