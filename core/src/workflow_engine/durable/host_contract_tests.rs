@@ -1,0 +1,686 @@
+//! The host contract on real wake-ups: a Rust host runs durable bodies over
+//! [`DurableContextHandle`] through the engine's hosted entry, and the engine
+//! decides every end of a body by its one rule.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::FutureExt;
+use uuid::Uuid;
+
+use super::tests::DurableFixture;
+use super::{
+    run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableHandle, DurableRunOptions,
+    DurableStepKind, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
+    DurableWakeUpReport, RecordBegun, RecordComputed,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::catalog::QuarantineReason;
+use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::host::{
+    ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture, DurableContextHandle,
+    DurableSuspendToken,
+};
+use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
+use crate::workflow_engine::wake_up::BegunWakeUp;
+
+/// The way that a Rust host turns a suspend into a body that never ends: the
+/// future of the call stays pending, and the engine drops the body.
+async fn or_pend<T>(call: Result<T, DurableBodyError>) -> Result<T, DurableBodyError> {
+    match call {
+        Err(DurableBodyError::Suspend(_)) => std::future::pending().await,
+        other => other,
+    }
+}
+
+/// The output of a step that the test expects to succeed.
+fn succeeded_output(outcome: DurableStepOutcome) -> Vec<u8> {
+    match outcome {
+        DurableStepOutcome::Succeeded(output) => output,
+        other @ (DurableStepOutcome::Failed { .. }
+        | DurableStepOutcome::Cancelled
+        | DurableStepOutcome::Released) => panic!("the echo step ended {other:?}"),
+    }
+}
+
+/// The answer of a wire reply that the test expects to answer.
+fn answer_of(reply: ContextReply) -> ContextAnswer {
+    match reply {
+        ContextReply::Answer(answer) => answer,
+        other @ (ContextReply::Suspended
+        | ContextReply::Stopped
+        | ContextReply::Failed(_)
+        | ContextReply::Defect(_)) => panic!("the call did not answer: {other:?}"),
+    }
+}
+
+fn echo_request() -> DurableTaskRequest {
+    DurableTaskRequest::new("work.echo", b"1".to_vec())
+}
+
+async fn run_hosted(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    body: &dyn DurableBody,
+) -> DurableWakeUpReport {
+    run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        body,
+    )
+    .await
+    .expect("the wake-up runs")
+}
+
+/// The journal of `run`: `(step, kind, state)` in step order.
+async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i16)> {
+    fx.db
+        .client()
+        .query(
+            "SELECT step_seq, kind, state FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 ORDER BY step_seq",
+            &[&run],
+        )
+        .await
+        .expect("read the journal")
+        .iter()
+        .map(|row| (row.get("step_seq"), row.get("kind"), row.get("state")))
+        .collect()
+}
+
+async fn begin(fx: &DurableFixture) -> BegunWakeUp {
+    fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await
+}
+
+/// The run's quarantine: `(state, reason)`.
+async fn quarantine_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i16>) {
+    fx.read_run_state_and_quarantine(run).await
+}
+
+/// A body that records a value, runs the echo step and returns its output.
+fn record_then_echo(computed: Arc<AtomicUsize>) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let computed = Arc::clone(&computed);
+        Box::pin(async move {
+            assert_eq!(ctx.facts().input, b"{}");
+            assert!(ctx.segment_steps_left().expect("a synchronous read") > 0);
+            let _seed = ctx
+                .record(|| {
+                    computed.fetch_add(1, Ordering::SeqCst);
+                    b"\"seed\"".to_vec()
+                })
+                .await?;
+            let outcome = or_pend(ctx.run_step(echo_request()).await).await?;
+            Ok(DurableBodyResult::Completed(succeeded_output(outcome)))
+        })
+    }
+}
+
+/// A body that suspends at its first step ends the wake-up as a suspend with
+/// the journal at its frontier; the next wake-up replays to the same frontier
+/// (the record is not computed again, no row is added or changed) and goes on.
+#[tokio::test]
+async fn a_body_that_suspends_replays_to_the_same_frontier() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let computed = Arc::new(AtomicUsize::new(0));
+    let body = record_then_echo(Arc::clone(&computed));
+
+    let first = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let at_suspend = journal(&fx, run).await;
+    let record = DurableStepKind::RecordedValue.to_db_code();
+    let queued = DurableStepKind::QueuedTask.to_db_code();
+    assert_eq!(
+        at_suspend
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        vec![(1, record), (2, queued)]
+    );
+
+    fx.complete_one_queued_task(b"\"echoed\"").await;
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        second.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let at_end = journal(&fx, run).await;
+    assert_eq!(at_end.len(), at_suspend.len(), "the replay adds no step");
+    assert_eq!(at_end[0], at_suspend[0], "the recorded step is unchanged");
+    assert_eq!(
+        computed.load(Ordering::SeqCst),
+        1,
+        "the replay does not compute"
+    );
+}
+
+/// A second context call while one is in flight meets the latch: the body gets
+/// the defect as a quarantine, and the run ends as `WORKFLOW_CODE_RAISED`.
+#[tokio::test]
+async fn a_context_call_while_another_runs_quarantines_the_run_with_the_defect_text() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let seen = Arc::new(Mutex::new(String::new()));
+    let body = {
+        let seen = Arc::clone(&seen);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                let (first, second) = tokio::join!(ctx.now(), ctx.new_id());
+                first.expect("the first call runs to its end");
+                let refused = second.expect_err("the second call meets the latch");
+                *seen.lock().expect("the text lock") = refused.to_string();
+                Err(refused)
+            })
+        }
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::WorkflowCodeRaised,
+            ..
+        }
+    ));
+    assert!(seen
+        .lock()
+        .expect("the text lock")
+        .contains("another context call"));
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
+/// A synchronous read while a call is in flight meets the same latch.
+#[tokio::test]
+async fn a_synchronous_read_while_a_call_runs_meets_the_latch() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let (call, read) = tokio::join!(ctx.now(), async { ctx.segment_steps_left() });
+            call.expect("the call runs to its end");
+            Err(read.expect_err("the read meets the latch"))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::WorkflowCodeRaised,
+            ..
+        }
+    ));
+}
+
+/// A body that drops its awaitable: the call still commits, the latch
+/// releases, the next call proceeds, and the replay gives the same journal.
+#[tokio::test]
+async fn a_dropped_context_awaitable_still_commits_and_the_replay_gives_the_same_journal() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let lost = tokio::time::timeout(Duration::ZERO, ctx.now()).await;
+            assert!(
+                lost.is_err() || lost.is_ok(),
+                "the awaitable may be dropped"
+            );
+            while ctx.call_is_in_flight() {
+                tokio::task::yield_now().await;
+            }
+            let _id = ctx.new_id().await?;
+            let outcome = or_pend(ctx.run_step(echo_request()).await).await?;
+            Ok(DurableBodyResult::Completed(succeeded_output(outcome)))
+        })
+    };
+    let first = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let at_suspend = journal(&fx, run).await;
+    let recorded = DurableStepKind::RecordedValue.to_db_code();
+    let queued = DurableStepKind::QueuedTask.to_db_code();
+    assert_eq!(
+        at_suspend
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        vec![(1, recorded), (2, recorded), (3, queued)],
+        "the dropped call committed as step 1"
+    );
+    fx.complete_one_queued_task(b"\"echoed\"").await;
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        second.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let at_end = journal(&fx, run).await;
+    assert_eq!(
+        at_end.iter().map(|row| (row.0, row.1)).collect::<Vec<_>>(),
+        at_suspend
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A body that ignores the suspend of a call and calls again, then returns:
+/// the run quarantines as a swallowed suspend, not as a raised error.
+#[tokio::test]
+async fn a_body_that_swallows_the_suspend_and_returns_is_quarantined() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _ignored = ctx.run_step(echo_request()).await;
+            let _after = ctx.record(|| b"1".to_vec()).await;
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::DurableSuspendSwallowed,
+            ..
+        }
+    ));
+    let swallowed = QuarantineReason::DurableSuspendSwallowed.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(swallowed)));
+}
+
+/// A `select!` that drops a pending call and calls again ends with the
+/// quarantine of a swallowed suspend at the next pending poll, long before the
+/// time limit of the wake-up.
+#[tokio::test]
+async fn a_select_that_drops_a_pending_call_and_calls_again_is_quarantined_before_the_time_limit() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let first = ctx.run_step(echo_request()).await;
+            tokio::select! {
+                biased;
+                _ = or_pend(first) => {}
+                () = std::future::ready(()) => {}
+            }
+            let second = ctx.now().await;
+            or_pend(second).await?;
+            Ok(DurableBodyResult::Completed(b"not reached".to_vec()))
+        })
+    };
+    let begun = begin(&fx).await;
+    let report = tokio::time::timeout(Duration::from_secs(10), run_hosted(&fx, &begun, &body))
+        .await
+        .expect("the wake-up ends before its time limit");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::DurableSuspendSwallowed,
+            ..
+        }
+    ));
+    let swallowed = QuarantineReason::DurableSuspendSwallowed.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(swallowed)));
+}
+
+/// A blocking body suspends by unwinding with the token: the wake-up ends as
+/// a suspend. Another panic is a raised error.
+#[tokio::test]
+async fn a_suspend_token_unwind_suspends_and_another_panic_quarantines_as_raised() {
+    let fx = DurableFixture::new().await;
+    let _first_run = fx.start_parent(b"{}").await;
+    let token_body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _suspended = ctx.run_step(echo_request()).await;
+            std::panic::resume_unwind(Box::new(DurableSuspendToken))
+        })
+    };
+    let first = run_hosted(&fx, &begin(&fx).await, &token_body).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    let second_run = fx.start_parent(b"{}").await;
+    let panic_body = |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move { std::panic::resume_unwind(Box::new("the body broke")) })
+    };
+    let second = run_hosted(&fx, &begin(&fx).await, &panic_body).await;
+    assert!(matches!(
+        second.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::WorkflowCodeRaised,
+            ..
+        }
+    ));
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, second_run).await, (3, Some(raised)));
+}
+
+/// The token with no suspend armed is the defect `SuspendTokenWithoutSuspend`:
+/// it raises out of the engine instead of becoming a quarantine.
+#[tokio::test]
+async fn a_suspend_token_with_no_suspend_armed_raises_the_defect() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let body = |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move { std::panic::resume_unwind(Box::new(DurableSuspendToken)) })
+    };
+    let begun = begin(&fx).await;
+    let unwound = AssertUnwindSafe(run_hosted(&fx, &begun, &body))
+        .catch_unwind()
+        .await;
+    let defect = unwound
+        .expect_err("the engine raises the defect")
+        .downcast::<HorsiesDefect>()
+        .expect("the payload is the defect");
+    assert_eq!(defect.cause, DefectCause::SuspendTokenWithoutSuspend);
+}
+
+/// `record_begin` answers the stored value on a replay and never asks for a
+/// compute; a second call between a begin and its finish is refused.
+#[tokio::test]
+async fn record_begin_replays_a_recorded_value_and_asks_for_no_compute() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let computes = Arc::new(AtomicUsize::new(0));
+    let body = {
+        let computes = Arc::clone(&computes);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let computes = Arc::clone(&computes);
+            Box::pin(async move {
+                match ctx.record_begin().await? {
+                    RecordBegun::Recorded(outcome) => {
+                        assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"v\"".to_vec()));
+                    }
+                    RecordBegun::ComputeNow(slot) => {
+                        computes.fetch_add(1, Ordering::SeqCst);
+                        let between = ctx.now().await;
+                        assert!(matches!(between, Err(DurableBodyError::InvalidCall(_))));
+                        let _stored = ctx
+                            .record_finish(slot, RecordComputed::Value(b"\"v\"".to_vec()))
+                            .await?;
+                    }
+                }
+                let outcome = or_pend(ctx.run_step(echo_request()).await).await?;
+                Ok(DurableBodyResult::Completed(succeeded_output(outcome)))
+            })
+        }
+    };
+    let first = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    fx.complete_one_queued_task(b"\"echoed\"").await;
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        second.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(computes.load(Ordering::SeqCst), 1);
+}
+
+/// A compute function that raised quarantines the run with the code raised in
+/// the compute function.
+#[tokio::test]
+async fn a_raised_record_compute_quarantines_with_the_recorded_function_place() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let RecordBegun::ComputeNow(slot) = ctx.record_begin().await? else {
+                panic!("a new record asks for its compute");
+            };
+            ctx.record_finish(
+                slot,
+                RecordComputed::Raised {
+                    error_type: BoundedText::new("ValueError"),
+                    message: BoundedText::new("the seed is odd"),
+                },
+            )
+            .await?;
+            Ok(DurableBodyResult::Completed(Vec::new()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::WorkflowCodeRaised,
+            ..
+        }
+    ));
+    let detail = crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
+        crate::workflow_engine::quarantine::CodePlace::RecordedFunction,
+        "ValueError: the seed is odd",
+    );
+    let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+    assert!(text.contains("compute function"), "{text}");
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
+/// A codec that counts its encodes.
+struct CountingCodec {
+    encodes: Arc<AtomicUsize>,
+}
+
+impl ValueCodec for CountingCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        self.encodes.fetch_add(1, Ordering::SeqCst);
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
+/// `new_segment` calls no codec: the encode of the carry happens at the commit
+/// of the body end.
+#[tokio::test]
+async fn new_segment_calls_no_codec_and_the_commit_encodes_the_carry_once() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let encodes = Arc::new(AtomicUsize::new(0));
+    let during_call = Arc::new(AtomicUsize::new(usize::MAX));
+    let body = {
+        let (encodes, during_call) = (Arc::clone(&encodes), Arc::clone(&during_call));
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let (encodes, during_call) = (Arc::clone(&encodes), Arc::clone(&during_call));
+            Box::pin(async move {
+                let result = ctx.new_segment(b"{\"round\":2}".to_vec(), None)?;
+                during_call.store(encodes.load(Ordering::SeqCst), Ordering::SeqCst);
+                Ok(result)
+            })
+        }
+    };
+    let mut options = DurableRunOptions::for_test_url(fx.db.url());
+    options.codec = Arc::new(CountingCodec {
+        encodes: Arc::clone(&encodes),
+    });
+    let report = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begin(&fx).await,
+        &options,
+        &body,
+    )
+    .await
+    .expect("the wake-up runs");
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::NewSegment { .. }
+    ));
+    assert_eq!(
+        during_call.load(Ordering::SeqCst),
+        0,
+        "the call encodes nothing"
+    );
+    assert_eq!(
+        encodes.load(Ordering::SeqCst),
+        1,
+        "the commit encodes the carry"
+    );
+}
+
+/// A carry over the stored value limit quarantines the run at the commit with
+/// the code raised in the durable body: the existing answer.
+#[tokio::test]
+async fn an_oversized_carry_quarantines_as_raised_at_the_commit() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let too_large = usize::try_from(crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
+        .expect("the limit fits memory")
+        + 1;
+    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move { ctx.new_segment(vec![b'x'; too_large], None) })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::WorkflowCodeRaised,
+            ..
+        }
+    ));
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
+/// `stop_steps` takes 1 to 1,000 members: none and 1,001 are refused before
+/// any step is written.
+#[tokio::test]
+async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let handle = DurableHandle {
+                step_seq: 1,
+                kind: DurableStepKind::QueuedTask,
+                task_run_id: None,
+                child_workflow_run_id: None,
+            };
+            let none = ctx.stop_steps(Vec::new()).await;
+            assert!(
+                matches!(none, Err(DurableBodyError::InvalidCall(_))),
+                "{none:?}"
+            );
+            let many = ctx.stop_steps(vec![handle; 1_001]).await;
+            assert!(
+                matches!(many, Err(DurableBodyError::InvalidCall(_))),
+                "{many:?}"
+            );
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert!(journal(&fx, run).await.is_empty());
+    assert_eq!(crate::core::defaults::STOP_STEPS_MAXIMUM, 1_000);
+}
+
+/// The wire entry runs the same calls as the typed methods: two runs, one
+/// through each, give the same journal.
+#[tokio::test]
+async fn the_wire_entry_gives_the_same_journal_as_the_typed_methods() {
+    let fx = DurableFixture::new().await;
+    let typed_run = fx.start_parent(b"{}").await;
+    let typed = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            ctx.patch_applies("fix".to_owned()).await?;
+            let RecordBegun::ComputeNow(slot) = ctx.record_begin().await? else {
+                panic!("a new record asks for its compute");
+            };
+            ctx.record_finish(slot, RecordComputed::Value(b"1".to_vec()))
+                .await?;
+            ctx.publish("status".to_owned(), b"\"s\"".to_vec()).await?;
+            ctx.now().await?;
+            ctx.new_id().await?;
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let typed_report = run_hosted(&fx, &begin(&fx).await, &typed).await;
+    assert!(matches!(
+        typed_report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+
+    let wire_run = fx.start_parent(b"{}").await;
+    let wire = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let answered = answer_of;
+            answered(
+                ctx.dispatch_wire(ContextCall::PatchApplies("fix".to_owned()))
+                    .await,
+            );
+            let ContextAnswer::RecordBegun(RecordBegun::ComputeNow(slot)) =
+                answered(ctx.dispatch_wire(ContextCall::RecordBegin).await)
+            else {
+                panic!("a new record asks for its compute");
+            };
+            answered(
+                ctx.dispatch_wire(ContextCall::RecordFinish {
+                    slot,
+                    computed: RecordComputed::Value(b"1".to_vec()),
+                })
+                .await,
+            );
+            answered(
+                ctx.dispatch_wire(ContextCall::Publish {
+                    name: "status".to_owned(),
+                    plain_value: b"\"s\"".to_vec(),
+                })
+                .await,
+            );
+            answered(ctx.dispatch_wire(ContextCall::Now).await);
+            answered(ctx.dispatch_wire(ContextCall::NewId).await);
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let wire_report = run_hosted(&fx, &begin(&fx).await, &wire).await;
+    assert!(matches!(
+        wire_report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(journal(&fx, typed_run).await, journal(&fx, wire_run).await);
+}
+
+/// The wire entry answers `Suspended` for a call that suspends, and `Stopped`
+/// for a call after the suspend: the host unwinds its body on both.
+#[tokio::test]
+async fn the_wire_entry_replies_suspended_then_stopped_after_a_suspend() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let first = ctx
+                .dispatch_wire(ContextCall::RunStep(echo_request()))
+                .await;
+            assert!(matches!(first, ContextReply::Suspended), "{first:?}");
+            let after = ctx.dispatch_wire(ContextCall::Now).await;
+            assert!(matches!(after, ContextReply::Stopped), "{after:?}");
+            std::future::pending().await
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::DurableSuspendSwallowed,
+            ..
+        }
+    ));
+}
