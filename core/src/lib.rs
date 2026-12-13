@@ -33,6 +33,7 @@ pub mod log_targets;
 pub mod manifest;
 pub mod manifest_schema;
 pub mod operations;
+pub mod ops_cli;
 pub mod process_exit;
 pub mod process_runtime;
 pub mod refusal;

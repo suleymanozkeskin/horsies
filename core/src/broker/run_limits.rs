@@ -25,7 +25,6 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitWhenFull;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, GROW_BATCH, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
     MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
@@ -441,36 +440,6 @@ pub enum RunLimitError {
     },
     #[error(transparent)]
     Broker(#[from] BrokerError),
-}
-
-impl RunLimitError {
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::MaxOpenOutOfRange { .. } => Some(InvalidCallCode::CountOutOfRange),
-            Self::InvalidLimitName { .. } => Some(InvalidCallCode::NameInvalid),
-            Self::InvalidOperatorReason { .. } => Some(InvalidCallCode::TextSizeOutOfRange),
-            Self::InvalidCommandId { .. } => Some(InvalidCallCode::TextFormMalformed),
-            Self::NotRegistered { .. }
-            | Self::RequestRecordLostToRetention { .. }
-            | Self::CommandIdReused { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
-
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::NotRegistered { .. } => Some(DeployCode::RunLimitNotRegistered),
-            Self::MaxOpenOutOfRange { .. }
-            | Self::InvalidLimitName { .. }
-            | Self::InvalidOperatorReason { .. }
-            | Self::InvalidCommandId { .. }
-            | Self::RequestRecordLostToRetention { .. }
-            | Self::CommandIdReused { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
 }
 
 /// Counts produced by one [`run_grow_pass`] execution.
@@ -1250,6 +1219,30 @@ pub async fn sweep_idle_limit_keys(
     Ok(swept)
 }
 
+/// Counts the holders above `max_open` over the keys of the run limit
+/// `run_limit_id`: for each key that holds more places than `max_open`, the
+/// places above it. Reads only.
+///
+/// Errors: a failed statement or a row that does not decode.
+pub(crate) async fn read_holders_over_maximum(
+    pool: &CorePool,
+    log: StatementLog,
+    run_limit_id: i32,
+    max_open: i32,
+) -> Result<u64, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &COUNT_HOLDERS_OVER_MAXIMUM, deadline).await?;
+    let stmt = COUNT_HOLDERS_OVER_MAXIMUM
+        .bind()
+        .value(&run_limit_id)
+        .value(&max_open)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &COUNT_HOLDERS_OVER_MAXIMUM)?;
+    let over: i64 = column(&row, &COUNT_HOLDERS_OVER_MAXIMUM, "holders_over")?;
+    Ok(u64::try_from(over).unwrap_or(0))
+}
+
 /// Reads live configuration and aggregate key occupancy for a registered run limit.
 pub async fn read_run_limit_facts(
     pool: &CorePool,
@@ -1836,10 +1829,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err_zero, RunLimitError::MaxOpenOutOfRange { .. }));
-        assert_eq!(
-            err_zero.invalid_call_code(),
-            Some(InvalidCallCode::CountOutOfRange)
-        );
 
         let bad_high = SetMaxOpenRequest {
             command_id: mint_task_id().unwrap(),
@@ -1862,10 +1851,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err_missing, RunLimitError::NotRegistered { .. }));
-        assert_eq!(
-            err_missing.deploy_code(),
-            Some(DeployCode::RunLimitNotRegistered)
-        );
 
         // Seed 70 distinct InputField keys on `wait_per_field` (max_open = 1),
         // each with 1 holder + 1 waiter (140 runs total in 1 batch).

@@ -1,8 +1,6 @@
-//! The database clock: `horsies_now()` read in one statement.
-//!
-//! A time that the engine writes is `horsies_now()` of its transaction, so a
-//! bound that a caller reads here and a time that the engine wrote come from
-//! one clock.
+//! The database clock (`horsies_now()`): the bound that a repair loop reads
+//! and gives to a list as its time bound. A time written by the engine and
+//! this time come from one clock.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,15 +18,15 @@ use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
 
 static DATABASE_TIME: TypedStatement = TypedStatement::new(
-    "quarantined_runs_database_time",
+    "database_time_read",
     "SELECT horsies.horsies_now() AS database_time",
     &[],
 );
 
-/// The database clock: the bound that a repair loop reads after its fix is
-/// deployed and gives as a time bound of a list. A quarantine time is
+/// The database time: the bound that a repair loop reads after its fix is
+/// deployed and gives as a list's time bound. A quarantine time is
 /// `horsies_now()` of its transaction, so the bound and the times come from
-/// one clock.
+/// one clock. Writes nothing.
 ///
 /// Errors: a failed statement or a row that does not decode.
 pub async fn read_database_time(

@@ -51,7 +51,6 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::config::SchedulePattern;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
@@ -404,6 +403,9 @@ pub enum UpdateDataScheduleOutcome {
         schedule_name_id: i32,
         next_fire_at: DateTime<Utc>,
         next_fire_recalculated: bool,
+        /// The database time of the command: the time of its operator
+        /// command row.
+        applied_at: DateTime<Utc>,
     },
     AlreadyApplied {
         schedule_name_id: i32,
@@ -871,6 +873,8 @@ pub enum ScheduleError {
         name: String,
         fire_time: DateTime<Utc>,
         limit_name: String,
+        /// The live bound of the limit: its places per key.
+        max_open: i32,
     },
 
     #[error("target queue is not served for task mode on schedule {name:?} at {fire_time}")]
@@ -918,47 +922,6 @@ pub enum ScheduleError {
 
     #[error(transparent)]
     Broker(#[from] BrokerError),
-}
-
-impl ScheduleError {
-    /// Closed invalid-call catalog code when this error is a caller validation refusal.
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::InvalidScheduleName { .. } | Self::InvalidOperatorReason { .. } => {
-                Some(InvalidCallCode::TextSizeOutOfRange)
-            }
-            Self::DuplicateScheduleName { .. } => Some(InvalidCallCode::NameInvalid),
-            Self::InvalidCommandId { .. } | Self::InvalidPattern { .. } => {
-                Some(InvalidCallCode::TextFormMalformed)
-            }
-            Self::InvalidTimezone { .. } => Some(InvalidCallCode::TimeZoneMissing),
-            Self::InvalidCatchUp { .. } | Self::InvalidPriority { .. } => {
-                Some(InvalidCallCode::CountOutOfRange)
-            }
-            Self::InvalidDeadlineAfter => Some(InvalidCallCode::DurationOutOfRange),
-            Self::InvalidRetentionClassId { .. } => Some(InvalidCallCode::CountOutOfRange),
-            Self::NotAFireTimeOfPattern { .. } => Some(InvalidCallCode::NotAFireTimeOfPattern),
-            Self::Page(p) => Some(p.invalid_call_code()),
-            _ => None,
-        }
-    }
-
-    /// Closed deploy catalog code when this error reflects a deployment/registry problem.
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::ScheduleNotRegistered { .. } => Some(DeployCode::ScheduleNotRegistered),
-            Self::ScheduleTargetNotRegistered { .. } => {
-                Some(DeployCode::ScheduleTargetNotRegistered)
-            }
-            Self::RetentionClassNotRegistered { .. } => {
-                Some(DeployCode::RetentionClassNotRegistered)
-            }
-            Self::ValueOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
-            Self::QueueNotServedForTaskMode { .. } => Some(DeployCode::QueueNotServedForTaskMode),
-            Self::Codec(c) => c.deploy_code(),
-            _ => None,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2941,6 +2904,7 @@ pub(crate) async fn update_data_schedule(
                 schedule_name_id,
                 next_fire_at: final_next_fire_at,
                 next_fire_recalculated: recalculated,
+                applied_at: db_now,
             },
             true,
         ))

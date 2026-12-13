@@ -1,0 +1,133 @@
+//! Helpers that the tests of the commands, the feed and the ops calls share:
+//! a client scope on a test database, the first copy and the repeat of a
+//! call, and a fault seam that loses the reply of a call.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::client::{
+    AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm, RecoveryFuture, TestFaultHooks,
+};
+use crate::operations::{
+    dispatch, sealed, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
+};
+use crate::refusal::{HorsiesDefect, Refusal};
+use crate::test_runtime::CrashPoint;
+
+/// A client scope on the migrated test database at `url`.
+pub(crate) async fn app_on(url: &str) -> Connected {
+    Connected::for_test_url(url, 16).await
+}
+
+/// The first copy of `op` from the app.
+pub(crate) async fn run_first<O: CoreOperation>(
+    on: &Connected,
+    op: O,
+) -> Result<O::Answer, Refusal> {
+    dispatch(on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await
+}
+
+/// A repeat of `op` from the app, as a repeat of a lost call runs it.
+pub(crate) async fn run_repeat<O: CoreOperation>(
+    on: &Connected,
+    op: O,
+) -> Result<O::Answer, Refusal> {
+    let mode = CallMode {
+        origin: CallOrigin::App,
+        copy: CallCopy::Repeat,
+    };
+    dispatch(on, op, mode, &FaultSeam::Production).await
+}
+
+/// `op` with `origin` as its caller.
+pub(crate) async fn run_from<O: CoreOperation>(
+    on: &Connected,
+    op: O,
+    origin: CallOrigin,
+) -> Result<O::Answer, Refusal> {
+    let mode = CallMode {
+        origin,
+        copy: CallCopy::First,
+    };
+    dispatch(on, op, mode, &FaultSeam::Production).await
+}
+
+/// The refusal of a call that must be refused.
+pub(crate) fn refusal_of<A: std::fmt::Debug>(outcome: Result<A, Refusal>) -> Refusal {
+    match outcome {
+        Err(refusal) => refusal,
+        Ok(answer) => panic!("the call should be refused, and it answered {answer:?}"),
+    }
+}
+
+/// The hooks of a test runtime that loses the reply of the calls armed.
+#[derive(Default)]
+pub(crate) struct LostReplyHooks {
+    armed: Mutex<Vec<CallName>>,
+}
+
+impl LostReplyHooks {
+    /// Arms the loss of the next reply of `call`.
+    pub(crate) fn arm(&self, call: CallName) {
+        self.armed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+}
+
+impl sealed::Sealed for LostReplyHooks {}
+
+impl TestFaultHooks for LostReplyHooks {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: OperationFuture<'a, AnyAnswer>,
+    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        Box::pin(async move { Ok(CrashOr::Completed(apply.await?)) })
+    }
+
+    fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
+        let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
+        match armed.iter().position(|candidate| *candidate == call) {
+            Some(index) => {
+                armed.remove(index);
+                LostReplyArm::Armed
+            }
+            None => LostReplyArm::NotArmed,
+        }
+    }
+
+    fn recover_after_crash(&self, _point: CrashPoint) -> RecoveryFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The fault seam of `hooks`.
+pub(crate) fn seam_of(hooks: &Arc<LostReplyHooks>) -> FaultSeam {
+    FaultSeam::TestRuntime(Arc::clone(hooks) as Arc<dyn TestFaultHooks>)
+}
+
+/// `op` as the first copy from the app, under `faults`.
+pub(crate) async fn run_under<O: CoreOperation>(
+    on: &Connected,
+    op: O,
+    faults: &FaultSeam,
+) -> Result<O::Answer, Refusal> {
+    dispatch(on, op, CallMode::FIRST_FROM_APP, faults).await
+}
+
+/// The defect that a panic payload holds.
+pub(crate) fn defect_of(payload: Box<dyn std::any::Any + Send>) -> HorsiesDefect {
+    crate::refusal::defect_of_panic(
+        payload,
+        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+    )
+}

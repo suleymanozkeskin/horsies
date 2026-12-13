@@ -72,6 +72,10 @@ pub const OPEN_RUN_COUNT_MAXIMUM: usize = 100_000;
 /// The most stored values a caller may ask one check to decode.
 pub const DECODE_SAMPLE_MAXIMUM: usize = 10_000;
 
+/// How many stored values the codec check decodes when the call names no
+/// sample: v9 `check_live()` takes none, so the client call passes this one.
+pub const DEFAULT_DECODE_SAMPLE: usize = 100;
+
 /// How many stored values the codec check decodes: 1 to
 /// [`DECODE_SAMPLE_MAXIMUM`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

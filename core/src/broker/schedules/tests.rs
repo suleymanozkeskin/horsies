@@ -895,10 +895,6 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         bad_err,
         ScheduleError::NotAFireTimeOfPattern { .. }
     ));
-    assert_eq!(
-        bad_err.invalid_call_code(),
-        Some(InvalidCallCode::NotAFireTimeOfPattern)
-    );
 
     // Valid manual fire while paused -> Fired with fired_by = 2, fire_command_id = fire_cmd.
     let fire_cmd = fx.mint_id_at_db_now().await;

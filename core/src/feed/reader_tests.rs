@@ -19,7 +19,6 @@ use super::sequencer::{sequence_once, SequenceBatch};
 use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::process_listener::ProcessListener;
-use crate::catalog::InvalidCallCode;
 use crate::core::defaults::LOCK_NS_FEED_REGISTRY;
 use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
 use crate::test_support::owed_notices::send_every_owed_notice;
@@ -225,8 +224,6 @@ async fn a_start_after_a_position_the_feed_never_gave_is_refused() {
         ),
         "got {refused:?}"
     );
-    let code = refused.expect_err("refused").invalid_call_code();
-    assert_eq!(code, Some(InvalidCallCode::FeedStartPositionOutOfRange));
 }
 
 #[tokio::test]

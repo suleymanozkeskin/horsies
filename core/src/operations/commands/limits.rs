@@ -1,0 +1,316 @@
+//! The run limit operations: set the live bound, read the state of a limit,
+//! and list the runs under a limit.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::json;
+
+use crate::broker::ops::limits::{
+    list_limit_runs, LimitRunsError, LimitRunsPage, LimitRunsRead, LimitRunsRequest,
+};
+use crate::broker::registries::RunLimitWhenFull;
+use crate::broker::run_limits::{
+    read_holders_over_maximum, read_run_limit_facts, set_max_open, RunLimitError,
+    SetMaxOpenOutcome, SetMaxOpenRequest,
+};
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::client::Connected;
+use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
+use crate::operations::commands::support::{
+    command_record, command_site, invalid_call, open_pools, read_site, record_lost_to_retention,
+};
+use crate::operations::commands::types::{CommandId, MaxOpen, OperatorReason};
+use crate::operations::{
+    sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::convert::database::defect;
+use crate::refusal::{
+    CallField, ContractDefect, CoreComponent, DefectCause, Failure, NameKind, NamedTarget,
+    RefusalCode, RefusalKind, RefusalOf, RegisteredName, SubjectTarget,
+};
+
+fn limit_target(limit: &RegisteredName) -> SubjectTarget {
+    SubjectTarget::Named(NamedTarget {
+        kind: NameKind::RunLimit,
+        name: limit.clone(),
+    })
+}
+
+fn not_registered(detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
+        detail,
+    )
+}
+
+impl RefusalOf for RunLimitError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        match self {
+            RunLimitError::MaxOpenOutOfRange { .. }
+            | RunLimitError::InvalidLimitName { .. }
+            | RunLimitError::InvalidOperatorReason { .. }
+            | RunLimitError::InvalidCommandId { .. } => defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::TypedValueRefusedByBroker,
+                },
+                CoreComponent::Conversion,
+            ),
+            RunLimitError::NotRegistered { .. } => not_registered(&detail),
+            RunLimitError::RequestRecordLostToRetention { .. } => {
+                record_lost_to_retention(None, &detail)
+            }
+            RunLimitError::CommandIdReused { .. } => defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::CommandIdReused,
+                },
+                CoreComponent::Conversion,
+            ),
+            RunLimitError::OutcomeUnknown { source, .. } => source.failure(site),
+            RunLimitError::Broker(broker) => broker.failure(site),
+        }
+    }
+}
+
+impl RefusalOf for LimitRunsError {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            LimitRunsError::Broker(broker) => broker.failure(site),
+            LimitRunsError::KeyValue(_) => invalid_call(
+                InvalidCallCode::TextFormMalformed,
+                CallField::Key,
+                "the limit key text cannot be written as a JSON string",
+            ),
+        }
+    }
+}
+
+/// What `set_max_open` answers: v9 `MaxOpenChanged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxOpenChanged {
+    /// The live bound after the command.
+    pub max_open: MaxOpen,
+    /// The holders above the new bound: they keep their places until they end.
+    pub holders_above: u64,
+    pub effect: crate::operations::commands::types::CommandEffect,
+}
+
+/// Sets the live bound of a run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetMaxOpen {
+    pub limit: RegisteredName,
+    pub max_open: MaxOpen,
+    pub command_id: CommandId,
+    pub reason: OperatorReason,
+}
+
+impl sealed::Sealed for SetMaxOpen {}
+
+impl CoreOperation for SetMaxOpen {
+    const CALL: CallName = CallName::SetMaxOpen;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown);
+    type Answer = MaxOpenChanged;
+
+    fn target(&self) -> SubjectTarget {
+        limit_target(&self.limit)
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::Repeat(command_record(
+            Self::CALL,
+            "set_max_open",
+            json!({
+                "limit": self.limit.as_str(),
+                "max_open": self.max_open.get(),
+                "command_id": self.command_id.uuid(),
+                "reason": self.reason.as_str(),
+            }),
+        ))
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, MaxOpenChanged> {
+        Box::pin(self.set(on))
+    }
+}
+
+impl SetMaxOpen {
+    async fn set(self, on: &Connected) -> Result<MaxOpenChanged, Failure> {
+        use crate::operations::commands::types::CommandEffect;
+        let site = command_site(Self::CALL, self.lost_reply());
+        let pools = open_pools(on, &site)?;
+        let log = on.statement_log();
+        let request = SetMaxOpenRequest {
+            command_id: self.command_id.uuid(),
+            limit_name: self.limit.as_str().to_owned(),
+            new_max_open: self.max_open.stored(),
+            operator_reason: self.reason.as_str().to_owned(),
+        };
+        let outcome = set_max_open(pools.main(), log, &request)
+            .await
+            .map_err(|error| error.failure(&site))?;
+        let (run_limit_id, max_open, over, effect) = match outcome {
+            SetMaxOpenOutcome::Applied {
+                run_limit_id,
+                new_max_open,
+                holders_over_new_maximum,
+                ..
+            } => (
+                run_limit_id,
+                new_max_open,
+                Some(holders_over_new_maximum),
+                CommandEffect::Applied,
+            ),
+            SetMaxOpenOutcome::AlreadyInTargetState {
+                run_limit_id,
+                max_open,
+            } => (
+                run_limit_id,
+                max_open,
+                None,
+                CommandEffect::AlreadyInTargetState,
+            ),
+            SetMaxOpenOutcome::AlreadyApplied {
+                run_limit_id,
+                new_max_open,
+                current_max_open,
+                ..
+            } => (
+                run_limit_id,
+                new_max_open.unwrap_or(current_max_open),
+                None,
+                CommandEffect::AlreadyApplied,
+            ),
+        };
+        let holders_above = match over {
+            Some(count) => u64::try_from(count).unwrap_or(0),
+            None => read_holders_over_maximum(pools.main(), log, run_limit_id, max_open)
+                .await
+                .map_err(|error| error.failure(&site))?,
+        };
+        Ok(MaxOpenChanged {
+            max_open: bound_of(max_open)?,
+            holders_above,
+            effect,
+        })
+    }
+}
+
+/// The stored bound as a [`MaxOpen`]: the table CHECK keeps it in range.
+fn bound_of(stored: i32) -> Result<MaxOpen, Failure> {
+    u32::try_from(stored)
+        .ok()
+        .and_then(|bound| MaxOpen::new(bound).ok())
+        .ok_or_else(|| {
+            defect(
+                DefectCause::StoredValueCorrupt {
+                    what: crate::refusal::StoredWhat::RowShape,
+                },
+                CoreComponent::Conversion,
+            )
+        })
+}
+
+/// The state of a run limit: v9 `RunLimitState`, without `initial_max_open`
+/// (the database does not store it; the client's definitions hold it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunLimitState {
+    pub max_open: MaxOpen,
+    pub when_full: RunLimitWhenFull,
+}
+
+/// Reads the state of a run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadLimitState {
+    pub limit: RegisteredName,
+}
+
+impl sealed::Sealed for ReadLimitState {}
+
+impl CoreOperation for ReadLimitState {
+    const CALL: CallName = CallName::LimitState;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
+    type Answer = RunLimitState;
+
+    fn target(&self) -> SubjectTarget {
+        limit_target(&self.limit)
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, RunLimitState> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            let pools = open_pools(on, &site)?;
+            let facts = read_run_limit_facts(pools.main(), on.statement_log(), self.limit.as_str())
+                .await
+                .map_err(|error| error.failure(&site))?;
+            match facts {
+                Some(facts) => Ok(RunLimitState {
+                    max_open: bound_of(facts.max_open)?,
+                    when_full: facts.when_full,
+                }),
+                None => Err(not_registered("no run limit has this name")),
+            }
+        })
+    }
+}
+
+/// Lists the runs that hold or wait for a place under a run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListLimitRuns {
+    pub request: LimitRunsRequest,
+}
+
+impl sealed::Sealed for ListLimitRuns {}
+
+impl CoreOperation for ListLimitRuns {
+    const CALL: CallName = CallName::LimitRuns;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
+    type Answer = LimitRunsPage;
+
+    fn target(&self) -> SubjectTarget {
+        match RegisteredName::new(self.request.limit_name.clone()) {
+            Ok(name) => limit_target(&name),
+            Err(_) => SubjectTarget::NoTarget,
+        }
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, LimitRunsPage> {
+        Box::pin(async move {
+            let site = read_site(Self::CALL);
+            let pools = open_pools(on, &site)?;
+            let read = list_limit_runs(pools.main(), on.statement_log(), &self.request)
+                .await
+                .map_err(|error| error.failure(&site))?;
+            match read {
+                LimitRunsRead::Page(page) => Ok(page),
+                LimitRunsRead::NoSuchLimit { .. } => {
+                    Err(not_registered("no run limit has this name"))
+                }
+                LimitRunsRead::LimitHasNoKeyField { .. } => Err(invalid_call(
+                    InvalidCallCode::RunLimitHasNoKeyField,
+                    CallField::Key,
+                    "the run limit is not keyed by an input field",
+                )),
+                LimitRunsRead::LimitNotKeyedByCreatingRun { .. } => Err(invalid_call(
+                    InvalidCallCode::RunLimitNotKeyedByCreatingRun,
+                    CallField::Key,
+                    "the run limit is not keyed by the creating run",
+                )),
+            }
+        })
+    }
+}

@@ -19,7 +19,6 @@ use chrono::{DateTime, Utc};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::catalog::InvalidCallCode;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
@@ -84,16 +83,6 @@ pub enum RegisteredWorkflowError {
     InvalidName { actual_bytes: usize },
     #[error(transparent)]
     Broker(#[from] BrokerError),
-}
-
-impl RegisteredWorkflowError {
-    /// The closed invalid-call code of a refusal of the caller's input.
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::InvalidName { .. } => Some(InvalidCallCode::TextSizeOutOfRange),
-            Self::Broker(_) => None,
-        }
-    }
 }
 
 /// Reads the registered versions of `name`: all of them, or only `version`.

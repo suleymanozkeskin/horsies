@@ -1,0 +1,51 @@
+//! The commands: the operations that change a run, a schedule, a queue, a run
+//! limit or a worker, and that a repeat repairs by their command id.
+//!
+//! Each command is one typed operation of the call contract. A command that
+//! committed answers `CommandApplied`; a command whose reply is lost answers
+//! `OUTCOME_UNKNOWN` with the record that repairs it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+pub mod limits;
+#[cfg(test)]
+mod limits_tests;
+pub mod queues;
+#[cfg(test)]
+mod queues_tests;
+#[cfg(test)]
+mod record_tests;
+pub(crate) mod refusal_sets;
+pub mod run_commands;
+pub mod schedules;
+#[cfg(test)]
+mod schedules_tests;
+pub(crate) mod support;
+#[cfg(test)]
+pub(crate) mod test_kit;
+pub mod types;
+
+pub use limits::{ListLimitRuns, MaxOpenChanged, ReadLimitState, RunLimitState, SetMaxOpen};
+pub use queues::{PauseQueue, QueueClaiming, QueueState, ReadQueueState, ResumeQueue};
+pub use run_commands::{
+    CancelTaskRun, CancelWorkflowRun, EndRequestRecorded, FailWorkflowRun, MoveWorkflowToVersion,
+    NoWait, PauseWorkflowRun, RequestWorkflowEnd, ResumeWorkflowRun, RunCommand,
+    UnblockWorkflowRun, VersionMoveRecorded, WorkflowCommandFacts,
+};
+pub use schedules::{
+    ChangeSchedule, CreateSchedule, FireSchedule, ListScheduleFires, PauseSchedule,
+    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreated, ScheduleDefinition,
+    ScheduleFired, ScheduleStateRead,
+};
+pub use types::{
+    CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow, EndWindowRefused,
+    MaxOpen, MaxOpenRefused, OperatorReason, OperatorReasonRefused, VersionNumber,
+    VersionNumberRefused,
+};
