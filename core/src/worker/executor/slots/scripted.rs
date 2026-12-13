@@ -34,8 +34,8 @@ use crate::worker::executor::protocol::{
     LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
     ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame, RssReading, RunCancelledFrame,
     RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame,
-    SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText, TaskSendPool,
-    TaskTimeoutMs, ThreadSeats, HEADER_BYTES,
+    SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText, TaskTimeoutMs,
+    ThreadSeats, HEADER_BYTES,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::read_stored_options;
@@ -159,10 +159,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
 }
 
 pub(super) fn isolated_init() -> InitFrame {
-    init_of(ChildKind::Isolated(IsolatedChild {
-        pool: child_pool(),
-        task_send_pool: TaskSendPool::new(1).unwrap(),
-    }))
+    init_of(ChildKind::Isolated(IsolatedChild { pool: child_pool() }))
 }
 
 pub(super) fn shared_async_init(seats: u64) -> InitFrame {
@@ -170,7 +167,6 @@ pub(super) fn shared_async_init(seats: u64) -> InitFrame {
         seats: AsyncSeats::new(seats).unwrap(),
         pool: child_pool(),
         executor_threads: ExecutorThreads::new(2).unwrap(),
-        task_send_pool: TaskSendPool::new(1).unwrap(),
         max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
             SCRIPTED_MAX_DRAIN_TIME_MS,
         )
@@ -186,7 +182,6 @@ pub(super) fn shared_thread_init(seats: u64) -> InitFrame {
     init_of(ChildKind::SharedThread(SharedThreadChild {
         seats: ThreadSeats::new(seats).unwrap(),
         pool: child_pool(),
-        task_send_pool: TaskSendPool::new(1).unwrap(),
         max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
             SCRIPTED_MAX_DRAIN_TIME_MS,
         )

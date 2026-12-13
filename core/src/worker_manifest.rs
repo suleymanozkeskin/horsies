@@ -655,13 +655,10 @@ pub struct SharedPoolManifest {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Isolated {
     /// `count` children; each runs one task at a time in its own process.
-    /// Task code that sends opens a pool of up to `task_send_pool`
-    /// connections in its child.
     Children {
         count: IsolatedCount,
         recycle: IsolatedRecycleManifest,
         pool: IsolatedPoolManifest,
-        task_send_pool: ChildPoolConnections,
     },
     /// The profile starts no isolated children.
     NoChildren,
@@ -725,7 +722,6 @@ pub enum SharedAsync {
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
         executor: DefaultExecutor,
-        task_send_pool: ChildPoolConnections,
         max_drain_time_ms: MaxDrainTimeMs,
         database_step_connections: DatabaseStepConnections,
     },
@@ -746,7 +742,6 @@ pub enum SharedThread {
         seats: SharedThreadSeatCount,
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
-        task_send_pool: ChildPoolConnections,
         max_drain_time_ms: MaxDrainTimeMs,
         database_step_connections: DatabaseStepConnections,
     },
@@ -1183,7 +1178,6 @@ impl Isolated {
                 count,
                 recycle,
                 pool,
-                task_send_pool,
             } => IsolatedSetting::IsolatedChildren(IsolatedChildren {
                 count: count.0,
                 recycle: IsolatedRecycle {
@@ -1195,7 +1189,6 @@ impl Isolated {
                     max_size: PoolSize::new(pool.max_size.0),
                     pre_ping: pool.pre_ping,
                 },
-                task_send_pool: PoolSize::new(task_send_pool.0),
             }),
             Self::NoChildren => IsolatedSetting::NoIsolatedChildren {},
         }
@@ -1211,7 +1204,6 @@ impl SharedAsync {
                 recycle,
                 pool,
                 executor,
-                task_send_pool,
                 max_drain_time_ms,
                 database_step_connections,
             } => SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
@@ -1220,7 +1212,6 @@ impl SharedAsync {
                 recycle: recycle.setting(),
                 pool: pool.setting(),
                 executor: executor.setting(),
-                task_send_pool: PoolSize::new(task_send_pool.0),
                 max_drain_time_ms: max_drain_time_ms.non_zero(),
                 database_step_connections: database_step_connections.0,
             }),
@@ -1237,7 +1228,6 @@ impl SharedThread {
                 seats,
                 recycle,
                 pool,
-                task_send_pool,
                 max_drain_time_ms,
                 database_step_connections,
             } => SharedThreadSetting::SharedThreadChildren(SharedThreadChildren {
@@ -1245,7 +1235,6 @@ impl SharedThread {
                 seats: seats.0,
                 recycle: recycle.setting(),
                 pool: pool.setting(),
-                task_send_pool: PoolSize::new(task_send_pool.0),
                 max_drain_time_ms: max_drain_time_ms.non_zero(),
                 database_step_connections: database_step_connections.0,
             }),

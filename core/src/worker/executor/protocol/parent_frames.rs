@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::attempt_frames::{decode_attempt_reply, AttemptReplyFrame, ReplyKind};
 use super::bounds::{
     AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
-    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskSendPool,
-    TaskTimeoutMs, ThreadSeats,
+    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskTimeoutMs,
+    ThreadSeats,
 };
 use super::child_frames::RunRef;
 use super::event_batch::{decode_event_batch, EventBatch};
@@ -142,7 +142,6 @@ pub struct ChildPool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IsolatedChild {
     pub pool: ChildPool,
-    pub task_send_pool: TaskSendPool,
 }
 
 /// A child that runs up to `seats` async tasks at once on one event loop.
@@ -151,7 +150,6 @@ pub struct SharedAsyncChild {
     pub seats: AsyncSeats,
     pub pool: ChildPool,
     pub executor_threads: ExecutorThreads,
-    pub task_send_pool: TaskSendPool,
     /// The most time that the child runs once it drains (a seat occupant
     /// is stuck) before the worker kills it.
     pub max_drain_time: MaxDrainTimeMs,
@@ -169,21 +167,11 @@ pub struct SharedAsyncChild {
 pub struct SharedThreadChild {
     pub seats: ThreadSeats,
     pub pool: ChildPool,
-    pub task_send_pool: TaskSendPool,
     pub recycle_above: MemoryLimit,
     /// As [`SharedAsyncChild::max_drain_time`].
     pub max_drain_time: MaxDrainTimeMs,
     /// As [`SharedAsyncChild::database_step_connections`].
     pub database_step_connections: DatabaseStepConnections,
-}
-
-/// A child that runs the event handlers of the app. It runs no task: it
-/// takes `events` frames and no run frame, and writes nothing to the
-/// database itself. A handler may send tasks, through a pool of
-/// `task_send_pool` connections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandlerChild {
-    pub task_send_pool: TaskSendPool,
 }
 
 /// The kind of a child. It decides which frames the child takes after its
@@ -193,7 +181,10 @@ pub enum ChildKind {
     Isolated(IsolatedChild),
     SharedAsync(SharedAsyncChild),
     SharedThread(SharedThreadChild),
-    Handler(HandlerChild),
+    /// A child that runs the event handlers of the app. It runs no task:
+    /// it takes `events` frames and no run frame, and writes nothing to the
+    /// database itself.
+    Handler,
 }
 
 /// How the server sessions of `database_url` are pooled.
@@ -876,27 +867,22 @@ enum MemoryLimitWire {
 enum ChildKindWire {
     Isolated {
         pool: PoolWire,
-        task_send_pool: u64,
     },
     SharedAsync {
         seats: u64,
         pool: PoolWire,
         executor_threads: u64,
-        task_send_pool: u64,
         max_drain_time_ms: u64,
         database_step_connections: u64,
     },
     SharedThread {
         seats: u64,
         pool: PoolWire,
-        task_send_pool: u64,
         recycle_above: MemoryLimitWire,
         max_drain_time_ms: u64,
         database_step_connections: u64,
     },
-    Handler {
-        task_send_pool: u64,
-    },
+    Handler,
 }
 
 #[derive(Serialize)]
@@ -1006,27 +992,22 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
     match kind {
         ChildKind::Isolated(child) => ChildKindWire::Isolated {
             pool: pool_wire(child.pool),
-            task_send_pool: child.task_send_pool.get(),
         },
         ChildKind::SharedAsync(child) => ChildKindWire::SharedAsync {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
             executor_threads: child.executor_threads.get(),
-            task_send_pool: child.task_send_pool.get(),
             max_drain_time_ms: child.max_drain_time.get(),
             database_step_connections: child.database_step_connections.get(),
         },
         ChildKind::SharedThread(child) => ChildKindWire::SharedThread {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
-            task_send_pool: child.task_send_pool.get(),
             recycle_above: memory_limit_wire(child.recycle_above),
             max_drain_time_ms: child.max_drain_time.get(),
             database_step_connections: child.database_step_connections.get(),
         },
-        ChildKind::Handler(child) => ChildKindWire::Handler {
-            task_send_pool: child.task_send_pool.get(),
-        },
+        ChildKind::Handler => ChildKindWire::Handler,
     }
 }
 
@@ -1731,10 +1712,9 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
 fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
     match kind.kind()? {
         "isolated" => {
-            kind.only(&["kind", "pool", "task_send_pool"])?;
+            kind.only(&["kind", "pool"])?;
             Ok(ChildKind::Isolated(IsolatedChild {
                 pool: decode_pool(&kind.object("pool")?)?,
-                task_send_pool: kind.bounded_count("task_send_pool")?,
             }))
         }
         "shared_async" => {
@@ -1743,7 +1723,6 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 "seats",
                 "pool",
                 "executor_threads",
-                "task_send_pool",
                 "max_drain_time_ms",
                 "database_step_connections",
             ])?;
@@ -1751,7 +1730,6 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
                 executor_threads: kind.bounded_count("executor_threads")?,
-                task_send_pool: kind.bounded_count("task_send_pool")?,
                 max_drain_time: kind.bounded_count("max_drain_time_ms")?,
                 database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
@@ -1761,7 +1739,6 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 "kind",
                 "seats",
                 "pool",
-                "task_send_pool",
                 "recycle_above",
                 "max_drain_time_ms",
                 "database_step_connections",
@@ -1769,17 +1746,14 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
             Ok(ChildKind::SharedThread(SharedThreadChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
-                task_send_pool: kind.bounded_count("task_send_pool")?,
                 recycle_above: decode_memory_limit(&kind.object("recycle_above")?)?,
                 max_drain_time: kind.bounded_count("max_drain_time_ms")?,
                 database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
         "handler" => {
-            kind.only(&["kind", "task_send_pool"])?;
-            Ok(ChildKind::Handler(HandlerChild {
-                task_send_pool: kind.bounded_count("task_send_pool")?,
-            }))
+            kind.only(&["kind"])?;
+            Ok(ChildKind::Handler)
         }
         other => Err(kind.unknown_kind(other)),
     }

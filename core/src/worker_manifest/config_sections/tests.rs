@@ -87,7 +87,6 @@ fn each_profile_of_the_config_is_its_manifest_profile() {
         "seats": 4,
         "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": true},
-        "task_send_pool": 1,
         "max_drain_time_ms": 15_000,
         "database_step_connections": 2
     });

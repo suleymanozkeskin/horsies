@@ -43,7 +43,7 @@ use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
     ChildProgram, FrameReader, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, PoolMaxSize,
     PoolMinSize, ProcessId, RunEnd, RunFrame, RunLease, RunLeaseMs, RunRef, TaskInputText,
-    TaskSendPool, RUN_LEASE_ENDED_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE,
 };
 
 /// The lease of the probes that must end: short, and many watch ticks long.
@@ -604,7 +604,6 @@ fn probe_init() -> InitFrame {
                 max_size: PoolMaxSize::new(1).expect("a max_size"),
                 check: false,
             },
-            task_send_pool: TaskSendPool::new(1).expect("a task send pool"),
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }

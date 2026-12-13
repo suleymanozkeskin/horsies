@@ -29,7 +29,6 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: false,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     });
@@ -114,7 +113,7 @@ fn cancel_run_round_trips_all_five_causes() {
 #[test]
 fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() {
     let v10_init = framed(
-        r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","database":null,"process_name":"c","child_kind":{"kind":"handler","task_send_pool":1}}"#,
+        r#"{"kind":"init","protocol":10,"program":{"kind":"host"},"log_level":"info","database":null,"process_name":"c","child_kind":{"kind":"handler"}}"#,
         b"",
     );
     assert_eq!(

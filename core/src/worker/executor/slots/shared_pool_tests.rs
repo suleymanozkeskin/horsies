@@ -20,8 +20,7 @@ use crate::worker::executor::protocol::{
     ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
     PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, RssReading, RunEnd,
     RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
-    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskSendPool, TaskTimeoutMs,
-    ThreadSeats,
+    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskTimeoutMs, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
@@ -163,7 +162,6 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
             seats: AsyncSeats::new(2).unwrap(),
             pool: child_pool(),
             executor_threads: ExecutorThreads::new(2).unwrap(),
-            task_send_pool: TaskSendPool::new(1).unwrap(),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
                 super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
             )
@@ -175,7 +173,6 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
         SharedChildKindOfTest::Thread => ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(2).unwrap(),
             pool: child_pool(),
-            task_send_pool: TaskSendPool::new(1).unwrap(),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
                 super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
             )

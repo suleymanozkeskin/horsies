@@ -173,10 +173,7 @@ fn pool() -> ChildPool {
 }
 
 fn isolated_kind() -> ChildKind {
-    ChildKind::Isolated(IsolatedChild {
-        pool: pool(),
-        task_send_pool: TaskSendPool::new(2).unwrap(),
-    })
+    ChildKind::Isolated(IsolatedChild { pool: pool() })
 }
 
 fn envelope(text: &str) -> ResultEnvelopeText {
@@ -464,7 +461,7 @@ fn the_init_frame_of_a_host_child() {
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-                r#""check":true},"task_send_pool":2},"#,
+                r#""check":true}},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
             b"",
@@ -498,7 +495,6 @@ fn the_init_frame_of_a_python_child() {
                 seats: AsyncSeats::new(100).unwrap(),
                 pool: pool(),
                 executor_threads: ExecutorThreads::new(32).unwrap(),
-                task_send_pool: TaskSendPool::new(2).unwrap(),
                 max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                     .expect("15 s is a drain time"),
                 database_step_connections:
@@ -518,7 +514,7 @@ fn the_init_frame_of_a_python_child() {
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","child_kind":{"kind":"shared_async","#,
                 r#""seats":100,"pool":{"min_size":0,"max_size":1,"check":true},"#,
-                r#""executor_threads":32,"task_send_pool":2,"max_drain_time_ms":15000,"#,
+                r#""executor_threads":32,"max_drain_time_ms":15000,"#,
                 r#""database_step_connections":0},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
@@ -544,7 +540,6 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
         child_kind: ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: pool(),
-            task_send_pool: TaskSendPool::new(3).unwrap(),
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -571,8 +566,8 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
                 r#""milliseconds":30000}},"server_sessions":{{"kind":"kept"}}}}}},"#,
                 r#""process_name":"horsies-child","child_kind":{{"kind":"shared_thread","#,
-                r#""seats":4,"pool":{{"min_size":0,"max_size":1,"check":true}},"#,
-                r#""task_send_pool":3{limit},"max_drain_time_ms":15000,"#,
+                r#""seats":4,"pool":{{"min_size":0,"max_size":1,"check":true}}"#,
+                r#"{limit},"max_drain_time_ms":15000,"#,
                 r#""database_step_connections":0}},"#,
                 r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}}"#,
             ),
@@ -665,7 +660,7 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
                 r#""session_database_url":"postgresql://u@direct/db"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-                r#""check":true},"task_send_pool":2},"#,
+                r#""check":true}},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
             b"",
@@ -713,7 +708,7 @@ fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
                 r#""log_level":"info","database":{{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{}}},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
-                r#""check":true}},"task_send_pool":2}},"#,
+                r#""check":true}}}},"#,
                 r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}}"#,
             ),
             connection
@@ -759,7 +754,7 @@ fn an_init_frame_without_its_connection_settings_is_refused() {
             r#"{"kind":"init","protocol":<this version>,"program":{"kind":"host"},"log_level":"info","#,
             r#""database":{"database_url":"postgresql://u@h/db"},"process_name":"c","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2},"#,
+            r#""check":true}},"#,
             r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
         ),
         b"",

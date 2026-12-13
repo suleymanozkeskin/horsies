@@ -31,7 +31,6 @@ use super::{
 use crate::core::config::bounded::{BoundedU32, OutOfBounds};
 use crate::core::config::child_sizing::{
     DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS,
-    DEFAULT_TASK_SEND_POOL_CONNECTIONS,
 };
 use crate::core::error::HorsiesError;
 
@@ -202,8 +201,6 @@ impl Default for SharedRecycle {
 
 /// `count` isolated children (1 to [`super::MAX_ISOLATED_CHILDREN`]): each
 /// runs one task at a time in its own process and opens the pool `pool`.
-/// Task code that sends opens a pool of up to `task_send_pool` connections
-/// in its child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedChildren {
@@ -212,8 +209,6 @@ pub struct IsolatedChildren {
     pub recycle: IsolatedRecycle,
     #[serde(default)]
     pub pool: IsolatedPool,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
 }
 
 impl IsolatedChildren {
@@ -223,7 +218,6 @@ impl IsolatedChildren {
             count,
             recycle: IsolatedRecycle::default(),
             pool: IsolatedPool::default(),
-            task_send_pool: default_task_send_pool(),
         }
     }
 }
@@ -244,8 +238,6 @@ pub struct SharedAsyncChildren {
     pub pool: SharedPool,
     #[serde(default = "executor_threads_from_seats")]
     pub executor: ExecutorThreadsSetting,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_drain_time_ms: Option<u64>,
     #[serde(default = "default_database_step_connections")]
@@ -262,7 +254,6 @@ impl SharedAsyncChildren {
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
-            task_send_pool: default_task_send_pool(),
             max_drain_time_ms: Some(max_drain_time_ms),
             database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
@@ -282,8 +273,6 @@ pub struct SharedThreadChildren {
     pub recycle: SharedRecycle,
     #[serde(default)]
     pub pool: SharedPool,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_drain_time_ms: Option<u64>,
     #[serde(default = "default_database_step_connections")]
@@ -299,7 +288,6 @@ impl SharedThreadChildren {
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
-            task_send_pool: default_task_send_pool(),
             max_drain_time_ms: Some(max_drain_time_ms),
             database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
@@ -441,10 +429,6 @@ fn no_open_connections() -> u32 {
 
 fn default_isolated_pool_size() -> PoolSize {
     PoolSize::new(DEFAULT_ISOLATED_POOL_CONNECTIONS)
-}
-
-fn default_task_send_pool() -> PoolSize {
-    PoolSize::new(DEFAULT_TASK_SEND_POOL_CONNECTIONS)
 }
 
 fn default_database_step_connections() -> u32 {
@@ -855,15 +839,8 @@ fn isolated_children(
     let min_size: Option<PoolMinSize> =
         check.bounded("isolated.pool.min_size", children.pool.min_size);
     let max_size = pool_size(check, "isolated.pool.max_size", children.pool.max_size);
-    let task_send_pool = pool_size(check, "isolated.task_send_pool", children.task_send_pool);
-    let (
-        Some(count),
-        Some(after),
-        Some(above),
-        Some(min_size),
-        Some(max_size),
-        Some(task_send_pool),
-    ) = (count, after, above, min_size, max_size, task_send_pool)
+    let (Some(count), Some(after), Some(above), Some(min_size), Some(max_size)) =
+        (count, after, above, min_size, max_size)
     else {
         return None;
     };
@@ -875,7 +852,6 @@ fn isolated_children(
             max_size,
             pre_ping: children.pool.pre_ping,
         },
-        task_send_pool,
     })
 }
 
@@ -888,11 +864,6 @@ fn shared_async_children(
     let recycle = shared_recycle(check, "shared_async.recycle", children.recycle);
     let pool = shared_pool(check, "shared_async.pool", children.pool);
     let executor = executor_threads(check, "shared_async.executor", children.executor);
-    let task_send_pool = pool_size(
-        check,
-        "shared_async.task_send_pool",
-        children.task_send_pool,
-    );
     let max_drain_time_ms =
         check.max_drain_time_ms("shared_async.max_drain_time_ms", children.max_drain_time_ms);
     let database_step_connections: Option<DatabaseStepConnectionCount> = check.bounded(
@@ -905,7 +876,6 @@ fn shared_async_children(
         Some(recycle),
         Some(pool),
         Some(executor),
-        Some(task_send_pool),
         Some(max_drain_time_ms),
         Some(database_step_connections),
     ) = (
@@ -914,7 +884,6 @@ fn shared_async_children(
         recycle,
         pool,
         executor,
-        task_send_pool,
         max_drain_time_ms,
         database_step_connections,
     )
@@ -927,7 +896,6 @@ fn shared_async_children(
         recycle,
         pool,
         executor,
-        task_send_pool,
         max_drain_time_ms,
         database_step_connections,
     })
@@ -942,11 +910,6 @@ fn shared_thread_children(
     let seats: Option<SharedThreadSeats> = check.bounded("shared_thread.seats", children.seats);
     let recycle = shared_recycle(check, "shared_thread.recycle", children.recycle);
     let pool = shared_pool(check, "shared_thread.pool", children.pool);
-    let task_send_pool = pool_size(
-        check,
-        "shared_thread.task_send_pool",
-        children.task_send_pool,
-    );
     let max_drain_time_ms = check.max_drain_time_ms(
         "shared_thread.max_drain_time_ms",
         children.max_drain_time_ms,
@@ -960,7 +923,6 @@ fn shared_thread_children(
         Some(seats),
         Some(recycle),
         Some(pool),
-        Some(task_send_pool),
         Some(max_drain_time_ms),
         Some(database_step_connections),
     ) = (
@@ -968,7 +930,6 @@ fn shared_thread_children(
         seats,
         recycle,
         pool,
-        task_send_pool,
         max_drain_time_ms,
         database_step_connections,
     )
@@ -980,7 +941,6 @@ fn shared_thread_children(
         seats,
         recycle,
         pool,
-        task_send_pool,
         max_drain_time_ms,
         database_step_connections,
     })
@@ -1111,7 +1071,6 @@ impl From<super::IsolatedChildren> for IsolatedChildren {
                 max_size: children.pool.max_size.into(),
                 pre_ping: children.pool.pre_ping,
             },
-            task_send_pool: children.task_send_pool.into(),
         }
     }
 }
@@ -1124,7 +1083,6 @@ impl From<super::SharedAsyncChildren> for SharedAsyncChildren {
             recycle: children.recycle.into(),
             pool: children.pool.into(),
             executor: children.executor.into(),
-            task_send_pool: children.task_send_pool.into(),
             max_drain_time_ms: Some(children.max_drain_time_ms.get()),
             database_step_connections: children.database_step_connections.get(),
         }
@@ -1138,7 +1096,6 @@ impl From<super::SharedThreadChildren> for SharedThreadChildren {
             seats: children.seats.get(),
             recycle: children.recycle.into(),
             pool: children.pool.into(),
-            task_send_pool: children.task_send_pool.into(),
             max_drain_time_ms: Some(children.max_drain_time_ms.get()),
             database_step_connections: children.database_step_connections.get(),
         }

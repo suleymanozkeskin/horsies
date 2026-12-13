@@ -27,8 +27,7 @@ fn one_isolated_child() -> Value {
             "kind": "CHILDREN",
             "count": 1,
             "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
-            "pool": {"min_size": 0, "max_size": 1, "pre_ping": false},
-            "task_send_pool": 1
+            "pool": {"min_size": 0, "max_size": 1, "pre_ping": false}
         },
         "shared_async": {"kind": "NO_CHILDREN"},
         "shared_thread": {"kind": "NO_CHILDREN"},

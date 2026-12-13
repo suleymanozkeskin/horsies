@@ -185,13 +185,13 @@ pub use attempt_frames::{
 };
 pub use bounds::{
     AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
-    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskSendPool,
-    TaskTimeoutMs, ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS,
-    MAX_BOOT_ERROR_NAME_CHARS, MAX_CANCEL_GRACE_MS, MAX_CHILD_POOL_CONNECTIONS,
-    MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
-    MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_NAME_CHARS,
-    MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MS,
-    MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD, MIN_CANCEL_GRACE_MS,
+    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskTimeoutMs,
+    ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS,
+    MAX_CANCEL_GRACE_MS, MAX_CHILD_POOL_CONNECTIONS, MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS,
+    MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS, MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS,
+    MAX_LEFTOVER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS,
+    MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MS, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
+    MAX_SEATS_PER_SHARED_THREAD_CHILD, MIN_CANCEL_GRACE_MS,
 };
 pub use child_frames::END_WORK_BOUND;
 pub use child_frames::{
@@ -223,10 +223,9 @@ pub(crate) use parent_frames::is_carrier_object;
 pub use parent_frames::{
     decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
     ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame,
-    HandlerChild, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal,
-    PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame,
-    SharedThreadChild, SharedWork, StartHookLimit, StoredOptionsRefusal, WakeUpCancelCause,
-    WakeUpFrame,
+    InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
+    RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
+    SharedWork, StartHookLimit, StoredOptionsRefusal, WakeUpCancelCause, WakeUpFrame,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

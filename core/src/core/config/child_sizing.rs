@@ -73,11 +73,6 @@ pub const PARENT_SEATS_PER_POOL_CONNECTION: u32 = 10;
 /// worker.
 pub const PARENT_POOL_CONNECTIONS_CAP: u32 = 20;
 
-/// The connections of the pool that task code opens in a child when it
-/// sends, for each event loop that it sends from, when the profile does not
-/// say.
-pub const DEFAULT_TASK_SEND_POOL_CONNECTIONS: u32 = 2;
-
 /// Default per-child connection count reserved for database steps (`0`
 /// disables database steps on the shared child pool).
 pub const DEFAULT_DATABASE_STEP_CONNECTIONS: u32 = 0;

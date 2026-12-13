@@ -17,7 +17,7 @@ use crate::worker::executor::protocol::{
     ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame, IsolatedChild,
     IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame,
     ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskSendPool, TaskTimeoutMs,
+    StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::{read_stored_options, StoredOptions};
@@ -564,7 +564,6 @@ fn init_frame() -> InitFrame {
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: true,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }

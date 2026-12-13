@@ -79,7 +79,7 @@ fn a_version_two_init_frame_is_a_protocol_mismatch() {
             r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
             r#""process_name":"horsies-child","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2},"#,
+            r#""check":true}},"#,
             r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
         ),
         b"",
@@ -758,9 +758,7 @@ pub(super) fn handler_init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        child_kind: ChildKind::Handler(HandlerChild {
-            task_send_pool: TaskSendPool::new(2).unwrap(),
-        }),
+        child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
     }
 }
@@ -777,7 +775,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
                 r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
-                r#""child_kind":{"kind":"handler","task_send_pool":2},"#,
+                r#""child_kind":{"kind":"handler"},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
             b"",
@@ -786,32 +784,18 @@ fn the_init_frame_of_a_handler_child() {
 }
 
 #[test]
-fn each_malformed_handler_kind_is_refused_with_its_field() {
+fn a_handler_kind_with_a_field_is_refused_with_its_name() {
     let bytes = encode_parent_frame(&ParentFrame::Init(handler_init()))
         .unwrap()
         .to_bytes();
     let (meta, _) = split(&bytes);
     let meta: Value = serde_json::from_slice(&meta).unwrap();
-    let cases: Vec<(Value, MalformedFrame)> = vec![
-        (
-            json!({"kind": "handler"}),
-            MalformedFrame::MissingField {
-                field: "child_kind.task_send_pool".to_owned(),
-            },
-        ),
-        (
-            json!({"kind": "handler", "task_send_pool": 0}),
-            MalformedFrame::OutOfBounds {
-                field: "child_kind.task_send_pool".to_owned(),
-            },
-        ),
-        (
-            json!({"kind": "handler", "task_send_pool": 1, "seats": 4}),
-            MalformedFrame::UnknownField {
-                field: "child_kind.seats".to_owned(),
-            },
-        ),
-    ];
+    let cases: Vec<(Value, MalformedFrame)> = vec![(
+        json!({"kind": "handler", "seats": 4}),
+        MalformedFrame::UnknownField {
+            field: "child_kind.seats".to_owned(),
+        },
+    )];
     for (kind, expected) in cases {
         let changed = with_field(&meta, "child_kind", Some(kind.clone()));
         assert_eq!(malformed_parent_meta(&changed, b""), expected, "{kind}");

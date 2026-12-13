@@ -380,7 +380,6 @@ fn isolated_manifest(setting: &IsolatedSetting) -> wire::Isolated {
                 max_size: wire::ChildPoolConnections(children.pool.max_size.connections),
                 pre_ping: children.pool.pre_ping,
             },
-            task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
         },
         IsolatedSetting::NoIsolatedChildren {} => wire::Isolated::NoChildren,
     }
@@ -403,7 +402,6 @@ fn shared_async_manifest(setting: &SharedAsyncSetting) -> wire::SharedAsync {
                     wire::DefaultExecutor::FromSeats
                 }
             },
-            task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
             max_drain_time_ms: wire::MaxDrainTimeMs(children.max_drain_time_ms),
             database_step_connections: wire::DatabaseStepConnections(
                 children.database_step_connections,
@@ -420,7 +418,6 @@ fn shared_thread_manifest(setting: &SharedThreadSetting) -> wire::SharedThread {
             seats: wire::SharedThreadSeatCount(children.seats),
             recycle: shared_recycle(&children.recycle),
             pool: shared_pool(&children.pool),
-            task_send_pool: wire::ChildPoolConnections(children.task_send_pool.connections),
             max_drain_time_ms: wire::MaxDrainTimeMs(children.max_drain_time_ms),
             database_step_connections: wire::DatabaseStepConnections(
                 children.database_step_connections,

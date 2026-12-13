@@ -214,7 +214,6 @@ fn shared_async_children(count: u32) -> Value {
         "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
         "executor": {"kind": "THREADS", "threads": 2},
-        "task_send_pool": 1,
         "max_drain_time_ms": SHARED_MAX_DRAIN_TIME_MS,
         "database_step_connections": 0
     })
@@ -230,7 +229,6 @@ fn shared_thread_children(count: u32) -> Value {
         "seats": 2,
         "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
-        "task_send_pool": 1,
         "max_drain_time_ms": SHARED_MAX_DRAIN_TIME_MS,
         "database_step_connections": 0
     })

@@ -1857,7 +1857,7 @@ database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
 count = 1
-[worker_profiles.default.isolated.task_send_pool]
+[worker_profiles.default.isolated.pool.max_size]
 kind = \"pool_size\"
 connections = 2
 EXTRA

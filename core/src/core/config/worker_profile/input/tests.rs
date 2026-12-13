@@ -49,7 +49,7 @@ fn shared_thread_with(change: impl FnOnce(&mut SharedThreadChildren)) -> WorkerP
 type BoundCase = (&'static str, u32, u32, fn(u32) -> WorkerProfile);
 
 /// Every bounded value of a profile.
-fn bound_cases() -> [BoundCase; 26] {
+fn bound_cases() -> [BoundCase; 23] {
     [
         ("isolated.count", 1, MAX_ISOLATED_CHILDREN, |value| {
             isolated_with(|children| children.count = value)
@@ -80,12 +80,6 @@ fn bound_cases() -> [BoundCase; 26] {
             1,
             MAX_CHILD_POOL_CONNECTIONS,
             |value| isolated_with(|children| children.pool.max_size = PoolSize::new(value)),
-        ),
-        (
-            "isolated.task_send_pool.connections",
-            1,
-            MAX_CHILD_POOL_CONNECTIONS,
-            |value| isolated_with(|children| children.task_send_pool = PoolSize::new(value)),
         ),
         (
             "shared_async.count",
@@ -146,12 +140,6 @@ fn bound_cases() -> [BoundCase; 26] {
             },
         ),
         (
-            "shared_async.task_send_pool.connections",
-            1,
-            MAX_CHILD_POOL_CONNECTIONS,
-            |value| shared_async_with(|children| children.task_send_pool = PoolSize::new(value)),
-        ),
-        (
             "shared_async.database_step_connections",
             0,
             MAX_CHILD_POOL_CONNECTIONS,
@@ -204,12 +192,6 @@ fn bound_cases() -> [BoundCase; 26] {
                     children.pool.max_size = PoolSizeSetting::PoolSize { connections: value }
                 })
             },
-        ),
-        (
-            "shared_thread.task_send_pool.connections",
-            1,
-            MAX_CHILD_POOL_CONNECTIONS,
-            |value| shared_thread_with(|children| children.task_send_pool = PoolSize::new(value)),
         ),
         (
             "shared_thread.database_step_connections",
@@ -363,7 +345,6 @@ fn the_checked_profile_keeps_every_value() {
                 max_size: PoolSize::new(3),
                 pre_ping: true,
             },
-            task_send_pool: PoolSize::new(4),
             ..IsolatedChildren::new(2)
         }
         .into(),
@@ -405,7 +386,6 @@ fn the_checked_profile_keeps_every_value() {
         (1, 3),
     );
     assert!(isolated.pool.pre_ping);
-    assert_eq!(isolated.task_send_pool.connections.get(), 4);
     let checked::SharedAsyncSetting::SharedAsyncChildren(shared_async) = result.shared_async else {
         panic!("the shared async children are kept");
     };
@@ -485,8 +465,7 @@ fn the_json_form_is_the_form_of_the_checked_profile() {
     let document = json!({
         "isolated": {"kind": "isolated_children", "count": 2,
             "recycle": {"after": {"kind": "no_task_limit"},
-                        "above": {"kind": "memory_limit", "mb": 512}},
-            "task_send_pool": {"kind": "pool_size", "connections": 6}},
+                        "above": {"kind": "memory_limit", "mb": 512}}},
         "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
             "pool": {"max_size": {"kind": "pool_size", "connections": 3}},
             "executor": {"kind": "executor_threads", "threads": 8}},

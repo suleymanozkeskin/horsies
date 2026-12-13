@@ -22,9 +22,9 @@ use crate::test_support::notices::{numbered_notice, numbers_of};
 use crate::test_support::telemetry::series_of;
 use crate::worker::executor::protocol::BoundedText;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerChild,
-    HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame, ParentFrame, ProcessId,
-    ReadyFrame, RssMb, TaskSendPool, HEADER_BYTES,
+    encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerCounts,
+    HandlerCountsList, HandlerName, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame, RssMb,
+    HEADER_BYTES,
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
@@ -55,9 +55,7 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
         log_level: ChildLogLevel::Info,
         database: None,
         process_name: HANDLER_CHILD_PROCESS_NAME.to_owned(),
-        child_kind: ChildKind::Handler(HandlerChild {
-            task_send_pool: TaskSendPool::new(1).unwrap(),
-        }),
+        child_kind: ChildKind::Handler,
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,

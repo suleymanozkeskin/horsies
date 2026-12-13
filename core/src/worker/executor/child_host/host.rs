@@ -45,7 +45,7 @@ use crate::worker::executor::protocol::{
     ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,
     InitFrame, IsolatedChild, MemoryLimit, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
     ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, ShortageErrno,
-    StartHookLimit, TaskSendPool, ThreadSeats,
+    StartHookLimit, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
 use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
@@ -164,21 +164,19 @@ pub struct NamedChildStartHook {
 /// The kind of the child that a start hook runs in, read from its init
 /// frame before the first hook: a host that starts its own seats in a hook
 /// (for example one isolate per seat of a shared thread child) reads the
-/// seat count here, and for a shared thread child the task-send pool and the
-/// resident-memory limit of the child too.
+/// seat count here, and for a shared thread child the resident-memory limit
+/// of the child too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildStartFacts {
     /// An isolated child: one run at a time.
     Isolated,
     /// A shared async child with `seats` runs at once.
     SharedAsync { seats: AsyncSeats },
-    /// A shared thread child with `seats` runs at once. `task_send_pool` is
-    /// the number of connections that its task sends share. `recycle_above`
+    /// A shared thread child with `seats` runs at once. `recycle_above`
     /// is the resident-memory limit of the child (`recycle.above` of the
     /// profile): [`MemoryLimit::Off`] is no limit.
     SharedThread {
         seats: ThreadSeats,
-        task_send_pool: TaskSendPool,
         recycle_above: MemoryLimit,
     },
     /// The handler child: it runs the app's event handlers and no task.
@@ -193,7 +191,6 @@ fn task_start_facts(kind: TaskChild) -> ChildStartFacts {
         TaskChild::SharedAsync(child) => ChildStartFacts::SharedAsync { seats: child.seats },
         TaskChild::SharedThread(child) => ChildStartFacts::SharedThread {
             seats: child.seats,
-            task_send_pool: child.task_send_pool,
             recycle_above: child.recycle_above,
         },
     }
@@ -400,7 +397,7 @@ fn hosted_child(kind: ChildKind) -> HostedChild {
         ChildKind::Isolated(child) => HostedChild::Task(TaskChild::Isolated(child)),
         ChildKind::SharedAsync(child) => HostedChild::Task(TaskChild::SharedAsync(child)),
         ChildKind::SharedThread(child) => HostedChild::Task(TaskChild::SharedThread(child)),
-        ChildKind::Handler(_) => HostedChild::Handler,
+        ChildKind::Handler => HostedChild::Handler,
     }
 }
 
@@ -503,7 +500,7 @@ pub(super) fn pool_of(kind: ChildKind) -> OwnWritesPool {
         ChildKind::Isolated(child) => OwnWritesPool::Pool(child.pool),
         ChildKind::SharedAsync(child) => OwnWritesPool::Pool(child.pool),
         ChildKind::SharedThread(child) => OwnWritesPool::Pool(child.pool),
-        ChildKind::Handler(_) => OwnWritesPool::NoOwnWrites,
+        ChildKind::Handler => OwnWritesPool::NoOwnWrites,
     }
 }
 
@@ -1015,8 +1012,8 @@ mod tests {
     };
     use crate::db::{Keepalives, SocketSettings, TcpUserTimeout};
     use crate::worker::executor::protocol::{
-        AsyncSeats, DatabaseUrl, ExecutorThreads, HandlerChild, PoolMaxSize, PoolMinSize,
-        StartHookMs, TaskSendPool, ThreadSeats,
+        AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMs,
+        ThreadSeats,
     };
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
@@ -1144,7 +1141,6 @@ mod tests {
     fn isolated_task_child() -> TaskChild {
         TaskChild::Isolated(IsolatedChild {
             pool: child_pool(1, false),
-            task_send_pool: TaskSendPool::new(1).expect("1 connection"),
         })
     }
 
@@ -1350,17 +1346,14 @@ mod tests {
     /// shared child.
     #[test]
     fn the_start_facts_name_the_kind_and_the_seats_of_a_task_child() {
-        let task_send_pool = TaskSendPool::new(1).expect("1 is a task-send pool");
         let isolated = TaskChild::Isolated(IsolatedChild {
             pool: child_pool(2, false),
-            task_send_pool,
         });
         let fifty = AsyncSeats::new(50).expect("50 async seats");
         let shared_async = TaskChild::SharedAsync(SharedAsyncChild {
             seats: fifty,
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            task_send_pool,
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -1368,13 +1361,11 @@ mod tests {
                     .expect("0 is a database step pool size"),
         });
         let four = ThreadSeats::new(4).expect("4 thread seats");
-        let shared_thread_send_pool = TaskSendPool::new(3).expect("3 is a task-send pool");
         let limit_mb = std::num::NonZeroU64::new(1536).expect("1536 is above 0");
         let shared_thread = |recycle_above: MemoryLimit| {
             TaskChild::SharedThread(SharedThreadChild {
                 seats: four,
                 pool: child_pool(3, true),
-                task_send_pool: shared_thread_send_pool,
                 max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                     .expect("15 s is a drain time"),
                 database_step_connections:
@@ -1393,7 +1384,6 @@ mod tests {
             task_start_facts(shared_thread(MemoryLimit::AtMb(limit_mb))),
             ChildStartFacts::SharedThread {
                 seats: four,
-                task_send_pool: shared_thread_send_pool,
                 recycle_above: MemoryLimit::AtMb(limit_mb),
             }
         );
@@ -1401,12 +1391,10 @@ mod tests {
             task_start_facts(shared_thread(MemoryLimit::Off)),
             ChildStartFacts::SharedThread {
                 seats: four,
-                task_send_pool: shared_thread_send_pool,
                 recycle_above: MemoryLimit::Off,
             }
         );
         assert_eq!(four.get(), 4);
-        assert_eq!(shared_thread_send_pool.get(), 3);
     }
 
     /// The longest that a seat job waits for the other seats, and that the
@@ -1484,7 +1472,6 @@ mod tests {
             ChildStartFacts::SharedAsync { seats: fifty },
             ChildStartFacts::SharedThread {
                 seats: four,
-                task_send_pool: TaskSendPool::new(2).expect("2 is a task-send pool"),
                 recycle_above: MemoryLimit::Off,
             },
         ] {
@@ -1524,14 +1511,9 @@ mod tests {
     /// child with its own settings and runtime threads.
     #[test]
     fn the_init_kind_names_the_child_that_the_host_boots() {
-        let task_send_pool = TaskSendPool::new(1).expect("1 is a task-send pool");
-        assert_eq!(
-            hosted_child(ChildKind::Handler(HandlerChild { task_send_pool })),
-            HostedChild::Handler
-        );
+        assert_eq!(hosted_child(ChildKind::Handler), HostedChild::Handler);
         let isolated = IsolatedChild {
             pool: child_pool(2, false),
-            task_send_pool,
         };
         assert_eq!(
             hosted_child(ChildKind::Isolated(isolated)),
@@ -1541,7 +1523,6 @@ mod tests {
             seats: AsyncSeats::new(8).expect("8 async seats"),
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            task_send_pool,
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -1563,16 +1544,13 @@ mod tests {
     /// child, and an app with no host loop, watch none.
     #[test]
     fn the_host_loop_is_watched_in_shared_children_only() {
-        let task_send_pool = TaskSendPool::new(1).expect("1 is a task-send pool");
         let isolated = TaskChild::Isolated(IsolatedChild {
             pool: child_pool(2, false),
-            task_send_pool,
         });
         let shared_async = TaskChild::SharedAsync(SharedAsyncChild {
             seats: AsyncSeats::new(50).expect("50 async seats"),
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            task_send_pool,
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
@@ -1582,7 +1560,6 @@ mod tests {
         let shared_thread = TaskChild::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).expect("4 thread seats"),
             pool: child_pool(3, true),
-            task_send_pool,
             max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
