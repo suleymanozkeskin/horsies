@@ -45,7 +45,7 @@ pub use faults::{
     TestFaultHooks,
 };
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
-pub use serve::ServeRefused;
+pub use serve::{ServeStopped, WorkerStopCause};
 
 /// Whether the host event loop runs on the thread of a blocking call. The
 /// host gives this one fact; the core decides what it means.

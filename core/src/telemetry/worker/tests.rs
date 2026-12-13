@@ -19,7 +19,7 @@ use crate::events::{
     OptionalCount, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
 };
 use crate::telemetry::registry::SampleValue;
-use crate::test_support::notices::{numbered_notice, numbers_of};
+use crate::test_support::notices::{numbered_notice, numbers_of_encoded};
 use crate::test_support::telemetry::{series_of, worker_registry, WatchedTelemetry};
 use crate::worker::executor::protocol::BoundedText;
 
@@ -55,7 +55,7 @@ async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
     );
     match queue.next_batch(capacity(8)).await {
-        EventBatch::Events(events) => assert_eq!(numbers_of(&events), vec![0, 1]),
+        EventBatch::Events(events) => assert_eq!(numbers_of_encoded(&events), vec![0, 1]),
         EventBatch::LinkClosed => panic!("the queue holds two events"),
     }
 }
@@ -1093,11 +1093,34 @@ fn incident_with_runs(runs: usize) -> FeedNotice {
 }
 
 fn wire_bytes(notice: FeedNotice) -> usize {
-    wire_bytes_of(&notice.into())
+    EncodedEvent::of(notice.into()).wire_bytes()
 }
 
 fn byte_bound(bytes: usize) -> NonZeroUsize {
     NonZeroUsize::new(bytes).unwrap()
+}
+
+#[tokio::test]
+async fn a_queued_event_holds_the_wire_form_that_the_byte_bound_counted_and_the_writer_sends() {
+    let registry = worker_registry();
+    let (on, mut queue) = TelemetryOn::with_event_queue(
+        Arc::clone(&registry),
+        capacity(8),
+        byte_bound(1 << 20),
+        SentEventTypes::all(),
+    )
+    .expect("the telemetry of a worker registry");
+    let counted = wire_bytes(numbered_notice(7));
+
+    let offered = on.emit(|| numbered_notice(7));
+
+    assert_eq!(offered, Emitted::Offered(Offer::Queued));
+    let waiting = queue.take_waiting(capacity(8));
+    assert_eq!(waiting.len(), 1);
+    let wire = waiting[0].wire().expect("the event has a wire form");
+    assert_eq!(wire.as_str().len(), counted);
+    let encoded_again = WireEvent::of(waiting[0].event()).expect("encodes");
+    assert_eq!(wire.as_str(), encoded_again.as_str());
 }
 
 #[tokio::test]
@@ -1128,7 +1151,10 @@ async fn an_event_that_does_not_fit_the_byte_bound_is_dropped_while_the_count_ha
         series_of(&registry, MetricId::EventsDropped),
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
     );
-    assert_eq!(numbers_of(&queue.take_waiting(capacity(8))), vec![0, 1]);
+    assert_eq!(
+        numbers_of_encoded(&queue.take_waiting(capacity(8))),
+        vec![0, 1]
+    );
     // The read gave the bytes back: the large event fits an empty queue.
     let after_read = on.emit(|| incident_with_runs(32));
     assert_eq!(after_read, Emitted::Offered(Offer::Queued));

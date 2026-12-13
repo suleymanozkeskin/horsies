@@ -13,14 +13,17 @@ use std::sync::Arc;
 
 use super::limits::*;
 use super::test_kit::{
-    app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
+    app_on, refusal_of, repeat_failure, run_first, run_repeat, run_under, seam_of,
+    sweep_operator_commands, LostReplyHooks,
 };
 use super::types::{CommandEffect, CommandId, MaxOpen, OperatorReason};
 use crate::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRunsRequest};
 use crate::broker::registries::RunLimitWhenFull;
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::operations::{CallName, CoreOperation};
-use crate::refusal::{CallField, RefusalCode, RefusalKind, RegisteredName};
+use crate::refusal::{
+    CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,
+};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn limit(name: &str) -> RegisteredName {
@@ -181,4 +184,21 @@ fn the_refusals_of_the_limit_operations_hold_a_lost_reply_for_the_set_only() {
     assert!(!ReadLimitState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
     assert!(!ListLimitRuns::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
     assert!(ListLimitRuns::REFUSALS.contains(&RefusalCode::RunLimitHasNoKeyField));
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_limit_command_whose_record_retention_swept_is_unknowable_with_no_run() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    sweep_operator_commands(fx.pool.url()).await;
+    let failure = repeat_failure(&on, set("wait_whole", 5)).await;
+    let Failure::Refused { kind, .. } = failure else {
+        panic!("a swept record is a refusal, not a defect");
+    };
+    assert_eq!(
+        kind,
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::NoRunExists
+        }
+    );
 }

@@ -720,11 +720,28 @@ async fn publish_first_then_registration(
 // ---------------------------------------------------------------------------
 
 fn keyed_signal_or_start(h: &GraphTestHarness) -> PreparedSignalOrStart {
-    let start = prepare_workflow_start(
-        &keyed_start(h, "dur.peer", "peer-1", b"{}"),
-        &Default::default(),
-    )
-    .expect("start");
+    signal_or_start_with_key_window(h, "peer-1", KeyWindow::Timed)
+}
+
+/// How long the key of a keyed signal-or-start is kept after its run ends.
+#[derive(Clone, Copy)]
+enum KeyWindow {
+    /// Kept for a bounded time.
+    Timed,
+    /// Kept forever.
+    Forever,
+}
+
+fn signal_or_start_with_key_window(
+    h: &GraphTestHarness,
+    key: &str,
+    window: KeyWindow,
+) -> PreparedSignalOrStart {
+    let mut item = keyed_start(h, "dur.peer", key, b"{}");
+    if let KeyWindow::Forever = window {
+        item.once = Some(SendOnce::forever(key).expect("a forever key"));
+    }
+    let start = prepare_workflow_start(&item, &Default::default()).expect("start");
     prepare_signal_or_start(
         SignalOrStartRequest {
             start,
@@ -787,6 +804,48 @@ async fn signal_or_start_refuses_a_key_run_that_is_ending_and_one_that_ended_ins
     assert!(
         matches!(refused, Err(SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEndedInsideWindow { workflow_run_id, window_ends_at: Some(_) })) if workflow_run_id == run),
         "got {refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn signal_or_start_meets_an_ended_run_with_a_forever_key_and_the_call_refuses_it_by_name() {
+    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+    use crate::refusal::{Failure, RefusalKind, RefusalOf};
+    let h = calls_fixture().await;
+    let call = || signal_or_start_with_key_window(&h, "peer-forever", KeyWindow::Forever);
+    let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
+        .await
+        .expect("started");
+    let SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id: run,
+        ..
+    } = first
+    else {
+        panic!("expected StartedWithSignal, got {first:?}");
+    };
+    let running = drive_into_ending(&h, run, "dur.peer").await;
+    let echoed = running.ctx.raw_input[1..].to_vec();
+    let outcome =
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::Completed(echoed);
+    h.finish_running_attempt(&running, outcome, None).await;
+    let _ended = turn(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
+    let refused = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
+        .await
+        .expect_err("the key of the ended run is kept forever");
+    let site = CallSite {
+        call: CallName::SignalOrStart,
+        access: StatementAccess::Writes,
+        lost_reply: LostReplyRepair::ReadOnly,
+    };
+    let Failure::Refused { kind, .. } = refused.failure(&site) else {
+        panic!("a refusal, not a defect");
+    };
+    assert_eq!(
+        kind,
+        RefusalKind::KeyRunEndedKeyKeptForever {
+            ended_run: crate::refusal::WorkflowRunId::new(run)
+        }
     );
 }
 

@@ -287,12 +287,9 @@ pub(crate) async fn signal_refusal_kind_of_stored(
                 ended_run: WorkflowRunId::new(*workflow_run_id),
                 window_ends_at: *window_ends_at,
             }),
-            None => Err(defect(
-                DefectCause::StoredValueCorrupt {
-                    what: StoredWhat::RowShape,
-                },
-                CoreComponent::Conversion,
-            )),
+            None => Ok(RefusalKind::KeyRunEndedKeyKeptForever {
+                ended_run: WorkflowRunId::new(*workflow_run_id),
+            }),
         },
     }
 }

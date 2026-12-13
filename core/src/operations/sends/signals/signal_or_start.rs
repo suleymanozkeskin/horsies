@@ -125,7 +125,7 @@ impl CoreOperation for SignalOrStartWorkflow {
     const CALL: CallName = CallName::SignalOrStart;
 
     /// `SignalOrStartError`: `KeyConflict`, `KeyRunEnding`,
-    /// `KeyRunEndedInsideWindow`, `RunLimitFull`, `SignalBufferFull`,
+    /// `KeyRunEndedInsideWindow`, `KeyRunEndedKeyKeptForever`, `RunLimitFull`, `SignalBufferFull`,
     /// `SignalDedupKeyConflict`, `OutcomeUnknown`, `InvalidCall`,
     /// `DeployError`, `TransientError`.
     const REFUSALS: &'static [RefusalCode] = refusal_set![
@@ -133,6 +133,7 @@ impl CoreOperation for SignalOrStartWorkflow {
             RefusalCode::KeyConflict,
             RefusalCode::KeyRunEnding,
             RefusalCode::KeyRunEndedInsideWindow,
+            RefusalCode::KeyRunEndedKeyKeptForever,
             RefusalCode::RunLimitFull,
             RefusalCode::SignalBufferFull,
             RefusalCode::SignalDedupKeyConflict,

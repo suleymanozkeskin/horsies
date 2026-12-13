@@ -118,7 +118,7 @@ async fn a_committed_group_becomes_one_feed_notice_with_the_names_of_its_registr
         panic!("one event: {batch:?}");
     };
     assert_eq!(events.len(), 1);
-    let crate::events::AnyEvent::FeedNotice(FeedNotice { event }) = &events[0];
+    let crate::events::AnyEvent::FeedNotice(FeedNotice { event }) = events[0].event();
     let FeedEventNotice::TaskRun {
         event:
             TaskRunNotice::Sent {

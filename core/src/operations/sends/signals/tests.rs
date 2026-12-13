@@ -22,7 +22,7 @@ use crate::operations::{
 };
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, Refusal, RefusalCode, RefusalKind,
-    RefusalOf, RunKey, StoredWhat,
+    RefusalOf, RunKey, StoredWhat, WorkflowRunId,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
@@ -572,6 +572,11 @@ async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
         window_ends_at: None,
     })
     .await;
-    assert!(matches!(forever, Err(Failure::Defect(_))));
+    assert_eq!(
+        forever,
+        Ok(RefusalKind::KeyRunEndedKeyKeptForever {
+            ended_run: WorkflowRunId::new(run_id)
+        })
+    );
     h.teardown().await;
 }

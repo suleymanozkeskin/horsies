@@ -36,11 +36,12 @@ pub use code::RefusalCode;
 pub use convert::{Failure, RefusalOf};
 pub use defect::{
     defect_of_panic, ContractDefect, CoreComponent, DefectCause, DefectCauseCode, DefectSubject,
-    HorsiesDefect, StoredWhat, UnclassifiedSqlState, WirePath,
+    HorsiesDefect, OutsideContract, StoredWhat, UnclassifiedSqlState, UncodedServeRefusal,
+    WirePath,
 };
 pub use ids::{
     BatchIndex, BatchIndexRefused, BoundedRunIds, KeyText, KeyTextRefused, NonEmptyRunIds, RunId,
-    RunIdListRefused, TaskRunId, WorkflowRunId,
+    RunIdListRefused, RunsToReconcile, TaskRunId, WorkflowRunId,
 };
 pub use kind::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, RefusalKind,

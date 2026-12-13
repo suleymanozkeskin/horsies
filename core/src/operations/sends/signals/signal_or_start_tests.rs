@@ -122,6 +122,7 @@ fn the_refusals_of_the_call_are_the_v9_signal_or_start_union() {
         RefusalCode::KeyConflict,
         RefusalCode::KeyRunEnding,
         RefusalCode::KeyRunEndedInsideWindow,
+        RefusalCode::KeyRunEndedKeyKeptForever,
         RefusalCode::RunLimitFull,
         RefusalCode::SignalBufferFull,
         RefusalCode::SignalDedupKeyConflict,
@@ -354,21 +355,32 @@ fn each_refusal_of_the_key_and_of_the_signal_converts_to_its_class() {
 }
 
 #[test]
-fn a_failure_that_the_key_row_or_a_forever_window_makes_is_a_defect() {
+fn a_forever_key_of_an_ended_run_is_refused_by_its_own_code_with_the_ended_run() {
+    let id = uuid::Uuid::from_u128(6);
+    let forever = SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEndedInsideWindow {
+        workflow_run_id: id,
+        window_ends_at: None,
+    });
+    assert_eq!(
+        kind_of(forever.failure(&write_site())),
+        RefusalKind::KeyRunEndedKeyKeptForever {
+            ended_run: WorkflowRunId::new(id)
+        }
+    );
+}
+
+#[test]
+fn a_failure_that_the_key_row_makes_is_a_defect() {
     let id = uuid::Uuid::from_u128(6);
     let site = write_site();
     let no_row = SignalOrStartError::KeyRunHasNoRow {
         workflow_run_id: id,
     };
-    let forever = SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEndedInsideWindow {
-        workflow_run_id: id,
-        window_ends_at: None,
-    });
     let facts = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
         refusal: SignalRefusal::RunEnded,
     });
-    for error in [no_row, forever, facts] {
+    for error in [no_row, facts] {
         assert!(matches!(error.failure(&site), Failure::Defect(_)));
     }
     let Failure::Defect(defect) = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {

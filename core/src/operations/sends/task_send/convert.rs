@@ -28,7 +28,8 @@ use crate::operations::{CallCopy, CallName, CallSite};
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, StoredWhat, TaskRunId,
+    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile, StoredWhat,
+    TaskRunId,
 };
 
 /// An `InvalidCall` refusal of `code` at `field`.
@@ -415,7 +416,9 @@ pub(crate) fn rerun_refusal_failure(
         TaskRerunRefusal::RequestRecordLostToRetention { .. } => {
             match NonEmptyRunIds::new(vec![RunId::Task(new_run)]) {
                 Ok(run_ids) => Failure::refused(
-                    RefusalKind::OutcomeUnknowable { run_ids },
+                    RefusalKind::OutcomeUnknowable {
+                        run_ids: RunsToReconcile::Runs(run_ids),
+                    },
                     "the record of the first call is gone",
                 ),
                 Err(_) => row_shape_defect(),
@@ -438,7 +441,9 @@ pub(crate) fn repeat_failure<T>(
         )),
         RepeatOutcome::OutcomeUnknowable { .. } => match NonEmptyRunIds::new(run_ids.to_vec()) {
             Ok(run_ids) => Err(Failure::refused(
-                RefusalKind::OutcomeUnknowable { run_ids },
+                RefusalKind::OutcomeUnknowable {
+                    run_ids: RunsToReconcile::Runs(run_ids),
+                },
                 "retention removed the record of the first call",
             )),
             Err(_) => Err(row_shape_defect()),

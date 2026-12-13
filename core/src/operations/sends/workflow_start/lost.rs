@@ -16,7 +16,8 @@ use crate::broker::repeat::{
 use crate::catalog::InvalidCallCode;
 use crate::operations::{CallName, LostCallRecord, LostCallText};
 use crate::refusal::{
-    BoundedRunIds, CallField, Failure, NonEmptyRunIds, RefusalKind, RunId, WorkflowRunId,
+    BoundedRunIds, CallField, Failure, NonEmptyRunIds, RefusalKind, RunId, RunsToReconcile,
+    WorkflowRunId,
 };
 use crate::workflow_engine::start::{PreparedWorkflowStart, PreparedWorkflowStartBatch};
 
@@ -115,7 +116,9 @@ pub(crate) fn repeat_answer<A>(
                 )
             })?;
             Err(Failure::refused(
-                RefusalKind::OutcomeUnknowable { run_ids },
+                RefusalKind::OutcomeUnknowable {
+                    run_ids: RunsToReconcile::Runs(run_ids),
+                },
                 "retention removed the record that proves whether the first call committed",
             ))
         }

@@ -13,32 +13,97 @@
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 use crate::catalog::InvalidCallCode;
 use crate::client::client_core::raise_defect;
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, ClientCore, WorkerChoice};
-use crate::operations::CallName;
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_exit::ProcessExit;
 use crate::refusal::{
-    CallField, DefectCause, DefectSubject, Refusal, RefusalDetail, RefusalKind, RefusalSubject,
-    SubjectTarget,
+    CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
+    RefusalCode, RefusalKind, RefusalOf, SubjectTarget,
 };
-use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
+use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
 
-/// Why `serve` did not run a worker to its end.
-#[derive(Debug, thiserror::Error)]
-pub enum ServeRefused {
-    /// The client has no worker (`InvalidCall(WORKER_CONFIG_MISSING)`).
-    #[error("the client has no worker configuration: {}", .0.detail.as_str())]
-    WorkerConfigMissing(Refusal),
-    /// The worker did not start. What the boot opened is closed. After a
-    /// refusal at or past the registration, the worker row stays registered
-    /// with no beat: a peer's reaper declares it dead.
-    #[error("{0}")]
-    StartRefused(WorkerStartRefused),
+/// What asked the worker to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerStopCause {
+    /// The stop token that the caller of `serve` holds was cancelled.
+    StopSignal,
+    /// An operator drained the worker.
+    DrainRequest,
+}
+
+/// How a worker that `serve` ran ended: it stopped gracefully.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServeStopped {
+    /// What asked the worker to stop.
+    pub cause: WorkerStopCause,
+    /// The clock of this process when the worker had stopped.
+    pub stopped_at: DateTime<Utc>,
+}
+
+/// The codes that `serve` answers: the v9 union `InvalidCall`, `DeployError`
+/// and `TransientError`.
+const SERVE_REFUSALS: &[RefusalCode] =
+    crate::refusal_set![&[], INVALID_CALL_CODES, DEPLOY_CODES, TRANSIENT_CODES];
+
+/// The site of the start of a worker: its statements write.
+const SERVE_SITE: CallSite = CallSite {
+    call: CallName::Serve,
+    access: StatementAccess::Writes,
+    lost_reply: LostReplyRepair::ReadOnly,
+};
+
+/// The stop cause of a worker that ended with `stop` in its state: the
+/// caller's token wins when both stopped it. Pure.
+fn stop_cause_of(stop: &CancellationToken) -> WorkerStopCause {
+    match stop.is_cancelled() {
+        true => WorkerStopCause::StopSignal,
+        false => WorkerStopCause::DrainRequest,
+    }
+}
+
+/// The answer of a run that ended without a start refusal. A service loop
+/// that died while the worker served is a defect: the worker stopped, and the
+/// process supervisor restarts the process.
+fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> ServeStopped {
+    match end {
+        WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_) => ServeStopped {
+            cause: stop_cause_of(stop),
+            stopped_at: Utc::now(),
+        },
+        WorkerRunEnd::ServiceLoopDied { death, .. } => {
+            tracing::error!(
+                service = death.service.name(),
+                cause = %death.cause,
+                "a service loop of the worker died while it served"
+            );
+            HorsiesDefect {
+                subject: DefectSubject::Call(CallName::Serve),
+                cause: DefectCause::ContractBroken {
+                    what: ContractDefect::WorkerServiceLoopDied,
+                },
+            }
+            .raise()
+        }
+    }
+}
+
+/// The refusal that `failure` is for `serve`, or its defect, raised.
+fn serve_refusal(failure: Failure) -> Refusal {
+    refusal_at_prepare(
+        CallName::Serve,
+        SubjectTarget::NoTarget,
+        failure,
+        SERVE_REFUSALS,
+    )
 }
 
 impl ClientCore {
@@ -54,9 +119,16 @@ impl ClientCore {
     /// the worker runs. Serving twice on one client runs the second worker with
     /// the manifest as configured.
     ///
-    /// Errors: [`ServeRefused`]. Nothing is written when the client has no
-    /// worker.
-    pub async fn serve(&self, stop: CancellationToken) -> Result<WorkerRunEnd, ServeRefused> {
+    /// Answers: [`ServeStopped`] when the worker stopped gracefully. After a
+    /// refusal at or past the registration, the worker row stays registered
+    /// with no beat: a peer's reaper declares it dead.
+    ///
+    /// Errors: the [`Refusal`] of the v9 answer: `InvalidCall`
+    /// (`WORKER_CONFIG_MISSING`, nothing is written), `DeployError` or
+    /// `TransientError`. A start refusal with no v9 code, a value that the
+    /// check of the client passed, and a service loop that died are
+    /// defects ([`crate::refusal::convert::worker_start`]).
+    pub async fn serve(&self, stop: CancellationToken) -> Result<ServeStopped, Refusal> {
         let call = DefectSubject::Call(CallName::Serve);
         if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), CallForm::Async) {
             raise_defect(call, cause);
@@ -66,19 +138,7 @@ impl ClientCore {
         }
         let mut manifest = match self.checked().config().worker() {
             WorkerChoice::Worker(manifest) => (**manifest).clone(),
-            WorkerChoice::NoWorker => {
-                return Err(ServeRefused::WorkerConfigMissing(Refusal::new(
-                    RefusalKind::InvalidCall {
-                        code: InvalidCallCode::WorkerConfigMissing,
-                        field: CallField::Worker,
-                    },
-                    RefusalSubject {
-                        call: CallName::Serve,
-                        target: SubjectTarget::NoTarget,
-                    },
-                    RefusalDetail::new("the client was created with no worker configuration"),
-                )))
-            }
+            WorkerChoice::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
         if let Some(handlers) = self.take_notice_handlers().filter(|set| !set.is_empty()) {
             manifest.handlers = handlers.manifest();
@@ -93,10 +153,22 @@ impl ClientCore {
             #[cfg(test)]
             loop_fault: Default::default(),
         };
-        run_worker(start, stop)
-            .await
-            .map_err(ServeRefused::StartRefused)
+        match run_worker(start, stop.clone()).await {
+            Ok(end) => Ok(stopped_answer(end, &stop)),
+            Err(refused) => Err(serve_refusal(refused.failure(&SERVE_SITE))),
+        }
     }
+}
+
+/// The failure of a client that has no worker configuration.
+fn worker_config_missing() -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::WorkerConfigMissing,
+            field: CallField::Worker,
+        },
+        "the client was created with no worker configuration",
+    )
 }
 
 #[cfg(test)]

@@ -84,7 +84,11 @@ impl WatchedTelemetry {
 
     /// The events that the points emitted since the last read, in order.
     pub(crate) fn events(&mut self) -> Vec<AnyEvent> {
-        self.queue.take_waiting(MOST_TEST_EVENTS)
+        self.queue
+            .take_waiting(MOST_TEST_EVENTS)
+            .into_iter()
+            .map(crate::telemetry::worker::EncodedEvent::into_event)
+            .collect()
     }
 
     /// The series of `metric`, sorted by label texts.

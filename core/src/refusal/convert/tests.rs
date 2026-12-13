@@ -665,7 +665,6 @@ fn every_broker_error_variant_has_its_failure() {
 type ConnectCase = (ProcessConnectError, Result<RefusalKind, DefectCause>);
 
 fn connect_cases_of_the_settings_and_the_steps() -> Vec<ConnectCase> {
-    let not_a_step = || defect_of(ContractDefect::ConnectStepNotOfAnApp);
     vec![
         (
             ProcessConnectError::SettingsRefusedAfterCheck(PoolSettingsError::Sizing {
@@ -687,11 +686,11 @@ fn connect_cases_of_the_settings_and_the_steps() -> Vec<ConnectCase> {
                 stored: ClientFamily::Python,
                 own: ClientFamily::Rust,
             }),
-            not_a_step(),
+            deploy(DeployCode::DatabaseOfOtherClientFamily),
         ),
         (
             ProcessConnectError::SessionCheck(SessionCheckFailure::SessionPool(closed_statement())),
-            not_a_step(),
+            transient(TransientCode::DatabaseConnectionLost),
         ),
     ]
 }

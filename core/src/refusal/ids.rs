@@ -124,6 +124,27 @@ impl NonEmptyRunIds {
     }
 }
 
+/// The runs that a reconcile after a lost record reads: the runs the lost
+/// call named, or none when the call names no run (a queue, limit, schedule
+/// or worker command).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunsToReconcile {
+    /// The call named these runs.
+    Runs(NonEmptyRunIds),
+    /// The call names no run: the reconcile reads the state of its subject.
+    NoRunExists,
+}
+
+impl RunsToReconcile {
+    /// The ids, in the order of the call; empty for [`Self::NoRunExists`].
+    pub fn ids(&self) -> &[RunId] {
+        match self {
+            Self::Runs(runs) => runs.ids(),
+            Self::NoRunExists => &[],
+        }
+    }
+}
+
 /// The 0-based index of an item of a batch: below [`BATCH_ITEM_MAXIMUM`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BatchIndex(u16);

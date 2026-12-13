@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 141] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 142] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -147,6 +147,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 141] = [
     "RERUN_REFUSED_SOURCE_NOT_ENDED",
     "KEY_RUN_ENDING",
     "KEY_RUN_ENDED_INSIDE_WINDOW",
+    "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
     "STEP_NOT_RECORDED_YET",
     "GRAPH_NOT_BUILT_YET",
     "FEED_READER_NOT_REGISTERED",
@@ -361,7 +362,7 @@ pub(crate) const V9_RETRY_CONDITIONS: [&str; 9] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 55] = [
+pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -416,6 +417,7 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 55] = [
     ),
     ("KEY_RUN_ENDING", "AFTER_TARGET_STATE_CHANGE"),
     ("KEY_RUN_ENDED_INSIDE_WINDOW", "AFTER_TARGET_STATE_CHANGE"),
+    ("KEY_RUN_ENDED_KEY_KEPT_FOREVER", "AFTER_CALL_CHANGE"),
     ("STEP_NOT_RECORDED_YET", "AFTER_TARGET_STATE_CHANGE"),
     ("GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"),
     ("FEED_READER_NOT_REGISTERED", "AFTER_TARGET_STATE_CHANGE"),

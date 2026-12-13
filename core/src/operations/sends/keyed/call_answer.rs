@@ -45,7 +45,8 @@ use crate::refusal::convert::database::defect;
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent,
     DefectCause, Failure, NameKind, NamedTarget, NonEmptyRunIds, RefusalCode, RefusalKind,
-    RefusalOf, RegisteredName, RunId, StoredWhat, SubjectTarget, TaskRunId, WorkflowRunId,
+    RefusalOf, RegisteredName, RunId, RunsToReconcile, StoredWhat, SubjectTarget, TaskRunId,
+    WorkflowRunId,
 };
 
 /// The name and the capacity of the run limit with the id `$1`.
@@ -415,7 +416,7 @@ async fn state_of(
         }
         CallAnswerOutcome::OutcomeUnknowable(reason) => Err(Failure::refused(
             RefusalKind::OutcomeUnknowable {
-                run_ids: run_ids_of(call)?,
+                run_ids: RunsToReconcile::Runs(run_ids_of(call)?),
             },
             &format!("the record of the deferred call is gone: {reason:?}"),
         )),
@@ -441,6 +442,7 @@ impl CoreOperation for CallAnswer {
             RefusalCode::SignalDedupKeyConflict,
             RefusalCode::KeyRunEnding,
             RefusalCode::KeyRunEndedInsideWindow,
+            RefusalCode::KeyRunEndedKeyKeptForever,
             RefusalCode::BatchItemRefused,
             RefusalCode::BatchItemRunLimitFull,
             RefusalCode::RerunRefusedSourceCompleted,

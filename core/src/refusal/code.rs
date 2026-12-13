@@ -291,6 +291,8 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     KeyRunEndedInsideWindow,
     /// The code of a domain or recovery class of refusal.
+    KeyRunEndedKeyKeptForever,
+    /// The code of a domain or recovery class of refusal.
     StepNotRecordedYet,
     /// The code of a domain or recovery class of refusal.
     GraphNotBuiltYet,
