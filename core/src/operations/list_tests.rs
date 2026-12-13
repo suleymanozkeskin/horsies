@@ -1,13 +1,14 @@
 //! The operation list against the call names, the bounds and the v9 unions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::shape::{WireField, WireType};
 use crate::operations::wire::WIRE_META_MAXIMUM;
 use crate::operations::CallName;
-use crate::worker::executor::protocol::header::MAX_META_BYTES;
+/// The frame header bound of the metadata of a frame (1 MiB).
+const MAX_META_BYTES: u32 = 1 << 20;
 
 /// The call names that no operation of the wire serves, each with its entry:
 /// `serve` is `ClientCore::serve`; `parse` is a pure text form entry;
@@ -211,11 +212,11 @@ fn the_refusal_set_of_every_operation_equals_its_v9_union() {
         let classes = v9
             .get(schema.rust_type)
             .unwrap_or_else(|| panic!("{} has no v9 union", schema.rust_type));
-        let expected: BTreeSet<_> = classes
+        let expected: HashSet<_> = classes
             .iter()
             .flat_map(|class| codes_of_class(class))
             .collect();
-        let held: BTreeSet<_> = schema.refusals.iter().copied().collect();
+        let held: HashSet<_> = schema.refusals.iter().copied().collect();
         assert_eq!(held, expected, "{}", schema.rust_type);
     }
 }
