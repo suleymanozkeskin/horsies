@@ -82,6 +82,53 @@ async fn a_queue_that_is_not_paused_claims_and_a_paused_queue_says_when() {
 }
 
 #[tokio::test]
+async fn the_state_of_a_queue_counts_the_attempts_that_wait_and_the_attempts_a_worker_holds() {
+    use crate::feed::support::send_plain;
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let first = send_plain(&fx, "counted-one").await;
+    let _second = send_plain(&fx, "counted-two").await;
+    let waiting = run_first(
+        &on,
+        ReadQueueState {
+            queue: queue("default"),
+        },
+    )
+    .await
+    .expect("the state reads");
+    assert_eq!((waiting.waiting, waiting.claimed), (2, 0));
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = 3, worker_id = $2, claim_generation = 1, claimed_at = horsies.horsies_now(), \
+                 begun_at = horsies.horsies_now(), lease_until = horsies.horsies_now() + interval '60 seconds' \
+             WHERE task_run_id = $1",
+            &[&first, &fx.ids.worker_id],
+        )
+        .await
+        .expect("a worker holds the attempt");
+    let held = run_first(
+        &on,
+        ReadQueueState {
+            queue: queue("default"),
+        },
+    )
+    .await
+    .expect("the state reads");
+    assert_eq!((held.waiting, held.claimed), (1, 1));
+    let other = run_first(
+        &on,
+        ReadQueueState {
+            queue: queue("secondary"),
+        },
+    )
+    .await
+    .expect("the state reads");
+    assert_eq!((other.waiting, other.claimed), (0, 0));
+}
+
+#[tokio::test]
 async fn a_pause_applies_once_answers_its_repeat_and_a_second_pause_changes_nothing() {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;

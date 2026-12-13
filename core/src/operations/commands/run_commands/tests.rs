@@ -785,7 +785,10 @@ async fn a_repeat_of_a_task_cancel_whose_record_retention_swept_names_the_run_to
     let run = send_plain(&fx, "swept").await;
     sweep_operator_commands(fx.pool.url()).await;
     let failure = repeat_failure(&on, cancel_task(run, CancelScope::StopIfRunning)).await;
-    assert_eq!(unknowable_ids(failure), vec![RunId::Task(TaskRunId::new(run))]);
+    assert_eq!(
+        unknowable_ids(failure),
+        vec![RunId::Task(TaskRunId::new(run))]
+    );
 }
 
 #[tokio::test]

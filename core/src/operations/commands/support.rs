@@ -195,3 +195,57 @@ pub(crate) fn page_field(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::repeat::decode_text_form;
+    use serde_json::json;
+
+    #[test]
+    fn a_lost_command_record_holds_the_operation_and_its_fields_as_one_json_object() {
+        let record = command_record(
+            CallName::PauseQueue,
+            "pause_queue",
+            json!({"queue": "default", "reason": "r"}),
+        );
+        assert_eq!(record.call(), CallName::PauseQueue);
+        assert!(record.new_runs().ids().is_empty());
+        let payload = decode_text_form(TextFormKind::OutcomeUnknown, record.text().as_str())
+            .expect("the text form decodes");
+        assert_eq!(payload.first(), Some(&b'{'));
+        let object: Value = serde_json::from_slice(&payload).expect("a JSON object");
+        assert_eq!(object["op"], "pause_queue");
+        assert_eq!(object["queue"], "default");
+    }
+
+    #[test]
+    fn a_field_that_is_no_object_is_kept_under_the_name_fields() {
+        let record = command_record(CallName::PauseQueue, "pause_queue", json!([1, 2]));
+        let payload = decode_text_form(TextFormKind::OutcomeUnknown, record.text().as_str())
+            .expect("the text form decodes");
+        let object: Value = serde_json::from_slice(&payload).expect("a JSON object");
+        assert_eq!(object["fields"], json!([1, 2]));
+    }
+
+    #[test]
+    fn a_command_of_a_run_issues_as_a_task_run_from_an_attempt_and_as_an_operator_from_the_app() {
+        use crate::core::lifecycle::AttemptFence;
+        let id = uuid::Uuid::from_u128(7);
+        let fence = AttemptFence::new(id, 1, 1, 1).expect("a fence");
+        assert!(matches!(
+            issuer_of(CallOrigin::App),
+            CommandIssuer::Operator
+        ));
+        assert!(matches!(
+            issuer_of(CallOrigin::Attempt(fence)),
+            CommandIssuer::TaskRun { task_run_id } if task_run_id == id
+        ));
+    }
+
+    #[test]
+    fn a_record_that_retention_swept_names_no_run_for_a_command_that_has_none() {
+        let failure = record_lost_to_retention(None, "swept");
+        assert!(matches!(failure, Failure::Defect(_)));
+    }
+}
