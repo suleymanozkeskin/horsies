@@ -68,7 +68,8 @@ pub use end_request::{
 };
 pub(crate) use replies::{read_reply_fact_in_tx, ReplyFact};
 pub use replies::{
-    wait_for_reply, ReplyNotComingCause, ReplyWaitAnswer, ReplyWaitError, SentSignalRef,
+    wait_for_reply, wait_for_reply_listening, ReplyNotComingCause, ReplyWaitAnswer, ReplyWaitError,
+    SentSignalRef,
 };
 pub(crate) use signal_or_start::{
     key_run_unlocked_in, prepare_held_signal_or_start, signal_or_start_in_tx, SignalOrStartTry,
