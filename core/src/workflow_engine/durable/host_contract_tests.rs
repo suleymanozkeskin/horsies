@@ -728,3 +728,52 @@ async fn the_wire_entry_replies_suspended_then_stopped_after_a_suspend() {
         }
     ));
 }
+
+/// A call that fails with a database error seals the context with that
+/// failure: a body that stays pending afterwards (a Rust host that waits for
+/// an answer that never comes) ends the wake-up at once with the error, and
+/// does not wait for the time limit of the wake-up.
+#[tokio::test]
+async fn a_body_that_stays_pending_after_a_broker_failure_ends_the_wake_up_at_once() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let pool = Arc::clone(&fx.pool);
+    let seen = Arc::new(Mutex::new(None));
+    let body = {
+        let seen = Arc::clone(&seen);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let pool = Arc::clone(&pool);
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                pool.close();
+                let failed = ctx.record(|| b"1".to_vec()).await;
+                *seen.lock().expect("the lock") =
+                    Some(matches!(failed, Err(DurableBodyError::Broker(_))));
+                std::future::pending::<()>().await;
+                Ok(DurableBodyResult::Completed(b"not reached".to_vec()))
+            })
+        }
+    };
+    let begun = begin(&fx).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let run = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        hosted_without_steps(),
+        &body,
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("the wake-up ends at once, long before its time limit");
+    assert!(
+        ended.is_err(),
+        "the wake-up ends with the database failure of the call"
+    );
+    assert_eq!(
+        *seen.lock().expect("the lock"),
+        Some(true),
+        "the call of the body saw a database failure"
+    );
+}

@@ -22,10 +22,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::{Connected, FaultSeam};
+use crate::client::connect_stage::ClientShared;
+use crate::client::{Connected, FaultSeam, IdClock};
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::{dispatch, CallCopy, CallMode, CallOrigin, NoWaitOperation};
+use crate::operations::{
+    dispatch, CallCopy, CallMode, CallOrigin, CoreOperation, NoWaitOperation, RelayForm,
+};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
 };
@@ -65,6 +68,53 @@ impl RelayLink {
     }
 }
 
+/// What an attempt reads of the client that serves its worker, to build the
+/// operations of `attempt.app` (a send, a start, a state read, a command): the
+/// checked inputs of the client (its definitions and registry names) and its
+/// id clock.
+#[derive(Clone)]
+pub struct AttemptAppFacts {
+    shared: Arc<ClientShared>,
+    ids: IdClock,
+}
+
+impl AttemptAppFacts {
+    /// The facts of the client whose checked inputs `shared` holds.
+    pub(crate) fn new(shared: Arc<ClientShared>, ids: IdClock) -> Self {
+        Self { shared, ids }
+    }
+
+    /// The checked inputs and the id clock of the client.
+    pub(crate) fn wire_facts(&self) -> (&crate::check::CheckedClient, IdClock) {
+        (&self.shared.checked, self.ids)
+    }
+
+    /// The subject of the call `call` for an attempt, after the check that
+    /// the client is open and the check of turned-off sends and starts of the
+    /// client.
+    ///
+    /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
+    pub(crate) fn admitted_subject(
+        &self,
+        call: crate::operations::CallName,
+        target: crate::refusal::SubjectTarget,
+    ) -> Result<crate::refusal::RefusalSubject, Refusal> {
+        crate::client::client_core::admitted_subject(&self.shared, call, target)
+    }
+}
+
+/// Which client builds the `attempt.app` operations of an attempt.
+#[derive(Clone)]
+pub enum AttemptApp {
+    /// A client serves the worker of the attempt: its `attempt.app` calls
+    /// run.
+    OfClient(AttemptAppFacts),
+    /// No client serves the attempt (a worker that tests start without
+    /// one): a call of `attempt.app` is the defect of an operation that the
+    /// attempt does not reach.
+    NoClient,
+}
+
 /// How the operations of an attempt reach the database.
 #[derive(Clone)]
 pub enum AttemptTransport {
@@ -75,6 +125,7 @@ pub enum AttemptTransport {
         fence: CallOrigin,
         connected: Arc<Connected>,
         faults: FaultSeam,
+        app: AttemptApp,
     },
     /// The call goes to the worker parent in a frame. The parent builds the
     /// fence of the call from the facts that it holds for the run: the child
@@ -110,7 +161,30 @@ impl AttemptHandle {
                 fence,
                 connected,
                 faults,
+                app: AttemptApp::NoClient,
             },
+        }
+    }
+
+    /// This attempt with the client that builds its `attempt.app`
+    /// operations. A relayed attempt serves none in its own process: the
+    /// worker parent holds the client.
+    pub fn serving_app(self, app: AttemptApp) -> AttemptHandle {
+        match self.transport {
+            AttemptTransport::Direct {
+                fence,
+                connected,
+                faults,
+                ..
+            } => AttemptHandle {
+                transport: AttemptTransport::Direct {
+                    fence,
+                    connected,
+                    faults,
+                    app,
+                },
+            },
+            relay @ AttemptTransport::Relay(_) => AttemptHandle { transport: relay },
         }
     }
 
@@ -133,15 +207,36 @@ impl AttemptHandle {
     /// attempt as the origin of the call. A refusal is a value; a defect
     /// panics with a [`HorsiesDefect`] payload.
     ///
-    /// Only an attempt that runs in this process takes a typed operation. A
-    /// call over the relay is a wire call ([`AttemptHandle::run_wire`]); a
-    /// typed one on a relayed attempt is the defect `TypedCallOverRelay`.
+    /// On an attempt that runs in a task child, the value goes to the worker
+    /// parent as its request ([`NoWaitOperation::relay_form`]) and the reply
+    /// is read back. A value that was built from a request (a send, a start,
+    /// a command) holds no request: its call is the defect
+    /// `BuiltOperationOverRelay`, and its request goes through
+    /// [`AttemptHandle::run_wire`].
     pub async fn run<O: NoWaitOperation>(&self, op: O) -> Result<O::Answer, Refusal> {
+        match &self.transport {
+            AttemptTransport::Direct { .. } => self.run_here(op).await,
+            AttemptTransport::Relay(link) => match op.relay_form() {
+                RelayForm::OwnRequest { call, read } => read(relayed_reply(link, call).await),
+                RelayForm::BuiltFromRequest => {
+                    raise_relay_defect(ContractDefect::BuiltOperationOverRelay)
+                }
+            },
+        }
+    }
+
+    /// Runs `op` in this process as this attempt.
+    ///
+    /// The attempt must run in this process. The caller chose `op` among the
+    /// operations that `attempt.app` reaches (the wire entry checks it); a
+    /// relayed attempt reaches it through its parent: this is a defect.
+    pub(crate) async fn run_here<O: CoreOperation>(&self, op: O) -> Result<O::Answer, Refusal> {
         match &self.transport {
             AttemptTransport::Direct {
                 fence,
                 connected,
                 faults,
+                ..
             } => {
                 let mode = CallMode {
                     origin: *fence,
@@ -149,7 +244,16 @@ impl AttemptHandle {
                 };
                 dispatch(connected, op, mode, faults).await
             }
-            AttemptTransport::Relay(_) => raise_relay_defect(ContractDefect::TypedCallOverRelay),
+            AttemptTransport::Relay(_) => raise_relay_defect(ContractDefect::RelayedAttemptRanHere),
+        }
+    }
+
+    /// The connection of an attempt that runs in this process, and the client
+    /// that builds its `attempt.app` operations.
+    pub(crate) fn here(&self) -> (Arc<Connected>, &AttemptApp) {
+        match &self.transport {
+            AttemptTransport::Direct { connected, app, .. } => (Arc::clone(connected), app),
+            AttemptTransport::Relay(_) => raise_relay_defect(ContractDefect::RelayedAttemptRanHere),
         }
     }
 
@@ -163,14 +267,18 @@ impl AttemptHandle {
     pub async fn run_wire(&self, call: WireCall, family: ClientFamily) -> WireReply {
         match &self.transport {
             AttemptTransport::Direct { .. } => run_attempt_wire(call, self, family).await,
-            AttemptTransport::Relay(link) => match link.calls.call(call).await {
-                RelayOutcome::Reply(reply) => reply,
-                RelayOutcome::ParentDefect => {
-                    raise_relay_defect(ContractDefect::RelayedCallFailedInParent)
-                }
-                RelayOutcome::LinkEnded => raise_relay_defect(ContractDefect::RelayLinkEnded),
-            },
+            AttemptTransport::Relay(link) => relayed_reply(link, call).await,
         }
+    }
+}
+
+/// The reply of the worker parent to `call`. A call that the parent could not
+/// run, and a link that ended, are defects.
+async fn relayed_reply(link: &RelayLink, call: WireCall) -> WireReply {
+    match link.calls.call(call).await {
+        RelayOutcome::Reply(reply) => reply,
+        RelayOutcome::ParentDefect => raise_relay_defect(ContractDefect::RelayedCallFailedInParent),
+        RelayOutcome::LinkEnded => raise_relay_defect(ContractDefect::RelayLinkEnded),
     }
 }
 

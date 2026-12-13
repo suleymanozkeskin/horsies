@@ -139,7 +139,11 @@ impl SendTask {
 
 impl sealed::Sealed for SendTask {}
 
-impl NoWaitOperation for SendTask {}
+impl NoWaitOperation for SendTask {
+    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
+        crate::operations::RelayForm::BuiltFromRequest
+    }
+}
 
 impl CoreOperation for SendTask {
     const CALL: CallName = CallName::Send;

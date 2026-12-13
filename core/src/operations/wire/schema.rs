@@ -10,8 +10,12 @@
     clippy::unused_result_ok
 )]
 
+use serde_json::Value;
+
 use crate::operations::wire::operation::{ReachedFrom, WireCallerOperation, WireOperation};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
 use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{CallName, CallerOperation, CoreOperation};
 use crate::refusal::RefusalCode;
 
@@ -90,4 +94,22 @@ impl OperationSchema {
         const FRAME_BYTES: usize = 17;
         FRAME_BYTES + self.name.len() + self.request.max_json_bytes()
     }
+}
+
+/// Reads a request from its wire form and writes it again: the pair of a
+/// reader and a writer that are inverse give the same members and the same
+/// value bytes back.
+pub type RequestRewrite = fn(&Value, &[u8]) -> Result<(Value, Vec<u8>), ReadFailure>;
+
+/// The rewrite of the request type `R`.
+///
+/// Errors: the failure of the read of `args` with the value bytes `values`.
+pub fn rewrite_request<R: ReadWire + WriteWire>(
+    args: &Value,
+    values: &[u8],
+) -> Result<(Value, Vec<u8>), ReadFailure> {
+    let value = R::read(&Reader::root(args, ValueArea::new(values)))?;
+    let mut out = WireOut::new();
+    let written = value.write(&mut out);
+    Ok((written, out.into_values()))
 }

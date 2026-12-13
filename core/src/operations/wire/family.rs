@@ -31,6 +31,21 @@ macro_rules! wire_family {
             $( $crate::operations::wire::schema::OperationSchema::of_client::<$op>(stringify!($op)) ),*
         ];
 
+        /// The rewrite of the request of every operation of this family, by
+        /// wire name.
+        #[cfg(test)]
+        pub(crate) const REWRITES: &[(
+            &str,
+            $crate::operations::wire::schema::RequestRewrite,
+        )] = &[
+            $( (
+                <$op as $crate::operations::wire::operation::WireOperation>::NAME,
+                $crate::operations::wire::schema::rewrite_request::<
+                    <$op as $crate::operations::wire::operation::WireOperation>::Request,
+                >,
+            ) ),*
+        ];
+
         /// Runs the operation `name` for the call.
         pub(crate) async fn run(
             name: Name,
@@ -73,11 +88,26 @@ macro_rules! wire_caller_family {
             $( $crate::operations::wire::schema::OperationSchema::of_caller::<$op>(stringify!($op)) ),*
         ];
 
+        /// The rewrite of the request of every operation of this family, by
+        /// wire name.
+        #[cfg(test)]
+        pub(crate) const REWRITES: &[(
+            &str,
+            $crate::operations::wire::schema::RequestRewrite,
+        )] = &[
+            $( (
+                <$op as $crate::operations::wire::operation::WireCallerOperation>::NAME,
+                $crate::operations::wire::schema::rewrite_request::<
+                    <$op as $crate::operations::wire::operation::WireCallerOperation>::Request,
+                >,
+            ) ),*
+        ];
+
         /// Runs the operation `name` for the call, on the caller's
         /// transaction `caller`.
         pub(crate) async fn run<T: $crate::client::CallerTransaction>(
             name: Name,
-            call: $crate::operations::wire::run::WireRequest<'_>,
+            call: $crate::operations::wire::run::CallerWireRequest<'_>,
             caller: &mut T,
         ) -> Result<
             $crate::operations::wire::operation::WireAnswer,

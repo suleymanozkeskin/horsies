@@ -3,6 +3,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
+use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
 use crate::refusal::DefectCause;
 use crate::workflow_engine::durable::{DeferredCallCause, DurableSuspendReason};
@@ -219,5 +220,38 @@ fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
     assert_eq!(
         EndingFailure::of_error(&DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
         None
+    );
+}
+
+/// The seal keeps the fact that the engine branches on: a failure that can
+/// clear stays one that the engine retries, and one that cannot clear stays
+/// one that it ends in a defect, each with the text of the failure.
+#[test]
+fn a_broker_failure_keeps_its_retry_fact_and_its_text_in_the_seal() {
+    let retryable = BrokerError::ConnectionFailed("the connection ended".to_owned());
+    let kept = EndingFailure::of_error(&DurableBodyError::Broker(retryable))
+        .expect("a broker failure ends the wake-up");
+    let Err(DurableBodyError::Broker(rebuilt)) =
+        settle_by_seal(HostBodyEnd::Suspended, BodySeal::Failed(kept))
+    else {
+        panic!("the wake-up ends with the broker failure");
+    };
+    assert!(rebuilt.is_retryable());
+    assert!(
+        rebuilt.to_string().contains("the connection ended"),
+        "{rebuilt}"
+    );
+
+    let repeating = BrokerError::HistoryReadContract("a row broke its contract".to_owned());
+    let kept = EndingFailure::of_error(&DurableBodyError::Broker(repeating))
+        .expect("a broker failure ends the wake-up");
+    let Err(DurableBodyError::Broker(rebuilt)) = settle_by_seal(raised(), BodySeal::Failed(kept))
+    else {
+        panic!("the wake-up ends with the broker failure");
+    };
+    assert!(!rebuilt.is_retryable());
+    assert!(
+        rebuilt.to_string().contains("a row broke its contract"),
+        "{rebuilt}"
     );
 }

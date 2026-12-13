@@ -246,9 +246,16 @@ pub enum ContractDefect {
     /// A command id that the database holds for another command was used
     /// again: ids are minted for one command each.
     CommandIdReused,
-    /// A typed operation value ran on an attempt whose calls travel to the
-    /// worker parent: only a call in its wire form crosses the relay.
-    TypedCallOverRelay,
+    /// An operation value that was built from a request (a send, a start, a
+    /// command) ran as the attempt of a task child: the value holds no
+    /// request, so only the request in its wire form crosses the relay.
+    BuiltOperationOverRelay,
+    /// A call that runs an operation value in this process was made on an
+    /// attempt whose calls travel to the worker parent.
+    RelayedAttemptRanHere,
+    /// The reply of the worker parent to a typed call of a task child is not
+    /// the reply of that call.
+    RelayedReplyUnreadable,
     /// The link of the attempt relay ended while a call waited for its
     /// reply: the process is ending.
     RelayLinkEnded,

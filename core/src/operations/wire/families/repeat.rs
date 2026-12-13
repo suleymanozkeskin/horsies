@@ -31,9 +31,12 @@ use crate::operations::sends::workflow_start::{
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };
+use serde_json::Value;
+
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::RawBytes;
 use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
 use crate::refusal::CallField;
 use crate::{wire_answer, wire_request, wire_union};
@@ -46,7 +49,12 @@ crate::wire_family!(Repeat);
 /// Reading fails as a shape defect: the client library takes the text from the
 /// refusal `OutcomeUnknown`, which the core wrote.
 #[derive(Debug, Clone)]
-pub struct LostCallArgument(pub Repeat);
+pub struct LostCallArgument {
+    /// The repeat that the text reads into.
+    pub repeat: Repeat,
+    /// The text that was read, as the refusal `OutcomeUnknown` wrote it.
+    text: String,
+}
 
 impl WireShape for LostCallArgument {
     const SHAPE: WireType = <RawBytes<TEXT_FORM_MAX_OUTCOME_UNKNOWN> as WireShape>::SHAPE;
@@ -57,10 +65,19 @@ impl ReadWire for LostCallArgument {
         let bytes = RawBytes::<TEXT_FORM_MAX_OUTCOME_UNKNOWN>::read(from)?;
         let text =
             std::str::from_utf8(&bytes.0).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
-        Repeat::of_text(text).map(Self).map_err(|error| {
-            tracing::error!(%error, "the lost call text of a repeat is not readable");
-            from.shape(ShapeCause::LostCallUnreadable)
-        })
+        let text = text.to_owned();
+        Repeat::of_text(&text)
+            .map(|repeat| Self { repeat, text })
+            .map_err(|error| {
+                tracing::error!(%error, "the lost call text of a repeat is not readable");
+                from.shape(ShapeCause::LostCallUnreadable)
+            })
+    }
+}
+
+impl WriteWire for LostCallArgument {
+    fn write(&self, out: &mut WireOut) -> Value {
+        RawBytes::<TEXT_FORM_MAX_OUTCOME_UNKNOWN>(self.text.clone().into_bytes()).write(out)
     }
 }
 
@@ -80,7 +97,7 @@ impl WireOperation for Repeat {
     type Request = RepeatRequest;
 
     fn build<'a>(request: RepeatRequest, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(request.lost.0)
+        built(request.lost.repeat)
     }
 }
 

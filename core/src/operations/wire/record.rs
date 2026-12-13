@@ -7,7 +7,11 @@
 //!   answer.
 //! - [`wire_union!`]: an answer that is one of several variants, with a tag.
 
-/// A request record read from the members of a JSON object.
+/// A request record read from, and written as, the members of a JSON object.
+/// The writer is the inverse of the reader: a member goes back through the
+/// `From` conversion that the reader used (so a field of another type than
+/// `$wire` needs `From<Field> for $wire`), and a member that is absent (an
+/// optional member with no value) is not written.
 ///
 /// ```ignore
 /// wire_request!(ReadTaskInput { run: TaskRunId @ CallField::Run, expected: ExpectedDefinitionWire @ CallField::Task });
@@ -39,6 +43,24 @@ macro_rules! wire_request {
                         $field,
                     )?.into() ),*
                 })
+            }
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $ty {
+            fn write(
+                &self,
+                out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                $crate::operations::wire::write::RecordOut::new(out)
+                    $(
+                        .member(
+                            stringify!($member),
+                            &::std::convert::Into::<$wire>::into(
+                                ::std::clone::Clone::clone(&self.$member),
+                            ),
+                        )
+                    )*
+                    .finish()
             }
         }
     };

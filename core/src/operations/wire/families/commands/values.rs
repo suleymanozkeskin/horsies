@@ -79,6 +79,12 @@ impl ReadWire for OperatorReason {
     }
 }
 
+impl WriteWire for OperatorReason {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.as_str().to_owned())
+    }
+}
+
 impl WireShape for VersionNumber {
     const SHAPE: WireType = WireType::Integer {
         min: 1,
@@ -144,6 +150,14 @@ fn micros_at(from: &Reader<'_>) -> Result<Result<Duration, i64>, ReadFailure> {
         .map_err(|_| micros))
 }
 
+/// The wire integer of `duration`: whole microseconds, at most the wire
+/// maximum. Pure.
+pub fn micros_json(duration: Duration) -> Value {
+    json!(i64::try_from(duration.as_micros())
+        .unwrap_or(DURATION_MICROS_MAXIMUM)
+        .min(DURATION_MICROS_MAXIMUM))
+}
+
 impl WireShape for EndWindow {
     const SHAPE: WireType = WireType::Micros {
         min: 1,
@@ -159,6 +173,12 @@ impl ReadWire for EndWindow {
             // A window below zero is refused as a window of zero is.
             Err(_) => Err(refused(EndWindowRefused::NotAboveZero)),
         }
+    }
+}
+
+impl WriteWire for EndWindow {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        micros_json(self.get())
     }
 }
 
@@ -184,6 +204,12 @@ impl ReadWire for DeadlineAfter {
             Ok(after) if !after.is_zero() => Ok(Self(after)),
             Ok(_) | Err(_) => Err(refused_as(from, refusal, "a deadline after is above 0")),
         }
+    }
+}
+
+impl WriteWire for DeadlineAfter {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        micros_json(self.0)
     }
 }
 
@@ -215,6 +241,12 @@ impl ReadWire for PageSize {
     }
 }
 
+impl WriteWire for PageSize {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(self.0)
+    }
+}
+
 /// An integer of a `smallint` column inside `MIN..=MAX` (a priority, a count
 /// of retention days). A value outside is refused with `COUNT_OUT_OF_RANGE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +269,12 @@ impl<const MIN: i16, const MAX: i16> ReadWire for SmallInt<MIN, MAX> {
                 format!("{number} is outside {MIN}..={MAX}"),
             )),
         }
+    }
+}
+
+impl<const MIN: i16, const MAX: i16> WriteWire for SmallInt<MIN, MAX> {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(self.0)
     }
 }
 
@@ -268,8 +306,28 @@ impl ReadWire for CatchUp {
     }
 }
 
+impl WriteWire for CatchUp {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(self.0)
+    }
+}
+
 /// The member that names the variant of a tagged request record.
 pub const TAG: &str = "kind";
+
+/// The object of the variant `variant` of a tagged request record: the tag
+/// member and then the members of the variant. Pure.
+pub fn tagged_object(variant: &str, members: Vec<(&str, Value)>) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert(TAG.to_owned(), Value::String(variant.to_owned()));
+    for (name, value) in members {
+        // A member that has no value is absent, as the reader takes it.
+        if !value.is_null() {
+            object.insert(name.to_owned(), value);
+        }
+    }
+    Value::Object(object)
+}
 
 /// The tag of the tagged record at `from`, and the reader of the tag.
 ///

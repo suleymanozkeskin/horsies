@@ -98,6 +98,28 @@ impl RunningWorker {
         Self::start_with_fault(manifest, definitions, LoopFault::default())
     }
 
+    /// Runs a worker of `manifest` with `definitions` whose attempts build
+    /// their `attempt.app` operations from `app`.
+    pub(super) fn start_serving_app(
+        manifest: WorkerManifest,
+        definitions: AppDefinitions,
+        app: crate::client::AttemptApp,
+    ) -> Self {
+        let self_stopped = Arc::new(AtomicBool::new(false));
+        let start = WorkerStart {
+            definitions,
+            app,
+            ..start_of(manifest, &self_stopped)
+        };
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(run_worker(start, stop.clone()));
+        Self {
+            worker,
+            stop,
+            self_stopped,
+        }
+    }
+
     /// Runs a worker of `manifest` with `definitions` and the planted
     /// `fault` of one of its service loops.
     pub(super) fn start_with_fault(

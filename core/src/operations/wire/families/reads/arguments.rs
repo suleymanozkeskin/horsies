@@ -73,6 +73,18 @@ impl ReadWire for MaxWait {
     }
 }
 
+impl From<Duration> for MaxWait {
+    fn from(wait: Duration) -> Self {
+        Self(wait)
+    }
+}
+
+impl WriteWire for MaxWait {
+    fn write(&self, out: &mut WireOut) -> Value {
+        Span::<WAIT_MICROS_MAXIMUM>(self.0).write(out)
+    }
+}
+
 impl From<MaxWait> for Duration {
     fn from(wait: MaxWait) -> Self {
         wait.0
@@ -102,9 +114,21 @@ impl ReadWire for OutputPosition {
     }
 }
 
+impl WriteWire for OutputPosition {
+    fn write(&self, out: &mut WireOut) -> Value {
+        OutputPositionNumber::write(&Int(i64::from(self.0)), out)
+    }
+}
+
 impl From<OutputPosition> for i32 {
     fn from(position: OutputPosition) -> Self {
         position.0
+    }
+}
+
+impl From<i32> for OutputPosition {
+    fn from(position: i32) -> Self {
+        Self(position)
     }
 }
 
@@ -157,6 +181,21 @@ impl WriteWire for ChangeTokenWire {
 impl From<ChangeTokenWire> for ChangeToken {
     fn from(token: ChangeTokenWire) -> Self {
         token.0
+    }
+}
+
+impl From<ChangeToken> for ChangeTokenWire {
+    fn from(token: ChangeToken) -> Self {
+        Self(token)
+    }
+}
+
+impl From<ChangeAfter> for Option<ChangeTokenWire> {
+    fn from(after: ChangeAfter) -> Self {
+        match after {
+            ChangeAfter::Token(token) => Some(ChangeTokenWire(token)),
+            ChangeAfter::NotSeenYet => None,
+        }
     }
 }
 
@@ -239,6 +278,24 @@ impl From<PageArguments> for PageAsked {
     }
 }
 
+impl WriteWire for PageSize {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match i64::try_from(self.0) {
+            Ok(size) => Int::<1, { PAGE_MAXIMUM as i64 }>(size).write(out),
+            Err(_) => raise_unwritable(),
+        }
+    }
+}
+
+impl From<PageAsked> for PageArguments {
+    fn from(page: PageAsked) -> Self {
+        PageArguments {
+            size: PageSize(page.size),
+            after: page.after.map(PageCursorWire),
+        }
+    }
+}
+
 /// The tag of a step address that names a graph node.
 const STEP_NODE: &str = "node";
 /// The tag of a step address that names a step number.
@@ -297,6 +354,32 @@ impl ReadWire for StepAddress {
     }
 }
 
+impl WriteWire for StepAddress {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let mut object = serde_json::Map::new();
+        match &self.0 {
+            StepSelector::ByNodeId(node) => {
+                object.insert("kind".to_owned(), Value::String(STEP_NODE.to_owned()));
+                object.insert(STEP_NODE.to_owned(), Value::String(node.clone()));
+            }
+            StepSelector::BySeq(number) => {
+                object.insert("kind".to_owned(), Value::String(STEP_NUMBER.to_owned()));
+                object.insert(
+                    STEP_NUMBER.to_owned(),
+                    Int::<{ i32::MIN as i64 }, { i32::MAX as i64 }>(i64::from(*number)).write(out),
+                );
+            }
+        }
+        Value::Object(object)
+    }
+}
+
+impl From<StepSelector> for StepAddress {
+    fn from(selector: StepSelector) -> Self {
+        Self(selector)
+    }
+}
+
 impl From<StepAddress> for StepSelector {
     fn from(address: StepAddress) -> Self {
         address.0
@@ -342,6 +425,26 @@ impl ReadWire for StepDefinition {
     }
 }
 
+impl WriteWire for StepDefinition {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let kind = match self.0.kind {
+            NameKind::Task => DEFINITION_TASK,
+            NameKind::Workflow => DEFINITION_WORKFLOW,
+            NameKind::Schedule | NameKind::Queue | NameKind::RunLimit => raise_unwritable(),
+        };
+        let mut object = serde_json::Map::new();
+        object.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        object.insert("name".to_owned(), self.0.name.write(out));
+        Value::Object(object)
+    }
+}
+
+impl From<NamedTarget> for StepDefinition {
+    fn from(target: NamedTarget) -> Self {
+        Self(target)
+    }
+}
+
 impl From<StepDefinition> for NamedTarget {
     fn from(definition: StepDefinition) -> Self {
         definition.0
@@ -362,6 +465,12 @@ impl ReadWire for RetentionClassNumber {
         i16::try_from(class)
             .map(Self)
             .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+    }
+}
+
+impl WriteWire for RetentionClassNumber {
+    fn write(&self, out: &mut WireOut) -> Value {
+        Int::<{ i16::MIN as i64 }, { i16::MAX as i64 }>(i64::from(self.0)).write(out)
     }
 }
 
@@ -397,6 +506,18 @@ impl From<SentSignalArguments> for SentSignalRef {
             receiver: WorkflowRunLocation {
                 workflow_run_id: sent.receiver.workflow_run_id,
                 retention_class_id: sent.receiver.retention_class_id.0,
+            },
+            dedup_digest: sent.dedup_digest,
+        }
+    }
+}
+
+impl From<SentSignalRef> for SentSignalArguments {
+    fn from(sent: SentSignalRef) -> Self {
+        SentSignalArguments {
+            receiver: ReceiverArguments {
+                workflow_run_id: sent.receiver.workflow_run_id,
+                retention_class_id: RetentionClassNumber(sent.receiver.retention_class_id),
             },
             dedup_digest: sent.dedup_digest,
         }

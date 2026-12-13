@@ -155,7 +155,11 @@ impl CoreOperation for StartWorkflow {
 
 /// The start of a workflow run from an attempt or an inline step: it waits
 /// for nothing.
-impl NoWaitOperation for StartWorkflow {}
+impl NoWaitOperation for StartWorkflow {
+    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
+        crate::operations::RelayForm::BuiltFromRequest
+    }
+}
 
 /// A start of 1 to 1,000 root workflow runs, all or none (v9: `app.start_batch`).
 #[derive(Debug, Clone)]

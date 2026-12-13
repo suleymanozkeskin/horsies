@@ -66,7 +66,14 @@ impl CoreOperation for PublishFromAttempt {
     }
 }
 
-impl NoWaitOperation for PublishFromAttempt {}
+impl NoWaitOperation for PublishFromAttempt {
+    fn relay_form(&self) -> crate::operations::RelayForm<()> {
+        crate::operations::wire::families::attempts::relayed::own_request_form(
+            self,
+            crate::operations::wire::families::attempts::relayed::read_nothing,
+        )
+    }
+}
 
 /// Publishes the value under the fence of the attempt of `mode`.
 ///

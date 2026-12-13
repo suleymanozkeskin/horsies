@@ -146,7 +146,7 @@ use crate::broker::registries::{
     RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
     WorkflowVersionDeclaration,
 };
-use crate::client::ConnectInputsRefused;
+use crate::client::{AttemptApp, ConnectInputsRefused};
 use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::core::history::errors::HistoryError;
 use crate::core::value_codec::ValueCodec;
@@ -217,6 +217,9 @@ pub struct WorkerStart {
     /// children: a production worker ends its process
     /// ([`crate::worker::runner_beats::ProcessExitSelfStopHook`]).
     pub self_stop: Arc<dyn SelfStopHook>,
+    /// The client that builds the `attempt.app` operations of the bodies in
+    /// the children of this worker.
+    pub app: AttemptApp,
     /// A fault that a test plants in one service loop of the worker.
     #[cfg(test)]
     pub loop_fault: LoopFault,

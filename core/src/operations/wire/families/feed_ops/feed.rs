@@ -58,6 +58,12 @@ impl ReadWire for FeedReaderName {
     }
 }
 
+impl WriteWire for FeedReaderName {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.as_str().to_owned())
+    }
+}
+
 /// The tag of a start after a position.
 const START_AFTER: &str = "after";
 
@@ -100,6 +106,22 @@ impl ReadWire for FeedStartAt {
     }
 }
 
+impl WriteWire for FeedStartAt {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let mut object = serde_json::Map::new();
+        let (kind, position) = match self {
+            FeedStartAt::Now => ("now", None),
+            FeedStartAt::Oldest => ("oldest", None),
+            FeedStartAt::After(position) => (START_AFTER, Some(position)),
+        };
+        object.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        if let Some(position) = position {
+            object.insert("position".to_owned(), position.write(out));
+        }
+        Value::Object(object)
+    }
+}
+
 /// The microseconds of one second.
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
@@ -126,6 +148,12 @@ impl ReadWire for FeedMaxLag {
     }
 }
 
+impl WriteWire for FeedMaxLag {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::from(i64::try_from(self.get().as_micros()).unwrap_or(JSON_INTEGER_MAXIMUM))
+    }
+}
+
 /// The longest wait of a feed read: above zero, no maximum but the JSON
 /// integer range of its microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +177,18 @@ impl ReadWire for ReadWait {
                 format!("a read waits above zero microseconds, not {micros}"),
             )),
         }
+    }
+}
+
+impl WriteWire for ReadWait {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::from(i64::try_from(self.0.as_micros()).unwrap_or(JSON_INTEGER_MAXIMUM))
+    }
+}
+
+impl From<Duration> for ReadWait {
+    fn from(wait: Duration) -> Self {
+        Self(wait)
     }
 }
 

@@ -112,6 +112,8 @@ pub(crate) struct BootInputs<'a> {
     pub(crate) definitions: &'a AppDefinitions,
     pub(crate) queues: &'a [QueueDeclaration],
     pub(crate) wake_up_crash_limit: i16,
+    /// The codec that the claim decodes inputs with; none for plain values.
+    pub(crate) codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
 }
 
 /// One in-process worker.
@@ -339,7 +341,7 @@ fn coordinator_of(
         pools.pools().main_shared(),
         pools.pools().session_work_shared(),
         StatementLog::Off,
-        None,
+        inputs.codec.clone(),
         Arc::clone(pools),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {

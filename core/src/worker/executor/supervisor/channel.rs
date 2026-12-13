@@ -35,7 +35,8 @@ use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerH
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, AttemptReply, AttemptReplyFrame, ChildFrame,
     ChildFrameRefusal, DispatchNumber, EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader,
-    MalformedFrame, ParentFrame, ProcessId, ReceivedProtocol, RunLease, RunRef,
+    MalformedFrame, ParentFrame, ProcessId, ReceivedProtocol, RunLease, RunRef, MAX_BODY_BYTES,
+    MAX_META_BYTES,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -482,6 +483,56 @@ async fn write_frame(writer: &mut OwnedWriteHalf, encoded: &EncodedFrame<'_>) ->
     }
 }
 
+/// The most bytes that a reply frame may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReplyBound {
+    /// The most bytes of the metadata of the frame.
+    pub(super) meta_bytes: usize,
+    /// The most bytes of the body of the frame.
+    pub(super) body_bytes: usize,
+}
+
+impl ReplyBound {
+    /// The bounds of the frame protocol.
+    pub(super) const PROTOCOL: ReplyBound = ReplyBound {
+        meta_bytes: MAX_META_BYTES as usize,
+        body_bytes: MAX_BODY_BYTES as usize,
+    };
+
+    /// Whether `encoded` is inside both bounds. Pure.
+    fn admits(self, encoded: &EncodedFrame<'_>) -> bool {
+        let head = encoded.head();
+        let meta_bytes = match head.first_chunk::<4>() {
+            Some(length) => u32::from_be_bytes(*length) as usize,
+            None => return false,
+        };
+        meta_bytes <= self.meta_bytes && encoded.body_len() <= self.body_bytes
+    }
+}
+
+/// The frame that the parent writes for the reply `frame`: the reply itself
+/// when it fits `bound`, else the reply `parent_defect`, which has no body and
+/// always fits. A reply that does not fit is logged: the child never waits for
+/// ever for the answer of its call.
+pub(super) fn frame_that_fits(frame: AttemptReplyFrame, bound: ReplyBound) -> ParentFrame {
+    let call_id = frame.call_id;
+    let reply = ParentFrame::AttemptReply(frame);
+    let fits = match encode_parent_frame(&reply) {
+        Ok(encoded) => bound.admits(&encoded),
+        Err(_over_a_protocol_bound) => false,
+    };
+    match fits {
+        true => reply,
+        false => {
+            tracing::error!(
+                call_id = call_id.get(),
+                "the reply of a relayed call does not fit a frame; the child gets a parent defect",
+            );
+            ParentFrame::AttemptReply(AttemptReplyFrame::new(call_id, &AttemptReply::ParentDefect))
+        }
+    }
+}
+
 /// The line on which the relay of a channel writes its replies: the writer of
 /// the child's socket, held weakly, so a reply never keeps the socket open.
 #[derive(Clone)]
@@ -499,27 +550,9 @@ impl ReplyLine for WriterLine {
             let Some(writer) = self.writer.upgrade() else {
                 return Err(ReplyNotSent::ChannelGone);
             };
-            let call_id = frame.call_id;
-            let reply = ParentFrame::AttemptReply(frame);
-            let defect = ParentFrame::AttemptReply(AttemptReplyFrame::new(
-                call_id,
-                &AttemptReply::ParentDefect,
-            ));
-            // A reply that does not fit a frame is answered with the defect
-            // reply, which always fits: the child never waits for ever.
-            let encoded = match encode_parent_frame(&reply) {
-                Ok(encoded) => encoded,
-                Err(too_large) => {
-                    tracing::error!(
-                        call_id = call_id.get(),
-                        error = %too_large,
-                        "the reply of a relayed call does not fit a frame; the child gets a \
-                         parent defect",
-                    );
-                    encode_parent_frame(&defect)
-                        .map_err(|error| ReplyNotSent::WriteFailed(error.to_string()))?
-                }
-            };
+            let chosen = frame_that_fits(frame, ReplyBound::PROTOCOL);
+            let encoded = encode_parent_frame(&chosen)
+                .map_err(|error| ReplyNotSent::WriteFailed(error.to_string()))?;
             let written = async {
                 let mut writer = writer.lock().await;
                 write_frame(&mut writer, &encoded).await

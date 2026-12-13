@@ -63,7 +63,14 @@ impl CoreOperation for WriteOutput {
     }
 }
 
-impl NoWaitOperation for WriteOutput {}
+impl NoWaitOperation for WriteOutput {
+    fn relay_form(&self) -> crate::operations::RelayForm<()> {
+        crate::operations::wire::families::attempts::relayed::own_request_form(
+            self,
+            crate::operations::wire::families::attempts::relayed::read_nothing,
+        )
+    }
+}
 
 /// Appends the chunk under the fence of the attempt of `mode`.
 ///

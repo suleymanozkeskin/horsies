@@ -29,6 +29,7 @@ use crate::broker::registries::{
     TaskOptionsSpec,
 };
 use crate::catalog::{RunEndKind, SeatEndCode};
+use crate::client::AttemptApp;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
 use crate::core::history::reads::result::TaskEndRead;
@@ -164,6 +165,7 @@ pub(super) fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> W
         self_stop: Arc::new(FnSelfStopHook(move |_trigger| {
             stopped.store(true, Ordering::Release);
         })),
+        app: AttemptApp::NoClient,
         loop_fault: LoopFault::default(),
     }
 }

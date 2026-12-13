@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, RETENTION_PERIOD_MAXIMUM};
@@ -27,6 +28,7 @@ use crate::operations::wire::scalars::{Int, RawBytes, Span, Text, UserJson};
 use crate::operations::wire::shape::{
     WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
@@ -47,6 +49,20 @@ pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
         ty: T::SHAPE,
         presence: T::PRESENCE,
     }
+}
+
+/// The object of the variant `variant` of a tagged union: the tag member and
+/// then the members of the variant. Pure.
+pub(crate) fn tagged_json(variant: &str, members: Vec<(&str, Value)>) -> Value {
+    let mut object = Map::new();
+    object.insert(TAG.to_owned(), Value::String(variant.to_owned()));
+    for (name, value) in members {
+        // A member that has no value is absent, as the reader takes it.
+        if !value.is_null() {
+            object.insert(name.to_owned(), value);
+        }
+    }
+    Value::Object(object)
 }
 
 /// The tag of the tagged union `shape` at `from`, after the check that the
@@ -125,6 +141,21 @@ impl ReadWire for RetentionWire {
     }
 }
 
+impl WriteWire for RetentionWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            Self::Days(days) => tagged_json(
+                "days",
+                vec![(
+                    "days",
+                    Int::<1, { RETENTION_PERIOD_MAXIMUM as i64 }>(i64::from(*days)).write(out),
+                )],
+            ),
+            Self::Forever => tagged_json("forever", Vec::new()),
+        }
+    }
+}
+
 /// The keep window of a key: `{"kind": "window", "keep": micros}` (whole
 /// seconds, the unit of the stored key window) or `{"kind": "forever"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +202,21 @@ impl ReadWire for KeepWire {
     }
 }
 
+impl WriteWire for KeepWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            Self::Seconds(seconds) => {
+                let micros = u128::from(*seconds).saturating_mul(MICROS_PER_SECOND);
+                let keep = Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(
+                    u64::try_from(micros).unwrap_or(u64::MAX),
+                ));
+                tagged_json("window", vec![("keep", keep.write(out))])
+            }
+            Self::Forever => tagged_json("forever", Vec::new()),
+        }
+    }
+}
+
 /// The v9 `Once` key of a call: `{"key": text, "keep": KeepWire}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnceWire(pub SendOnce);
@@ -200,6 +246,19 @@ impl ReadWire for OnceWire {
                 .refuse(InvalidCallCode::DurationOutOfRange, error.to_string())
                 .in_field(crate::refusal::CallField::KeyKeep),
         })
+    }
+}
+
+impl WriteWire for OnceWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let keep = match self.0.keep_secs {
+            Some(seconds) => KeepWire::Seconds(seconds),
+            None => KeepWire::Forever,
+        };
+        let mut object = Map::new();
+        object.insert("key".to_owned(), Value::String(self.0.key.clone()));
+        object.insert("keep".to_owned(), keep.write(out));
+        Value::Object(object)
     }
 }
 
@@ -240,6 +299,22 @@ impl ReadWire for DueWire {
     }
 }
 
+impl WriteWire for DueWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self.0 {
+            TaskSendDue::Immediate => tagged_json("now", Vec::new()),
+            TaskSendDue::At(at) => tagged_json("at", vec![("at", at.write(out))]),
+            TaskSendDue::AfterDelay(delay) => tagged_json(
+                "after",
+                vec![(
+                    "delay",
+                    Span::<WIRE_DURATION_MAXIMUM_MICROS>(delay).write(out),
+                )],
+            ),
+        }
+    }
+}
+
 impl DueWire {
     /// The due time of a workflow start.
     pub fn of_workflow(self) -> WorkflowStartDue {
@@ -265,6 +340,16 @@ impl ReadWire for DeadlineScope {
             "every_attempt" => Ok(Self::BeforeEveryAttempt),
             _ => Err(unknown_variant(from)),
         }
+    }
+}
+
+impl WriteWire for DeadlineScope {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        let text = match self {
+            Self::BeforeFirstAttempt => "first_attempt",
+            Self::BeforeEveryAttempt => "every_attempt",
+        };
+        Value::String(text.to_owned())
     }
 }
 
@@ -314,6 +399,27 @@ impl ReadWire for TaskDeadlineWire {
     }
 }
 
+impl WriteWire for TaskDeadlineWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self.0 {
+            TaskSendDeadline::At { instant, scope } => tagged_json(
+                "at",
+                vec![("at", instant.write(out)), ("scope", scope.write(out))],
+            ),
+            TaskSendDeadline::AfterDue { duration, scope } => tagged_json(
+                "after_due",
+                vec![
+                    (
+                        "after",
+                        Span::<WIRE_DURATION_MAXIMUM_MICROS>(duration).write(out),
+                    ),
+                    ("scope", scope.write(out)),
+                ],
+            ),
+        }
+    }
+}
+
 /// The deadline of a workflow start: `{"kind": "of_version"}` (v9
 /// `deadline=None`: the version's run deadline), `{"kind": "at", "at":
 /// micros}` or `{"kind": "after_due", "after": micros}`.
@@ -352,6 +458,22 @@ impl ReadWire for WorkflowDeadlineWire {
     }
 }
 
+impl WriteWire for WorkflowDeadlineWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self.0 {
+            WorkflowStartDeadline::OfVersion => tagged_json("of_version", Vec::new()),
+            WorkflowStartDeadline::At(at) => tagged_json("at", vec![("at", at.write(out))]),
+            WorkflowStartDeadline::AfterDue(after) => tagged_json(
+                "after_due",
+                vec![(
+                    "after",
+                    Span::<WIRE_DURATION_MAXIMUM_MICROS>(after).write(out),
+                )],
+            ),
+        }
+    }
+}
+
 /// The run limit that the definition of the call declares:
 /// `{"kind": "whole", "limit": name}`,
 /// `{"kind": "input_field", "limit": name, "field": name, "value": slot}`
@@ -359,7 +481,40 @@ impl ReadWire for WorkflowDeadlineWire {
 /// `{"kind": "creating_run", "limit": name, "creating_run": uuid | null}`
 /// (`null`: a call of the app, which no run makes).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunLimitWire(pub DeclaredRunLimit);
+pub enum RunLimitWire {
+    /// The whole limit of the name `limit`.
+    Whole { limit: RegisteredName },
+    /// The limit `limit` keyed by the input member `field` whose plain
+    /// canonical JSON is `value`.
+    InputField {
+        limit: RegisteredName,
+        field: Text<REGISTRY_NAME_MAX_BYTES>,
+        value: UserJson,
+    },
+    /// The limit `limit` keyed by the creating run (none: a call of the app).
+    CreatingRun {
+        limit: RegisteredName,
+        creating_run: Option<Uuid>,
+    },
+}
+
+impl RunLimitWire {
+    /// The binding that the send or start carries.
+    pub fn declared(&self) -> DeclaredRunLimit {
+        match self {
+            Self::Whole { limit } => DeclaredRunLimit::whole(limit.as_str()),
+            Self::InputField {
+                limit,
+                field,
+                value,
+            } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, &value.0),
+            Self::CreatingRun {
+                limit,
+                creating_run,
+            } => DeclaredRunLimit::creating_run(limit.as_str(), *creating_run),
+        }
+    }
+}
 
 impl WireShape for RunLimitWire {
     const SHAPE: WireType = WireType::Tagged {
@@ -392,21 +547,49 @@ impl ReadWire for RunLimitWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let tag = union_tag(from, Self::SHAPE)?;
         let limit: RegisteredName = inner(from, "limit")?;
-        let name = limit.as_str().to_owned();
-        let declared = match tag {
-            "whole" => DeclaredRunLimit::whole(name),
-            "input_field" => {
-                let field: Text<REGISTRY_NAME_MAX_BYTES> = inner(from, "field")?;
-                let value: UserJson = inner(from, "value")?;
-                DeclaredRunLimit::input_field(name, &field.0, &value.0)
-            }
-            "creating_run" => {
-                let creating_run: Option<Uuid> = inner(from, "creating_run")?;
-                DeclaredRunLimit::creating_run(name, creating_run)
-            }
-            _ => return Err(unknown_variant(from)),
-        };
-        Ok(Self(declared))
+        match tag {
+            "whole" => Ok(Self::Whole { limit }),
+            "input_field" => Ok(Self::InputField {
+                limit,
+                field: inner(from, "field")?,
+                value: inner(from, "value")?,
+            }),
+            "creating_run" => Ok(Self::CreatingRun {
+                limit,
+                creating_run: inner(from, "creating_run")?,
+            }),
+            _ => Err(unknown_variant(from)),
+        }
+    }
+}
+
+impl WriteWire for RunLimitWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            Self::Whole { limit } => tagged_json("whole", vec![("limit", limit.write(out))]),
+            Self::InputField {
+                limit,
+                field,
+                value,
+            } => tagged_json(
+                "input_field",
+                vec![
+                    ("limit", limit.write(out)),
+                    ("field", field.write(out)),
+                    ("value", value.write(out)),
+                ],
+            ),
+            Self::CreatingRun {
+                limit,
+                creating_run,
+            } => tagged_json(
+                "creating_run",
+                vec![
+                    ("limit", limit.write(out)),
+                    ("creating_run", creating_run.write(out)),
+                ],
+            ),
+        }
     }
 }
 
@@ -446,6 +629,15 @@ impl ReadWire for TraceWire {
     }
 }
 
+impl WriteWire for TraceWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let mut object = Map::new();
+        object.insert("trace_id".to_owned(), self.trace_id.write(out));
+        object.insert("carrier".to_owned(), out.slot(self.carrier.as_bytes()));
+        Value::Object(object)
+    }
+}
+
 /// The payload of a signal: a user value in a slot, as [`UserJson`], refused
 /// with the code of a payload (`PAYLOAD_REFUSED`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,5 +663,11 @@ impl ReadWire for PayloadWire {
             }
             Err(ReadFailure::Shape(shape)) => Err(ReadFailure::Shape(shape)),
         }
+    }
+}
+
+impl WriteWire for PayloadWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        out.slot(&self.0)
     }
 }

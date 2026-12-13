@@ -108,6 +108,20 @@ macro_rules! catalog_choice {
 }
 pub(crate) use catalog_choice;
 
+/// The object of the variant `variant` of a tagged request: the member
+/// `kind` and then the members of the variant. Pure.
+pub fn tagged_request(variant: &str, members: Vec<(&str, Value)>) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("kind".to_owned(), Value::String(variant.to_owned()));
+    for (name, value) in members {
+        // A member that has no value is absent, as the reader takes it.
+        if !value.is_null() {
+            object.insert(name.to_owned(), value);
+        }
+    }
+    Value::Object(object)
+}
+
 /// A request that is one of several variants: a JSON object whose member
 /// `kind` names the variant, with the members of that variant after it. The
 /// shape and the read come from one list. A value refusal of a member names

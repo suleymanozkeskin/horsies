@@ -97,7 +97,7 @@ fn task_send_item(
         due: item.due.0,
         deadline: item.deadline.map(|deadline| deadline.0),
         once: item.key.map(|key| key.0),
-        declared_run_limit: item.run_limit.map(|limit| limit.0),
+        declared_run_limit: item.run_limit.map(|limit| limit.declared()),
         trace: trace.map(task_trace),
         sent_at: item.sent_at,
     }
@@ -121,7 +121,7 @@ fn workflow_start_item(
         due: item.due.of_workflow(),
         deadline: item.deadline.0,
         once: item.key.map(|key| key.0),
-        declared_run_limit: item.run_limit.map(|limit| limit.0),
+        declared_run_limit: item.run_limit.map(|limit| limit.declared()),
         trace: trace.map(workflow_trace),
         started_at: item.started_at,
     }
@@ -301,7 +301,7 @@ pub(crate) async fn task_rerun(
     let mut rerun = TaskRerunRequest::new(request.source.uuid(), class, request.reason.0);
     rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
     rerun.once = request.key.map(|key| key.0);
-    rerun.declared_run_limit = request.run_limit.map(|limit| limit.0);
+    rerun.declared_run_limit = request.run_limit.map(|limit| limit.declared());
     rerun.trace = request.trace.as_ref().map(task_trace);
     RerunTaskRun::prepare(rerun).map_err(BuildFailure::Refused)
 }

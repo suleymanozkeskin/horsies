@@ -14,6 +14,8 @@
     clippy::unused_result_ok
 )]
 
+use uuid::Uuid;
+
 use crate::operations::{CallName, CallOrigin, QueuedAttempt};
 use crate::refusal::{
     ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, TaskRunId,
@@ -89,5 +91,15 @@ pub(super) fn own_run(
     match own == run {
         true => Ok(run),
         false => Err(contract(call, ContractDefect::AttemptCallOfAnotherRun)),
+    }
+}
+
+/// The codec root of the run tree that `origin` carries: a queued attempt
+/// carries it, so a call of the attempt needs no read of the root. An inline
+/// step carries none (`None`: the call reads it).
+pub(super) fn carried_tree_root(origin: CallOrigin) -> Option<Uuid> {
+    match origin {
+        CallOrigin::Attempt(attempt) => Some(attempt.tree_root),
+        CallOrigin::InlineStep(_) | CallOrigin::App => None,
     }
 }

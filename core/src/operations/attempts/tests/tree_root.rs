@@ -28,7 +28,8 @@ use crate::broker::value_tree_root::{TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN
 use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::operations::attempts::{
-    OutputChunk, OutputSeq, PublishFromAttempt, PublishedBytes, PublishedValueName, WriteOutput,
+    OutputChunk, OutputSeq, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
+    ReadPublishedFromAttempt, WriteOutput,
 };
 use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::test_support::LogCapture;
@@ -184,5 +185,41 @@ fn an_attempt_of_a_run_that_is_its_own_root_carries_its_own_id_as_the_root() {
     assert_eq!(
         QueuedAttempt::of_own_root(fence).tree_root,
         Uuid::from_u128(5)
+    );
+}
+
+#[tokio::test]
+async fn a_published_read_decodes_under_the_tree_root_of_the_attempt_and_runs_no_root_read() {
+    let (attempt, handle) = attempt_in_a_tree().await;
+    let _value_name_id = attempt.declare_value("progress").await;
+    let name = PublishedValueName::new("progress".to_owned()).expect("a name");
+    handle
+        .run(PublishFromAttempt {
+            run: attempt.run,
+            name: name.clone(),
+            value: PublishedBytes::new(br#"{"pct":5}"#.to_vec()).expect("a value"),
+        })
+        .await
+        .expect("the publish");
+    let capture = LogCapture::new();
+    let read = {
+        let _capturing = capture.set_default();
+        handle
+            .run(ReadPublishedFromAttempt {
+                run: attempt.run,
+                name,
+            })
+            .await
+            .expect("the read")
+    };
+
+    assert_eq!(root_reads(&capture), 0, "the read reads no root");
+    let PublishedRead::Value(value) = read else {
+        panic!("a value was published");
+    };
+    assert_eq!(
+        value.as_bytes(),
+        br#"{"pct":5}"#,
+        "the value decodes under the tree root of the attempt, not under the run id"
     );
 }

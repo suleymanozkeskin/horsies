@@ -31,11 +31,11 @@ use super::{CrashPoint, Worker};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{CodeEnum, SeatEndCode};
+use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{RawTaskResult, RegisteredTask};
-use crate::core::value_codec::NoValueCodec;
 use crate::core::OperationalCode;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
@@ -264,7 +264,7 @@ impl Stepper<'_> {
         let outcome = Box::pin(execute_graph_wake_up(
             &self.worker.pool,
             crate::broker::core_rows::StatementLog::Off,
-            Some(&NoValueCodec),
+            Some(value_codec_of(self.code.codec()).as_ref()),
             begun,
             &graphs,
             options,
@@ -318,7 +318,7 @@ impl Stepper<'_> {
     fn durable_options(&self, max_steps_per_segment: i32) -> DurableRunOptions {
         DurableRunOptions {
             max_steps_per_segment,
-            codec: Arc::new(NoValueCodec),
+            codec: value_codec_of(self.code.codec()),
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
             phase: crate::worker::executor::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
@@ -410,7 +410,7 @@ impl Stepper<'_> {
                 pools: Arc::clone(&self.worker.pools),
                 log: StatementLog::Off,
             },
-            Arc::new(NoValueCodec),
+            value_codec_of(self.code.codec()),
             0,
         ));
         let faults = FaultSeam::TestRuntime(Arc::new(AttemptFaults {

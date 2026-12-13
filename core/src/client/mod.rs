@@ -26,7 +26,8 @@ pub use crate::core::history::rerun::{
     CallerType, RowBound, RowShape, SqlStateCode, SqlStateOf, StatementValue,
 };
 pub use attempt::{
-    AttemptHandle, AttemptTransport, HeldFence, RelayCalls, RelayFuture, RelayLink, RelayOutcome,
+    AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
+    RelayFuture, RelayLink, RelayOutcome,
 };
 pub use client_core::ClientCore;
 pub use config::{

@@ -49,6 +49,15 @@ use arguments::{
     StepDefinition,
 };
 
+impl From<ExpectedDefinition> for Option<RegisteredName> {
+    fn from(expected: ExpectedDefinition) -> Self {
+        match expected {
+            ExpectedDefinition::Named(name) => Some(name),
+            ExpectedDefinition::Any => None,
+        }
+    }
+}
+
 impl From<Option<RegisteredName>> for ExpectedDefinition {
     fn from(name: Option<RegisteredName>) -> Self {
         match name {

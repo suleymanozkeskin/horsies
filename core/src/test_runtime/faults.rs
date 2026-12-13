@@ -55,6 +55,8 @@ pub(crate) struct BootFacts {
     pub(crate) definitions: Arc<AppDefinitions>,
     pub(crate) queues: Vec<QueueDeclaration>,
     pub(crate) wake_up_crash_limit: i16,
+    /// The codec that the claim decodes inputs with; none for plain values.
+    pub(crate) codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
 }
 
 /// The lost reply that a test armed: at most one call.
@@ -107,6 +109,7 @@ impl RuntimeShared {
             &self.boot.definitions,
             &self.boot.queues,
             self.boot.wake_up_crash_limit,
+            self.boot.codec.clone(),
         )
         .await
         .map_err(|error| error.to_string())?;

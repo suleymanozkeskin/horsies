@@ -19,14 +19,18 @@ use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, APP_DATABASE_NAME_MAX_BYTES,
 };
 use crate::operations::caller::database::CallerDatabase;
-use crate::operations::wire::families::sends::values::{inner, member, union_tag, TAG};
+use crate::operations::wire::families::sends::values::{
+    inner, member, tagged_json, union_tag, TAG,
+};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::Text;
 use crate::operations::wire::shape::{WireShape, WireType, WireVariant};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
     RefusalKind,
 };
+use serde_json::Value;
 
 /// The name that the record of a deferred call holds for a call on the
 /// horsies database (v9 names no database for `app.transaction(conn)`). An
@@ -65,6 +69,21 @@ impl ReadWire for CallerDatabaseWire {
             "app" => inner::<Text<APP_DATABASE_NAME_MAX_BYTES>>(from, "name")
                 .map(|name| Self::App(name.0)),
             _ => Err(from.shape(ShapeCause::VariantUnknown)),
+        }
+    }
+}
+
+impl WriteWire for CallerDatabaseWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            Self::Horsies => tagged_json("horsies", Vec::new()),
+            Self::App(name) => tagged_json(
+                "app",
+                vec![(
+                    "name",
+                    Text::<APP_DATABASE_NAME_MAX_BYTES>(name.clone()).write(out),
+                )],
+            ),
         }
     }
 }

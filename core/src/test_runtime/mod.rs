@@ -382,7 +382,8 @@ impl TestRuntime {
             .pools()
             .main_shared();
         let definitions = Arc::clone(checked.definitions());
-        let worker = boot_worker(&plan, &url, &definitions, &queues, limit).await?;
+        let codec = coordinator_codec_of(&kit.codec);
+        let worker = boot_worker(&plan, &url, &definitions, &queues, limit, codec.clone()).await?;
         let shared = Arc::new(RuntimeShared {
             crash: CrashPlan::new(),
             lost_replies: LostReplyTable::default(),
@@ -393,6 +394,7 @@ impl TestRuntime {
                 definitions: Arc::clone(&definitions),
                 queues,
                 wake_up_crash_limit: limit,
+                codec,
             },
         });
         let hooks: Arc<dyn crate::client::TestFaultHooks> = Arc::clone(&shared) as _;
@@ -844,12 +846,22 @@ async fn mark_test_schema(direct: &DirectConnection) -> Result<(), TestRuntimeEr
         })
 }
 
+/// The codec that the claim of the in-process worker decodes the inputs
+/// with: the codec of the app, or none for plain values. Pure.
+fn coordinator_codec_of(codec: &AppCodec) -> Option<Arc<dyn crate::core::value_codec::ValueCodec>> {
+    match codec {
+        AppCodec::PlainValues => None,
+        AppCodec::Codec(codec) => Some(Arc::clone(codec)),
+    }
+}
+
 async fn boot_worker(
     plan: &ConnectPlan,
     url: &str,
     definitions: &Arc<AppDefinitions>,
     queues: &[QueueDeclaration],
     wake_up_crash_limit: i16,
+    codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
 ) -> Result<Worker, TestRuntimeError> {
     Worker::boot(&BootInputs {
         plan,
@@ -857,6 +869,7 @@ async fn boot_worker(
         definitions,
         queues,
         wake_up_crash_limit,
+        codec,
     })
     .await
     .map_err(TestRuntimeError::Boot)

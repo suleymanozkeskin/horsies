@@ -18,9 +18,10 @@
 )]
 
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 
 use super::values::{
-    build_refused, named, new_command_id, tag_of, CatchUp, DeadlineAfter, NameArgs,
+    build_refused, named, new_command_id, tag_of, tagged_object, CatchUp, DeadlineAfter, NameArgs,
     NamedCommandArgs, SmallInt, TAG,
 };
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
@@ -44,8 +45,10 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
 };
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::run::raise_unwritable;
 use crate::operations::wire::scalars::{Int, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
 use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RefusalOf, RegisteredName, RunId};
 use crate::worker::scheduler::calculator::{
@@ -65,6 +68,7 @@ type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
 
 /// What a schedule fires (v9 `target`, with the task options `priority` and
 /// `deadline_after`, which only a task target has).
+#[derive(Clone)]
 pub struct ScheduleTargetArgs(ScheduleTarget);
 
 impl WireShape for ScheduleTargetArgs {
@@ -132,8 +136,37 @@ impl ReadWire for ScheduleTargetArgs {
     }
 }
 
+impl WriteWire for ScheduleTargetArgs {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match &self.0 {
+            ScheduleTarget::Task {
+                task_name,
+                priority,
+                deadline_after,
+            } => {
+                let mut members = vec![("name", Value::String(task_name.clone()))];
+                if let Some(priority) = priority {
+                    members.push((
+                        "priority",
+                        SmallInt::<MIN_PRIORITY, MAX_PRIORITY>(*priority).write(out),
+                    ));
+                }
+                if let Some(after) = deadline_after {
+                    members.push(("deadline_after", DeadlineAfter(*after).write(out)));
+                }
+                tagged_object("task", members)
+            }
+            ScheduleTarget::Workflow { workflow_name } => tagged_object(
+                "workflow",
+                vec![("name", Value::String(workflow_name.clone()))],
+            ),
+        }
+    }
+}
+
 /// How long the runs that a fire makes are kept (v9 `Retention`): whole days
 /// or forever.
+#[derive(Clone, Copy)]
 pub struct RetentionArgs(RetentionKind);
 
 impl WireShape for RetentionArgs {
@@ -174,10 +207,26 @@ impl ReadWire for RetentionArgs {
     }
 }
 
+impl WriteWire for RetentionArgs {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self.0 {
+            RetentionKind::Period { days } => tagged_object(
+                "days",
+                vec![(
+                    "count",
+                    SmallInt::<1, RETENTION_PERIOD_MAXIMUM>(days).write(out),
+                )],
+            ),
+            RetentionKind::Forever => tagged_object("forever", Vec::new()),
+        }
+    }
+}
+
 /// The pattern of a schedule: its JSON document (`{"kind": "interval",
 /// "every": "PT30S"}`), or a JSON text of the five-field crontab form
 /// (`"0 * * * *"`, v9 `SchedulePattern.cron`). Both are checked and bounded as
 /// the stored text is.
+#[derive(Clone)]
 pub struct PatternDocument(SchedulePattern);
 
 impl WireShape for PatternDocument {
@@ -208,8 +257,20 @@ impl ReadWire for PatternDocument {
     }
 }
 
+impl WriteWire for PatternDocument {
+    /// The JSON document of the pattern. The reader takes it back as it
+    /// takes the document form.
+    fn write(&self, _out: &mut WireOut) -> Value {
+        match serde_json::to_value(&self.0) {
+            Ok(document) => document,
+            Err(_) => raise_unwritable(),
+        }
+    }
+}
+
 /// The IANA time zone of a schedule: 1 to 64 bytes, a zone that the
 /// scheduler knows.
+#[derive(Clone)]
 pub struct TimezoneName(String);
 
 impl WireShape for TimezoneName {
@@ -225,6 +286,12 @@ impl ReadWire for TimezoneName {
             Ok(_) => Ok(Self(text)),
             Err(error) => Err(from.refuse(InvalidCallCode::TimeZoneMissing, error.to_string())),
         }
+    }
+}
+
+impl WriteWire for TimezoneName {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.0.clone())
     }
 }
 

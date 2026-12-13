@@ -1048,6 +1048,7 @@ fn attempt_route_of(context: &BootContext<'_>) -> AttemptRoute {
         Arc::new(connected),
         context.start.family,
         FaultSeam::Production,
+        context.start.app.clone(),
     )))
 }
 

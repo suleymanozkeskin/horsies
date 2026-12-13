@@ -49,6 +49,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use std::collections::BTreeMap;
 
+pub(super) mod app_relay_bodies;
 pub(super) mod loss_bodies;
 pub(super) mod relay_bodies;
 pub(super) mod segment_bodies;
@@ -244,6 +245,7 @@ fn test_app() -> ChildApp {
         .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
         .expect("the graph registers");
     loss_bodies::register(&mut registry, &mut workflows);
+    app_relay_bodies::register(&mut registry);
     relay_bodies::register(&mut registry);
     timer_bodies::register(&mut registry, &mut workflows);
     segment_bodies::register(&mut registry, &mut workflows);

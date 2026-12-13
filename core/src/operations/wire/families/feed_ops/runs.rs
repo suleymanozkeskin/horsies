@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::kit::{
     bounded_text, catalog_choice, closed_choice, cut_text, raise_unwritable, request_union,
-    StoredVersion,
+    tagged_request, StoredVersion,
 };
 use crate::broker::ops::list_runs::{
     NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunPage, RunPageScan,
@@ -178,6 +178,160 @@ request_union!(RunFilter, CallField::Filter, {
     "steps_of" { run: WorkflowRunId } => RunFilter::StepsOf { run: run.uuid() },
     "reruns_of" { source: RunId } => RunFilter::RerunsOf { source: subject_of(source) },
 });
+
+/// The members of a filter that name its time bound: absent for no bound.
+fn with_before<'a>(
+    mut members: Vec<(&'a str, Value)>,
+    before: &RunsBefore,
+    out: &mut WireOut,
+) -> Vec<(&'a str, Value)> {
+    if let RunsBefore::Before(time) = before {
+        members.push(("before", time.write(out)));
+    }
+    members
+}
+
+impl WriteWire for TaskTarget {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            TaskTarget::EveryTask => tagged_request("every_task", Vec::new()),
+            TaskTarget::Task { name } => {
+                tagged_request("task", vec![("name", named_json(name, out))])
+            }
+        }
+    }
+}
+
+/// The wire text of the registered name `name`. A name that is no registered
+/// name raises the defect of an unwritable request.
+fn named_json(name: &str, out: &mut WireOut) -> Value {
+    match RegisteredName::new(name.to_owned()) {
+        Ok(name) => name.write(out),
+        Err(_) => raise_unwritable(),
+    }
+}
+
+impl WriteWire for WorkflowTarget {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            WorkflowTarget::EveryWorkflow => tagged_request("every_workflow", Vec::new()),
+            WorkflowTarget::AllVersions { name } => {
+                tagged_request("all_versions", vec![("name", named_json(name, out))])
+            }
+            WorkflowTarget::OneVersion { name, version } => tagged_request(
+                "one_version",
+                vec![
+                    ("name", named_json(name, out)),
+                    ("version", StoredVersion(*version).write(out)),
+                ],
+            ),
+        }
+    }
+}
+
+impl WriteWire for TaskRunScope {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            TaskRunScope::OpenAndNotCompleted => {
+                tagged_request("open_and_not_completed", Vec::new())
+            }
+            TaskRunScope::OpenInState(state) => tagged_request(
+                "open_in_state",
+                vec![("state", OpenTaskStateWire(*state).write(out))],
+            ),
+            TaskRunScope::NotCompleted(end) => tagged_request(
+                "not_completed",
+                end.map(|end| ("end", NotCompletedEndWire(end).write(out)))
+                    .into_iter()
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl WriteWire for WorkflowRunScope {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            WorkflowRunScope::EveryRun => tagged_request("every_run", Vec::new()),
+            WorkflowRunScope::InState(state) => tagged_request(
+                "in_state",
+                vec![("state", WorkflowStateWire(*state).write(out))],
+            ),
+            WorkflowRunScope::EndedAs(end) => {
+                tagged_request("ended_as", vec![("end", EndWire(*end).write(out))])
+            }
+        }
+    }
+}
+
+impl WriteWire for RunFilter {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            RunFilter::TaskRuns {
+                target,
+                scope,
+                before,
+            } => {
+                let members = vec![("target", target.write(out)), ("scope", scope.write(out))];
+                tagged_request("task_runs", with_before(members, before, out))
+            }
+            RunFilter::WorkflowRuns {
+                target,
+                scope,
+                before,
+            } => {
+                let members = vec![("target", target.write(out)), ("scope", scope.write(out))];
+                tagged_request("workflow_runs", with_before(members, before, out))
+            }
+            RunFilter::Quarantined {
+                target,
+                reasons,
+                before,
+            } => {
+                let reasons = Items::<QuarantineReasonWire, QUARANTINE_REASONS_MAXIMUM>(
+                    reasons
+                        .iter()
+                        .map(|reason| QuarantineReasonWire(*reason))
+                        .collect(),
+                );
+                let members = vec![
+                    ("target", target.write(out)),
+                    ("reasons", reasons.write(out)),
+                ];
+                tagged_request("quarantined", with_before(members, before, out))
+            }
+            RunFilter::NotCompletedWorkflowRuns {
+                target,
+                end,
+                before,
+            } => {
+                let mut members = vec![("target", target.write(out))];
+                if let Some(end) = end {
+                    members.push(("end", NotCompletedEndWire(*end).write(out)));
+                }
+                tagged_request(
+                    "not_completed_workflow_runs",
+                    with_before(members, before, out),
+                )
+            }
+            RunFilter::LiveTaskRuns { target, before } => {
+                let members = vec![("target", target.write(out))];
+                tagged_request("live_task_runs", with_before(members, before, out))
+            }
+            RunFilter::ChildrenOf { parent } => tagged_request(
+                "children_of",
+                vec![("parent", WorkflowRunId::new(*parent).write(out))],
+            ),
+            RunFilter::StepsOf { run } => tagged_request(
+                "steps_of",
+                vec![("run", WorkflowRunId::new(*run).write(out))],
+            ),
+            RunFilter::RerunsOf { source } => {
+                tagged_request("reruns_of", vec![("source", run_of(*source).write(out))])
+            }
+        }
+    }
+}
 
 /// The subject of a run id. Pure.
 fn subject_of(run: RunId) -> RunSubject {

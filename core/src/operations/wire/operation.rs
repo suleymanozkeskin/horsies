@@ -15,7 +15,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use crate::check::CheckedClient;
-use crate::client::{ConnectWait, Connected, IdClock};
+use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock};
 use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallerOperation, CoreOperation};
@@ -77,7 +77,7 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     /// Who may run the operation.
     const REACHED_FROM: ReachedFrom;
     /// The members of `args`.
-    type Request: ReadWire + Send;
+    type Request: ReadWire + WriteWire + Send;
 
     /// How long a call waits for the lazy connect: a wait with its own bound
     /// waits at most that long.
@@ -90,14 +90,30 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     ///
     /// Errors: the failure of the build (a refusal of the call, or a defect).
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self>;
+
+    /// Runs the operation as the attempt of `handle`, in this process. An
+    /// operation that answers other refusals to an attempt than to the app
+    /// (a command on a run: `COMMAND_ON_OWN_RUN`) runs as its attempt form.
+    ///
+    /// Errors: the refusal of the call. A defect panics with a
+    /// [`HorsiesDefect`](crate::refusal::HorsiesDefect) payload.
+    fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
+    where
+        Self: 'a,
+    {
+        Box::pin(handle.run_here(self))
+    }
 }
+
+/// The future of an operation that runs as an attempt.
+pub type AttemptRunFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal>> + Send + 'a>>;
 
 /// An operation inside the caller's transaction that crosses the wire.
 pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
     /// The wire name: the `op` member of the metadata.
     const NAME: &'static str;
     /// The members of `args`.
-    type Request: ReadWire + Send;
+    type Request: ReadWire + WriteWire + Send;
 
     /// Builds the operation from its request.
     ///
