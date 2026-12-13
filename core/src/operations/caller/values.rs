@@ -14,7 +14,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::core::history::rerun::{
-    CallerRow, CallerRowRefused, CallerStatement, CallerType, StatementValue,
+    CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, RowBound, RowShape,
+    StatementValue, CALLER_ROWS_MAXIMUM,
 };
 use crate::operations::caller::runner::CallerTxError;
 
@@ -127,4 +128,18 @@ pub fn read_opt<T: StatementField>(
     let value = row.value(statement, column)?;
     check_type::<T>(value, statement, column)?;
     Ok(T::from_value(value))
+}
+
+/// The shape of a statement that gives 0 to the most rows that a caller
+/// statement may give ([`CALLER_ROWS_MAXIMUM`]).
+///
+/// Errors: [`CallerTxError::RowBound`] never for the constant bound; the type
+/// states what the bound constructor may refuse.
+pub fn at_most_batch() -> Result<RowShape, CallerTxError> {
+    Ok(RowShape::AtMost(RowBound::new(CALLER_ROWS_MAXIMUM)?))
+}
+
+/// A result column of the name `name` and the type `value_type`.
+pub const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
+    CallerColumn { name, value_type }
 }

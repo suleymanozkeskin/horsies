@@ -175,6 +175,9 @@ pub enum ContractDefect {
     /// The driver's answer to a caller statement, or a row of it, does not fit
     /// the shape or the columns that the statement declares.
     CallerDriverAnswerRefused,
+    /// A refusal that names a fact of the refused run (its key, its workflow
+    /// name) reached the conversion before the call read that fact.
+    RefusalFactsNotRead,
     /// A read ended with an error that only another read makes.
     ReadErrorOfAnotherRead,
     /// A stored apply refusal says that a run id exists already: the ids of
@@ -183,6 +186,10 @@ pub enum ContractDefect {
     /// A held command of the caller's transaction has a payload that the core
     /// wrote and cannot read back.
     HeldCommandPayloadMalformed,
+    /// A batch error named an item index that no batch has.
+    BatchItemIndexOutOfRange,
+    /// A lost call keeps no run id, and its answer must name one.
+    RepeatRecordHasNoRun,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:

@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+pub mod call_error;
 pub mod database;
 pub mod failure;
 pub mod runner;

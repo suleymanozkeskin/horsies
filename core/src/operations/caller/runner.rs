@@ -17,7 +17,7 @@
 
 use crate::core::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
-    CallerStatementRefused, CallerTransaction, SqlStateOf,
+    CallerStatementRefused, CallerTransaction, RowBoundRefused, SqlStateOf,
 };
 
 /// Why a statement on the caller's transaction gave no result.
@@ -38,6 +38,10 @@ pub enum CallerTxError {
     /// columns: a defect of the adapter that wraps the driver.
     #[error(transparent)]
     Row(#[from] CallerRowRefused),
+    /// The row bound of a statement is not a bound that a statement may
+    /// declare: a defect of the core code that builds it.
+    #[error(transparent)]
+    RowBound(#[from] RowBoundRefused),
     /// A column that the reader requires holds SQL `NULL`.
     #[error("statement `{statement}` column `{column}` is NULL; the reader requires a value")]
     NullInRequiredColumn {

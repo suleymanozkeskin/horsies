@@ -88,6 +88,7 @@ mod held_signal_answers;
 mod held_signal_calls;
 mod held_workflow_calls;
 mod held_workflow_reruns;
+pub(crate) mod task_caller;
 
 pub(crate) use app_outbox::AppOutboxStatements;
 pub use app_outbox::{AppOutbox, OutboxNotice, APP_OUTBOX_NOTICE_CHANNEL};
@@ -99,18 +100,27 @@ pub(crate) use held_signal_answers::{
 };
 pub use held_signal_calls::HeldSignalCallError;
 pub(crate) use held_signal_calls::{
+    check_call_id_skew, declared_signal_of, encode_held_values, encode_signal_or_start_payload,
+    encode_signal_payload, HeldPayloadTooLarge, PayloadBound,
+};
+pub(crate) use held_signal_calls::{
     decode_held_signal_payload, outbox_signal_in_tx, outbox_signal_or_start_in_tx,
     signal_in_caller_tx, signal_or_start_in_caller_tx, HeldMatchKey, HeldSignalCommand,
     HeldSignalKind, HeldSignalValues,
 };
 pub(crate) use held_workflow_calls::{
-    decode_held_workflow_payload, encode_workflow_applied_answer, outbox_start_batch_in_tx,
-    outbox_start_in_tx, start_batch_in_caller_tx, start_in_caller_tx, HeldWorkflowCall,
-    HeldWorkflowCommand, HeldWorkflowKind,
+    decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
+    encode_workflow_applied_answer, hold_starts_in_caller, run_entries_of,
+    write_outbox_row_in_caller, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind, HeldWrite,
+    HeldWriteError,
+};
+#[cfg(test)]
+pub(crate) use held_workflow_calls::{
+    outbox_start_batch_in_tx, outbox_start_in_tx, start_batch_in_caller_tx, start_in_caller_tx,
 };
 pub(crate) use held_workflow_reruns::{
-    decode_workflow_rerun_payload, encode_workflow_rerun_answer, outbox_workflow_rerun_in_tx,
-    workflow_rerun_in_caller_tx, WorkflowRerunCommand,
+    decode_workflow_rerun_payload, encode_workflow_rerun_answer, encode_workflow_rerun_payload,
+    WorkflowRerunCommand,
 };
 
 /// Table name installed on separate app databases for caller-transaction

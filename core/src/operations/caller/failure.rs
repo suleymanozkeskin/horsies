@@ -76,7 +76,7 @@ impl RefusalOf for CallerTxError {
         let detail = self.to_string();
         match self {
             CallerTxError::Driver { sqlstate, .. } => driver_failure(&sqlstate, &detail),
-            CallerTxError::StatementBuild(_) => defect(
+            CallerTxError::StatementBuild(_) | CallerTxError::RowBound(_) => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::CallerStatementRefusedByTheCore,
                 },

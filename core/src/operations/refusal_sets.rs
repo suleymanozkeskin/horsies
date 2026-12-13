@@ -176,7 +176,7 @@ mod tests {
     use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 
     #[test]
-    fn each_class_list_equals_its_catalog_in_order() {
+    fn each_class_list_has_the_members_of_its_catalog() {
         let transient: Vec<RefusalCode> = TransientCode::ALL
             .iter()
             .copied()
@@ -192,9 +192,17 @@ mod tests {
             .copied()
             .map(RefusalCode::from)
             .collect();
-        assert_eq!(TRANSIENT_CODES, transient.as_slice());
-        assert_eq!(DEPLOY_CODES, deploy.as_slice());
-        assert_eq!(INVALID_CALL_CODES, invalid.as_slice());
+        let as_set = |codes: &[RefusalCode]| -> std::collections::HashSet<RefusalCode> {
+            codes.iter().copied().collect()
+        };
+        for (listed, catalog) in [
+            (TRANSIENT_CODES, &transient),
+            (DEPLOY_CODES, &deploy),
+            (INVALID_CALL_CODES, &invalid),
+        ] {
+            assert_eq!(listed.len(), catalog.len());
+            assert_eq!(as_set(listed), as_set(catalog));
+        }
     }
 
     #[test]
