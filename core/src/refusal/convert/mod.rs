@@ -19,9 +19,13 @@
 pub mod broker_error;
 pub mod connect;
 pub mod database;
+pub mod worker_boot;
+pub mod worker_start;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worker_start_tests;
 
 use crate::operations::CallSite;
 use crate::refusal::{HorsiesDefect, RefusalDetail, RefusalKind};
