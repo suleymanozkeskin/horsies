@@ -414,6 +414,24 @@ fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<Statemen
     ]
 }
 
+/// The null mask of one wake-up queue row: a set bit says that the column of
+/// that bit is NULL (see [`wake_up_values`]).
+fn wake_up_null_mask(row: &PreparedInsertRow, meta: &ResolvedWorkflowItem) -> i32 {
+    let nulls = [
+        meta.limit_key_digest.is_none(),
+        row.arrives_at.is_none(),
+        row.parked_at.is_none(),
+        row.limit_wait_seq.is_none(),
+        row.entry_deadline.is_none(),
+        meta.run_limit_id.is_none(),
+    ];
+    nulls
+        .iter()
+        .enumerate()
+        .filter(|(_, is_null)| **is_null)
+        .fold(0_i32, |mask, (bit, _)| mask | (1_i32 << bit))
+}
+
 /// The parameter values of [`INSERT_WAKE_UP_QUEUE`]: 12 arrays and the null
 /// mask (bit 0 the limit key, 1 the arrival, 2 the parking, 3 the wait
 /// sequence, 4 the deadline, 5 the run limit).
@@ -429,21 +447,7 @@ fn wake_up_values(
     let masks: Vec<i32> = rows
         .iter()
         .zip(&metas)
-        .map(|(row, meta)| {
-            let nulls = [
-                meta.limit_key_digest.is_none(),
-                row.arrives_at.is_none(),
-                row.parked_at.is_none(),
-                row.limit_wait_seq.is_none(),
-                row.entry_deadline.is_none(),
-                meta.run_limit_id.is_none(),
-            ];
-            nulls
-                .iter()
-                .enumerate()
-                .filter(|(_, is_null)| **is_null)
-                .fold(0_i32, |mask, (bit, _)| mask | (1_i32 << bit))
-        })
+        .map(|(row, meta)| wake_up_null_mask(row, meta))
         .collect();
     vec![
         StatementValue::UuidArray(
