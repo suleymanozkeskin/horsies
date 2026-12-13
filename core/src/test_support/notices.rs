@@ -38,6 +38,16 @@ pub(crate) fn number_of_notice(notice: &FeedNotice) -> u32 {
 }
 
 /// The number of each event of `events`, in order.
+pub(crate) fn numbers_of_encoded(events: &[crate::telemetry::worker::EncodedEvent]) -> Vec<u32> {
+    events
+        .iter()
+        .map(|encoded| match encoded.event() {
+            AnyEvent::FeedNotice(notice) => number_of_notice(notice),
+        })
+        .collect()
+}
+
+/// The number of each event of `events`.
 pub(crate) fn numbers_of(events: &[AnyEvent]) -> Vec<u32> {
     events
         .iter()

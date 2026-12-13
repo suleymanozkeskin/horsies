@@ -41,7 +41,7 @@ use crate::telemetry::labels::{
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
 };
-use crate::worker::executor::protocol::{WireEvent, MAX_EVENT_WIRE_BYTES};
+use crate::worker::executor::protocol::{WireEvent, WireEventRefusal, MAX_EVENT_WIRE_BYTES};
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::TaskAttemptOutcome;
 
@@ -386,10 +386,52 @@ pub enum Offer {
     Dropped(EventDropCause),
 }
 
+/// An event with its wire form, made once: the byte bound measures it, and
+/// the writer of the handler child sends it.
+#[derive(Debug)]
+pub struct EncodedEvent {
+    event: AnyEvent,
+    wire: Result<WireEvent, WireEventRefusal>,
+}
+
+impl EncodedEvent {
+    /// The event with its wire form. Pure.
+    fn of(event: AnyEvent) -> Self {
+        let wire = WireEvent::of(&event);
+        Self { event, wire }
+    }
+
+    /// The event.
+    pub fn event(&self) -> &AnyEvent {
+        &self.event
+    }
+
+    /// The event, with its wire form dropped.
+    pub fn into_event(self) -> AnyEvent {
+        self.event
+    }
+
+    /// The wire form of the event, or why it has none.
+    pub fn wire(&self) -> Result<&WireEvent, &WireEventRefusal> {
+        self.wire.as_ref()
+    }
+
+    /// The wire bytes that the event holds of the byte bound: its wire form.
+    /// An event with no wire form holds [`MAX_EVENT_WIRE_BYTES`]: the writer
+    /// of the handler child refuses it and counts that, so it is a short
+    /// stay.
+    fn wire_bytes(&self) -> usize {
+        match &self.wire {
+            Ok(wire) => wire.as_str().len(),
+            Err(_refusal) => MAX_EVENT_WIRE_BYTES,
+        }
+    }
+}
+
 /// An event in the queue, with the wire bytes that it holds of the byte
 /// bound.
 struct QueuedEvent {
-    event: AnyEvent,
+    encoded: EncodedEvent,
     wire_bytes: usize,
 }
 
@@ -404,25 +446,19 @@ pub struct EventLink {
     sent: SentEventTypes,
 }
 
-/// The wire bytes that `event` holds of the byte bound: its wire form. An
-/// event with no wire form holds [`MAX_EVENT_WIRE_BYTES`]: the writer of the
-/// handler child refuses it and counts that, so it is a short stay.
-fn wire_bytes_of(event: &AnyEvent) -> usize {
-    match WireEvent::of(event) {
-        Ok(wire) => wire.as_str().len(),
-        Err(_refusal) => MAX_EVENT_WIRE_BYTES,
-    }
-}
-
 impl EventLink {
     /// Put `event` in the queue, or drop it and count the drop: `queue_full`
     /// when the queue holds its capacity or the event does not fit the
     /// byte bound, `child_down` when its reader is gone. Never waits.
     pub fn offer(&self, event: AnyEvent) -> Offer {
-        let wire_bytes = wire_bytes_of(&event);
+        let encoded = EncodedEvent::of(event);
+        let wire_bytes = encoded.wire_bytes();
         let cause = match self.reserve(wire_bytes) {
             false => EventDropCause::QueueFull,
-            true => match self.sender.try_send(QueuedEvent { event, wire_bytes }) {
+            true => match self.sender.try_send(QueuedEvent {
+                encoded,
+                wire_bytes,
+            }) {
                 Ok(()) => return Offer::Queued,
                 Err(failed) => {
                     self.queued_bytes.fetch_sub(wire_bytes, Ordering::AcqRel);
@@ -466,7 +502,7 @@ impl EventLink {
 #[derive(Debug)]
 pub enum EventBatch {
     /// One or more events, in the order of their offers.
-    Events(Vec<AnyEvent>),
+    Events(Vec<EncodedEvent>),
     /// The link is gone and the queue is empty: no event comes again.
     LinkClosed,
 }
@@ -491,10 +527,10 @@ impl EventQueue {
 
     /// The events of `taken`, with their wire bytes given back to the byte
     /// bound.
-    fn release(&self, taken: Vec<QueuedEvent>) -> Vec<AnyEvent> {
+    fn release(&self, taken: Vec<QueuedEvent>) -> Vec<EncodedEvent> {
         let bytes: usize = taken.iter().map(|queued| queued.wire_bytes).sum();
         self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
-        taken.into_iter().map(|queued| queued.event).collect()
+        taken.into_iter().map(|queued| queued.encoded).collect()
     }
 
     /// Close the queue to new events: an offer after it drops its event and
@@ -507,7 +543,7 @@ impl EventQueue {
     /// Take the events that wait now, at most `limit`, in the order of
     /// their offers; none when the queue is empty or the link is gone.
     /// Never waits.
-    pub fn take_waiting(&mut self, limit: NonZeroUsize) -> Vec<AnyEvent> {
+    pub fn take_waiting(&mut self, limit: NonZeroUsize) -> Vec<EncodedEvent> {
         let mut taken = Vec::new();
         while taken.len() < limit.get() {
             match self.receiver.try_recv() {

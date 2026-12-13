@@ -18,9 +18,8 @@ use super::supervise::Supervision;
 use super::{
     HandlerChildMetrics, StopSignal, EVENT_BATCH_MAX, HANDLER_MAILBOX_FRAMES, STOP_FLUSH_PASSES,
 };
-use crate::events::AnyEvent;
 use crate::telemetry::labels::EventDropCause;
-use crate::telemetry::worker::{EventBatch, EventQueue};
+use crate::telemetry::worker::{EncodedEvent, EventBatch, EventQueue};
 use crate::worker::executor::protocol::{
     ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame, WireEvent,
     WorkerEndedSpanFrame,
@@ -213,10 +212,10 @@ async fn dispose_lost(channel: ChildChannel, lost: ChildLost) -> Served {
 /// wait: the stop writes the batch.
 async fn gather(
     queue: &mut EventQueue,
-    mut events: Vec<AnyEvent>,
+    mut events: Vec<EncodedEvent>,
     flush: Duration,
     stop: &StopSignal,
-) -> Vec<AnyEvent> {
+) -> Vec<EncodedEvent> {
     let until = Instant::now() + flush;
     loop {
         let room = EVENT_BATCH_MAX.get().saturating_sub(events.len());
@@ -248,14 +247,14 @@ enum FrameOfEvents {
 /// The frame of `events`. An event with no wire form, or one over the
 /// bound of its wire form, is a defect of the core: it is logged and left
 /// out. Pure but for the log.
-fn frame_of(events: &[AnyEvent]) -> FrameOfEvents {
-    let wire: Vec<WireEvent> = events
+fn frame_of(events: &[EncodedEvent]) -> FrameOfEvents {
+    let wire: Vec<&WireEvent> = events
         .iter()
-        .filter_map(|event| match WireEvent::of(event) {
+        .filter_map(|encoded| match encoded.wire() {
             Ok(wire) => Some(wire),
             Err(refusal) => {
                 tracing::error!(
-                    event = event.event_type().name,
+                    event = encoded.event().event_type().name,
                     "an event has no place in an events frame and is dropped: {refusal}"
                 );
                 None
@@ -265,7 +264,7 @@ fn frame_of(events: &[AnyEvent]) -> FrameOfEvents {
     match wire.len() {
         0 => FrameOfEvents::NoEvent,
         count => {
-            let batch = FrameEvents::new(&wire).expect(
+            let batch = FrameEvents::of_wires(&wire).expect(
                 "the writer takes at most EVENT_BATCH_MAX events, the bound of an events frame",
             );
             FrameOfEvents::Frame {
@@ -294,7 +293,7 @@ enum Written {
 async fn write_events(
     supervision: &Supervision,
     channel: &mut ChildChannel,
-    events: &[AnyEvent],
+    events: &[EncodedEvent],
 ) -> Written {
     let (frame, count) = match frame_of(events) {
         FrameOfEvents::Frame { frame, events } => (frame, events),

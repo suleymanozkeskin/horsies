@@ -106,6 +106,15 @@ impl EventBatch {
     /// Errors: [`EventCountOutOfBounds`] for no event or more than
     /// [`MAX_EVENTS_PER_FRAME`].
     pub fn new(events: &[WireEvent]) -> Result<EventBatch, EventCountOutOfBounds> {
+        let borrowed: Vec<&WireEvent> = events.iter().collect();
+        Self::of_wires(&borrowed)
+    }
+
+    /// The batch of the wire forms `events`, in their order, with no copy of
+    /// them. Pure.
+    ///
+    /// Errors: as [`EventBatch::new`].
+    pub fn of_wires(events: &[&WireEvent]) -> Result<EventBatch, EventCountOutOfBounds> {
         match (1..=MAX_EVENTS_PER_FRAME).contains(&events.len()) {
             true => {}
             false => {
