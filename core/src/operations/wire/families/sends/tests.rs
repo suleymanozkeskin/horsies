@@ -33,7 +33,9 @@ fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
 }
 
 fn send_args(item: Value) -> Value {
-    json!({ "task": task("plain_task"), "item": item })
+    let mut args = json!({ "task": task("plain_task") });
+    args["item"] = item;
+    args
 }
 
 #[tokio::test]
@@ -301,4 +303,20 @@ async fn a_wire_call_answer_of_a_text_that_is_not_a_deferred_call_is_refused_on_
     let record = refused(call(&client, "call_answer", args, &[]).await);
     assert_eq!(record["class"], "InvalidCall");
     assert_eq!(record["field"], "call");
+}
+
+#[test]
+fn the_widest_legal_call_of_each_operation_fits_the_metadata_bound_of_the_wire() {
+    let schemas = super::SCHEMAS
+        .iter()
+        .chain(crate::operations::wire::families::caller::SCHEMAS);
+    for schema in schemas {
+        let widest = schema.max_meta_bytes();
+        eprintln!("{}: {widest} bytes", schema.name);
+        assert!(
+            widest <= crate::operations::wire::WIRE_META_MAXIMUM,
+            "{} takes up to {widest} bytes",
+            schema.name
+        );
+    }
 }

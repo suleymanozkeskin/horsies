@@ -70,8 +70,10 @@ pub(crate) fn client_on(url: &str) -> ClientCore {
 }
 
 fn wire_call(op: &str, args: Value, values: &[u8]) -> WireCall {
+    let mut meta = json!({ "op": op });
+    meta["args"] = args;
     WireCall {
-        meta: serde_json::to_vec(&json!({ "op": op, "args": args })).expect("the metadata writes"),
+        meta: serde_json::to_vec(&meta).expect("the metadata writes"),
         values: values.to_vec(),
     }
 }
@@ -114,23 +116,25 @@ pub(crate) fn task(name: &str) -> Value {
 /// A task item with the input `input`, priority 50, the 14-day retention of
 /// the fixtures and no delay.
 pub(crate) fn task_item(input: Value) -> Value {
-    json!({
-        "input": input,
+    let mut item = json!({
         "priority": 50,
         "retention": { "kind": "days", "days": 14 },
         "due": { "kind": "now" },
-    })
+    });
+    item["input"] = input;
+    item
 }
 
 /// A workflow item with the input `input`, the 14-day retention of the
 /// harness, no delay and the deadline of the version.
 pub(crate) fn workflow_item(input: Value) -> Value {
-    json!({
-        "input": input,
+    let mut item = json!({
         "retention": { "kind": "days", "days": 14 },
         "due": { "kind": "now" },
         "deadline": { "kind": "of_version" },
-    })
+    });
+    item["input"] = input;
+    item
 }
 
 /// A `Once` key `key` kept for an hour.

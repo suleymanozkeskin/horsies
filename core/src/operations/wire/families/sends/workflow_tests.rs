@@ -48,11 +48,15 @@ fn workflow(name: &str) -> Value {
 }
 
 fn start_args(name: &str, item: Value) -> Value {
-    json!({ "workflow": workflow(name), "item": item })
+    let mut args = json!({ "workflow": workflow(name) });
+    args["item"] = item;
+    args
 }
 
 fn signal(payload: Value) -> Value {
-    json!({ "name": APPROVAL, "payload": payload })
+    let mut signal = json!({ "name": APPROVAL });
+    signal["payload"] = payload;
+    signal
 }
 
 #[tokio::test]

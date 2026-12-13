@@ -33,11 +33,15 @@ use crate::workflow_engine::port_tests::support::{
 };
 
 fn on_horsies(call: Value) -> Value {
-    json!({ "database": { "kind": "horsies" }, "call": call })
+    let mut args = json!({ "database": { "kind": "horsies" } });
+    args["call"] = call;
+    args
 }
 
 fn send_call(item: Value) -> Value {
-    json!({ "task": task("plain_task"), "item": item })
+    let mut call = json!({ "task": task("plain_task") });
+    call["item"] = item;
+    call
 }
 
 async fn harness() -> GraphTestHarness {

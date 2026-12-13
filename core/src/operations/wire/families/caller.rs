@@ -15,6 +15,11 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+#![expect(
+    clippy::enum_variant_names,
+    reason = "the closed name set that wire_caller_family! makes has one variant for each \
+              caller operation type, and every such type ends in InCaller"
+)]
 
 pub mod answers;
 pub mod database;
