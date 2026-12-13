@@ -1,0 +1,350 @@
+//! Tests of the calls in a caller's transaction on the wire: each through
+//! `run_caller_wire` on a driver adapter transaction, from the request on the
+//! wire to the answer JSON read back, and the rows after the caller commits.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::WorkflowForm;
+use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use crate::operations::caller::test_adapter::TestCallerTransaction;
+use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
+use crate::operations::wire::families::sends::test_support::{
+    call, call_in, class_code_field, client_on, client_with, failed_task_run, key, run_of, slot,
+    task, task_item, task_runs_of, whole, workflow_item,
+};
+use crate::operations::wire::test_support::{answered, refused};
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::TestDatabase;
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+fn on_horsies(call: Value) -> Value {
+    json!({ "database": { "kind": "horsies" }, "call": call })
+}
+
+fn send_call(item: Value) -> Value {
+    json!({ "task": task("plain_task"), "item": item })
+}
+
+async fn harness() -> GraphTestHarness {
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    GraphTestHarness::new(
+        HarnessConfig::default()
+            .with_workflow(WorkflowSpecConfig::graph(GRAPH))
+            .with_workflow(durable),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_unkeyed_wire_send_in_the_callers_transaction_is_written_inline_and_commits_with_it() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"c\":1}";
+    let args = on_horsies(send_call(task_item(whole(input))));
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let (answer, _) =
+        answered(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
+    assert_eq!(answer["kind"], "horsies");
+    assert_eq!(answer["outcome"]["kind"], "written");
+    assert_eq!(answer["outcome"]["call"]["app_database"], "horsies");
+    assert_eq!(
+        answer["outcome"]["call"]["storage"]["kind"],
+        "same_database_inline"
+    );
+    let run = run_of(&answer["outcome"]["outcome"]);
+    assert_eq!(task_runs_of(&fixture, run).await, 0);
+    caller.commit().await;
+    assert_eq!(task_runs_of(&fixture, run).await, 1);
+}
+
+#[tokio::test]
+async fn a_keyed_wire_send_in_the_callers_transaction_is_held_and_its_answer_waits_for_the_relay() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"c\":2}";
+    let mut item = task_item(whole(input));
+    item["key"] = key("held-1");
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let reply = call_in(
+        &client,
+        "send_task_in_caller",
+        on_horsies(send_call(item)),
+        input,
+        &mut caller,
+    );
+    let (answer, _) = answered(reply.await);
+    let outcome = &answer["outcome"];
+    assert_eq!(outcome["kind"], "deferred");
+    assert!(outcome["caller_transaction_xid"].as_str().is_some());
+    let text = outcome["call"]["text"]
+        .as_str()
+        .expect("the text form")
+        .to_owned();
+    caller.commit().await;
+    let (state, _) = answered(call(&client, "call_answer", json!({ "call": text }), &[]).await);
+    assert_eq!(state["kind"], "not_yet_applied");
+}
+
+#[tokio::test]
+async fn a_wire_call_on_an_app_database_that_the_config_does_not_declare_is_refused_on_the_database(
+) {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let args = json!({
+        "database": { "kind": "app", "name": "billing" },
+        "call": send_call(task_item(whole(input))),
+    });
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let record = refused(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
+    let (class, code, field) = class_code_field(&record);
+    assert_eq!(
+        (class.as_str(), code.as_str(), field.as_str()),
+        ("InvalidCall", "APP_DATABASE_NOT_IN_CONFIG", "database")
+    );
+    caller.rollback().await;
+}
+
+#[tokio::test]
+async fn a_wire_send_on_a_declared_app_database_is_queued_in_its_outbox() {
+    let fixture = TaskSendFixture::new().await;
+    let app_db = TestDatabase::create_empty().await;
+    let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
+    let name = AppDatabaseName::parse("billing_app").expect("a name");
+    let outbox = AppOutbox::in_public_schema_without_notice(name);
+    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let manifest: AppDatabasesManifest = serde_json::from_value(json!({
+        "billing_app": {
+            "kind": "SEPARATE",
+            "database_url": app_db.url(),
+            "schema": "public",
+            "relay_wake": { "kind": "POLL", "every_ms": 100 },
+        },
+    }))
+    .expect("the manifest reads");
+    let client = client_with(fixture.pool.url(), manifest);
+    let input = b"{\"q\":1}";
+    let args = json!({
+        "database": { "kind": "app", "name": "billing_app" },
+        "call": send_call(task_item(whole(input))),
+    });
+    let mut caller = TestCallerTransaction::begin(app_db.url()).await;
+    let (answer, _) =
+        answered(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
+    assert_eq!(answer["kind"], "queued");
+    assert_eq!(answer["call"]["storage"]["kind"], "separate_app_outbox");
+    let command =
+        Uuid::parse_str(answer["call"]["command_id"].as_str().expect("an id")).expect("a uuid");
+    caller.commit().await;
+    let queued: i64 = caller
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies_app_outbox WHERE command_id = $1",
+            &[&command],
+        )
+        .await
+        .expect("count the queued calls")
+        .get(0);
+    assert_eq!(queued, 1);
+}
+
+#[tokio::test]
+async fn an_unkeyed_wire_send_batch_in_the_callers_transaction_writes_every_item_inline() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let values = b"{\"i\":0}{\"i\":1}";
+    let items = vec![task_item(slot(0, 7)), task_item(slot(7, 7))];
+    let args = on_horsies(json!({ "task": task("plain_task"), "items": items }));
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let (answer, _) = answered(
+        call_in(
+            &client,
+            "send_task_batch_in_caller",
+            args,
+            values,
+            &mut caller,
+        )
+        .await,
+    );
+    let written = &answer["outcome"];
+    assert_eq!(written["kind"], "written");
+    let items = written["answer"]["items"].as_array().expect("the items");
+    assert_eq!(items.len(), 2);
+    caller.commit().await;
+    for item in items {
+        assert_eq!(task_runs_of(&fixture, run_of(item)).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn an_unkeyed_wire_task_rerun_in_the_callers_transaction_is_written_with_its_lineage() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let args = on_horsies(json!({
+        "source": source.to_string(),
+        "reason": "rerun in the caller",
+        "retention": { "kind": "days", "days": 14 },
+    }));
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let (answer, _) =
+        answered(call_in(&client, "rerun_task_run_in_caller", args, &[], &mut caller).await);
+    let outcome = &answer["outcome"];
+    assert_eq!(outcome["kind"], "written");
+    assert_eq!(outcome["lineage"]["rerun_of"], source.to_string());
+    caller.commit().await;
+    assert_eq!(task_runs_of(&fixture, run_of(&outcome["outcome"])).await, 1);
+}
+
+#[tokio::test]
+async fn a_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let args = on_horsies(
+        json!({ "workflow": { "name": GRAPH, "version": 1 }, "item": workflow_item(whole(input)) }),
+    );
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let (answer, _) = answered(
+        call_in(
+            &client,
+            "start_workflow_in_caller",
+            args,
+            input,
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(answer["kind"], "same_database");
+    assert_eq!(answer["call"]["kind"]["kind"], "workflow_start");
+    assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(1));
+    caller.commit().await;
+}
+
+#[tokio::test]
+async fn a_wire_start_batch_in_the_callers_transaction_holds_one_call_for_every_item() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let values = b"{\"i\":0}{\"i\":1}";
+    let items = vec![workflow_item(slot(0, 7)), workflow_item(slot(7, 7))];
+    let args = on_horsies(json!({ "workflow": { "name": GRAPH, "version": 1 }, "items": items }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let reply = call_in(
+        &client,
+        "start_workflow_batch_in_caller",
+        args,
+        values,
+        &mut caller,
+    );
+    let (answer, _) = answered(reply.await);
+    assert_eq!(answer["kind"], "same_database");
+    assert_eq!(answer["call"]["kind"]["kind"], "workflow_start_batch");
+    assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(2));
+    caller.commit().await;
+}
+
+#[tokio::test]
+async fn an_unkeyed_wire_workflow_rerun_in_the_callers_transaction_is_written_inline() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let source = failed_run(&h).await;
+    let args = on_horsies(json!({ "source": source.to_string(), "reason": "again" }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let (answer, _) = answered(
+        call_in(
+            &client,
+            "rerun_workflow_run_in_caller",
+            args,
+            &[],
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(answer["kind"], "written");
+    caller.commit().await;
+    let reader = crate::test_support::connect(h.db.url()).await;
+    let runs: i64 = reader
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run_of(&answer)],
+        )
+        .await
+        .expect("count the runs")
+        .get(0);
+    assert_eq!(runs, 1);
+}
+
+#[tokio::test]
+async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_id() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let payload = b"\"yes\"";
+    let args = on_horsies(json!({
+        "run": run.to_string(),
+        "workflow": DURABLE,
+        "signal": { "name": "approval", "payload": whole(payload) },
+    }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let (answer, _) = answered(
+        call_in(
+            &client,
+            "signal_workflow_in_caller",
+            args,
+            payload,
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(answer["kind"], "held");
+    assert_eq!(answer["call"]["kind"]["kind"], "signal");
+    assert!(answer["caller_transaction_xid"].as_str().is_some());
+    caller.commit().await;
+}
+
+#[tokio::test]
+async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let values = b"{}\"go\"";
+    let mut item = workflow_item(slot(0, 2));
+    item["key"] = key("held-order");
+    let args = on_horsies(json!({
+        "workflow": { "name": DURABLE, "version": 1 },
+        "item": item,
+        "signal": { "name": "approval", "payload": slot(2, 4) },
+    }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let reply = call_in(
+        &client,
+        "signal_or_start_workflow_in_caller",
+        args,
+        values,
+        &mut caller,
+    );
+    let (answer, _) = answered(reply.await);
+    assert_eq!(answer["kind"], "same_database");
+    assert_eq!(answer["call"]["kind"]["kind"], "signal_or_start");
+    caller.commit().await;
+}

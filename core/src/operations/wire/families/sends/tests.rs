@@ -1,0 +1,304 @@
+//! Tests of the task sends, the task reruns, the key reads and the call
+//! answer on the wire: each through `run_wire`, from the request on the wire
+//! to the answer JSON read back.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::test_support::{
+    call, class_code_field, client_on, failed_task_run, key, run_of, slot, task, task_item,
+    task_runs_of, whole,
+};
+use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
+use crate::operations::wire::test_support::{answered, refused, slot_bytes};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
+    let (got_class, got_code, got_field) = class_code_field(record);
+    assert_eq!(
+        (got_class.as_str(), got_code.as_str(), got_field.as_str()),
+        (class, code, field),
+        "{record}"
+    );
+}
+
+fn send_args(item: Value) -> Value {
+    json!({ "task": task("plain_task"), "item": item })
+}
+
+#[tokio::test]
+async fn a_wire_send_answers_sent_and_its_input_slot_is_stored_as_written() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"n\":7}";
+    let reply = call(
+        &client,
+        "send_task",
+        send_args(task_item(whole(input))),
+        input,
+    )
+    .await;
+    let (answer, _) = answered(reply);
+    assert_eq!(answer["item"]["kind"], "sent");
+    assert_eq!(answer["item"]["limit"]["kind"], "unlimited");
+    assert!(answer["item"]["deadline"].is_null());
+    let run = run_of(&answer["item"]);
+    let read = call(
+        &client,
+        "read_task_input",
+        json!({ "run": run.to_string(), "expected": null }),
+        &[],
+    )
+    .await;
+    let (stored, values) = answered(read);
+    assert_eq!(slot_bytes(&stored, &values), input);
+}
+
+#[tokio::test]
+async fn a_wire_send_with_a_priority_above_its_bound_is_refused_on_the_priority() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["priority"] = json!(101);
+    let record = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_refused(&record, "InvalidCall", "COUNT_OUT_OF_RANGE", "priority");
+}
+
+#[tokio::test]
+async fn an_input_slot_that_is_not_json_is_refused_input_refused_on_the_input() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{not json";
+    let record = refused(
+        call(
+            &client,
+            "send_task",
+            send_args(task_item(whole(input))),
+            input,
+        )
+        .await,
+    );
+    assert_refused(&record, "InvalidCall", "INPUT_REFUSED", "input");
+}
+
+#[tokio::test]
+async fn an_engine_key_in_an_input_is_refused_input_refused_on_the_input() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"a\":{\"__horsies_kind\":1}}";
+    let record = refused(
+        call(
+            &client,
+            "send_task",
+            send_args(task_item(whole(input))),
+            input,
+        )
+        .await,
+    );
+    assert_refused(&record, "InvalidCall", "INPUT_REFUSED", "input");
+}
+
+#[tokio::test]
+async fn a_wire_send_with_a_retention_that_no_worker_registered_is_refused_as_a_deploy_error() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["retention"] = json!({ "kind": "days", "days": 7 });
+    let record = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_eq!(record["class"], "Deploy");
+    assert_eq!(record["code"], "RETENTION_CLASS_NOT_REGISTERED");
+}
+
+#[tokio::test]
+async fn a_wire_send_with_the_forever_retention_answers_sent_in_the_forever_class() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["retention"] = json!({ "kind": "forever" });
+    let (answer, _) = answered(call(&client, "send_task", send_args(item), input).await);
+    let run = run_of(&answer["item"]);
+    let class: i16 =
+        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("read the class of the run");
+    assert_eq!(class, fixture.forever_class);
+}
+
+#[tokio::test]
+async fn a_keyed_wire_send_made_twice_answers_replayed_with_the_first_run() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"k\":1}";
+    let mut item = task_item(whole(input));
+    item["key"] = key("order-1");
+    let (first, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    let (second, _) = answered(call(&client, "send_task", send_args(item), input).await);
+    assert_eq!(first["item"]["kind"], "sent");
+    assert_eq!(second["item"]["kind"], "replayed");
+    assert_eq!(run_of(&first["item"]), run_of(&second["item"]));
+    assert!(second["item"]["end"].is_null());
+}
+
+#[tokio::test]
+async fn a_key_window_that_is_not_whole_seconds_is_refused_on_the_key_window() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["key"] = json!({ "key": "k", "keep": { "kind": "window", "keep": 1_500_000 } });
+    let record = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_refused(&record, "InvalidCall", "DURATION_OUT_OF_RANGE", "key.keep");
+}
+
+#[tokio::test]
+async fn a_trace_carrier_is_read_from_its_raw_slot_and_stored_with_the_run() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let carrier = b"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}";
+    let mut values = input.to_vec();
+    values.extend_from_slice(carrier);
+    let mut args = send_args(task_item(whole(input)));
+    args["trace"] = json!({
+        "trace_id": Uuid::from_u128(7).to_string(),
+        "carrier": slot(input.len(), carrier.len()),
+    });
+    let (answer, _) = answered(call(&client, "send_task", args, &values).await);
+    let stored: String =
+        sql::query_scalar("SELECT trace_carrier FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(run_of(&answer["item"]))
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("read the carrier");
+    assert_eq!(stored.as_bytes(), carrier);
+}
+
+#[tokio::test]
+async fn a_trace_carrier_above_its_bound_is_refused_on_the_input() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut values = input.to_vec();
+    values.extend(std::iter::repeat_n(b'x', TRACE_CARRIER_MAXIMUM + 1));
+    let mut args = send_args(task_item(whole(input)));
+    args["trace"] = json!({
+        "trace_id": Uuid::from_u128(7).to_string(),
+        "carrier": slot(input.len(), TRACE_CARRIER_MAXIMUM + 1),
+    });
+    let record = refused(call(&client, "send_task", args, &values).await);
+    assert_refused(&record, "InvalidCall", "TEXT_SIZE_OUT_OF_RANGE", "input");
+}
+
+#[tokio::test]
+async fn a_wire_send_batch_answers_one_sent_item_for_each_item_in_order() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let values = b"{\"i\":0}{\"i\":1}{\"i\":2}";
+    let items: Vec<Value> = (0..3).map(|index| task_item(slot(index * 7, 7))).collect();
+    let args = json!({ "task": task("plain_task"), "items": items });
+    let (answer, _) = answered(call(&client, "send_task_batch", args, values).await);
+    let answers = answer["items"].as_array().expect("the items");
+    assert_eq!(answers.len(), 3);
+    for (index, item) in answers.iter().enumerate() {
+        assert_eq!(item["kind"], "sent");
+        let input: Vec<u8> =
+            sql::query_scalar("SELECT input FROM horsies.horsies_task_runs WHERE id = $1")
+                .bind(run_of(item))
+                .fetch_one(&fixture.pool)
+                .await
+                .expect("read the input");
+        assert!(input.ends_with(format!("{{\"i\":{index}}}").as_bytes()));
+    }
+}
+
+#[tokio::test]
+async fn a_wire_send_batch_above_the_batch_maximum_is_refused_on_the_items() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let items: Vec<Value> = (0..=BATCH_ITEM_MAXIMUM)
+        .map(|_| task_item(whole(input)))
+        .collect();
+    let args = json!({ "task": task("plain_task"), "items": items });
+    let record = refused(call(&client, "send_task_batch", args, input).await);
+    assert_refused(&record, "InvalidCall", "COUNT_OUT_OF_RANGE", "items");
+}
+
+fn rerun_args(source: Uuid) -> Value {
+    json!({
+        "source": source.to_string(),
+        "reason": "the fix is deployed",
+        "retention": { "kind": "days", "days": 14 },
+    })
+}
+
+#[tokio::test]
+async fn a_wire_rerun_of_a_failed_task_run_answers_enqueued_from_its_source() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let (answer, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    assert_eq!(answer["kind"], "enqueued");
+    assert_eq!(answer["source"], source.to_string());
+    assert_eq!(task_runs_of(&fixture, run_of(&answer)).await, 1);
+}
+
+#[tokio::test]
+async fn a_wire_rerun_with_a_reason_above_its_bound_is_refused_on_the_reason() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let mut args = rerun_args(Uuid::from_u128(1));
+    args["reason"] = json!("r".repeat(OPERATOR_REASON_MAXIMUM + 1));
+    let record = refused(call(&client, "rerun_task_run", args, &[]).await);
+    assert_refused(&record, "InvalidCall", "TEXT_SIZE_OUT_OF_RANGE", "reason");
+}
+
+#[tokio::test]
+async fn a_wire_key_read_answers_the_run_of_the_key_and_no_key_row_for_another_key() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item["key"] = key("invoice-9");
+    let (sent, _) = answered(call(&client, "send_task", send_args(item), input).await);
+    let lookup = |text: &str| json!({ "task": "plain_task", "key": text });
+    let (found, _) = answered(call(&client, "task_run_for_key", lookup("invoice-9"), &[]).await);
+    assert_eq!(found["kind"], "found");
+    assert_eq!(run_of(&found), run_of(&sent["item"]));
+    let (absent, _) = answered(call(&client, "task_run_for_key", lookup("invoice-8"), &[]).await);
+    assert_eq!(absent["kind"], "no_key_row");
+}
+
+#[tokio::test]
+async fn a_wire_key_read_with_a_key_above_its_bound_is_refused_on_the_key() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let args = json!({ "task": "plain_task", "key": "k".repeat(256) });
+    let record = refused(call(&client, "task_run_for_key", args, &[]).await);
+    assert_refused(&record, "InvalidCall", "TEXT_SIZE_OUT_OF_RANGE", "key");
+}
+
+#[tokio::test]
+async fn a_wire_call_answer_of_a_text_that_is_not_a_deferred_call_is_refused_on_the_call() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let args = json!({ "call": "dc_not-a-call" });
+    let record = refused(call(&client, "call_answer", args, &[]).await);
+    assert_eq!(record["class"], "InvalidCall");
+    assert_eq!(record["field"], "call");
+}
