@@ -17,3 +17,4 @@ mod publish;
 mod read_published;
 mod refusal_sets;
 mod support;
+mod tree_root;
