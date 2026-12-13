@@ -279,16 +279,33 @@ fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
         Err(CallError::AnotherCallRuns) => {
             ContextReply::Defect(crate::host::CallWhileAnotherRuns.defect())
         }
-        Err(CallError::Body(DurableBodyError::Suspend(_))) => ContextReply::Suspended,
-        Err(CallError::Body(
+        Err(CallError::Body(error)) => ContextReply::of_body_error(error),
+    }
+}
+
+impl ContextReply {
+    /// The reply of a call that failed with `error`: a suspend, a stop, or a
+    /// failure. Pure.
+    pub fn of_body_error(error: DurableBodyError) -> ContextReply {
+        match error {
+            DurableBodyError::Suspend(_) => ContextReply::Suspended,
             DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::Quarantine(
                 crate::workflow_engine::quarantine::QuarantineDetail::DurableSuspendSwallowed {
                     ..
                 },
-            ),
-        )) => ContextReply::Stopped,
-        Err(CallError::Body(error)) => ContextReply::Failed(error),
+            ) => ContextReply::Stopped,
+            error @ (DurableBodyError::Quarantine(_)
+            | DurableBodyError::NewSegment(_)
+            | DurableBodyError::WorkflowFailed { .. }
+            | DurableBodyError::InvalidCall(_)
+            | DurableBodyError::LostClaim
+            | DurableBodyError::RunAbsent
+            | DurableBodyError::CallDeferred { .. }
+            | DurableBodyError::VersionMoveRefused(_)
+            | DurableBodyError::VersionMoveSuperseded
+            | DurableBodyError::Broker(_)) => ContextReply::Failed(error),
+        }
     }
 }
 
