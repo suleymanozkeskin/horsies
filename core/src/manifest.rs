@@ -41,7 +41,6 @@ pub struct ProducerManifest {
     /// Always `PRODUCER_MANIFEST_VERSION`, the one version this core reads.
     pub manifest_version: ManifestVersion,
     pub database: DatabaseManifest,
-    pub schema: SchemaMode,
     pub send: SendManifest,
     /// The app databases that the app declares, by name; empty when it
     /// declares none. A send in the caller's transaction names one of them.
@@ -288,23 +287,6 @@ impl ManifestValue for WholeSeconds {
     });
 }
 
-/// Schema behaviour of a handle.
-///
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SchemaMode {
-    /// The first operation applies the migrations and checks the schema
-    /// version.
-    MigrateAndValidate,
-    /// The handle never runs schema DDL (monitoring reads).
-    ObserveOnly,
-    /// The handle never runs schema DDL and uses no listener: an operation
-    /// that needs the listener answers `LISTENER_DISABLED`.
-    AssumeInitialized,
-}
-
 /// Send policy of a handle. The key horizon of a keyed send is not a
 /// policy of the handle: each send carries its own (`SendKey`).
 #[derive(
@@ -425,7 +407,6 @@ mod tests {
                     }},
                     "tcp_user_timeout": {{"kind": "AFTER", "milliseconds": 30000}}
                 }},
-                "schema": "MIGRATE_AND_VALIDATE",
                 "send": {{
                     "retain_rerun_input_default": false
                 }},
@@ -441,7 +422,6 @@ mod tests {
         let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#);
         let manifest = parse_producer_manifest(&text).expect("the manifest is complete");
         assert_eq!(manifest.manifest_version, ManifestVersion::CURRENT);
-        assert_eq!(manifest.schema, SchemaMode::MigrateAndValidate);
         assert!(!manifest.send.retain_rerun_input_default);
         let config = manifest.database.to_postgres_config(false);
         assert_eq!(
@@ -716,23 +696,6 @@ mod tests {
         );
         let refused = parse_producer_manifest(&text).expect_err("the window field is gone");
         assert_eq!(refused.field_path, "send.idempotency_reservation_window");
-    }
-
-    #[test]
-    fn every_schema_mode_parses_from_its_wire_name() {
-        for (wire, mode) in [
-            ("MIGRATE_AND_VALIDATE", SchemaMode::MigrateAndValidate),
-            ("OBSERVE_ONLY", SchemaMode::ObserveOnly),
-            ("ASSUME_INITIALIZED", SchemaMode::AssumeInitialized),
-        ] {
-            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
-                "\"schema\": \"MIGRATE_AND_VALIDATE\"",
-                &format!("\"schema\": \"{wire}\""),
-                1,
-            );
-            let manifest = parse_producer_manifest(&text).expect("a known schema mode");
-            assert_eq!(manifest.schema, mode);
-        }
     }
 
     #[test]

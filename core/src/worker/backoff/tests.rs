@@ -8,6 +8,8 @@ use std::sync::Arc;
 use super::*;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::SchemaInstallError;
+use crate::broker::PoolProfile;
+use crate::core::PostgresConfig;
 use crate::db::LoopWork;
 
 /// The longest a live start of these tests takes: three refused connects
@@ -273,6 +275,11 @@ fn refused_url() -> String {
     format!("postgresql://postgres@127.0.0.1:{port}/postgres")
 }
 
+/// The settings of `config`, parsed for the pools of a worker parent.
+fn worker_inputs(config: PostgresConfig) -> ConnectInputs {
+    ConnectInputs::parse(config, PoolProfile::Worker).expect("the settings parse")
+}
+
 fn worker_process() -> ConnectingProcess {
     ConnectingProcess::Worker {
         loops: LoopWork::WorkerParent {
@@ -297,7 +304,7 @@ async fn a_worker_start_against_a_refused_connect_tries_again_and_ends_with_its_
     let failed = tokio::time::timeout(
         LIVE_START_BOUND,
         start_database(
-            &config,
+            &worker_inputs(config),
             ClientFamily::Rust,
             worker_process(),
             &schedule,
@@ -317,17 +324,20 @@ async fn a_worker_start_against_a_refused_connect_tries_again_and_ends_with_its_
     }
 }
 
-/// A worker whose settings are refused fails at its first attempt and is
-/// not retried: nothing a retry changes can pass it.
+/// A worker whose TLS file cannot be read fails at its first attempt and is
+/// not retried: nothing a retry changes can pass it. The parse of the
+/// settings reads no file, so only the connect finds the file missing.
 #[tokio::test]
-async fn a_worker_start_with_refused_settings_is_not_retried() {
-    let mut config = PostgresConfig::from_database_url(refused_url());
-    config.pgbouncer_transaction_mode = true;
+async fn a_worker_start_with_an_unreadable_settings_file_is_not_retried() {
+    let config = PostgresConfig::from_database_url(format!(
+        "{}?sslmode=verify-full&sslrootcert=/horsies-test-no-such-directory/root.crt",
+        refused_url()
+    ));
 
     let failed = tokio::time::timeout(
         LIVE_START_BOUND,
         start_database(
-            &config,
+            &worker_inputs(config),
             ClientFamily::Rust,
             worker_process(),
             &one_second_schedule(many_retries()),
@@ -341,11 +351,14 @@ async fn a_worker_start_with_refused_settings_is_not_retried() {
         Err(DatabaseStartFailed::NotRetryable { attempt, cause }) => {
             assert_eq!(attempt.get(), 1);
             assert!(
-                matches!(cause, ProcessConnectError::SettingsRefused(_)),
+                matches!(
+                    cause,
+                    ProcessConnectError::ConnectionSettingsUnreadable { .. }
+                ),
                 "{cause}"
             );
         }
-        Err(other) => panic!("refused settings are not retried: {other}"),
-        Ok(_) => panic!("refused settings connect nothing"),
+        Err(other) => panic!("unreadable settings are not retried: {other}"),
+        Ok(_) => panic!("unreadable settings connect nothing"),
     }
 }

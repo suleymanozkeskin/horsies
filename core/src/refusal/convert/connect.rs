@@ -71,21 +71,32 @@ impl RefusalOf for ProcessConnectError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            ProcessConnectError::SettingsRefused(_) => defect(
+            ProcessConnectError::ConnectionSettingsUnreadable { .. } => {
+                deploy(DeployCode::DatabaseConnectionSettingsUnreadable, &detail)
+            }
+            ProcessConnectError::SettingsRefusedAfterCheck(_) => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::SettingsRefusedAfterCheck,
                 },
                 CoreComponent::ClientHandle,
             ),
-            ProcessConnectError::PoolSettings(error) => error.failure(site),
             ProcessConnectError::SchemaInstall(_) | ProcessConnectError::SessionCheck(_) => {
                 not_a_step_of_an_app()
             }
             ProcessConnectError::FamilyRefused(_) => {
                 deploy(DeployCode::DatabaseOfOtherClientFamily, &detail)
             }
-            ProcessConnectError::NoClientFamily => {
+            ProcessConnectError::NoClientFamily | ProcessConnectError::SchemaNotOwnChain { .. } => {
                 deploy(DeployCode::DatabaseSchemaNotOwnChain, &detail)
+            }
+            ProcessConnectError::SchemaOlder { .. } => {
+                deploy(DeployCode::DatabaseSchemaOlderThanClient, &detail)
+            }
+            ProcessConnectError::SchemaNewer { .. } => {
+                deploy(DeployCode::DatabaseSchemaNewerThanClient, &detail)
+            }
+            ProcessConnectError::SchemaEdited { .. } => {
+                deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient, &detail)
             }
             ProcessConnectError::SchemaMissing
             | ProcessConnectError::InstallationNotRecorded

@@ -277,8 +277,8 @@ pub enum DatabaseOperationError {
     },
     /// The broker has no listener, so the operation cannot run. Nothing ran.
     ///
-    /// A broker of ``SchemaMode.ASSUME_INITIALIZED`` has no listener. Every
-    /// call that needs one returns this error for that broker.
+    /// A connection that holds no listener (the connection of a wake-up child)
+    /// answers every call that needs one with this error.
     #[error_class(
         class = "DatabaseListenerDisabled",
         code = "ListenerDisabled",

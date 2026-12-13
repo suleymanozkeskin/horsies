@@ -40,7 +40,7 @@ use crate::core::config::worker_profile::{ParentCpu, ProfileRequest};
 use crate::core::task::Execution;
 use crate::events::EventTypeName;
 use crate::manifest::{
-    DatabaseManifest, PoolRecycle, ProducerManifest, SchemaMode, SendManifest, SessionDatabase,
+    DatabaseManifest, PoolRecycle, ProducerManifest, SendManifest, SessionDatabase,
     PRODUCER_MANIFEST_VERSION,
 };
 use crate::scheduler_manifest::{
@@ -371,7 +371,6 @@ pub const PRODUCER_MANIFEST: ManifestModule = ManifestModule {
     reader: "the producer handle of the core",
     reader_short: "the producer handle",
     types: &[
-        <SchemaMode as ManifestItem>::ITEM,
         <SessionDatabase as ManifestItem>::ITEM,
         <PoolRecycle as ManifestItem>::ITEM,
         <TcpKeepalivesConfig as ManifestItem>::ITEM,

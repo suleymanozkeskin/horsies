@@ -12,7 +12,7 @@ use crate::broker::PoolProfile;
 use crate::core::config::app_databases::AppDatabases;
 use crate::manifest::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
-    SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
+    SendManifest, SessionDatabase, WholeSeconds,
 };
 use crate::worker::executor::protocol::{InitFrame, ServerSessions};
 
@@ -82,7 +82,6 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
                 tcp_keepalives: database.connection.tcp_keepalives,
                 tcp_user_timeout: database.connection.tcp_user_timeout,
             },
-            schema: SchemaMode::AssumeInitialized,
             send: SendManifest {
                 retain_rerun_input_default: false,
             },
@@ -169,7 +168,6 @@ mod tests {
         assert_eq!(database.pool_recycle, CHILD_POOL_MAX_AGE);
         assert_eq!(database.tcp_keepalives, TcpKeepalivesConfig::default());
         assert_eq!(database.tcp_user_timeout, TcpUserTimeoutConfig::default());
-        assert_eq!(setup.manifest.schema, SchemaMode::AssumeInitialized);
         assert_eq!(
             setup.profile,
             PoolProfile::Child {

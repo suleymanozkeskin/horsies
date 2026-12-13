@@ -93,8 +93,10 @@ async fn after_a_worker_connect_the_connection_fit_counts_its_workload_and_warns
     let mut config = PostgresConfig::from_database_url(database.url());
     config.pool_size = 4;
     config.max_overflow = 0;
+    let inputs = crate::client::ConnectInputs::parse(config.clone(), crate::broker::PoolProfile::Worker)
+        .expect("the settings parse");
     let connection = connect_process(
-        &config,
+        &inputs,
         ClientFamily::Rust,
         ConnectingProcess::Worker {
             loops: LoopWork::WorkerParent {
