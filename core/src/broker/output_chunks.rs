@@ -109,8 +109,10 @@ pub enum AppendOutputOutcome {
     },
     /// Attempt fence did not match an active (`state IN (3, 5)`) queue entry.
     AttemptNotRunning,
-    /// `seq > 1` with missing `seq - 1`, or previous sequence was already an end marker.
-    SequenceGapOrEnded,
+    /// `seq > 1` and the chunk `seq - 1` is missing: the numbering of the writer has a gap.
+    SequenceGap,
+    /// The chunk `seq - 1` is the end marker: the output of the attempt ended, and nothing more is kept.
+    OutputEnded,
     /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
 }
@@ -356,6 +358,7 @@ async fn append_output_row_inner(
          SELECT \
              EXISTS (SELECT 1 FROM fence) AS fence_held, \
              (SELECT continues FROM c) AS seq_continues, \
+             (SELECT kind FROM prev) AS prev_kind, \
              (SELECT written_at FROM ins) AS written_at, \
              (SELECT bytes_through FROM ins) AS bytes_through, \
              (SELECT kind FROM ins) AS kind"
@@ -418,8 +421,12 @@ async fn append_output_row_inner(
     let seq_continues: Option<bool> =
         decode_col(row, "output_chunks_append_leaf", "seq_continues")?;
     if seq_continues != Some(true) {
+        let prev_kind: Option<i16> = decode_col(row, "output_chunks_append_leaf", "prev_kind")?;
         roll_back(tx, deadline).await?;
-        return Ok(AppendOutputOutcome::SequenceGapOrEnded);
+        return Ok(match prev_kind.and_then(OutputChunkKind::from_db_code) {
+            Some(OutputChunkKind::EndMarker) => AppendOutputOutcome::OutputEnded,
+            Some(OutputChunkKind::Chunk) | None => AppendOutputOutcome::SequenceGap,
+        });
     }
 
     let written_at: Option<DateTime<Utc>> =
@@ -959,7 +966,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(gap, AppendOutputOutcome::SequenceGapOrEnded);
+        assert_eq!(gap, AppendOutputOutcome::SequenceGap);
 
         // Seq 2 succeeds with cumulative bytes_through.
         let r2 = append_output_chunk(
@@ -1296,7 +1303,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(after_marker, AppendOutputOutcome::SequenceGapOrEnded);
+        assert_eq!(after_marker, AppendOutputOutcome::OutputEnded);
     }
 
     #[tokio::test]
