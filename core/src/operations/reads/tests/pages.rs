@@ -177,3 +177,17 @@ fn a_history_cursor_with_an_unknown_source_is_malformed() {
         invalid(InvalidCallCode::TextFormMalformed, CallField::After)
     );
 }
+
+#[test]
+fn a_history_cursor_with_a_time_outside_the_calendar_is_malformed() {
+    let cursor = history_cursor_at(HistoryPosition {
+        at_micros: i64::MAX,
+        source: HistorySource::StoredEvent,
+        id: 1,
+    });
+    let refusal = history_position_of(&cursor).expect_err("a time outside the calendar");
+    assert_eq!(
+        refused(refusal),
+        invalid(InvalidCallCode::TextFormMalformed, CallField::After)
+    );
+}

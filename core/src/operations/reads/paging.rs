@@ -151,11 +151,18 @@ pub(super) fn history_position_of(cursor: &PageCursorText) -> Result<HistoryPosi
             reason: "the history cursor names no source",
         })
     })?;
-    Ok(HistoryPosition {
+    let position = HistoryPosition {
         at_micros,
         source,
         id,
-    })
+    };
+    match position.at() {
+        Some(_) => Ok(position),
+        None => Err(unread(TextFormError::Malformed {
+            expected: TextFormKind::PageCursor,
+            reason: "the history cursor holds a time outside the calendar",
+        })),
+    }
 }
 
 /// The part of a history that a page asks for.
