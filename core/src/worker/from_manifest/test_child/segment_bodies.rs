@@ -18,9 +18,10 @@ use serde_json::Value;
 
 use crate::broker::registries::{SegmentStepLimit, TEST_DURABLE_SEGMENT_STEPS};
 use crate::core::registry::task::TaskRegistry;
-use crate::worker::executor::child_host::{ChildWorkflows, DurableBody, DurableBodyFuture};
+use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
+use crate::worker::executor::child_host::ChildWorkflows;
 use crate::worker::executor::supervisor::ChildCommand;
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext};
+use crate::workflow_engine::durable::DurableBodyResult;
 
 use super::{core_test_child_command, FLOW_OUTPUT};
 
@@ -102,11 +103,11 @@ fn records_of(input: &[u8]) -> u64 {
 }
 
 /// The body of [`SEGMENT_FLOW`].
-fn records_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn records_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            for n in 0..records_of(ctx.input()) {
-                let _step = ctx.record(&format!("record_{n}"), || b"1".to_vec()).await?;
+            for _record in 0..records_of(&ctx.facts().input) {
+                let _step = ctx.record(|| b"1".to_vec()).await?;
             }
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })

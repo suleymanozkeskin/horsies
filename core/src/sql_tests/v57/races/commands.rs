@@ -357,8 +357,8 @@ async fn records_twice(
     hand_off: HandOff,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     hand_off.meet().await;
-    let _one = ctx.record("one", || b"1".to_vec()).await?;
-    let _two = ctx.record("two", || b"2".to_vec()).await?;
+    let _one = ctx.record(|| b"1".to_vec()).await?;
+    let _two = ctx.record(|| b"2".to_vec()).await?;
     Ok(DurableBodyResult::Yield)
 }
 

@@ -59,7 +59,7 @@ async fn first_wake_up(fx: &DurableFixture) -> i64 {
         &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
-                let _seed = ctx.record("seed", || b"\"s\"".to_vec()).await?;
+                let _seed = ctx.record(|| b"\"s\"".to_vec()).await?;
                 let published = ctx.publish("status", b"\"sleeping\"").await?;
                 assert!(matches!(published, DurablePublishOutcome::Published { .. }));
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(86_400)))
@@ -85,7 +85,7 @@ async fn second_wake_up(fx: &DurableFixture) -> i64 {
         &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
-                let _seed = ctx.record("seed", Vec::new).await?;
+                let _seed = ctx.record(Vec::new).await?;
                 let _published = ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(86_400)))
                     .await?;

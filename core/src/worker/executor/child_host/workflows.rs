@@ -22,24 +22,13 @@
 )]
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::broker::registries::{SegmentStepLimit, WorkflowForm};
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
+use crate::host::DurableBody;
 use crate::worker::from_manifest::AppCodec;
-use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableContext};
 use crate::workflow_engine::graph_runtime::GraphBuilder;
-
-/// The future of one run of a durable function body.
-pub type DurableBodyFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
-
-/// A durable function body: called once per wake-up of its run, with the
-/// context of that wake-up. Each call replays the body from its first line.
-pub type DurableBody =
-    Arc<dyn for<'a> Fn(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send + Sync>;
 
 /// Why the code of a workflow version was not registered.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -55,7 +44,7 @@ pub enum WorkflowCodeRefused {
 pub(super) enum WorkflowCode {
     /// The body of a durable function, with the step limit of its segments.
     Durable {
-        body: DurableBody,
+        body: Arc<dyn DurableBody>,
         max_steps_per_segment: SegmentStepLimit,
     },
     /// The builder of a graph, or none: the graph engine quarantines the
@@ -67,7 +56,7 @@ pub(super) enum WorkflowCode {
 /// its segments, as its declaration gives it.
 #[derive(Clone)]
 struct DurableCode {
-    body: DurableBody,
+    body: Arc<dyn DurableBody>,
     max_steps_per_segment: SegmentStepLimit,
 }
 
@@ -108,7 +97,7 @@ impl ChildWorkflows {
         name: &str,
         version: i16,
         max_steps_per_segment: SegmentStepLimit,
-        body: DurableBody,
+        body: Arc<dyn DurableBody>,
     ) -> Result<(), WorkflowCodeRefused> {
         let key = self.free_key(name, version)?;
         let _absent = self.durable.insert(
@@ -207,13 +196,15 @@ impl ChildWorkflows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{DurableBodyFuture, DurableContextHandle};
+    use crate::workflow_engine::durable::DurableBodyResult;
 
     fn limit() -> SegmentStepLimit {
         SegmentStepLimit::new(7).expect("7 is a segment step limit")
     }
 
-    fn completes() -> DurableBody {
-        Arc::new(|_ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+    fn completes() -> Arc<dyn DurableBody> {
+        Arc::new(|_ctx: DurableContextHandle| -> DurableBodyFuture {
             Box::pin(async { Ok(DurableBodyResult::Completed(b"1".to_vec())) })
         })
     }

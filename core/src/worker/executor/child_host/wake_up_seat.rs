@@ -57,7 +57,7 @@ use uuid::Uuid;
 use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
-use super::workflows::{ChildWorkflows, DurableBody, WorkflowCode};
+use super::workflows::{ChildWorkflows, WorkflowCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
@@ -65,6 +65,7 @@ use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
+use crate::host::DurableBody;
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
     WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase,
@@ -76,7 +77,7 @@ use crate::worker::executor::wake_up_host::{
     WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
 use crate::workflow_engine::durable::{
-    run_durable_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
+    run_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
@@ -657,7 +658,7 @@ async fn engine_turn(turn: WakeUpTurn, context: WakeUpTurnContext) -> WakeUpBody
 /// and gives the host its decision.
 async fn durable_turn(
     turn: WakeUpTurn,
-    body: DurableBody,
+    body: Arc<dyn DurableBody>,
     max_steps_per_segment: SegmentStepLimit,
     context: WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
@@ -672,12 +673,12 @@ async fn durable_turn(
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
     };
-    let report = run_durable_wake_up(
+    let report = run_hosted_wake_up(
         Arc::clone(&turn.core.pool),
         turn.core.log,
         &turn.begun,
         &options,
-        move |durable| body(durable),
+        body.as_ref(),
     )
     .await;
     decision_of(report, &turn, &context).await

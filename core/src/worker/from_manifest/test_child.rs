@@ -26,16 +26,17 @@ use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::events::{encode_event, AnyEvent, FeedNotice};
+use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, test_producer_manifest, BodyScope, ChildApp, ChildLogSetup,
-    ChildMode, ChildStartHook, ChildWorkflows, DurableBody, DurableBodyFuture, EndedAttempt,
-    EndedSpanMaker, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError,
-    HostCoreWatch, CHILD_MODE_ARGUMENT,
+    ChildMode, ChildStartHook, ChildWorkflows, EndedAttempt, EndedSpanMaker, EndedSpanScope,
+    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreWatch,
+    CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableStepOutcome,
+    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
     DurableTaskRequest,
 };
 use crate::workflow_engine::graph_runtime::{
@@ -437,12 +438,12 @@ enum StepEnd {
 /// A durable function that starts `task` as a step with the run's input,
 /// waits for the step at once (the step's entry is waiting and due when the
 /// wake-up suspends), and returns [`FLOW_OUTPUT`].
-fn step_then_wait_flow(task: &'static str, end: StepEnd) -> DurableBody {
-    Arc::new(move |ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn step_then_wait_flow(task: &'static str, end: StepEnd) -> Arc<dyn DurableBody> {
+    Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let input = ctx.input().to_vec();
-            let handle = ctx.start_task(DurableTaskRequest::new(task, input)).await?;
-            let outcome = ctx.await_step(handle)?;
+            let input = ctx.facts().input.clone();
+            let handle = ctx.start_step(DurableTaskRequest::new(task, input)).await?;
+            let outcome = ctx.await_step(handle).await?;
             match end {
                 StepEnd::MustSucceed => {
                     let _output = succeeded("the paused step", outcome)?;
@@ -455,8 +456,8 @@ fn step_then_wait_flow(task: &'static str, end: StepEnd) -> DurableBody {
 }
 
 /// The leaf durable function: returns [`FLOW_OUTPUT`] at once.
-fn leaf_flow() -> DurableBody {
-    Arc::new(|_ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn leaf_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|_ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async { Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec())) })
     })
 }
@@ -489,18 +490,18 @@ fn fan_in_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUs
 /// The durable function of the end-to-end test: it starts the echo task as
 /// a step and waits for it, sleeps [`FLOW_SLEEP`], records a value, and
 /// returns [`FLOW_OUTPUT`].
-fn durable_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn durable_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
             let step = ctx
-                .run_task(DurableTaskRequest::new(ECHO_TASK, STEP_INPUT.to_vec()))
+                .run_step(DurableTaskRequest::new(ECHO_TASK, STEP_INPUT.to_vec()))
                 .await?;
             let output = succeeded("the echo step", step)?;
             if output != STEP_INPUT {
                 return Err(code_raised("the echo step returned another value"));
             }
             ctx.sleep(DurableSleepRequest::after(FLOW_SLEEP)).await?;
-            let recorded = ctx.record("stamp", || br#""recorded""#.to_vec()).await?;
+            let recorded = ctx.record(|| br#""recorded""#.to_vec()).await?;
             let _stamp = succeeded("the recorded value", recorded)?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })
@@ -511,14 +512,14 @@ fn durable_flow() -> DurableBody {
 /// file that its input names exists (the file is removed first, so the
 /// next wake-up runs on), then records a value and returns
 /// [`FLOW_OUTPUT`].
-fn crash_once_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn crash_once_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let flag = crash_flag_of(ctx.input())?;
+            let flag = crash_flag_of(&ctx.facts().input)?;
             if std::fs::remove_file(&flag).is_ok() {
                 std::process::abort();
             }
-            let recorded = ctx.record("survived", || b"1".to_vec()).await?;
+            let recorded = ctx.record(|| b"1".to_vec()).await?;
             let _survived = succeeded("the recorded value", recorded)?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })
