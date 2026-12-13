@@ -614,6 +614,8 @@ async fn the_state_read_lists_the_version_move_for_a_durable_run_only_and_shows_
     let _recorded = move_to(&h, run, 2).await.expect("recorded");
     let pending_read = h.read_run(run, None).await.run;
     assert_eq!(pending_read.pending_version_id, Some(version_id(&h, 2)));
+    assert_eq!(pending_read.pending_version, Some(2));
+    assert_eq!(durable_read.pending_version, None);
     assert_eq!(pending_read.workflow_version_id, version_id(&h, 1));
     h.teardown().await;
 }
