@@ -31,7 +31,6 @@ fn definitions_with(tasks: Vec<TaskDeclaration>) -> AppDefinitions {
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 1,

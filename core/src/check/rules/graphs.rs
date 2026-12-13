@@ -19,6 +19,7 @@ use crate::broker::registries::{
 };
 use crate::check::{BuiltBlueprint, CheckProblemCode};
 use crate::worker::from_manifest::AppDefinitions;
+use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
     GraphValidationProblem,
@@ -42,6 +43,10 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         GraphValidationProblem::GraphTooManyNodes { .. } => {
             Code(CheckProblemCode::GraphTooManyNodes)
         }
+        GraphValidationProblem::BuilderDataRefused { refused, .. } => match refused {
+            GraphBlueprintDataRefused::TextTooLong { .. } => Code(CheckProblemCode::GraphTooLarge),
+            GraphBlueprintDataRefused::FieldRefused { .. } => ClientDefect,
+        },
         GraphValidationProblem::InvalidNodeId { .. } => Code(CheckProblemCode::NodeIdInvalid),
         GraphValidationProblem::DuplicateNodeId { .. } => Code(CheckProblemCode::NodeIdRepeated),
         GraphValidationProblem::QuorumNotAboveZero { .. } => {

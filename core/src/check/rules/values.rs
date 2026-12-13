@@ -169,32 +169,24 @@ fn cluster_bound_problems(defs: &AppDefinitions, found: &mut Found) {
         batches,
         (0, i64::from(BATCHES_AT_ONCE_MAXIMUM)),
     );
-    match (cluster.cluster_cap, cluster.cluster_cap_stripes) {
-        (Some(cap), stripes) => {
+    if let Some(cap) = cluster.cluster_cap {
+        in_range(
+            found,
+            owner,
+            "cluster_cap",
+            i64::from(cap.limit),
+            (1, i64::from(i32::MAX)),
+        );
+        if let Some(stripes) = cap.stripes {
+            let top = i64::from(MAX_PERMIT_STRIPES).min(i64::from(cap.limit));
             in_range(
                 found,
                 owner,
-                "cluster_cap",
-                i64::from(cap),
-                (1, i64::from(i32::MAX)),
+                "cluster_cap_stripes",
+                i64::from(stripes),
+                (1, top),
             );
-            if let Some(stripes) = stripes {
-                let top = i64::from(MAX_PERMIT_STRIPES).min(i64::from(cap));
-                in_range(
-                    found,
-                    owner,
-                    "cluster_cap_stripes",
-                    i64::from(stripes),
-                    (1, top),
-                );
-            }
         }
-        (None, Some(_)) => found.add(
-            CheckProblemCode::ValueOutOfBound,
-            owner,
-            "`cluster_cap_stripes` is set and `cluster_cap` is not",
-        ),
-        (None, None) => {}
     }
 }
 

@@ -289,11 +289,11 @@ pub use crate::worker::from_manifest::{
 pub use crate::worker::runner_beats::{ProcessExitSelfStopHook, SelfStopHook, SelfStopTrigger};
 // The registration input of the worker entry (`AppDefinitions`).
 pub use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
-    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentLimit,
-    SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
+    ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
+    SegmentLimit, SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
     WorkflowVersionDeclaration,
 };
 pub use crate::worker::probation::{

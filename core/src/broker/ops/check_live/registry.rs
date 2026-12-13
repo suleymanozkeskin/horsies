@@ -140,11 +140,14 @@ static LIMIT_SEEDS: TypedStatement = TypedStatement::new(
 
 static RESULT_SAMPLE: TypedStatement = TypedStatement::new(
     "check_live_result_sample",
-    "SELECT e.task_run_id, e.result \
-     FROM horsies.horsies_task_run_ends e \
-     WHERE e.result IS NOT NULL \
-     ORDER BY e.task_run_id DESC \
-     LIMIT $1::bigint",
+    concat!(
+        "SELECT ",
+        stored_result_sample_columns!(),
+        stored_result_sample_from!(),
+        "WHERE e.result IS NOT NULL \
+         ORDER BY e.task_run_id DESC \
+         LIMIT $1::bigint"
+    ),
     &[ParameterType::Int8],
 );
 
@@ -358,7 +361,8 @@ pub(super) async fn codec_findings(
     for row in &rows {
         let task_run_id: Uuid = column(row, &RESULT_SAMPLE, "task_run_id")?;
         let stored: Vec<u8> = column(row, &RESULT_SAMPLE, "result")?;
-        let context = CodecContext::new(CodecRole::Output, task_run_id);
+        let codec_root: Uuid = column(row, &RESULT_SAMPLE, "codec_root")?;
+        let context = CodecContext::new(CodecRole::Output, codec_root);
         match decode_stored_bytes(codec, &stored, &context) {
             Ok(_plain) => {}
             Err(ValueCodecError::Erased(_)) => {}

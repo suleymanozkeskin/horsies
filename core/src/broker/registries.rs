@@ -785,18 +785,33 @@ pub struct CodeScheduleDeclaration {
     pub config_hash: [u8; 32],
 }
 
+/// The cap of the running tasks of the whole cluster. The stripes of its
+/// permit pool exist only inside the cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClusterCapDeclaration {
+    pub limit: i32,
+    /// Optional explicit stripe count for the cluster permit pool (`1..=64` and `<= limit`).
+    /// Defaults to `min(64, limit)`.
+    pub stripes: Option<i16>,
+}
+
 /// Cluster-wide settings written to `horsies_cluster_settings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterSettingsDeclaration {
     pub stored_value_limit: i64,
-    pub cluster_cap: Option<i32>,
-    /// Optional explicit stripe count for the cluster permit pool (`1..=64` and `<= cluster_cap`).
-    /// Defaults to `min(64, cluster_cap)` when `cluster_cap` is `Some`.
-    pub cluster_cap_stripes: Option<i16>,
+    /// The cluster-wide cap, or none when the cluster has no cap.
+    pub cluster_cap: Option<ClusterCapDeclaration>,
     pub worker_snapshot_days: i16,
     pub incident_record_days: i16,
     pub request_record_days: i16,
     pub batches_at_once: i32,
+}
+
+impl ClusterSettingsDeclaration {
+    /// The value of the `cluster_cap` column: the limit, or null without a cap.
+    fn cluster_cap_limit(&self) -> Option<i32> {
+        self.cluster_cap.map(|cap| cap.limit)
+    }
 }
 
 /// Process identity for the worker row inserted into `horsies_workers`.
@@ -1316,17 +1331,8 @@ fn validate_cluster_settings(
             settings.stored_value_limit
         )));
     }
-    match settings.cluster_cap {
-        Some(cap) => {
-            let _ = resolve_stripe_count("cluster_cap", cap, settings.cluster_cap_stripes)?;
-        }
-        None => {
-            if settings.cluster_cap_stripes.is_some() {
-                return Err(RegistrationError::InvalidDeclaration(
-                    "cluster_cap_stripes cannot be set when cluster_cap is None".to_owned(),
-                ));
-            }
-        }
+    if let Some(cap) = settings.cluster_cap {
+        let _ = resolve_stripe_count("cluster_cap", cap.limit, cap.stripes)?;
     }
     for (name, days) in [
         ("worker_snapshot_days", settings.worker_snapshot_days),
@@ -2700,8 +2706,8 @@ async fn register_worker_in_tx(
             tx,
             PermitPoolKind::Cluster,
             None,
-            cluster_cap,
-            req.cluster_settings.cluster_cap_stripes,
+            cluster_cap.limit,
+            cluster_cap.stripes,
         )
         .await?;
         ids.cluster_permit_pool = Some(pool_id);
@@ -3480,7 +3486,7 @@ async fn register_worker_in_tx(
         &[
             &req.cluster_settings.stored_value_limit,
             &worker_id,
-            &req.cluster_settings.cluster_cap,
+            &req.cluster_settings.cluster_cap_limit(),
             &req.cluster_settings.worker_snapshot_days,
             &req.cluster_settings.incident_record_days,
             &req.cluster_settings.request_record_days,
@@ -3663,7 +3669,7 @@ async fn takeover_dead_cluster_settings_in_tx(
             &[
                 &settings.stored_value_limit,
                 &worker_id,
-                &settings.cluster_cap,
+                &settings.cluster_cap_limit(),
                 &settings.worker_snapshot_days,
                 &settings.incident_record_days,
                 &settings.request_record_days,
@@ -3679,8 +3685,8 @@ async fn takeover_dead_cluster_settings_in_tx(
                 tx,
                 PermitPoolKind::Cluster,
                 None,
-                cluster_cap,
-                settings.cluster_cap_stripes,
+                cluster_cap.limit,
+                cluster_cap.stripes,
             )
             .await?;
         }

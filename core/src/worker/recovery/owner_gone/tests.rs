@@ -71,7 +71,6 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 14,
             request_record_days: 10,
@@ -140,8 +139,10 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
         code_schedules: vec![],
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
-            cluster_cap: Some(6),
-            cluster_cap_stripes: Some(2),
+            cluster_cap: Some(crate::broker::registries::ClusterCapDeclaration {
+                limit: 6,
+                stripes: Some(2),
+            }),
             worker_snapshot_days: 7,
             incident_record_days: 14,
             request_record_days: 10,

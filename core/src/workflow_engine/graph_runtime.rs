@@ -892,6 +892,12 @@ pub enum GraphValidationProblem {
     InvalidStaticInput { step_seq: i32, reason: String },
     /// Builder raised a user error while running one of `check_inputs`.
     BuilderRaised { input_index: usize, message: String },
+    /// The builder of a client answered a text that the parse refused while
+    /// the builder ran for one of `check_inputs`.
+    BuilderDataRefused {
+        input_index: usize,
+        refused: GraphBlueprintDataRefused,
+    },
     /// A node's definition (its task or its child workflow) is outside the
     /// `step_definitions` of the graph's version, or is not registered.
     NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
@@ -935,6 +941,7 @@ impl GraphValidationProblem {
             Self::SinkNodeNotInEndJoin { .. } => "SINK_NODE_NOT_IN_END_JOIN",
             Self::InvalidStaticInput { .. } => "GRAPH_INVALID_STATIC_INPUT",
             Self::BuilderRaised { .. } => "GRAPH_BUILDER_RAISED",
+            Self::BuilderDataRefused { .. } => "GRAPH_BUILDER_DATA_REFUSED",
             Self::NodeDefinitionNotInDefinitions { .. } => "NODE_DEFINITION_NOT_IN_DEFINITIONS",
         }
     }
@@ -1464,9 +1471,9 @@ pub async fn check_graph_inputs(
                 });
             }
             Err(GraphBuildFailure::DataRefused(refused)) => {
-                all_problems.push(GraphValidationProblem::BuilderRaised {
+                all_problems.push(GraphValidationProblem::BuilderDataRefused {
                     input_index: idx,
-                    message: refused.to_string(),
+                    refused,
                 });
             }
         }
@@ -2092,5 +2099,39 @@ mod tests {
         let enc_a = encode_graph_shape(&built[0], &BTreeMap::new()).unwrap();
         let enc_b = encode_graph_shape(&bp_other_static, &BTreeMap::new()).unwrap();
         assert_eq!(enc_a.shape_digest, enc_b.shape_digest);
+    }
+
+    struct RefusingBuilder(GraphBlueprintDataRefused);
+
+    impl GraphBuilder for RefusingBuilder {
+        fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+            Box::pin(std::future::ready(Err(GraphBuildFailure::DataRefused(
+                self.0.clone(),
+            ))))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_blueprint_text_is_its_own_problem_and_not_a_raised_builder() {
+        let refused = GraphBlueprintDataRefused::TextTooLong {
+            length: 2,
+            maximum: 1,
+        };
+        let problems = check_graph_inputs(
+            "wf",
+            1,
+            &RefusingBuilder(refused.clone()),
+            &[b"{}".to_vec()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            problems,
+            vec![GraphValidationProblem::BuilderDataRefused {
+                input_index: 0,
+                refused,
+            }]
+        );
+        assert_eq!(problems[0].code(), "GRAPH_BUILDER_DATA_REFUSED");
     }
 }
