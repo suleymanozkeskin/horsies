@@ -19,6 +19,8 @@ mod found;
 mod graphs;
 mod names;
 mod references;
+mod scans;
+mod tasks;
 mod values;
 
 pub(crate) use found::Found;
