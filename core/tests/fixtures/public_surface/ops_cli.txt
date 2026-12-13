@@ -1,0 +1,2 @@
+enum ResetInstallationError
+fn reset_installation

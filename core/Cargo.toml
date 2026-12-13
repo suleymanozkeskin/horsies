@@ -31,6 +31,10 @@ name = "partition_seed_guard"
 path = "tests/partition_seed_guard.rs"
 
 [[test]]
+name = "public_surface"
+path = "tests/public_surface.rs"
+
+[[test]]
 name = "user_value_text"
 path = "tests/user_value_text.rs"
 
