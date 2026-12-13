@@ -1688,17 +1688,17 @@ fn a_schedule_deadline_is_above_zero_in_whole_microseconds_and_inside_the_databa
     assert_eq!(whole.get(), Duration::new(2, 3_000));
     assert_eq!(
         ScheduleDeadline::new(Duration::ZERO),
-        Err(ScheduleDeadlineRefused::NotAboveZero)
+        Err(ScheduleDeadlineRefused::AtOrBelowZero)
     );
     let split = Duration::new(2, 3_001);
     assert_eq!(
         ScheduleDeadline::new(split),
-        Err(ScheduleDeadlineRefused::NotWholeMicroseconds { deadline: split })
+        Err(ScheduleDeadlineRefused::PartBelowOneMicrosecond { deadline: split })
     );
     let longest = Duration::new(u64::MAX, 0);
     assert_eq!(
         ScheduleDeadline::new(longest),
-        Err(ScheduleDeadlineRefused::NotRepresentable { deadline: longest })
+        Err(ScheduleDeadlineRefused::PastTheDatabaseRange { deadline: longest })
     );
 }
 

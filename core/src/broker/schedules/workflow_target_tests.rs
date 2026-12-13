@@ -254,8 +254,7 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
 
     let again = FireScheduleNowRequest {
         name: "nightly.durable".to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(fire_time)
-            .expect("a fire time in whole microseconds"),
+        fire_time: whole(fire_time),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire it again".to_owned(),
     };
@@ -298,8 +297,7 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
     let (schedule, next_fire_at) = create(&h, "hourly.graph", "wf.sched", PLAIN_INPUT).await;
     let request = FireScheduleNowRequest {
         name: "hourly.graph".to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
-            .expect("a fire time in whole microseconds"),
+        fire_time: whole(next_fire_at),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire by hand".to_owned(),
     };
@@ -380,8 +378,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
         .expect("change the input");
     let manual = FireScheduleNowRequest {
         name: "held.slot".to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(fire_time)
-            .expect("a fire time in whole microseconds"),
+        fire_time: whole(fire_time),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire the held slot".to_owned(),
     };
@@ -531,11 +528,16 @@ async fn complete_the_next_wake_up(h: &GraphTestHarness) {
 
 /// Fires `fire_time` of schedule `name` by a ‹fire_slot› command: the run
 /// and the command id.
+/// The fire time `time`, as a request holds it.
+fn whole(time: DateTime<Utc>) -> crate::broker::schedules::ScheduleFireTime {
+    crate::broker::schedules::ScheduleFireTime::new(time)
+        .expect("a fire time in whole microseconds")
+}
+
 async fn fire_by_hand(h: &GraphTestHarness, name: &str, fire_time: DateTime<Utc>) -> (Uuid, Uuid) {
     let manual = FireScheduleNowRequest {
         name: name.to_owned(),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(fire_time)
-            .expect("a fire time in whole microseconds"),
+        fire_time: whole(fire_time),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire by hand".to_owned(),
     };

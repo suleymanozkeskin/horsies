@@ -313,14 +313,14 @@ impl fmt::Display for ScheduleRefusalCause {
 pub enum ScheduleDeadlineRefused {
     /// The deadline is zero.
     #[error("a schedule deadline is above 0")]
-    NotAboveZero,
+    AtOrBelowZero,
     /// The deadline has a part below one microsecond: the database keeps
     /// whole microseconds, and the digest of a send holds them.
     #[error("a schedule deadline is a whole number of microseconds; {deadline:?} is not")]
-    NotWholeMicroseconds { deadline: Duration },
+    PartBelowOneMicrosecond { deadline: Duration },
     /// The deadline passes the microseconds that the database holds.
     #[error("a schedule deadline of {deadline:?} passes the representable time")]
-    NotRepresentable { deadline: Duration },
+    PastTheDatabaseRange { deadline: Duration },
 }
 
 /// The deadline of the runs of a task schedule after each fire time: above
@@ -339,17 +339,17 @@ impl ScheduleDeadline {
     /// below one microsecond, or a deadline above `i64::MAX` microseconds.
     pub fn new(deadline: Duration) -> Result<Self, ScheduleDeadlineRefused> {
         if deadline.is_zero() {
-            return Err(ScheduleDeadlineRefused::NotAboveZero);
+            return Err(ScheduleDeadlineRefused::AtOrBelowZero);
         }
         if !deadline
             .subsec_nanos()
             .is_multiple_of(NANOSECONDS_PER_MICROSECOND)
         {
-            return Err(ScheduleDeadlineRefused::NotWholeMicroseconds { deadline });
+            return Err(ScheduleDeadlineRefused::PartBelowOneMicrosecond { deadline });
         }
         match i64::try_from(deadline.as_micros()) {
             Ok(micros) => Ok(Self { deadline, micros }),
-            Err(_) => Err(ScheduleDeadlineRefused::NotRepresentable { deadline }),
+            Err(_) => Err(ScheduleDeadlineRefused::PastTheDatabaseRange { deadline }),
         }
     }
 

@@ -215,7 +215,12 @@ impl InvalidDurableCall {
                 actual: *actual,
                 limit: *limit,
             },
-            other => Self::StepInputRefusedByCodec {
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }
+            | ValueCodecError::Erased(_)) => Self::StepInputRefusedByCodec {
                 detail: other.to_string(),
             },
         }
@@ -228,7 +233,12 @@ impl InvalidDurableCall {
                 actual: *actual,
                 limit: *limit,
             },
-            other => Self::ReplyValueRefusedByCodec {
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }
+            | ValueCodecError::Erased(_)) => Self::ReplyValueRefusedByCodec {
                 detail: other.to_string(),
             },
         }
@@ -339,6 +349,15 @@ mod tests {
                     CallField::Deadline,
                 ),
             ),
+        ];
+        for (cause, expected) in cases {
+            assert_eq!(cause.v9_code(), expected, "{cause}");
+        }
+    }
+
+    #[test]
+    fn each_signal_wait_and_command_cause_with_a_v9_code_names_its_code_and_its_argument() {
+        let cases = [
             (
                 InvalidDurableCall::PublishedValueNotDeclared {
                     name: "n".to_owned(),
