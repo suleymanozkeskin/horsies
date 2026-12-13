@@ -218,11 +218,12 @@ fn bound_of(stored: i32) -> Result<MaxOpen, Failure> {
         })
 }
 
-/// The state of a run limit: v9 `RunLimitState`, without `initial_max_open`
-/// (the database does not store it; the client's definitions hold it).
+/// The state of a run limit: v9 `RunLimitState`. `initial_max_open` is the
+/// seed that the first registration of the limit wrote; it never changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunLimitState {
     pub max_open: MaxOpen,
+    pub initial_max_open: MaxOpen,
     pub when_full: RunLimitWhenFull,
 }
 
@@ -257,6 +258,7 @@ impl CoreOperation for ReadLimitState {
             match facts {
                 Some(facts) => Ok(RunLimitState {
                     max_open: bound_of(facts.max_open)?,
+                    initial_max_open: bound_of(facts.initial_max_open)?,
                     when_full: facts.when_full,
                 }),
                 None => Err(not_registered("no run limit has this name")),

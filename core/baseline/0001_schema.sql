@@ -297,6 +297,10 @@ CREATE TABLE horsies_run_limits (
                                           -- limit's definition: a registration that finds another value is refused
                                           -- (RUN_LIMIT_DEFINITION_CONFLICT), and so is a binding of another scope. The
                                           -- default is for a row inserted by hand; the registration writes it
+    initial_max_open integer NOT NULL DEFAULT 1, -- the value of max_open that the first registration wrote: the seed of
+                                          -- the limit. Written once and never changed (set_max_open changes max_open
+                                          -- only), so every reader of the limit sees the one seed. The default is for
+                                          -- a row inserted by hand; the registration writes it
     CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
     -- the target of the composite keys of the bindings: a binding stores a copy of its limit's scope, and the key
     -- makes a copy that differs from the limit's scope unrepresentable
@@ -307,6 +311,7 @@ CREATE TABLE horsies_run_limits (
     CONSTRAINT horsies_run_limits_key_field_length CHECK (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255),
     CONSTRAINT horsies_run_limits_scope_matches_key_field CHECK (scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))),
     CONSTRAINT horsies_run_limits_max_open_range CHECK (max_open BETWEEN 1 AND 10000),
+    CONSTRAINT horsies_run_limits_initial_max_open_range CHECK (initial_max_open BETWEEN 1 AND 10000),
     CONSTRAINT horsies_run_limits_reuse_range CHECK (
         place_reuse_after IS NULL OR place_reuse_after > interval '0'
     )

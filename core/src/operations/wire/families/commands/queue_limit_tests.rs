@@ -133,7 +133,10 @@ async fn the_state_of_a_run_limit_answers_its_live_bound_and_what_a_full_key_doe
             .call("read_limit_state", json!({"name": "refuse_whole"}), &[])
             .await,
     );
-    assert_eq!(state, json!({"max_open": 1, "when_full": "REFUSE"}));
+    assert_eq!(
+        state,
+        json!({"max_open": 1, "initial_max_open": 1, "when_full": "REFUSE"})
+    );
 }
 
 #[tokio::test]

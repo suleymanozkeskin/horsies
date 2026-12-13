@@ -52,6 +52,7 @@ async fn the_state_of_a_limit_is_its_live_bound_and_what_it_does_when_full() {
     .await
     .expect("the state reads");
     assert_eq!(state.max_open.get(), 2);
+    assert_eq!(state.initial_max_open.get(), 2);
     assert_eq!(state.when_full, RunLimitWhenFull::Wait);
     let refuse = run_first(
         &on,
@@ -88,6 +89,11 @@ async fn a_new_bound_applies_once_answers_its_repeat_and_the_same_bound_again_ch
     .await
     .expect("the state reads");
     assert_eq!(state.max_open.get(), 5);
+    assert_eq!(
+        state.initial_max_open.get(),
+        2,
+        "the seed of the limit does not follow its bound"
+    );
 }
 
 #[tokio::test]
