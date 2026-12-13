@@ -56,10 +56,6 @@ fn database_settings_after_the_check() -> Failure {
 }
 
 impl RefusalOf for RegistrationError {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm for each refusal of the registry"
-    )]
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {

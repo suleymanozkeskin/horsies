@@ -892,7 +892,7 @@ fn schedule(name: &str, input: Vec<u8>) -> CodeScheduleDeclaration {
         pattern: "* * * * *".to_owned(),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: input,
+        input,
         request_digest: uuid::Uuid::nil(),
         next_fire_at: chrono::Utc::now(),
         config_hash: [0; 32],
@@ -1498,11 +1498,11 @@ fn database_step_task(name: &str) -> TaskDeclaration {
     }
 }
 
-fn custom_queues(queues: Value) -> Value {
+fn custom_queues(queues: &Value) -> Value {
     json!({"kind": "CUSTOM", "queues": queues})
 }
 
-fn queue_of(name: &str, max_concurrency: Value) -> Value {
+fn queue_of(name: &str, max_concurrency: &Value) -> Value {
     json!({"name": name, "priority": 5, "max_concurrency": max_concurrency})
 }
 
@@ -1510,7 +1510,7 @@ rule_case!(
     a_worker_that_lists_no_queue_is_worker_serves_no_queue,
     WorkerServesNoQueue,
     |f| {
-        patch(&mut f, &["claim", "queues"], custom_queues(json!([])));
+        patch(&mut f, &["claim", "queues"], custom_queues(&json!([])));
     }
 );
 
@@ -1518,8 +1518,8 @@ rule_case!(
     a_served_queue_with_an_empty_name_is_name_invalid,
     NameInvalid,
     |f| {
-        let queue = queue_of("", json!({"kind": "NO_LIMIT"}));
-        patch(&mut f, &["claim", "queues"], custom_queues(json!([queue])));
+        let queue = queue_of("", &json!({"kind": "NO_LIMIT"}));
+        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
     }
 );
 
@@ -1528,8 +1528,8 @@ rule_case!(
     NameInvalid,
     |f| {
         let name = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
-        let queue = queue_of(&name, json!({"kind": "NO_LIMIT"}));
-        patch(&mut f, &["claim", "queues"], custom_queues(json!([queue])));
+        let queue = queue_of(&name, &json!({"kind": "NO_LIMIT"}));
+        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
     }
 );
 
@@ -1537,8 +1537,8 @@ rule_case!(
     a_served_queue_with_a_cap_of_zero_is_value_out_of_bound,
     ValueOutOfBound,
     |f| {
-        let queue = queue_of("capped", json!({"kind": "TASKS", "tasks": 0}));
-        patch(&mut f, &["claim", "queues"], custom_queues(json!([queue])));
+        let queue = queue_of("capped", &json!({"kind": "TASKS", "tasks": 0}));
+        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
     }
 );
 

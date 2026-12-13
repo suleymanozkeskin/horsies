@@ -676,6 +676,60 @@ mod tests {
         );
     }
 
+    /// A graph version has no observed and no sent runs: a definition that
+    /// lists them is refused where it becomes a declaration, so the registry
+    /// never meets that state. A durable function keeps its lists.
+    #[test]
+    fn a_graph_that_lists_observed_or_sent_runs_is_refused_and_a_durable_function_keeps_them() {
+        let graph = || {
+            WorkflowDefinitionDecl::graph(
+                "orders.graph",
+                WorkflowVersionNumber::new(1).unwrap(),
+                ExecutionMode::SharedAsync,
+                "default",
+                workflow_retention(),
+                crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
+            )
+        };
+        let mut observing = graph();
+        observing
+            .observed_definitions
+            .push(WaitTarget::Task("t".to_owned()));
+        assert_eq!(
+            observing.validate(),
+            Err(WorkflowDefinitionError::RunListsOnGraphWorkflow)
+        );
+        let mut sending = graph();
+        sending
+            .sent_definitions
+            .push(WaitTarget::Workflow("w".to_owned()));
+        assert_eq!(
+            sending.to_workflow_version_declaration(),
+            Err(WorkflowDefinitionError::RunListsOnGraphWorkflow)
+        );
+        assert_eq!(graph().validate(), Ok(()));
+
+        let mut durable = WorkflowDefinitionDecl::durable_function(
+            "orders.durable",
+            WorkflowVersionNumber::new(1).unwrap(),
+            ExecutionMode::SharedAsync,
+            "default",
+            workflow_retention(),
+            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
+            7,
+        );
+        durable
+            .observed_definitions
+            .push(WaitTarget::Task("t".to_owned()));
+        let declared = durable.to_workflow_version_declaration().unwrap();
+        assert_eq!(
+            declared.observed_definitions(),
+            [WaitTarget::Task("t".to_owned())]
+        );
+    }
+
     /// The core has no segment limit of its own: a durable function
     /// declaration without one is refused, a limit outside `1..=10,000` is
     /// refused, and the declaration keeps the limit that its caller gives.

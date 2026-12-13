@@ -884,7 +884,12 @@ async fn a_signal_to_a_run_that_never_starts_is_refused_at_apply_as_run_not_foun
                     );
                     break;
                 }
-                other => panic!("the answer of the held signal: {other:?}"),
+                other @ (CallAnswerOutcome::Applied(_)
+                | CallAnswerOutcome::NotCommittedYet
+                | CallAnswerOutcome::NotCommitted
+                | CallAnswerOutcome::OutcomeUnknowable(_)) => {
+                    panic!("the answer of the held signal: {other:?}")
+                }
             }
             assert!(
                 started.elapsed() < RELAY_WAIT_BOUND,

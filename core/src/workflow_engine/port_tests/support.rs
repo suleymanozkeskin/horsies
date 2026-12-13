@@ -460,11 +460,11 @@ fn registration_request(
         .tasks
         .into_iter()
         .map(|(name, run_limit)| TaskDeclaration {
-            name: name,
+            name,
             placement: TaskPlacement::Queued {
                 queue_name: "default".to_owned(),
                 execution_mode: ExecutionMode::SharedAsync,
-                run_limit: run_limit,
+                run_limit,
             },
             options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
             published_value_names: Vec::new(),
@@ -474,7 +474,7 @@ fn registration_request(
         cfg.database_step_tasks
             .into_iter()
             .map(|name| TaskDeclaration {
-                name: name,
+                name,
                 placement: TaskPlacement::DatabaseStep,
                 options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
                 published_value_names: Vec::new(),

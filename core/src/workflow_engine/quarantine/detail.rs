@@ -746,10 +746,6 @@ const fn sent_call_words(call: SentCall) -> &'static str {
 
 /// The event code of a deploy code: its position in the catalog order of
 /// `DeployCode`, written out so that a new code changes no older number. Pure.
-#[expect(
-    clippy::too_many_lines,
-    reason = "a table with one arm for each member of the deploy catalog"
-)]
 pub const fn deploy_code_number(code: DeployCode) -> u8 {
     match code {
         DeployCode::DatabaseServerDiskFull => 1,
