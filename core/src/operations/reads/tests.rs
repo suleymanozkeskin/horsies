@@ -11,12 +11,15 @@
 )]
 
 mod conversions;
+mod history_of_a_run;
 mod pages;
 mod reads_of_a_task;
 mod reads_of_a_workflow;
 mod refusal_sets;
 mod support;
 mod task_values;
+mod typed_task_facts;
+mod typed_workflow_facts;
 mod waits_of_a_task;
 mod waits_of_a_workflow;
 mod workflow_world;
