@@ -2336,4 +2336,85 @@ mod pure_tests {
         assert_eq!(budget_within(None, Duration::from_micros(900)), None);
         assert_eq!(budget_within(Some(Duration::ZERO), wake_up_left), None);
     }
+    fn driver_failure(sqlstate: SqlStateOf) -> CallerTxError {
+        CallerTxError::Driver {
+            sqlstate,
+            message: "the driver failed".to_owned(),
+        }
+    }
+
+    fn sqlstate(text: &str) -> SqlStateOf {
+        SqlStateOf::Database(
+            crate::core::history::rerun::SqlStateCode::parse(text).expect("a SQLSTATE"),
+        )
+    }
+
+    fn caller_end(error: CallerTxError, bound: StepBound) -> BodyEnd {
+        classify_body_end(
+            run(
+                Err(DatabaseStepBodyError::CallerStatement(error)),
+                WatchdogFire::NotFired,
+            ),
+            bound,
+            false,
+        )
+    }
+
+    #[test]
+    fn a_caller_statement_refused_at_a_time_bound_ends_by_the_bound_of_the_step() {
+        for text in ["57014", "55P03"] {
+            assert_eq!(
+                failed_code(&caller_end(
+                    driver_failure(sqlstate(text)),
+                    StepBound::StepTimeout
+                )),
+                Some((
+                    BuiltInCode::TaskTimeout.as_str(),
+                    SeatEndCode::TimeLimitAloneInOwnCode
+                )),
+                "{text}"
+            );
+            assert!(
+                matches!(
+                    caller_end(driver_failure(sqlstate(text)), StepBound::WakeUpLimit),
+                    BodyEnd::StoppedByWakeUp { .. }
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_caller_statement_that_lost_its_transaction_loses_the_step_transaction() {
+        for sqlstate_of in [
+            SqlStateOf::ConnectionLost,
+            sqlstate("40001"),
+            sqlstate("08006"),
+        ] {
+            assert!(
+                matches!(
+                    caller_end(driver_failure(sqlstate_of), StepBound::StepTimeout),
+                    BodyEnd::TransactionLost(_)
+                ),
+                "{sqlstate_of:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_caller_statement_that_the_server_refused_for_its_own_cause_is_the_body_error() {
+        let end = caller_end(driver_failure(sqlstate("23505")), StepBound::StepTimeout);
+        assert_eq!(
+            failed_code(&end),
+            Some((
+                BuiltInCode::UnhandledException.as_str(),
+                SeatEndCode::BodyEnded
+            ))
+        );
+        let end = caller_end(
+            driver_failure(SqlStateOf::NotADatabaseError),
+            StepBound::StepTimeout,
+        );
+        assert!(matches!(end, BodyEnd::Failed(_)));
+    }
 }
