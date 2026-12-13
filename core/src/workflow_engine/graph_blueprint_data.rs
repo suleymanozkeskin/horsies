@@ -160,6 +160,10 @@ struct EdgeData {
 /// A join rule.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the variant names are the names of the join rules in the data form"
+)]
 enum JoinData {
     AllOf,
     AnyOf,

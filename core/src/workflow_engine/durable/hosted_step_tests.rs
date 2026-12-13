@@ -162,10 +162,10 @@ async fn run_with(
 }
 
 fn answered_step(reply: ContextReply) -> DurableStepOutcome {
-    match reply {
-        ContextReply::Answer(ContextAnswer::StepOutcome(outcome)) => outcome,
-        other => panic!("the step call should answer its outcome, got {other:?}"),
-    }
+    let ContextReply::Answer(ContextAnswer::StepOutcome(outcome)) = reply else {
+        panic!("the step call should answer its outcome, got {reply:?}");
+    };
+    outcome
 }
 
 async fn count_rows(fx: &DurableFixture, sql: &str) -> i64 {
@@ -385,7 +385,9 @@ fn database_body(script: &Arc<HostScript>) -> impl DurableBody {
                     error_message: None,
                     error_data: None,
                 }),
-                other => panic!("the database step ended as {other:?}"),
+                ended @ (DurableStepOutcome::Cancelled | DurableStepOutcome::Released) => {
+                    panic!("the database step ended as {ended:?}")
+                }
             }
         })
     }

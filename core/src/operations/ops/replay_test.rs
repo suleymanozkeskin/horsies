@@ -225,9 +225,8 @@ enum RunFinding {
 
 /// Replays `run` over the body that `code` registers for its version.
 async fn replay_one(code: &AppCode, mut inputs: DryReplayInputs<'_>, run: &LiveRun) -> RunFinding {
-    let key = match code_key_of(run) {
-        Some(key) => key,
-        None => return no_body(),
+    let Some(key) = code_key_of(run) else {
+        return no_body();
     };
     let Some(durable) = code.workflows().durable_code(&key) else {
         return no_body();

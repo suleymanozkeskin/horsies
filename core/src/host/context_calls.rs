@@ -333,20 +333,16 @@ impl DurableContextHandle {
     /// A `StepStatement` call does not take the latch: its statement runs on
     /// the transaction of the `RunDatabaseStep` call that is in flight.
     pub async fn dispatch_wire(&self, call: ContextCall) -> ContextReply {
-        match call {
-            ContextCall::StepStatement { tx, statement } => {
-                ContextReply::Answer(ContextAnswer::StepStatement(
-                    self.services().open_step.run_statement(tx, statement).await,
-                ))
-            }
-            call => {
-                let services = self.services();
-                reply_of(
-                    self.run_call(move |context| execute(context, call, services))
-                        .await,
-                )
-            }
+        if let ContextCall::StepStatement { tx, statement } = call {
+            return ContextReply::Answer(ContextAnswer::StepStatement(
+                self.services().open_step.run_statement(tx, statement).await,
+            ));
         }
+        let services = self.services();
+        reply_of(
+            self.run_call(move |context| execute(context, call, services))
+                .await,
+        )
     }
 
     /// Runs the registered task body `task_name` as an inline step.

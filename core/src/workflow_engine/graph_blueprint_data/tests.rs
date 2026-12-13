@@ -1,5 +1,10 @@
 //! Tests of the parse of graph blueprint data.
 
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "the builders of test documents take the parts that json! gives them, by value"
+)]
+
 use chrono::TimeZone;
 use serde_json::{json, Value};
 
@@ -126,17 +131,8 @@ fn refused_at(value: &Value) -> (String, String) {
     }
 }
 
-/// A text that holds every node kind, join rule, binding, hook target and
-/// timer target parses to the blueprint that its facts name, and the
-/// blueprint passes the validation of the build.
-#[test]
-fn every_node_kind_parses_to_its_blueprint() {
-    let blueprint = parse(&every_kind()).expect("the text parses");
-    assert_eq!(blueprint.nodes.len(), 5);
-
-    let GraphNodeKind::Task(task) = &blueprint.nodes[0].kind else {
-        panic!("node 0 is a task");
-    };
+/// The facts of the task node of `every_kind`.
+fn assert_task_node(task: &GraphTaskNodeSpec) {
     assert_eq!(task.task_name, "fetch");
     assert_eq!(task.queue_override.as_deref(), Some("bulk"));
     assert_eq!(task.priority_override, Some(7));
@@ -165,6 +161,20 @@ fn every_node_kind_parses_to_its_blueprint() {
             },
         ]
     );
+}
+
+/// A text that holds every node kind, join rule, binding, hook target and
+/// timer target parses to the blueprint that its facts name, and the
+/// blueprint passes the validation of the build.
+#[test]
+fn every_node_kind_parses_to_its_blueprint() {
+    let blueprint = parse(&every_kind()).expect("the text parses");
+    assert_eq!(blueprint.nodes.len(), 5);
+
+    let GraphNodeKind::Task(task) = &blueprint.nodes[0].kind else {
+        panic!("node 0 is a task");
+    };
+    assert_task_node(task);
 
     assert_eq!(
         blueprint.nodes[1].kind,
