@@ -348,6 +348,27 @@ fn check_stored_len(
     Ok(())
 }
 
+/// The error of a codec call that panicked with `payload`.
+///
+/// A [`HorsiesDefect`] payload is no refusal of the codec: it is a defect of
+/// the core or of the host (for example `HostCallbackTimedOut`), so it goes on
+/// unwinding to the supervisor of the thread that runs the call.
+fn codec_panic(
+    payload: Box<dyn std::any::Any + Send>,
+    role: CodecRole,
+    root: Uuid,
+    operation: CodecOperation,
+) -> ValueCodecError {
+    if payload.is::<crate::refusal::HorsiesDefect>() {
+        std::panic::resume_unwind(payload);
+    }
+    ValueCodecError::CodecPanicked {
+        role,
+        root,
+        operation,
+    }
+}
+
 /// Encode `plain` canonical bytes into the stored 1-byte-header wire form.
 ///
 /// - When `codec` is `None` (or [`NoValueCodec`]), prepends
@@ -404,10 +425,8 @@ pub fn encode_stored_bytes(
         }
         Some(custom) => {
             let encoded = catch_unwind(AssertUnwindSafe(|| custom.encode(plain, context)))
-                .map_err(|_| ValueCodecError::CodecPanicked {
-                    role: context.role,
-                    root: context.root,
-                    operation: CodecOperation::Encode,
+                .map_err(|payload| {
+                    codec_panic(payload, context.role, context.root, CodecOperation::Encode)
                 })?;
             (CODEC_HEADER_CUSTOM, encoded)
         }
@@ -449,14 +468,9 @@ pub fn decode_stored_bytes(
                     root: context.root,
                 });
             };
-            let decoded =
-                catch_unwind(AssertUnwindSafe(|| custom.decode(body, context))).map_err(|_| {
-                    ValueCodecError::CodecPanicked {
-                        role: context.role,
-                        root: context.root,
-                        operation: CodecOperation::Decode,
-                    }
-                })?;
+            let decoded = catch_unwind(AssertUnwindSafe(|| custom.decode(body, context))).map_err(
+                |payload| codec_panic(payload, context.role, context.root, CodecOperation::Decode),
+            )?;
             match decoded {
                 Some(plain) => Ok(plain),
                 None => Err(ValueCodecError::Erased(ValueErased {
