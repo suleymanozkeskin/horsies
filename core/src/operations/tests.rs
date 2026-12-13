@@ -132,11 +132,7 @@ impl CoreOperation for ScriptedOp {
     }
 }
 
-impl NoWaitOperation for ScriptedOp {
-    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
-        crate::operations::RelayForm::BuiltFromRequest
-    }
-}
+impl NoWaitOperation for ScriptedOp {}
 
 /// The hooks of a scripted test runtime.
 #[derive(Default)]
@@ -505,7 +501,7 @@ async fn an_attempt_runs_a_no_wait_operation_with_its_own_fence_as_the_origin() 
     );
     let op = ScriptedOp::new(Script::Answers(9));
     let modes = Arc::clone(&op.modes);
-    assert_eq!(attempt.run(op).await, Ok(9));
+    assert_eq!(attempt.run_here(op).await, Ok(9));
     assert_eq!(
         *modes.lock().unwrap_or_else(PoisonError::into_inner),
         vec![CallMode {
@@ -529,7 +525,7 @@ async fn an_attempt_answers_the_refusals_of_a_no_wait_operation_as_values() {
         FaultSeam::Production,
     );
     let refusal = attempt
-        .run(ScriptedOp::new(Script::Refuses(RefusalKind::KeyConflict {
+        .run_here(ScriptedOp::new(Script::Refuses(RefusalKind::KeyConflict {
             existing: run_id(),
         })))
         .await

@@ -60,26 +60,25 @@ pub trait CoreOperation: sealed::Sealed + Send + Sized + 'static {
 /// An operation that waits for nothing: the operations of `attempt.app` and
 /// the attempt writes. Only these run through an
 /// [`AttemptHandle`](crate::client::AttemptHandle).
-pub trait NoWaitOperation: CoreOperation {
+pub trait NoWaitOperation: CoreOperation {}
+
+/// An operation that only an attempt has (`attempt.output.write`,
+/// `attempt.publish`, `attempt.read_published`). Its value is its own
+/// request: on an attempt of a task child, the value crosses the relay as
+/// that request. Sealed: only the core implements it.
+pub trait AttemptOwnOperation: NoWaitOperation {
     /// How this value reaches the worker parent when the attempt that runs it
     /// is in a task child. It only describes the value: it sends nothing.
-    fn relay_form(&self) -> RelayForm<Self::Answer>;
+    fn relayed_call(&self) -> RelayedCall<Self::Answer>;
 }
 
-/// How a no-wait operation value travels over the attempt relay.
-pub enum RelayForm<A> {
-    /// The value is its own request: `call` is its wire form, and `read`
-    /// reads its answer, or its refusal, from the reply of the parent.
-    OwnRequest {
-        call: WireCall,
-        read: RelayAnswerReader<A>,
-    },
-    /// The value was built from a request that it no longer holds (a send, a
-    /// start, a command, a read that the core reads no answer of over the
-    /// relay). Its request travels in its wire form
-    /// ([`AttemptHandle::run_wire`](crate::client::AttemptHandle::run_wire)):
-    /// the value itself cannot.
-    BuiltFromRequest,
+/// A call of an attempt over the relay: its wire form, and the reader of its
+/// reply.
+pub struct RelayedCall<A> {
+    /// The wire form of the request.
+    pub call: WireCall,
+    /// Reads the answer, or the refusal, from the reply of the parent.
+    pub read: RelayAnswerReader<A>,
 }
 
 /// Reads the answer of a relayed call from the reply of the worker parent.

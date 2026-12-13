@@ -1,0 +1,130 @@
+//! The reader of the refusal record is the inverse of its writer, for every
+//! class of the closed set.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use serde_json::json;
+
+use super::*;
+use crate::broker::client_family::ClientFamily;
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::operations::wire::refusal_record::refusal_record;
+use crate::refusal::tests::one_of_each_domain_class;
+use crate::refusal::{RunId, TaskRunId};
+
+fn subject() -> RefusalSubject {
+    RefusalSubject {
+        call: CallName::Send,
+        target: SubjectTarget::Run(RunId::Task(TaskRunId::new(uuid::Uuid::from_u128(7)))),
+    }
+}
+
+fn the_three_classes_of_the_call_and_the_database() -> Vec<(&'static str, RefusalKind)> {
+    vec![
+        (
+            "TRANSIENT",
+            RefusalKind::Transient(TransientCode::DatabaseStatementTimedOut),
+        ),
+        (
+            "DEPLOY",
+            RefusalKind::Deploy(DeployCode::DatabaseSchemaObjectMissing),
+        ),
+        (
+            "INVALID_CALL",
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::CountOutOfRange,
+                field: CallField::MaxWait,
+            },
+        ),
+    ]
+}
+
+/// Every class of the closed set, written in the argument texts of each client
+/// family, reads back as the refusal that was written.
+#[test]
+fn the_record_of_every_class_reads_back_as_the_refusal_that_wrote_it() {
+    let kinds: Vec<(&str, RefusalKind)> = [
+        the_three_classes_of_the_call_and_the_database(),
+        one_of_each_domain_class(),
+    ]
+    .concat();
+    for (code, kind) in kinds {
+        for family in [
+            ClientFamily::Python,
+            ClientFamily::Rust,
+            ClientFamily::TypeScript,
+        ] {
+            let refusal = Refusal::new(kind.clone(), subject(), RefusalDetail::new("the detail"));
+            let record = refusal_record(&refusal, family);
+            assert_eq!(
+                read_refusal(&record),
+                Ok(refusal),
+                "{code} in the texts of {family:?}"
+            );
+        }
+    }
+}
+
+/// A subject with no target and a subject that names a registered name read
+/// back as they were written.
+#[test]
+fn a_subject_with_no_target_and_a_subject_with_a_named_target_read_back() {
+    let named = RefusalSubject {
+        call: CallName::Send,
+        target: SubjectTarget::Named(NamedTarget {
+            kind: NameKind::Queue,
+            name: RegisteredName::new("billing".to_owned()).expect("a name"),
+        }),
+    };
+    for subject in [
+        RefusalSubject {
+            call: CallName::Start,
+            target: SubjectTarget::NoTarget,
+        },
+        named,
+    ] {
+        let refusal = Refusal::new(
+            RefusalKind::RunNotFound,
+            subject,
+            RefusalDetail::new("the detail"),
+        );
+        let record = refusal_record(&refusal, ClientFamily::Rust);
+        assert_eq!(read_refusal(&record), Ok(refusal));
+    }
+}
+
+/// A class that the closed set does not have is a shape failure at the class.
+#[test]
+fn a_class_outside_the_closed_set_is_unreadable() {
+    let refusal = Refusal::new(
+        RefusalKind::RunNotFound,
+        subject(),
+        RefusalDetail::new("the detail"),
+    );
+    let mut record = refusal_record(&refusal, ClientFamily::Rust);
+    record["class"] = json!("NoSuchClass");
+    let Err(RefusalRecordUnreadable::Shape(shape)) = read_refusal(&record) else {
+        panic!("a class of no variant is a shape failure");
+    };
+    assert_eq!(shape.cause, ShapeCause::VariantUnknown);
+    assert!(shape.path.ends_with(".class"), "{}", shape.path);
+}
+
+/// A record that lacks a member that every record has is a shape failure
+/// that names the member.
+#[test]
+fn a_record_without_its_detail_is_unreadable() {
+    let record = json!({"class": "RunNotFound", "subject": {"call": "SEND", "target": null}});
+    let Err(RefusalRecordUnreadable::Shape(shape)) = read_refusal(&record) else {
+        panic!("a missing member is a shape failure");
+    };
+    assert_eq!(shape.cause, ShapeCause::MemberMissing);
+    assert!(shape.path.ends_with(".detail"), "{}", shape.path);
+}

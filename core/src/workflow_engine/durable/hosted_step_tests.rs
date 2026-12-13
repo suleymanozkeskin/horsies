@@ -88,7 +88,7 @@ impl AsyncTaskFn for InlineBody {
 
             let item = TaskSendItem::new(SENT_TASK, self.task_class, b"{}".to_vec());
             let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("prepared");
-            let sent = attempt.run(send).await;
+            let sent = attempt.run_here(send).await;
             *self.seen.send_committed.lock().expect("lock") = Some(sent.is_ok());
 
             let cancel_own = NoWait(CancelTaskRun {
@@ -98,7 +98,7 @@ impl AsyncTaskFn for InlineBody {
                 reason: OperatorReason::new("a test".to_owned()).expect("a reason"),
             });
             let refused = attempt
-                .run(cancel_own)
+                .run_here(cancel_own)
                 .await
                 .expect_err("the step's own task run is refused");
             *self.seen.own_run_command.lock().expect("lock") = Some(refused.kind);

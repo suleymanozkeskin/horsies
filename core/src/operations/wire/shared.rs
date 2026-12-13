@@ -37,7 +37,7 @@ use crate::refusal::{
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
-use crate::{wire_answer, wire_choice, wire_union};
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_union};
 
 /// The largest value of a stored `smallint` column (a registry id of a
 /// retention class, a workflow version).
@@ -100,10 +100,10 @@ wire_choice!(CommandEffect {
     CommandEffect::AlreadyInTargetState => "ALREADY_IN_TARGET_STATE",
 });
 
-wire_answer!(CommandApplied {
+wire_answer_rw!(CommandApplied {
     applied_at: DateTime<Utc> = |answer| answer.applied_at,
     effect: CommandEffect = |answer| answer.effect,
-});
+} reads CommandApplied { applied_at, effect });
 
 /// Raises the defect of an answer whose text form cannot be written: every
 /// text form that the core reads back from its own rows fits its bound.

@@ -65,7 +65,7 @@ fn wire_values<E: CodeEnum>() -> Vec<&'static str> {
     E::VARIANTS.iter().map(CodeEnum::wire_value).collect()
 }
 
-type ClassSample = (&'static str, RefusalKind);
+pub(crate) type ClassSample = (&'static str, RefusalKind);
 
 /// Domain and recovery classes 1 to 14 of v9, with their codes.
 fn domain_classes_1() -> Vec<ClassSample> {
@@ -317,7 +317,7 @@ fn domain_classes_4() -> Vec<ClassSample> {
 }
 
 /// One value of each of the 55 domain and recovery classes, with its v9 code.
-fn one_of_each_domain_class() -> Vec<ClassSample> {
+pub(crate) fn one_of_each_domain_class() -> Vec<ClassSample> {
     [
         domain_classes_1(),
         domain_classes_2(),

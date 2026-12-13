@@ -193,7 +193,7 @@ pub(crate) fn read_request<R: ReadWire>(
 }
 
 /// The refusal of a build failure.
-fn refusal_of_build(
+pub(crate) fn refusal_of_build(
     call: CallName,
     failure: BuildFailure,
     allowed: &[crate::refusal::RefusalCode],

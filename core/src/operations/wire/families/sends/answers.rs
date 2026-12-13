@@ -37,7 +37,7 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };
-use crate::{wire_answer, wire_union};
+use crate::{wire_answer, wire_answer_rw, wire_union, wire_union_rw};
 
 /// The lowest `integer` (`int4`) of PostgreSQL, a JSON integer.
 pub(crate) const INT4_LOWEST: i64 = i32::MIN as i64;
@@ -85,6 +85,19 @@ macro_rules! unit_union {
                 serde_json::json!({ "kind": tag })
             }
         }
+
+        impl $crate::operations::wire::read::ReadWire for $ty {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                from.only_members(&["kind"])?;
+                let kind = from.member("kind")?;
+                match kind.text()? {
+                    $( $tag => Ok($variant), )+
+                    _ => Err(kind.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)),
+                }
+            }
+        }
     };
 }
 
@@ -117,56 +130,105 @@ pub(crate) fn stored_end(code: Option<i16>) -> Option<RunEndKind> {
     })
 }
 
-wire_union!(SendLimitDisposition, "kind", {
-    SendLimitDisposition::Unlimited => "unlimited" {},
+/// The `integer` (`int4`) that a bounded wire integer holds. The reader of
+/// the wire type checked the bound, so a value outside `i32` is a defect.
+pub(crate) fn int4_of<const MIN: i64, const MAX: i64>(value: Int<MIN, MAX>) -> i32 {
+    match i32::try_from(value.0) {
+        Ok(narrow) => narrow,
+        Err(_) => raise_unreadable(),
+    }
+}
+
+/// The `smallint` (`int2`) that a bounded wire integer holds.
+pub(crate) fn int2_of<const MIN: i64, const MAX: i64>(value: Int<MIN, MAX>) -> i16 {
+    match i16::try_from(value.0) {
+        Ok(narrow) => narrow,
+        Err(_) => raise_unreadable(),
+    }
+}
+
+/// Raises the defect of a bounded wire integer that does not fit its column.
+fn raise_unreadable() -> ! {
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::Dispatch),
+        cause: DefectCause::ContractBroken {
+            what: ContractDefect::RelayedReplyUnreadable,
+        },
+    }
+    .raise()
+}
+
+/// The stored code of an end kind of a replayed item.
+fn end_code_of(end: Option<RunEndKind>) -> Option<i16> {
+    end.map(RunEndKind::to_db_code)
+}
+
+wire_union_rw!(SendLimitDisposition, "kind", {
+    SendLimitDisposition::Unlimited => "unlimited" {} => SendLimitDisposition::Unlimited,
     SendLimitDisposition::HoldsPlace { run_limit_id, may_run_from } => "holds_place" {
         run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
         may_run_from: DateTime<Utc> = *may_run_from,
-    },
+    } => SendLimitDisposition::HoldsPlace { run_limit_id: int4_of(run_limit_id), may_run_from },
     SendLimitDisposition::WaitingForPlace { run_limit_id, wait_seq } => "waiting_for_place" {
         run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
         wait_seq: Int8 = Decimal(*wait_seq),
+    } => SendLimitDisposition::WaitingForPlace {
+        run_limit_id: int4_of(run_limit_id),
+        wait_seq: wait_seq.0,
     },
     SendLimitDisposition::ArrivesWhenDue { run_limit_id, arrives_at } => "arrives_when_due" {
         run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
         arrives_at: DateTime<Utc> = *arrives_at,
-    },
+    } => SendLimitDisposition::ArrivesWhenDue { run_limit_id: int4_of(run_limit_id), arrives_at },
 });
 
-wire_union!(StartLimitDisposition, "kind", {
-    StartLimitDisposition::Unlimited => "unlimited" {},
+wire_union_rw!(StartLimitDisposition, "kind", {
+    StartLimitDisposition::Unlimited => "unlimited" {} => StartLimitDisposition::Unlimited,
     StartLimitDisposition::HoldsPlace { run_limit_id, may_run_from } => "holds_place" {
         run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
         may_run_from: DateTime<Utc> = *may_run_from,
-    },
+    } => StartLimitDisposition::HoldsPlace { run_limit_id: int4_of(run_limit_id), may_run_from },
     StartLimitDisposition::WaitingForPlace { run_limit_id, wait_seq } => "waiting_for_place" {
         run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
         wait_seq: Int8 = Decimal(*wait_seq),
+    } => StartLimitDisposition::WaitingForPlace {
+        run_limit_id: int4_of(run_limit_id),
+        wait_seq: wait_seq.0,
     },
     StartLimitDisposition::ArrivesWhenDue { run_limit_id, arrives_at } => "arrives_when_due" {
         run_limit_id: Int4 = Int(i64::from(*run_limit_id)),
         arrives_at: DateTime<Utc> = *arrives_at,
-    },
+    } => StartLimitDisposition::ArrivesWhenDue { run_limit_id: int4_of(run_limit_id), arrives_at },
 });
 
-wire_union!(SendItemOutcome, "kind", {
+wire_union_rw!(SendItemOutcome, "kind", {
     SendItemOutcome::Sent { task_run_id, due_at, deadline, route_id, limit } => "sent" {
         run: TaskRunId = TaskRunId::new(*task_run_id),
         due_at: DateTime<Utc> = *due_at,
         deadline: Option<DateTime<Utc>> = *deadline,
         route_id: Int4 = Int(i64::from(*route_id)),
         limit: SendLimitDisposition = *limit,
+    } => SendItemOutcome::Sent {
+        task_run_id: run.uuid(),
+        due_at,
+        deadline,
+        route_id: int4_of(route_id),
+        limit,
     },
     SendItemOutcome::Replayed { task_run_id, end_kind, kept_until } => "replayed" {
         run: TaskRunId = TaskRunId::new(*task_run_id),
         end: Option<RunEndKind> = stored_end(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
+    } => SendItemOutcome::Replayed {
+        task_run_id: run.uuid(),
+        end_kind: end_code_of(end),
+        kept_until,
     },
 });
 
-wire_answer!(SendTaskAnswer {
+wire_answer_rw!(SendTaskAnswer {
     item: SendItemOutcome = |answer| answer.item.clone(),
-});
+} reads SendTaskAnswer { item });
 
 wire_answer!(SendTaskBatchAnswer {
     items: Items<SendItemOutcome, BATCH_ITEM_MAXIMUM> = |answer| Items(answer.items.clone()),
@@ -177,7 +239,7 @@ unit_union!(WorkflowForm, {
     WorkflowForm::DurableFunction => "durable_function",
 });
 
-wire_union!(StartWorkflowItemOutcome, "kind", {
+wire_union_rw!(StartWorkflowItemOutcome, "kind", {
     StartWorkflowItemOutcome::Started {
         workflow_run_id, workflow_version_id, version, form, due_at, deadline, route_id, limit,
     } => "started" {
@@ -189,17 +251,30 @@ wire_union!(StartWorkflowItemOutcome, "kind", {
         deadline: Option<DateTime<Utc>> = *deadline,
         route_id: Int4 = Int(i64::from(*route_id)),
         limit: StartLimitDisposition = *limit,
+    } => StartWorkflowItemOutcome::Started {
+        workflow_run_id: run.uuid(),
+        workflow_version_id: int4_of(workflow_version_id),
+        version: int2_of(version),
+        form,
+        due_at,
+        deadline,
+        route_id: int4_of(route_id),
+        limit,
     },
     StartWorkflowItemOutcome::Replayed { workflow_run_id, end_kind, kept_until } => "replayed" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         end: Option<RunEndKind> = stored_end(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
+    } => StartWorkflowItemOutcome::Replayed {
+        workflow_run_id: run.uuid(),
+        end_kind: end_code_of(end),
+        kept_until,
     },
 });
 
-wire_answer!(StartWorkflowAnswer {
+wire_answer_rw!(StartWorkflowAnswer {
     item: StartWorkflowItemOutcome = |answer| answer.item.clone(),
-});
+} reads StartWorkflowAnswer { item });
 
 wire_answer!(StartWorkflowBatchAnswer {
     items: Items<StartWorkflowItemOutcome, BATCH_ITEM_MAXIMUM> =
@@ -212,10 +287,10 @@ unit_union!(CopyOutcome, {
     CopyOutcome::RepeatCommittedIt => "repeat_committed_it",
 });
 
-wire_answer!(Answered<StartWorkflowAnswer> {
+wire_answer_rw!(Answered<StartWorkflowAnswer> {
     answer: StartWorkflowAnswer = |answered| answered.answer.clone(),
     copy: CopyOutcome = |answered| answered.copy,
-});
+} reads Answered { answer, copy });
 
 wire_answer!(Answered<StartWorkflowBatchAnswer> {
     answer: StartWorkflowBatchAnswer = |answered| answered.answer.clone(),

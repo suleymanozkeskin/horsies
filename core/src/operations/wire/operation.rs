@@ -105,6 +105,16 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     }
 }
 
+/// An operation of `attempt.app` that has a typed entry
+/// ([`AttemptHandle::run_app`]): it waits for nothing
+/// ([`WireOperation::run_in_attempt`] runs it), and its answer reads back from
+/// the wire form that its writer gives. The one list of these operations is
+/// `attempt_app_operations!`.
+pub trait AttemptAppOperation:
+    WireOperation<Answer: crate::operations::wire::read::ReadWire>
+{
+}
+
 /// The future of an operation that runs as an attempt.
 pub type AttemptRunFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal>> + Send + 'a>>;
 

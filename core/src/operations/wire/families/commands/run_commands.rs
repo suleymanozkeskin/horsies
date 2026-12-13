@@ -33,7 +33,7 @@ use crate::operations::wire::operation::{
 use crate::operations::{CoreOperation, NoWaitOperation};
 use crate::refusal::{CallField, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
-use crate::{wire_answer, wire_request};
+use crate::{wire_answer_rw, wire_request};
 
 /// Each run command has its `attempt.app` form.
 const _: fn() = || {
@@ -125,16 +125,16 @@ wire_request!(MoveToVersionArgs {
     reason: OperatorReason => CallField::Reason,
 });
 
-wire_answer!(EndRequestRecorded {
+wire_answer_rw!(EndRequestRecorded {
     window_ends_at: DateTime<Utc> = |answer| answer.window_ends_at,
     earlier_request_kept: bool = |answer| answer.earlier_request_kept,
     effect: CommandEffect = |answer| answer.effect,
-});
+} reads EndRequestRecorded { window_ends_at, earlier_request_kept, effect });
 
-wire_answer!(VersionMoveRecorded {
+wire_answer_rw!(VersionMoveRecorded {
     version: VersionNumber = |answer| answer.version,
     effect: CommandEffect = |answer| answer.effect,
-});
+} reads VersionMoveRecorded { version, effect });
 
 /// The facts of a command of `O` on the workflow run `run`, with a new
 /// command id.

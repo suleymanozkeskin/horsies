@@ -1,11 +1,12 @@
-//! The reader of the refusal record of an attempt call: the inverse of
+//! The reader of the refusal record of a call: the inverse of
 //! [`refusal_record`](crate::operations::wire::refusal_record::refusal_record)
-//! for the classes that the attempt operations answer (`attempt.output.write`,
-//! `attempt.publish`, `attempt.read_published`).
+//! for every class of [`RefusalKind`].
 //!
 //! A typed body in a task child reads the record that the worker parent wrote
-//! for a refusal. A class that no attempt operation answers is not read: the
-//! parent never writes one for these calls, so it is a defect of the relay.
+//! for a refusal of an attempt call (`attempt.output.write`,
+//! `attempt.publish`, `attempt.read_published`, and the operations of
+//! `attempt.app`). The reader covers every class, so a refusal of any
+//! operation reads back as the refusal that the parent made.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,139 +17,436 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
-use uuid::Uuid;
 
-use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
-use crate::operations::CallName;
-use crate::refusal::{
-    CallField, Refusal, RefusalDetail, RefusalKind, RefusalSubject, RunId, SubjectTarget,
-    TaskRunId, WorkflowRunId,
+use crate::broker::repeat::FeedPositionText;
+use crate::catalog::{
+    CodeEnum, DeployCode, InvalidCallCode, RunEndKind, TaskRunStateCode, TransientCode,
+    WorkflowRunStateCode,
 };
+use crate::operations::wire::read::{
+    ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
+};
+use crate::operations::{CallName, LostCallRecord, LostCallText};
+use crate::refusal::{
+    ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
+    CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalDetail,
+    RefusalKind, RefusalSubject, RegisteredName, RunId, RunKey, RunStateCode, RunsToReconcile,
+    SubjectTarget, WorkflowRunId,
+};
+use crate::workflow_engine::quarantine::QuarantineId;
 
-/// Why a refusal record is not the record of an attempt call.
+/// Why a refusal record is not the record of a refusal.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RefusalRecordUnreadable {
-    /// The record is no JSON object, or lacks a member that every record has.
-    #[error("the refusal record has no member `{member}`")]
-    MemberMissing { member: &'static str },
-    /// The class is not one that an attempt operation answers.
-    #[error("the refusal class `{class}` is not an answer of an attempt call")]
-    ClassOutsideAttemptCalls { class: String },
-    /// A code, a call name or an argument name that the catalog does not have.
-    #[error("the refusal record names `{text}`, which the catalog of `{catalog}` does not have")]
-    NameUnknown { catalog: &'static str, text: String },
-    /// A target that no attempt operation names.
-    #[error("the refusal record has a target that no attempt call names")]
-    TargetUnreadable,
+    /// The record has not the shape that the writer gives.
+    #[error("the refusal record has not its shape at {}: {}", .0.path, .0.cause.words())]
+    Shape(ShapeRefused),
+    /// A member is outside the bound of its type (a list or a text too long).
+    #[error("the refusal record holds a value outside its bound: {detail}")]
+    BoundBroken { detail: String },
 }
 
-fn text_of<'a>(
-    record: &'a Value,
-    member: &'static str,
-) -> Result<&'a str, RefusalRecordUnreadable> {
-    record
-        .get(member)
-        .and_then(Value::as_str)
-        .ok_or(RefusalRecordUnreadable::MemberMissing { member })
-}
-
-fn target_of(record: &Value) -> Result<SubjectTarget, RefusalRecordUnreadable> {
-    let subject = record
-        .get("subject")
-        .ok_or(RefusalRecordUnreadable::MemberMissing { member: "subject" })?;
-    match subject.get("target") {
-        None | Some(Value::Null) => Ok(SubjectTarget::NoTarget),
-        Some(target) => run_target(target),
+impl From<ReadFailure> for RefusalRecordUnreadable {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Shape(shape) => Self::Shape(shape),
+            ReadFailure::Value(refused) => Self::BoundBroken {
+                detail: refused.detail,
+            },
+        }
     }
 }
 
-/// The run that `{"kind": "run", "run": {"kind": "task", "id": ...}}` names.
-fn run_target(target: &Value) -> Result<SubjectTarget, RefusalRecordUnreadable> {
-    let unreadable = || RefusalRecordUnreadable::TargetUnreadable;
-    let (Some("run"), Some(run)) = (
-        target.get("kind").and_then(Value::as_str),
-        target.get("run"),
-    ) else {
-        return Err(unreadable());
+/// A value of the record that a bounded type refused.
+fn broken(from: &Reader<'_>, what: &str) -> ReadFailure {
+    from.refuse(InvalidCallCode::ValueTooLarge, what.to_owned())
+}
+
+fn count_of(from: &Reader<'_>) -> Result<u32, ReadFailure> {
+    u32::try_from(from.integer()?).map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+}
+
+fn instant_of(from: &Reader<'_>, name: &str) -> Result<DateTime<Utc>, ReadFailure> {
+    DateTime::<Utc>::read(&from.member(name)?)
+}
+
+fn run_of(from: &Reader<'_>, name: &str) -> Result<RunId, ReadFailure> {
+    RunId::read(&from.member(name)?)
+}
+
+fn workflow_of(from: &Reader<'_>, name: &str) -> Result<WorkflowRunId, ReadFailure> {
+    WorkflowRunId::read(&from.member(name)?)
+}
+
+fn name_of(from: &Reader<'_>, name: &str) -> Result<RegisteredName, ReadFailure> {
+    RegisteredName::read(&from.member(name)?)
+}
+
+fn runs_of(from: &Reader<'_>) -> Result<Vec<RunId>, ReadFailure> {
+    from.items()?.iter().map(RunId::read).collect()
+}
+
+fn named_target_of(from: &Reader<'_>) -> Result<NamedTarget, ReadFailure> {
+    let kind_reader = from.member("name_kind")?;
+    let kind = match kind_reader.text()? {
+        "TASK" => NameKind::Task,
+        "WORKFLOW" => NameKind::Workflow,
+        "SCHEDULE" => NameKind::Schedule,
+        "QUEUE" => NameKind::Queue,
+        "RUN_LIMIT" => NameKind::RunLimit,
+        _ => return Err(kind_reader.shape(ShapeCause::VariantUnknown)),
     };
-    let id = run
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|text| Uuid::parse_str(text).ok())
-        .ok_or_else(unreadable)?;
-    match run.get("kind").and_then(Value::as_str) {
-        Some("task") => Ok(SubjectTarget::Run(RunId::Task(TaskRunId::new(id)))),
-        Some("workflow") => Ok(SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(id)))),
-        _ => Err(unreadable()),
+    Ok(NamedTarget {
+        kind,
+        name: name_of(from, "name")?,
+    })
+}
+
+fn run_state_of(from: &Reader<'_>) -> Result<RunStateCode, ReadFailure> {
+    let kind = from.member("run_kind")?;
+    let state = from.member("state")?;
+    match kind.text()? {
+        "task" => TaskRunStateCode::read(&state).map(RunStateCode::Task),
+        "workflow" => WorkflowRunStateCode::read(&state).map(RunStateCode::Workflow),
+        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
     }
 }
 
-fn unknown(catalog: &'static str, text: &str) -> RefusalRecordUnreadable {
-    RefusalRecordUnreadable::NameUnknown {
-        catalog,
-        text: text.to_owned(),
+/// The member `name` as the code that `parse` reads from its text.
+fn code_of<C>(
+    from: &Reader<'_>,
+    name: &str,
+    parse: fn(&str) -> Option<C>,
+) -> Result<C, ReadFailure> {
+    let code = from.member(name)?;
+    parse(code.text()?).ok_or_else(|| code.shape(ShapeCause::VariantUnknown))
+}
+
+fn field_of(from: &Reader<'_>) -> Result<CallField, ReadFailure> {
+    let field = from.member("field")?;
+    CallField::of_text(field.text()?).ok_or_else(|| field.shape(ShapeCause::VariantUnknown))
+}
+
+fn invalid_call_of(from: &Reader<'_>) -> Result<(InvalidCallCode, CallField), ReadFailure> {
+    Ok((
+        code_of(from, "code", InvalidCallCode::from_str_code)?,
+        field_of(from)?,
+    ))
+}
+
+/// The class of a record that has no member besides the common ones.
+fn payloadless_kind(class: &str) -> Option<RefusalKind> {
+    Some(match class {
+        "GraphRunRefusesEndRequest" => RefusalKind::GraphRunRefusesEndRequest,
+        "ScheduleNameTaken" => RefusalKind::ScheduleNameTaken,
+        "RunNotFound" => RefusalKind::RunNotFound,
+        "RunDroppedByRetention" => RefusalKind::RunDroppedByRetention,
+        "SignalRefusedWorkflowRunEnding" => RefusalKind::SignalRefusedWorkflowRunEnding,
+        "AttemptLostClaim" => RefusalKind::AttemptLostClaim,
+        "OutputAfterLimit" => RefusalKind::OutputAfterLimit,
+        "SignalAlreadyReplied" => RefusalKind::SignalAlreadyReplied,
+        "ScheduleWasRemoved" => RefusalKind::ScheduleWasRemoved,
+        "RepeatRefusedFirstCallNotCommitted" => RefusalKind::RepeatRefusedFirstCallNotCommitted,
+        "RunNotFoundMayStillCommit" => RefusalKind::RunNotFoundMayStillCommit,
+        "CancelRefusedTaskRunning" => RefusalKind::CancelRefusedTaskRunning,
+        "OutcomeUnknownCallAgain" => RefusalKind::OutcomeUnknownCallAgain,
+        "TokenOfAnotherRun" => RefusalKind::TokenOfAnotherRun,
+        "WaitTargetRunsInsideWakeUp" => RefusalKind::WaitTargetRunsInsideWakeUp,
+        "CommandOnOwnRun" => RefusalKind::CommandOnOwnRun,
+        "VersionMoveOfGraphRun" => RefusalKind::VersionMoveOfGraphRun,
+        "VersionMoveChangesRunLimit" => RefusalKind::VersionMoveChangesRunLimit,
+        "FeedPositionAheadOfReader" => RefusalKind::FeedPositionAheadOfReader,
+        "ScheduleOwnedByCode" => RefusalKind::ScheduleOwnedByCode,
+        "NotQuarantined" => RefusalKind::NotQuarantined,
+        "RerunRefusedSourceCompleted" => RefusalKind::RerunRefusedSourceCompleted,
+        "StepNotInGraph" => RefusalKind::StepNotInGraph,
+        "IdRangeClosed" => RefusalKind::IdRangeClosed,
+        "WorkerNotFound" => RefusalKind::WorkerNotFound,
+        "ValueErased" => RefusalKind::ValueErased,
+        "RerunRefusedSourceNotEnded" => RefusalKind::RerunRefusedSourceNotEnded,
+        "StepNotRecordedYet" => RefusalKind::StepNotRecordedYet,
+        "GraphNotBuiltYet" => RefusalKind::GraphNotBuiltYet,
+        "FeedReaderNotRegistered" => RefusalKind::FeedReaderNotRegistered,
+        _ => return None,
+    })
+}
+
+/// The classes that name runs.
+fn run_payload_kind(class: &str, record: &Reader<'_>) -> Result<Option<RefusalKind>, ReadFailure> {
+    Ok(Some(match class {
+        "KeyConflict" => RefusalKind::KeyConflict {
+            existing: run_of(record, "existing")?,
+        },
+        "RunOfAnotherDefinition" => RefusalKind::RunOfAnotherDefinition {
+            found: named_target_of(&record.member("found")?)?,
+        },
+        "TaskRunIsStepOfWorkflowRun" => RefusalKind::TaskRunIsStepOfWorkflowRun {
+            workflow_run: workflow_of(record, "workflow_run")?,
+        },
+        "RerunSourceIsChild" => RefusalKind::RerunSourceIsChild {
+            root: workflow_of(record, "root")?,
+        },
+        "FireTimeTakenByAnotherRun" => RefusalKind::FireTimeTakenByAnotherRun {
+            run: run_of(record, "run")?,
+        },
+        "KeyRunEnding" => RefusalKind::KeyRunEnding {
+            run: workflow_of(record, "run")?,
+        },
+        "KeyRunEndedInsideWindow" => RefusalKind::KeyRunEndedInsideWindow {
+            ended_run: workflow_of(record, "ended_run")?,
+            window_ends_at: instant_of(record, "window_ends_at")?,
+        },
+        "KeyRunEndedKeyKeptForever" => RefusalKind::KeyRunEndedKeyKeptForever {
+            ended_run: workflow_of(record, "ended_run")?,
+        },
+        "OutcomeUnknown" => RefusalKind::OutcomeUnknown {
+            lost_call: lost_call_of(&record.member("lost_call")?)?,
+        },
+        "OutcomeUnknowable" => RefusalKind::OutcomeUnknowable {
+            run_ids: runs_to_reconcile_of(&record.member("run_ids")?)?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+fn lost_call_of(from: &Reader<'_>) -> Result<LostCallRecord, ReadFailure> {
+    let call = call_name_of(from)?;
+    let runs = BoundedRunIds::new(runs_of(&from.member("new_runs")?)?)
+        .map_err(|error| broken(from, &error.to_string()))?;
+    let text = LostCallText::new(from.member("text")?.text()?.to_owned())
+        .map_err(|error| broken(from, &error.to_string()))?;
+    Ok(LostCallRecord::new(call, runs, text))
+}
+
+fn runs_to_reconcile_of(from: &Reader<'_>) -> Result<RunsToReconcile, ReadFailure> {
+    let kind = from.member("kind")?;
+    match kind.text()? {
+        "runs" => NonEmptyRunIds::new(runs_of(&from.member("runs")?)?)
+            .map(RunsToReconcile::Runs)
+            .map_err(|error| broken(from, &error.to_string())),
+        "no_run_exists" => Ok(RunsToReconcile::NoRunExists),
+        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
     }
 }
 
-/// The class of the record, with its code for the classes that carry one.
-fn kind_of(record: &Value) -> Result<RefusalKind, RefusalRecordUnreadable> {
-    let class = text_of(record, "class")?;
-    match class {
+/// The classes that carry a count, a time, a name or a state.
+fn value_payload_kind(
+    class: &str,
+    record: &Reader<'_>,
+) -> Result<Option<RefusalKind>, ReadFailure> {
+    Ok(Some(match class {
+        "SignalDedupKeyConflict" => RefusalKind::SignalDedupKeyConflict {
+            first_sent_at: instant_of(record, "first_sent_at")?,
+        },
+        "RunAlreadyEnded" => RefusalKind::RunAlreadyEnded {
+            end: RunEndKind::read(&record.member("end")?)?,
+            ended_at: instant_of(record, "ended_at")?,
+        },
+        "SignalRefusedWorkflowRunEnded" => RefusalKind::SignalRefusedWorkflowRunEnded {
+            run_key: run_key_of(&record.member("run_key")?)?,
+        },
+        "RunLimitFull" => RefusalKind::RunLimitFull {
+            limit: name_of(record, "limit")?,
+            max_open: count_of(&record.member("max_open")?)?,
+        },
+        "CommandNotAllowedInState" => RefusalKind::CommandNotAllowedInState {
+            state: run_state_of(&record.member("state")?)?,
+        },
+        "SignalBufferFull" => RefusalKind::SignalBufferFull {
+            buffer_limit: count_of(&record.member("buffer_limit")?)?,
+        },
+        "StepLimitReached" => RefusalKind::StepLimitReached {
+            steps: count_of(&record.member("steps")?)?,
+        },
+        "NewSegmentWithOpenSteps" => RefusalKind::NewSegmentWithOpenSteps {
+            open_steps: count_of(&record.member("open_steps")?)?,
+        },
+        "VersionMoveDropsBufferedSignal" => RefusalKind::VersionMoveDropsBufferedSignal {
+            signal: name_of(record, "signal")?,
+        },
+        "WorkerAlreadyDeclaredDead" => RefusalKind::WorkerAlreadyDeclaredDead {
+            dead_at: instant_of(record, "dead_at")?,
+        },
+        "FeedGap" => RefusalKind::FeedGap {
+            lowest_position: feed_position_of(&record.member("lowest_position")?)?,
+        },
+        "QuarantineNotCurrent" => RefusalKind::QuarantineNotCurrent {
+            current: current_quarantine_of(&record.member("current")?)?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+fn run_key_of(from: &Reader<'_>) -> Result<RunKey, ReadFailure> {
+    let kind = from.member("kind")?;
+    match kind.text()? {
+        "keyed" => KeyText::new(from.member("key")?.text()?.to_owned())
+            .map(RunKey::Keyed)
+            .map_err(|error| broken(from, &error.to_string())),
+        "unkeyed" => Ok(RunKey::Unkeyed),
+        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+    }
+}
+
+fn feed_position_of(from: &Reader<'_>) -> Result<FeedPositionText, ReadFailure> {
+    FeedPositionText::read(&from.member("text")?)
+}
+
+fn current_quarantine_of(from: &Reader<'_>) -> Result<CurrentQuarantine, ReadFailure> {
+    let kind = from.member("kind")?;
+    match kind.text()? {
+        "quarantine" => {
+            QuarantineId::read(&from.member("quarantine_id")?).map(CurrentQuarantine::Quarantine)
+        }
+        "no_quarantine" => Ok(CurrentQuarantine::NoQuarantine),
+        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+    }
+}
+
+/// The classes that carry the cause of another class.
+fn cause_payload_kind(
+    class: &str,
+    record: &Reader<'_>,
+) -> Result<Option<RefusalKind>, ReadFailure> {
+    Ok(Some(match class {
+        "ApplyRefused" => RefusalKind::ApplyRefused {
+            cause: apply_cause_of(&record.member("cause")?)?,
+        },
+        "CallerTransactionFailed" => RefusalKind::CallerTransactionFailed {
+            cause: caller_cause_of(&record.member("cause")?)?,
+        },
+        "BatchItemRefused" => RefusalKind::BatchItemRefused {
+            item: batch_index_of(record)?,
+            cause: batch_cause_of(&record.member("cause")?)?,
+        },
+        "BatchItemRunLimitFull" => RefusalKind::BatchItemRunLimitFull {
+            item: batch_index_of(record)?,
+            limit: name_of(record, "limit")?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+fn batch_index_of(from: &Reader<'_>) -> Result<BatchIndex, ReadFailure> {
+    let item = from.member("item")?;
+    let index = usize::try_from(item.integer()?)
+        .map_err(|_| item.shape(ShapeCause::IntegerOutsideWireRange))?;
+    BatchIndex::new(index).map_err(|error| broken(&item, &error.to_string()))
+}
+
+fn apply_cause_of(from: &Reader<'_>) -> Result<ApplyRefusedCause, ReadFailure> {
+    let class = from.member("class")?;
+    match class.text()? {
+        "Deploy" => code_of(from, "code", DeployCode::from_str_code).map(ApplyRefusedCause::Deploy),
+        "InvalidCall" => invalid_call_of(from)
+            .map(|(code, field)| ApplyRefusedCause::InvalidCall { code, field }),
+        _ => Err(class.shape(ShapeCause::VariantUnknown)),
+    }
+}
+
+fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailure> {
+    let class = from.member("class")?;
+    match class.text()? {
         "Transient" => {
-            let code = text_of(record, "code")?;
-            TransientCode::from_str_code(code)
-                .map(RefusalKind::Transient)
-                .ok_or_else(|| unknown("TransientCode", code))
+            code_of(from, "code", TransientCode::from_str_code).map(CallerStatementCause::Transient)
         }
         "Deploy" => {
-            let code = text_of(record, "code")?;
-            DeployCode::from_str_code(code)
-                .map(RefusalKind::Deploy)
-                .ok_or_else(|| unknown("DeployCode", code))
+            code_of(from, "code", DeployCode::from_str_code).map(CallerStatementCause::Deploy)
         }
-        "InvalidCall" => {
-            let code = text_of(record, "code")?;
-            let field = text_of(record, "field")?;
-            Ok(RefusalKind::InvalidCall {
-                code: InvalidCallCode::from_str_code(code)
-                    .ok_or_else(|| unknown("InvalidCallCode", code))?,
-                field: CallField::of_text(field).ok_or_else(|| unknown("CallField", field))?,
-            })
-        }
-        "AttemptLostClaim" => Ok(RefusalKind::AttemptLostClaim),
-        "OutputAfterLimit" => Ok(RefusalKind::OutputAfterLimit),
-        "OutcomeUnknownCallAgain" => Ok(RefusalKind::OutcomeUnknownCallAgain),
-        "ValueErased" => Ok(RefusalKind::ValueErased),
-        other => Err(RefusalRecordUnreadable::ClassOutsideAttemptCalls {
-            class: other.to_owned(),
-        }),
+        _ => Err(class.shape(ShapeCause::VariantUnknown)),
     }
 }
+
+fn batch_cause_of(from: &Reader<'_>) -> Result<BatchItemCause, ReadFailure> {
+    let class = from.member("class")?;
+    match class.text()? {
+        "KeyConflict" => {
+            run_of(from, "existing").map(|existing| BatchItemCause::KeyConflict { existing })
+        }
+        "InvalidCall" => {
+            invalid_call_of(from).map(|(code, field)| BatchItemCause::InvalidCall { code, field })
+        }
+        _ => Err(class.shape(ShapeCause::VariantUnknown)),
+    }
+}
+
+/// The class of the record, with the data of the class.
+fn kind_of(record: &Reader<'_>) -> Result<RefusalKind, ReadFailure> {
+    let class_reader = record.member("class")?;
+    let class = class_reader.text()?;
+    match class {
+        "Transient" => {
+            return code_of(record, "code", TransientCode::from_str_code)
+                .map(RefusalKind::Transient)
+        }
+        "Deploy" => {
+            return code_of(record, "code", DeployCode::from_str_code).map(RefusalKind::Deploy)
+        }
+        "InvalidCall" => {
+            return invalid_call_of(record)
+                .map(|(code, field)| RefusalKind::InvalidCall { code, field })
+        }
+        _ => {}
+    }
+    if let Some(kind) = payloadless_kind(class) {
+        return Ok(kind);
+    }
+    if let Some(kind) = run_payload_kind(class, record)? {
+        return Ok(kind);
+    }
+    if let Some(kind) = value_payload_kind(class, record)? {
+        return Ok(kind);
+    }
+    cause_payload_kind(class, record)?.ok_or_else(|| class_reader.shape(ShapeCause::VariantUnknown))
+}
+
+fn target_of(from: &Reader<'_>) -> Result<SubjectTarget, ReadFailure> {
+    let Some(target) = from.optional_member("target")? else {
+        return Ok(SubjectTarget::NoTarget);
+    };
+    let kind = target.member("kind")?;
+    match kind.text()? {
+        "run" => run_of(&target, "run").map(SubjectTarget::Run),
+        "named" => named_target_of(&target.member("named")?).map(SubjectTarget::Named),
+        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+    }
+}
+
+fn call_name_of(from: &Reader<'_>) -> Result<CallName, ReadFailure> {
+    let call_reader = from.member("call")?;
+    let call_text = call_reader.text()?;
+    CallName::ALL
+        .into_iter()
+        .find(|call| call.wire_value() == call_text)
+        .ok_or_else(|| call_reader.shape(ShapeCause::VariantUnknown))
+}
+
+fn subject_of(from: &Reader<'_>) -> Result<RefusalSubject, ReadFailure> {
+    Ok(RefusalSubject {
+        call: call_name_of(from)?,
+        target: target_of(from)?,
+    })
+}
+
+fn refusal_of(record: &Reader<'_>) -> Result<Refusal, ReadFailure> {
+    let detail = record.member("detail")?;
+    Ok(Refusal::new(
+        kind_of(record)?,
+        subject_of(&record.member("subject")?)?,
+        RefusalDetail::new(detail.text()?),
+    ))
+}
+
+#[cfg(test)]
+mod tests;
 
 /// The refusal that `record` is.
 ///
 /// Errors: [`RefusalRecordUnreadable`] for a record that is not the record of
-/// a refusal that an attempt operation answers.
-pub fn read_attempt_refusal(record: &Value) -> Result<Refusal, RefusalRecordUnreadable> {
-    let call_text = record
-        .get("subject")
-        .and_then(|subject| subject.get("call"))
-        .and_then(Value::as_str)
-        .ok_or(RefusalRecordUnreadable::MemberMissing {
-            member: "subject.call",
-        })?;
-    let call = CallName::ALL
-        .into_iter()
-        .find(|call| call.wire_value() == call_text)
-        .ok_or_else(|| unknown("CallName", call_text))?;
-    let detail = text_of(record, "detail")?;
-    Ok(Refusal::new(
-        kind_of(record)?,
-        RefusalSubject {
-            call,
-            target: target_of(record)?,
-        },
-        RefusalDetail::new(detail),
-    ))
+/// a refusal.
+pub fn read_refusal(record: &Value) -> Result<Refusal, RefusalRecordUnreadable> {
+    let reader = Reader::root(record, ValueArea::new(&[]));
+    refusal_of(&reader).map_err(RefusalRecordUnreadable::from)
 }

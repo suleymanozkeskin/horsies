@@ -71,11 +71,7 @@ impl CoreOperation for ReadTaskState {
     }
 }
 
-impl NoWaitOperation for ReadTaskState {
-    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
-        crate::operations::RelayForm::BuiltFromRequest
-    }
-}
+impl NoWaitOperation for ReadTaskState {}
 
 impl sealed::Sealed for ReadWorkflowState {}
 
@@ -101,8 +97,4 @@ impl CoreOperation for ReadWorkflowState {
     }
 }
 
-impl NoWaitOperation for ReadWorkflowState {
-    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
-        crate::operations::RelayForm::BuiltFromRequest
-    }
-}
+impl NoWaitOperation for ReadWorkflowState {}

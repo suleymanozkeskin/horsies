@@ -164,6 +164,70 @@ macro_rules! wire_union {
     };
 }
 
+/// An answer record with its writer (as [`wire_answer!`]) and its reader. The
+/// reader reads each member as its wire type and builds the answer with
+/// `reads`, an expression over the members, which are in scope under their
+/// names. One list of members states the writer and the reader, so they
+/// cannot differ.
+#[macro_export]
+macro_rules! wire_answer_rw {
+    ($ty:ty { $( $member:ident : $wire:ty = |$answer:ident| $get:expr ),* $(,)? } reads $build:expr) => {
+        $crate::wire_answer!($ty { $( $member : $wire = |$answer| $get ),* });
+
+        impl $crate::operations::wire::read::ReadWire for $ty {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                from.only_members(&[ $( stringify!($member) ),* ])?;
+                $(
+                    let $member: $wire = $crate::operations::wire::read::read_answer_member::<$wire>(
+                        from,
+                        stringify!($member),
+                    )?;
+                )*
+                Ok($build)
+            }
+        }
+    };
+}
+
+/// A tagged answer with its writer (as [`wire_union!`]) and its reader. After
+/// each variant, `=> build` is an expression over the members of the variant,
+/// which are in scope under their names. One list of variants states the
+/// writer and the reader.
+#[macro_export]
+macro_rules! wire_union_rw {
+    ($ty:ty, $tag:literal, { $( $pattern:pat => $variant:literal { $( $member:ident : $wire:ty = $get:expr ),* $(,)? } => $build:expr ),+ $(,)? }) => {
+        $crate::wire_union!($ty, $tag, {
+            $( $pattern => $variant { $( $member : $wire = $get ),* } ),+
+        });
+
+        impl $crate::operations::wire::read::ReadWire for $ty {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                let kind = from.member($tag)?;
+                match kind.text()? {
+                    $(
+                        $variant => {
+                            from.only_members(&[ $tag $( , stringify!($member) )* ])?;
+                            $(
+                                let $member: $wire =
+                                    $crate::operations::wire::read::read_answer_member::<$wire>(
+                                        from,
+                                        stringify!($member),
+                                    )?;
+                            )*
+                            Ok($build)
+                        }
+                    )+
+                    _ => Err(kind.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)),
+                }
+            }
+        }
+    };
+}
+
 /// States the closed texts of an enum once: its shape (a choice), its reader
 /// (an unknown text is a shape failure: a generated encoder writes only the
 /// texts of the schema) and its writer. Each variant names its text; the

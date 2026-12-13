@@ -24,10 +24,14 @@ use std::sync::Arc;
 use crate::broker::client_family::ClientFamily;
 use crate::client::connect_stage::ClientShared;
 use crate::client::{Connected, FaultSeam, IdClock};
+use crate::operations::wire::families::attempts::app::run_app_here;
+use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::families::attempts::run_attempt_wire;
+use crate::operations::wire::operation::AttemptAppOperation;
+use crate::operations::wire::run::wire_call_of;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{
-    dispatch, CallCopy, CallMode, CallOrigin, CoreOperation, NoWaitOperation, RelayForm,
+    dispatch, AttemptOwnOperation, CallCopy, CallMode, CallOrigin, CoreOperation, RelayedCall,
 };
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
@@ -203,25 +207,56 @@ impl AttemptHandle {
         }
     }
 
-    /// Runs `op` as this attempt: through `dispatch`, with the fence of the
-    /// attempt as the origin of the call. A refusal is a value; a defect
-    /// panics with a [`HorsiesDefect`] payload.
+    /// Runs `op`, an operation of the attempt itself (`WriteOutput`,
+    /// `PublishFromAttempt`, `ReadPublishedFromAttempt`), as this attempt:
+    /// through `dispatch`, with the fence of the attempt as the origin of the
+    /// call. A refusal is a value; a defect panics with a [`HorsiesDefect`]
+    /// payload.
     ///
     /// On an attempt that runs in a task child, the value goes to the worker
-    /// parent as its request ([`NoWaitOperation::relay_form`]) and the reply
-    /// is read back. A value that was built from a request (a send, a start,
-    /// a command) holds no request: its call is the defect
-    /// `BuiltOperationOverRelay`, and its request goes through
-    /// [`AttemptHandle::run_wire`].
-    pub async fn run<O: NoWaitOperation>(&self, op: O) -> Result<O::Answer, Refusal> {
+    /// parent as its own request ([`AttemptOwnOperation::relayed_call`]) and
+    /// the reply is read back. An operation of `attempt.app` does not enter
+    /// here: it enters with its request, through [`AttemptHandle::run_app`].
+    /// A built value of such an operation does not typecheck:
+    ///
+    /// ```compile_fail,E0277
+    /// use horsies_core::client::AttemptHandle;
+    /// use horsies_core::operations::reads::ReadTaskPublished;
+    ///
+    /// async fn rejected(handle: &AttemptHandle, built: ReadTaskPublished) {
+    ///     let _answer = handle.run(built).await;
+    /// }
+    /// ```
+    pub async fn run<O: AttemptOwnOperation>(&self, op: O) -> Result<O::Answer, Refusal> {
         match &self.transport {
             AttemptTransport::Direct { .. } => self.run_here(op).await,
-            AttemptTransport::Relay(link) => match op.relay_form() {
-                RelayForm::OwnRequest { call, read } => read(relayed_reply(link, call).await),
-                RelayForm::BuiltFromRequest => {
-                    raise_relay_defect(ContractDefect::BuiltOperationOverRelay)
-                }
-            },
+            AttemptTransport::Relay(link) => {
+                let RelayedCall { call, read } = op.relayed_call();
+                read(relayed_reply(link, call).await)
+            }
+        }
+    }
+
+    /// Runs the operation `O` of `attempt.app` (a send, a start, a published
+    /// read, a command) from its typed request, as this attempt.
+    ///
+    /// A direct attempt builds the operation from `request` with the client
+    /// of the attempt, and runs it with the origin of the attempt. An attempt
+    /// that runs in a task child writes the request, relays it, and reads
+    /// the typed answer, or the refusal, of the worker parent.
+    ///
+    /// Errors: the refusal of the call, or of its build. A defect panics with
+    /// a [`HorsiesDefect`] payload.
+    pub async fn run_app<O: AttemptAppOperation>(
+        &self,
+        request: O::Request,
+    ) -> Result<O::Answer, Refusal> {
+        match &self.transport {
+            AttemptTransport::Direct { .. } => run_app_here::<O>(self, request).await,
+            AttemptTransport::Relay(link) => {
+                let reply = relayed_reply(link, wire_call_of::<O>(&request)).await;
+                read_reply::<O::Answer>(reply)
+            }
         }
     }
 

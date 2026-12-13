@@ -18,8 +18,8 @@ use crate::operations::attempts::facts::{AttemptRun, OutputChunk, OutputSeq};
 use crate::operations::attempts::refusals::WRITE_OUTPUT_REFUSALS;
 use crate::operations::attempts::scope::{queued_attempt, QueuedOnly};
 use crate::operations::{
-    sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, NoWaitOperation,
-    OperationFuture, StatementAccess,
+    sealed, AttemptOwnOperation, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair,
+    NoWaitOperation, OperationFuture, RelayedCall, StatementAccess,
 };
 use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget};
 
@@ -63,9 +63,11 @@ impl CoreOperation for WriteOutput {
     }
 }
 
-impl NoWaitOperation for WriteOutput {
-    fn relay_form(&self) -> crate::operations::RelayForm<()> {
-        crate::operations::wire::families::attempts::relayed::own_request_form(
+impl NoWaitOperation for WriteOutput {}
+
+impl AttemptOwnOperation for WriteOutput {
+    fn relayed_call(&self) -> RelayedCall<()> {
+        crate::operations::wire::families::attempts::relayed::relayed_call_of(
             self,
             crate::operations::wire::families::attempts::relayed::read_nothing,
         )

@@ -33,7 +33,7 @@ pub struct PlainValue(Vec<u8>);
 
 impl PlainValue {
     /// The plain value with these bytes.
-    pub(super) fn new(bytes: Vec<u8>) -> Self {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)
     }
 

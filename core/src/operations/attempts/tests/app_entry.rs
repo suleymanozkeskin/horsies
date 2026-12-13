@@ -1,0 +1,106 @@
+//! The typed entry of `attempt.app` on a direct attempt: the operation builds
+//! from its request with the client of the attempt and runs with the origin of
+//! the attempt.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use super::support::{raised_defect, started_attempt, StartedAttempt, XorCodec};
+use crate::catalog::InvalidCallCode;
+use crate::client::client_core::tests::{checked_on, small_config};
+use crate::client::{AttemptApp, ClientCore, SendsAndStarts, WorkerChoice};
+use crate::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
+use crate::operations::reads::{ExpectedDefinition, PublishedRead, ReadTaskPublished};
+use crate::refusal::{ContractDefect, DefectCause, RefusalKind, RegisteredName};
+
+fn codec() -> Arc<XorCodec> {
+    Arc::new(XorCodec {
+        key: 0x21,
+        erased_root: None,
+    })
+}
+
+fn client_of(attempt: &StartedAttempt) -> ClientCore {
+    ClientCore::create(checked_on(
+        small_config(attempt.fixture.pool.url()),
+        SendsAndStarts::Allowed,
+        WorkerChoice::NoWorker,
+    ))
+}
+
+fn read_request(attempt: &StartedAttempt, name: &str) -> ReadTaskPublished {
+    ReadTaskPublished {
+        run: attempt.run.run,
+        expected: ExpectedDefinition::Any,
+        value: RegisteredName::new(name.to_owned()).expect("a name"),
+    }
+}
+
+#[tokio::test]
+async fn a_direct_attempt_runs_an_app_operation_from_its_typed_request() {
+    let attempt = started_attempt("app-entry-read", codec()).await;
+    attempt.declare_value("progress").await;
+    let app = client_of(&attempt).attempt_app();
+    let handle = attempt.handle().serving_app(app);
+    handle
+        .run(PublishFromAttempt {
+            run: attempt.run,
+            name: PublishedValueName::new("progress".to_owned()).expect("a name"),
+            value: PublishedBytes::new(b"40".to_vec()).expect("a value"),
+        })
+        .await
+        .expect("the attempt publishes");
+    let answer = handle
+        .run_app::<ReadTaskPublished>(read_request(&attempt, "progress"))
+        .await
+        .expect("the app read answers");
+    let PublishedRead::Published(fact) = answer else {
+        panic!("the value was published");
+    };
+    assert_eq!(fact.value.as_bytes(), b"40");
+    assert_eq!(fact.publish_count, 1);
+}
+
+#[tokio::test]
+async fn a_refusal_of_an_app_operation_on_a_direct_attempt_is_a_value() {
+    let attempt = started_attempt("app-entry-refused", codec()).await;
+    let app = client_of(&attempt).attempt_app();
+    let handle = attempt.handle().serving_app(app);
+    let refusal = handle
+        .run_app::<ReadTaskPublished>(read_request(&attempt, "never_declared"))
+        .await
+        .expect_err("the task declares no such value");
+    assert!(
+        matches!(
+            refusal.kind,
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::PublishedValueNotDeclared,
+                ..
+            }
+        ),
+        "{refusal:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_that_no_client_serves_raises_the_defect_for_an_app_operation() {
+    let attempt = started_attempt("app-entry-no-client", codec()).await;
+    let handle = attempt.handle().serving_app(AttemptApp::NoClient);
+    let defect =
+        raised_defect(handle.run_app::<ReadTaskPublished>(read_request(&attempt, "progress")))
+            .await;
+    assert_eq!(
+        defect.cause,
+        DefectCause::ContractBroken {
+            what: ContractDefect::AttemptServesNoApp
+        }
+    );
+}
