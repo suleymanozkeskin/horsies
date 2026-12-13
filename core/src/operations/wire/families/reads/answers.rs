@@ -17,7 +17,7 @@ use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::workflow_reads::{
     WorkflowRunDetail, WorkflowRunEventRecord, WorkflowStepRecord,
 };
-use crate::catalog::{TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM, PAGE_MAXIMUM};
 use crate::core::history::reads::detail::TaskRunEndRecord;
 use crate::operations::reads::{
@@ -34,7 +34,7 @@ use crate::workflow_engine::signals::ReplyNotComingCause;
 use crate::{wire_answer, wire_union};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
-use super::codes::{unsigned, Code, UnsignedCount};
+use super::codes::{integer, unsigned, Code, StoredInteger, UnsignedCount};
 
 impl WireShape for PlainValue {
     const SHAPE: WireType = WireType::Slot {
@@ -118,16 +118,17 @@ wire_union!(ReplyAnswer, "kind", {
     },
     ReplyAnswer::NotComing { cause, receiver_end } => "not_coming" {
         cause: Code<ReplyNotComingCause> = Code(*cause),
-        receiver_end: Code<WorkflowRunState> = Code(*receiver_end),
+        receiver_end: Code<RunEndKind> = Code(*receiver_end),
     },
     ReplyAnswer::TimedOut { receiver_state } => "timed_out" {
-        receiver_state: Code<WorkflowRunState> = Code(*receiver_state),
+        receiver_state: Code<WorkflowRunStateCode> = Code(*receiver_state),
     },
 });
 
 wire_union!(OutputWaitAnswer, "kind", {
-    OutputWaitAnswer::Chunks { chunks, has_more, attempt_ended } => "chunks" {
+    OutputWaitAnswer::Chunks { chunks, end_marker, has_more, attempt_ended } => "chunks" {
         chunks: Items<OutputChunkRow, OUTPUT_READ_CHUNKS_MAXIMUM> = Items(chunks.clone()),
+        end_marker: Option<StoredInteger> = end_marker.map(integer),
         has_more: bool = *has_more,
         attempt_ended: bool = *attempt_ended,
     },

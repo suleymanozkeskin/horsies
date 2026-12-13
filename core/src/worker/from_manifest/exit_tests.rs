@@ -37,7 +37,7 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec};
-use crate::catalog::{engine_written_error_codes, RunEndKind};
+use crate::catalog::{engine_written_error_codes, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
@@ -309,11 +309,11 @@ async fn a_draining_child_is_killed_at_its_max_drain_time_and_its_occupants_end_
         .expect("a task run id");
     for record in [&first, &second] {
         assert_eq!(record.outcome, RunEndKind::Failed);
-        assert_eq!(record.exit_kind, Some(1), "an OS signal");
+        assert_eq!(record.exit_kind, Some(ChildProcessExitKind::OsSignal), "an OS signal");
         assert_eq!(record.exit_value, Some(9), "SIGKILL");
         let expected = match record.task_run_id == stuck {
-            true => (Some(14), Some("TASK_STUCK")),
-            false => (Some(21), Some("NEIGHBOUR_STUCK")),
+            true => (Some(SeatEndCode::StuckChildKilled), Some("TASK_STUCK")),
+            false => (Some(SeatEndCode::KilledAsNeighbourOfStuckOccupant), Some("NEIGHBOUR_STUCK")),
         };
         assert_eq!(
             (record.ended_how, record.error_code.as_deref()),

@@ -3420,18 +3420,54 @@ fn evaluate_end_join(shape: &DecodedGraphShape, steps: &BTreeMap<i32, StepRow>) 
     }
 }
 
+/// The end join members that did not complete, as node ids: the members that
+/// ended without counting for the join in the order of their ends, then the
+/// members that had not ended, in node order. Pure.
+fn end_join_not_completed(
+    shape: &DecodedGraphShape,
+    steps: &BTreeMap<i32, StepRow>,
+) -> Vec<String> {
+    let mut ended: Vec<(i32, i32, &str)> = Vec::new();
+    let mut open: Vec<(i32, &str)> = Vec::new();
+    for edge in &shape.policy.completes_when_members {
+        let Some(node) = shape.node(edge.from_step_seq) else {
+            continue;
+        };
+        let Some(step) = steps.get(&edge.from_step_seq) else {
+            open.push((edge.from_step_seq, node.node_id.as_str()));
+            continue;
+        };
+        let completed = step.state == 4 || (step.state >= 4 && edge.allow_failure);
+        if completed {
+            continue;
+        }
+        match step.ended_rank {
+            Some(rank) if step.state >= 4 => {
+                ended.push((rank, edge.from_step_seq, node.node_id.as_str()));
+            }
+            Some(_) | None => open.push((edge.from_step_seq, node.node_id.as_str())),
+        }
+    }
+    ended.sort_unstable();
+    open.sort_unstable();
+    ended
+        .into_iter()
+        .map(|(_, _, node_id)| node_id.to_owned())
+        .chain(open.into_iter().map(|(_, node_id)| node_id.to_owned()))
+        .collect()
+}
+
 /// Builds the workflow error envelope when `completes_when` cannot be met:
 /// - Never includes any workflow output value.
-/// - Preserves direct failed/skipped member diagnostics (`EndJoinNotMetDetail`
-///   capped at `END_JOIN_NOT_MET_CAP = 100`) and surfaces the first failed
-///   step's error code/message directly without any `SUB_WORKFLOW_FAILED` wrapper.
+/// - Lists the end join members that did not complete
+///   (`EndJoinNotMetDetail`, capped at `END_JOIN_NOT_MET_CAP = 100`, with their
+///   total) and surfaces the first failed step's error code/message directly
+///   without any `SUB_WORKFLOW_FAILED` wrapper.
 fn build_graph_failure_envelope(
     shape: &DecodedGraphShape,
     steps: &BTreeMap<i32, StepRow>,
     outcomes: &HashMap<i32, StepOutcomeRow>,
 ) -> Vec<u8> {
-    let mut failed_ids = Vec::new();
-    let mut skipped_ids = Vec::new();
     let mut primary_code: Option<String> = None;
     let mut primary_message: Option<String> = None;
 
@@ -3439,29 +3475,23 @@ fn build_graph_failure_envelope(
         let Some(step) = steps.get(&node.step_seq) else {
             continue;
         };
-        if step.state == 5 {
-            failed_ids.push(node.node_id.clone());
-            if primary_code.is_none() {
-                if let Some(out) = outcomes.get(&node.step_seq) {
-                    if let Some(env_bytes) = out.envelope.as_deref() {
-                        if let Ok(env) = decode_step_error_envelope(env_bytes) {
-                            primary_code = Some(env.code);
-                            primary_message = env.message;
-                        }
+        if step.state == 5 && primary_code.is_none() {
+            if let Some(out) = outcomes.get(&node.step_seq) {
+                if let Some(env_bytes) = out.envelope.as_deref() {
+                    if let Ok(env) = decode_step_error_envelope(env_bytes) {
+                        primary_code = Some(env.code);
+                        primary_message = env.message;
                     }
                 }
             }
-        } else if step.state == 6 {
-            skipped_ids.push(node.node_id.clone());
         }
     }
 
-    // If a single required end-join member failed and carries a direct error
-    // envelope (e.g. a child workflow or single task failure), preserve it cleanly
-    // inside `EndJoinNotMetDetail` so both `EndJoinNotMet` and the underlying
-    // error code/message are preserved without `SUB_WORKFLOW_FAILED` wrapping.
-    let detail =
-        EndJoinNotMetDetail::bounded(failed_ids, skipped_ids, primary_code, primary_message);
+    let detail = EndJoinNotMetDetail::bounded(
+        end_join_not_completed(shape, steps),
+        primary_code,
+        primary_message,
+    );
     encode_end_join_not_met_envelope(&detail)
 }
 

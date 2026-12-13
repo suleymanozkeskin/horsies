@@ -20,19 +20,22 @@ use serde_json::Value;
 
 use crate::broker::output_chunks::OutputChunkKind;
 use crate::broker::registries::WorkflowForm;
+use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, EndingTaskPolicy,
+    WorkflowFailureCause, WorkflowStateChangeCause, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason,
     RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::lifecycle::attempt::AttemptQueueState;
-use crate::core::task::info::{InvocationKind, TaskRunOrigin};
+use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
 use crate::core::value_codec::CodecRole;
 use crate::operations::wire::scalars::{Decimal, Int};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::workflow_engine::hooks::end_cause::FailCommandIssuer;
 use crate::workflow_engine::signals::ReplyNotComingCause;
 
 /// A stored enum that crosses the wire as one text of a closed set.
@@ -142,6 +145,61 @@ wire_code!(
     AttemptQueueState::as_str
 );
 wire_code!(CodecRole, CodecRole::ALL, CodecRole::as_str);
+wire_code!(BuiltInCode, BuiltInCode::ALL, BuiltInCode::as_str);
+wire_code!(CancelCause, CancelCause::ALL, CancelCause::as_str);
+wire_code!(DeadlineCause, DeadlineCause::ALL, DeadlineCause::as_str);
+wire_code!(
+    WorkflowFailureCause,
+    WorkflowFailureCause::ALL,
+    WorkflowFailureCause::as_str
+);
+wire_code!(
+    ChildProcessExitKind,
+    ChildProcessExitKind::ALL,
+    ChildProcessExitKind::as_str
+);
+wire_code!(
+    AttemptStopCause,
+    AttemptStopCause::ALL,
+    AttemptStopCause::as_str
+);
+wire_code!(
+    WorkflowStateChangeCause,
+    WorkflowStateChangeCause::ALL,
+    WorkflowStateChangeCause::as_str
+);
+
+/// Every issuer of a fail command.
+pub const FAIL_ISSUERS: [FailCommandIssuer; 2] = [FailCommandIssuer::Operator, FailCommandIssuer::Run];
+
+/// The text of the issuer of a fail command.
+pub const fn fail_issuer_text(issuer: FailCommandIssuer) -> &'static str {
+    match issuer {
+        FailCommandIssuer::Operator => "OPERATOR",
+        FailCommandIssuer::Run => "RUN",
+    }
+}
+
+wire_code!(FailCommandIssuer, FAIL_ISSUERS, fail_issuer_text);
+
+/// Every source of a schedule fire.
+pub const SCHEDULE_FIRE_SOURCES: [ScheduleFiredBy; 2] =
+    [ScheduleFiredBy::Scheduler, ScheduleFiredBy::FireSlotCommand];
+
+/// The text of the source of a schedule fire: the scheduler tick, or a
+/// `fire_slot` command.
+pub const fn schedule_fire_source_text(source: ScheduleFiredBy) -> &'static str {
+    match source {
+        ScheduleFiredBy::Scheduler => "SCHEDULER",
+        ScheduleFiredBy::FireSlotCommand => "FIRE_SLOT_COMMAND",
+    }
+}
+
+wire_code!(
+    ScheduleFiredBy,
+    SCHEDULE_FIRE_SOURCES,
+    schedule_fire_source_text
+);
 
 /// Every form of a workflow.
 pub const WORKFLOW_FORMS: [WorkflowForm; 2] = [WorkflowForm::Graph, WorkflowForm::DurableFunction];

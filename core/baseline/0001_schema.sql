@@ -1822,6 +1822,9 @@ CREATE TABLE horsies_workflow_run_steps (
     due_at timestamptz NULL,              -- kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until
     started_at timestamptz NULL,
     ended_at timestamptz NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(), -- when the step row was first written: the time of the transaction
+                                          -- that recorded the step (the default, so no writer names it; an update
+                                          -- never changes it)
     -- The live facts of an inline attempt (kind 2, state 3, an attempt in flight), as a queue entry holds those of a
     -- queued attempt. Written by the begin of the attempt (a synchronous transaction just before its body; for
     -- attempt 1 the frontier record), cleared by the transaction that writes the attempt's row. A wake-up that finds

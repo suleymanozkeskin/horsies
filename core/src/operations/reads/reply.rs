@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::client::Connected;
 use crate::operations::reads::answers::{PlainValue, ReplyAnswer};
 use crate::operations::reads::context::{
-    codec_of, listener_of, read_failure, until_closed, ReadContext,
+    codec_of, listener_of, read_contract_broken, read_failure, until_closed, ReadContext,
 };
 use crate::operations::reads::refusals::{join_codes, refusal_set, DEPLOY_CODES, TRANSIENT_CODES};
 use crate::operations::{
@@ -65,11 +65,16 @@ async fn wait_reply(on: &Connected, op: WaitReply) -> Result<ReplyAnswer, Failur
         ReplyWaitAnswer::NotComing {
             cause,
             receiver_end,
-        } => ReplyAnswer::NotComing {
-            cause,
-            receiver_end,
+        } => match receiver_end.end_kind() {
+            Some(receiver_end) => ReplyAnswer::NotComing {
+                cause,
+                receiver_end,
+            },
+            None => return Err(read_contract_broken()),
         },
-        ReplyWaitAnswer::TimedOut { receiver_state } => ReplyAnswer::TimedOut { receiver_state },
+        ReplyWaitAnswer::TimedOut { receiver_state } => ReplyAnswer::TimedOut {
+            receiver_state: receiver_state.state_code(),
+        },
     })
 }
 

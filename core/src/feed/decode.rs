@@ -606,7 +606,7 @@ fn decode_task_ended(
 
 /// The cause of an end kind other than completed, by its registered code
 /// text. A failed end whose code is no built-in code is a declared error.
-fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventDecodeError> {
+pub(crate) fn end_cause_of(end: RunEndKind, text: String) -> Result<TaskRunEndCause, EventDecodeError> {
     let refused = |text: String| EventDecodeError::EndCodeNotInCatalog { end, text };
     match end {
         RunEndKind::Completed => Ok(TaskRunEndCause::NoCause),

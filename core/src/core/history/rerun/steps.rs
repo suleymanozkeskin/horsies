@@ -325,7 +325,7 @@ pub fn prepare_task_rerun_from_source(
     let queue_override = request
         .queue_override
         .clone()
-        .or_else(|| run.queue_name.clone());
+        .or_else(|| run.queue.name().map(str::to_owned));
     if let Some(queue) = &queue_override {
         if queue.is_empty() || queue.len() > QUEUE_NAME_MAX_BYTES {
             return Err(SendValidationError::InvalidQueueName {

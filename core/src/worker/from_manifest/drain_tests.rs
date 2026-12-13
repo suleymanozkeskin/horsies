@@ -32,7 +32,7 @@ use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children}
 use super::wake_up_tests::assert_nothing_left;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
-use crate::catalog::{RunEndKind, SeatEndCode};
+use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::history::reads::detail::TaskRunEndRecord;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
@@ -166,11 +166,11 @@ impl DrainWorker {
 /// `code` and the signal of the kill of its child.
 fn assert_killed_with(record: &TaskRunEndRecord, seat_end: SeatEndCode, code: &str) {
     assert_eq!(record.outcome, RunEndKind::Failed, "{code}");
-    assert_eq!(record.ended_how, Some(seat_end.to_db_code()), "{code}");
+    assert_eq!(record.ended_how, Some(seat_end), "{code}");
     assert_eq!(record.error_code.as_deref(), Some(code));
     assert_eq!(
         (record.exit_kind, record.exit_value),
-        (Some(1), Some(9)),
+        (Some(ChildProcessExitKind::OsSignal), Some(9)),
         "{code}: the signal of the kill"
     );
 }

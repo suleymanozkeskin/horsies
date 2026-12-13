@@ -238,37 +238,34 @@ pub fn is_step_error_envelope(bytes: &[u8]) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Structured diagnostic stored when a graph's `completes_when` end join cannot
-/// be satisfied.
+/// be satisfied: the end join members that did not complete, with their
+/// count. It holds no user text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndJoinNotMetDetail {
-    pub failed_node_ids: Vec<String>,
-    pub skipped_node_ids: Vec<String>,
-    pub total_failed: usize,
-    pub total_skipped: usize,
+    /// The node ids of the members that did not complete, in the order of
+    /// their ends (members that had not ended last, in node order), at most
+    /// [`END_JOIN_NOT_MET_CAP`].
+    pub not_completed_node_ids: Vec<String>,
+    /// How many members did not complete, past the cap too.
+    pub total_not_completed: usize,
     pub primary_error_code: Option<String>,
     pub primary_error_message: Option<String>,
 }
 
 impl EndJoinNotMetDetail {
-    /// Constructs a bounded diagnostic capping both node-id lists at
-    /// [`END_JOIN_NOT_MET_CAP`] (`100`) while recording exact total counts.
+    /// Constructs a bounded diagnostic: the list is cut at
+    /// [`END_JOIN_NOT_MET_CAP`] (`100`) and the total counts every member.
     pub fn bounded(
-        failed_node_ids: Vec<String>,
-        skipped_node_ids: Vec<String>,
+        not_completed_node_ids: Vec<String>,
         primary_error_code: Option<String>,
         primary_error_message: Option<String>,
     ) -> Self {
-        let total_failed = failed_node_ids.len();
-        let total_skipped = skipped_node_ids.len();
-        let mut failed_capped = failed_node_ids;
-        failed_capped.truncate(END_JOIN_NOT_MET_CAP);
-        let mut skipped_capped = skipped_node_ids;
-        skipped_capped.truncate(END_JOIN_NOT_MET_CAP);
+        let total_not_completed = not_completed_node_ids.len();
+        let mut capped = not_completed_node_ids;
+        capped.truncate(END_JOIN_NOT_MET_CAP);
         Self {
-            failed_node_ids: failed_capped,
-            skipped_node_ids: skipped_capped,
-            total_failed,
-            total_skipped,
+            not_completed_node_ids: capped,
+            total_not_completed,
             primary_error_code,
             primary_error_message,
         }
@@ -287,8 +284,8 @@ pub fn encode_end_join_not_met_envelope(detail: &EndJoinNotMetDetail) -> Vec<u8>
         (Some(code), Some(msg)) => format!("end join not met ({code}: {msg})"),
         (Some(code), None) => format!("end join not met ({code})"),
         (None, _) => format!(
-            "end join not met (failed={}, skipped={})",
-            detail.total_failed, detail.total_skipped
+            "end join not met ({} members did not complete)",
+            detail.total_not_completed
         ),
     };
 
@@ -296,9 +293,7 @@ pub fn encode_end_join_not_met_envelope(detail: &EndJoinNotMetDetail) -> Vec<u8>
 }
 
 /// Decodes an [`EndJoinNotMetDetail`] from a [`StepErrorEnvelope`]'s plain JSON
-/// `data_stored` payload. The tests read the detail that the worker wrote;
-/// no served path reads it back (the clients decode it).
-#[cfg(test)]
+/// `data_stored` payload.
 pub fn decode_end_join_not_met_detail(
     envelope: &StepErrorEnvelope,
 ) -> Result<Option<EndJoinNotMetDetail>, ArgsMergeError> {
@@ -1112,19 +1107,16 @@ mod tests {
     }
 
     #[test]
-    fn end_join_not_met_caps_lists_at_100_and_preserves_totals() {
-        let failed: Vec<String> = (0..145).map(|i| format!("f_{i}")).collect();
-        let skipped: Vec<String> = (0..120).map(|i| format!("s_{i}")).collect();
+    fn end_join_not_met_caps_the_list_at_100_and_preserves_the_total() {
+        let not_completed: Vec<String> = (0..145).map(|i| format!("n_{i}")).collect();
         let detail = EndJoinNotMetDetail::bounded(
-            failed,
-            skipped,
+            not_completed,
             Some("BOOM".to_owned()),
             Some("exploded".to_owned()),
         );
-        assert_eq!(detail.failed_node_ids.len(), END_JOIN_NOT_MET_CAP);
-        assert_eq!(detail.skipped_node_ids.len(), END_JOIN_NOT_MET_CAP);
-        assert_eq!(detail.total_failed, 145);
-        assert_eq!(detail.total_skipped, 120);
+        assert_eq!(detail.not_completed_node_ids.len(), END_JOIN_NOT_MET_CAP);
+        assert_eq!(detail.total_not_completed, 145);
+        assert_eq!(detail.not_completed_node_ids[0], "n_0");
 
         let envelope_bytes = encode_end_join_not_met_envelope(&detail);
         let env = decode_step_error_envelope(&envelope_bytes).unwrap();

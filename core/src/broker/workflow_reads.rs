@@ -29,18 +29,22 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
+use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::catalog::{
-    EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
-    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
-    WorkflowRunStateCode,
+    BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
+    PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
+    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
+use crate::feed::event::DeclaredErrorCode;
+use crate::workflow_engine::quarantine::list::ListedQuarantine;
+use crate::workflow_engine::quarantine::{QuarantineDetail, QuarantineId};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, PAGE_MAXIMUM};
 use crate::core::history::identity::keys::workflow_key_digest;
-use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
+use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, PageRequestError,
-    RangeAbsenceObservation, TaskAbsenceReason,
+    RangeAbsenceObservation, RunKeyText, TaskAbsenceReason,
 };
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
@@ -49,7 +53,21 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
+use crate::core::task::error::ErrorCodeText;
+use crate::workflow_engine::args_merge::{
+    decode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail,
+};
+use crate::workflow_engine::hooks::end_cause::{
+    read_run_ending_event_in, run_end_cause, ResolvedEndCause, ResolvedStepEndCause,
+};
+use crate::workflow_engine::hooks::model::HookSubject;
+use crate::workflow_engine::hooks::reference::EndHookReference;
+use crate::workflow_engine::hooks::resolve::{
+    resolve_end_hook_input_in, ResolveEndHookInputError, ResolvedEndHookInput,
+};
+use crate::workflow_engine::signals::{
+    end_request_dedup_digest, workflow_run_leaves_in, WorkflowRunLeaves,
+};
 use crate::workflow_engine::graph_runtime::{load_graph_shape_in, DecodedGraphShape};
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
@@ -263,10 +281,35 @@ pub struct WorkflowRunRecord {
     pub intended_end: Option<WorkflowRunState>,
     pub ending_task_policy: Option<EndingTaskPolicy>,
     pub pending_version_id: Option<i32>,
+    /// The version number of the registered version that `move_to_version`
+    /// named (`pending_version_id`).
+    pub pending_version: Option<i16>,
     pub run_limit_id: Option<i32>,
     pub limit_key_digest: Option<Uuid>,
     pub request_digest: Uuid,
     pub key_digest: Option<Uuid>,
+    /// The idempotency key text, present exactly with `key_digest`.
+    pub idempotency_key: Option<RunKeyText>,
+    /// The current quarantine: its id (the seq of its event), its detail and
+    /// its time; present exactly with `quarantine_reason`.
+    pub quarantine: Option<ListedQuarantine>,
+    /// Origin schedule fire: the schedule's name, the fire time (the time part
+    /// of the fixed fire id), who fired it, and the fire times skipped before.
+    pub schedule_name: Option<String>,
+    pub fire_time: Option<DateTime<Utc>>,
+    pub fired_by: Option<ScheduleFiredBy>,
+    pub skipped_before: Option<i32>,
+    /// Origin rerun: the source run.
+    pub rerun_of_workflow_run_id: Option<Uuid>,
+    /// Origin durable start: the run that started it and its step.
+    pub started_by_workflow_run_id: Option<Uuid>,
+    pub started_by_step_seq: Option<i32>,
+    /// Origin end hook: the subject run, and its step for a step end hook.
+    pub hook_of_workflow_run_id: Option<Uuid>,
+    pub hook_of_step_seq: Option<i32>,
+    /// When the end request of a durable function run was recorded; none
+    /// before a request.
+    pub end_requested_at: Option<DateTime<Utc>>,
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub started_at: DateTime<Utc>,
@@ -285,10 +328,32 @@ pub struct WorkflowRunRecord {
     pub wake_up_placement: i16,
 }
 
+/// Why a workflow run failed, from the code of its stored error envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowRunFailureCause {
+    /// The run's code failed it with a code that it declared.
+    Declared(DeclaredErrorCode),
+    /// The run failed with a code that horsies wrote.
+    BuiltIn(BuiltInCode),
+    /// An operator failed the run.
+    FailedByOperator,
+    /// A run failed the run.
+    FailedByRun,
+    /// A graph run ended because its `completes_when` end join was not met.
+    EndJoinNotMet {
+        /// The node ids that the join needed and that did not complete, in
+        /// end order, at most `END_JOIN_NOT_MET_CAP`.
+        not_completed: Vec<String>,
+        /// How many nodes did not complete, past the cap too.
+        total: u32,
+    },
+}
+
 /// Decoded structured failure details from a failed workflow run's stored error envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunFailureRead {
     pub code: String,
+    pub cause: WorkflowRunFailureCause,
     pub message: Option<String>,
     pub data: Option<DecodedValue>,
 }
@@ -304,6 +369,9 @@ pub struct WorkflowRunDetail {
     pub result_or_error: Option<DecodedValue>,
     /// Decoded structured error envelope when the run failed with one.
     pub failure: Option<WorkflowRunFailureRead>,
+    /// Why an ended run ended as it did, from its ending event. `None`: the
+    /// run has not ended.
+    pub end_cause: Option<ResolvedEndCause>,
 }
 
 /// Selector for reading a single step of a workflow run.
@@ -404,12 +472,13 @@ impl WorkflowStepKind {
     }
 }
 
-/// Decoded terminal outcome recorded in `horsies_workflow_run_step_outcomes_<leaf>`.
+/// How a step ended, typed from its state, its recorded outcome and, for work
+/// that was cancelled, the end of its work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowStepOutcomeRead {
     /// Step succeeded with a stored output value.
     Succeeded { value: DecodedValue },
-    /// Step failed with a registered error code and optional message/data.
+    /// Step failed with a declared error code and optional message/data.
     Failed {
         code: String,
         message: Option<String>,
@@ -421,6 +490,35 @@ pub enum WorkflowStepOutcomeRead {
         signal_seq: i64,
         payload: Option<DecodedValue>,
     },
+    /// Step failed with a code that horsies wrote (a built-in code, or a
+    /// workflow failure cause other than an unmet end join).
+    SystemFailure {
+        code: StepFailureCode,
+        message: Option<String>,
+    },
+    /// The step's work ended cancelled.
+    Cancelled { cause: CancelCause },
+    /// The step's work ended at its deadline.
+    DeadlinePassed { cause: DeadlineCause },
+    /// A child workflow step whose child run ended with an unmet end join.
+    EndJoinNotMet {
+        not_completed: Vec<String>,
+        total: u32,
+    },
+    /// A graph node that never ran: its `waits_for` join can no longer hold.
+    NodeSkipped { node: String },
+    /// The parent run ended and left this child step's run running.
+    ChildStepReleased {
+        child: Uuid,
+        released_at: DateTime<Utc>,
+    },
+}
+
+/// The code of a step that horsies failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepFailureCode {
+    BuiltIn(BuiltInCode),
+    Workflow(WorkflowFailureCause),
 }
 
 /// Complete step record read from `horsies_workflow_run_steps_<leaf>` and its
@@ -437,11 +535,17 @@ pub struct WorkflowStepRecord {
     pub due_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
+    /// When the step row was first written.
+    pub recorded_at: DateTime<Utc>,
     pub ended_rank: Option<i32>,
     pub remaining_dependencies: Option<i16>,
     pub succeeded_dependencies: Option<i16>,
     pub failed_dependencies: Option<i16>,
+    /// How the step ended, as a typed outcome. `None`: the step has not ended.
     pub outcome: Option<WorkflowStepOutcomeRead>,
+    /// The run end kind of the step's work: how its task run or child run
+    /// ended. `None`: not ended, no work, or a child left running.
+    pub end: Option<RunEndKind>,
 }
 
 /// Outcome of reading a single step of a workflow run.
@@ -730,7 +834,12 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.pause_reason, w.pause_event_seq, \
              w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
              w.intended_end, w.ending_task_policy, w.pending_version_id, \
+             pv.version AS pending_version, \
              w.run_limit_id, w.limit_key_digest, w.request_digest, w.key_digest, \
+             w.key_text, w.quarantine_detail, sn.name AS schedule_name, \
+             w.fired_by, w.skipped_before, w.rerun_of_workflow_run_id, \
+             w.started_by_workflow_run_id, w.started_by_step_seq, \
+             w.hook_of_workflow_run_id, w.hook_of_step_seq, \
              w.trace_id, w.trace_carrier, \
              w.started_at, w.due_at, w.ended_at, w.ended_xact_id, \
              w.ending_started_at, w.deadline, w.end_window_ends_at, \
@@ -740,6 +849,9 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
          FROM horsies.{leaf_name} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN horsies.horsies_workflow_versions pv \
+           ON pv.workflow_version_id = w.pending_version_id \
+         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -799,7 +911,7 @@ pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &s
         "SELECT \
              s.workflow_run_id, s.step_seq, s.kind, s.state, \
              s.task_run_id, s.child_workflow_run_id, \
-             s.due_at, s.started_at, s.ended_at, s.ended_rank, \
+             s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
@@ -824,7 +936,7 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
         "SELECT \
              s.workflow_run_id, s.step_seq, s.kind, s.state, \
              s.task_run_id, s.child_workflow_run_id, \
-             s.due_at, s.started_at, s.ended_at, s.ended_rank, \
+             s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
@@ -915,7 +1027,7 @@ pub async fn read_workflow_run(
         }
     }
 
-    let Some((run_row, _matched_class)) = matched else {
+    let Some((run_row, matched_class)) = matched else {
         roll_back(tx, deadline).await?;
         let reason = classify_workflow_absence(
             &mut conn,
@@ -929,10 +1041,15 @@ pub async fn read_workflow_run(
         return Ok(WorkflowReadOutcome::Absent(reason));
     };
 
-    roll_back(tx, deadline).await?;
-
     let live_wake_up = live_row.map(|(_, facts)| facts);
-    let (run, raw_outcome) = decode_workflow_run_row(&run_row, live_wake_up.as_ref())?;
+    let (mut run, raw_outcome) = decode_workflow_run_row(&run_row, live_wake_up.as_ref(), codec)?;
+    let location = WorkflowRunLocation {
+        workflow_run_id,
+        retention_class_id: matched_class,
+    };
+    let extras = read_run_extras_in(&mut tx, log, &run, location, deadline).await?;
+    roll_back(tx, deadline).await?;
+    run.end_requested_at = extras.end_requested_at;
     let (result_or_error, failure) = match raw_outcome {
         None => (None, None),
         Some(bytes) if is_step_error_envelope(&bytes) => {
@@ -949,10 +1066,12 @@ pub async fn read_workflow_run(
                     Some(decode_value_with_erasure(codec, &raw_data, &ctx)?)
                 }
             };
+            let cause = failure_cause_of(&env.code, decoded_data.as_ref())?;
             (
                 None,
                 Some(WorkflowRunFailureRead {
                     code: env.code,
+                    cause,
                     message: env.message,
                     data: decoded_data,
                 }),
@@ -978,6 +1097,7 @@ pub async fn read_workflow_run(
         live_wake_up,
         result_or_error,
         failure,
+        end_cause: extras.end_cause,
     }))
 }
 
@@ -1481,6 +1601,19 @@ pub async fn read_workflow_step(
         None => None,
     };
 
+    let location = WorkflowRunLocation {
+        workflow_run_id,
+        retention_class_id: matched_class_id,
+    };
+    let work_ends = resolve_cancelled_steps_in(
+        &mut tx,
+        log,
+        location,
+        "workflow_reads_step_by_seq",
+        std::slice::from_ref(&row),
+        deadline,
+    )
+    .await?;
     roll_back(tx, deadline).await?;
 
     let record = decode_workflow_step_row(
@@ -1489,6 +1622,7 @@ pub async fn read_workflow_step(
         resolved_node_id,
         root_workflow_run_id,
         signal_payload_raw.as_deref(),
+        work_ends.first().and_then(Option::as_ref),
         codec,
     )?;
     Ok(WorkflowStepReadOutcome::Found(record))
@@ -1651,10 +1785,23 @@ pub async fn read_workflow_steps(
         signal_payloads.push(raw);
     }
 
+    let location = WorkflowRunLocation {
+        workflow_run_id,
+        retention_class_id: matched_class_id,
+    };
+    let work_ends = resolve_cancelled_steps_in(
+        &mut tx,
+        log,
+        location,
+        "workflow_reads_steps_by_run",
+        &step_rows,
+        deadline,
+    )
+    .await?;
     roll_back(tx, deadline).await?;
 
     let mut out = Vec::with_capacity(step_rows.len());
-    for (row, sig_raw) in step_rows.iter().zip(signal_payloads.iter()) {
+    for ((row, sig_raw), work_end) in step_rows.iter().zip(signal_payloads.iter()).zip(&work_ends) {
         let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
         let node_id = shape
             .as_ref()
@@ -1666,6 +1813,7 @@ pub async fn read_workflow_steps(
             node_id,
             root_workflow_run_id,
             sig_raw.as_deref(),
+            work_end.as_ref(),
             codec,
         )?);
     }
@@ -2077,12 +2225,177 @@ async fn load_signal_payload_in_snapshot(
     }
 }
 
+/// The facts of a run that its own row does not hold.
+struct RunExtras {
+    /// When the end request was recorded; none before a request.
+    end_requested_at: Option<DateTime<Utc>>,
+    /// Why an ended run ended as it did; none while it has not ended.
+    end_cause: Option<ResolvedEndCause>,
+}
+
+/// Reads the end request time and the end cause of `run` in the snapshot of
+/// the read. A run whose leaves are gone has neither.
+async fn read_run_extras_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &WorkflowRunRecord,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<RunExtras, WorkflowReadError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(RunExtras {
+            end_requested_at: None,
+            end_cause: None,
+        });
+    };
+    let end_requested_at = match run.end_window_ends_at {
+        None => None,
+        Some(_) => read_end_requested_at_in(tx, log, &leaves, location, deadline).await?,
+    };
+    let end_cause = match run.end_kind {
+        None => None,
+        Some(end) => {
+            let event =
+                read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
+            Some(run_end_cause(location.workflow_run_id, end, event))
+        }
+    };
+    Ok(RunExtras {
+        end_requested_at,
+        end_cause,
+    })
+}
+
+/// The time that the end request of a run was recorded: the arrival time of
+/// its end request signal. `None`: the run holds no such signal.
+async fn read_end_requested_at_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<Option<DateTime<Utc>>, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_end_request";
+    let sql = format!(
+        "SELECT arrived_at FROM horsies.{} \
+         WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
+        leaves.signals
+    );
+    let digest = end_request_dedup_digest(location.workflow_run_id);
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        STMT,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Uuid, ParameterType::Int2],
+        &[&location.workflow_run_id, &digest, &location.retention_class_id],
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    first_row(rows)
+        .map(|row| row_col(&row, STMT, "arrived_at"))
+        .transpose()
+}
+
+/// The typed cause of a failed run from the code of its stored envelope and
+/// its decoded data.
+fn failure_cause_of(
+    code: &str,
+    data: Option<&DecodedValue>,
+) -> Result<WorkflowRunFailureCause, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+    let shape = |reason: String| -> WorkflowReadError {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason,
+        })
+        .into()
+    };
+    if let Some(built_in) = BuiltInCode::from_str_code(code) {
+        return Ok(WorkflowRunFailureCause::BuiltIn(built_in));
+    }
+    match WorkflowFailureCause::from_str_code(code) {
+        Some(WorkflowFailureCause::FailedByOperator) => {
+            Ok(WorkflowRunFailureCause::FailedByOperator)
+        }
+        Some(WorkflowFailureCause::FailedByRun) => Ok(WorkflowRunFailureCause::FailedByRun),
+        Some(WorkflowFailureCause::EndJoinNotMet) => {
+            let Some(DecodedValue::Decoded(json)) = data else {
+                return Err(shape("an unmet end join stores no readable detail".to_owned()));
+            };
+            let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
+                .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
+            let total = u32::try_from(detail.total_not_completed)
+                .map_err(|_| shape("the end join total is over u32".to_owned()))?;
+            Ok(WorkflowRunFailureCause::EndJoinNotMet {
+                not_completed: detail.not_completed_node_ids,
+                total,
+            })
+        }
+        None => ErrorCodeText::parse(code)
+            .map(|text| WorkflowRunFailureCause::Declared(DeclaredErrorCode { code: text }))
+            .map_err(|refusal| shape(format!("the failure code is refused: {refusal}"))),
+    }
+}
+
+/// How the work of the cancelled step `step_seq` ended: the end of its task
+/// run or of its child run. `None`: the step has no work to resolve (a wait
+/// that the run's ending cancelled).
+async fn resolve_cancelled_work_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    step_seq: i32,
+    deadline: WorkDeadline,
+) -> Result<Option<ResolvedStepEndCause>, WorkflowReadError> {
+    let reference = EndHookReference {
+        owner: location,
+        subject: HookSubject::StepEnd { step_seq },
+    };
+    match resolve_end_hook_input_in(tx, log, reference, deadline).await {
+        Ok(ResolvedEndHookInput::Step(step)) => Ok(Some(step.end_cause)),
+        Ok(ResolvedEndHookInput::Run(_)) => Err(BrokerError::HistoryReadContract(format!(
+            "the step {step_seq} of run {} resolved to a run end",
+            location.workflow_run_id
+        ))
+        .into()),
+        Err(ResolveEndHookInputError::SubjectNotResolvable { .. }) => Ok(None),
+        Err(ResolveEndHookInputError::Database(error)) => Err(error.into()),
+    }
+}
+
+/// How the work of each cancelled step of `rows` ended, in the order of
+/// `rows`; `None` for every other step.
+async fn resolve_cancelled_steps_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    stmt: &'static str,
+    rows: &[Row],
+    deadline: WorkDeadline,
+) -> Result<Vec<Option<ResolvedStepEndCause>>, WorkflowReadError> {
+    let mut resolved = Vec::with_capacity(rows.len());
+    for row in rows {
+        let state: i16 = row_col(row, stmt, "state")?;
+        let step_seq: i32 = row_col(row, stmt, "step_seq")?;
+        resolved.push(match WorkflowStepState::from_db_code(state) {
+            Some(WorkflowStepState::Cancelled) => {
+                resolve_cancelled_work_in(tx, log, location, step_seq, deadline).await?
+            }
+            Some(_) | None => None,
+        });
+    }
+    Ok(resolved)
+}
+
 fn decode_workflow_step_row(
     row: &Row,
     stmt: &'static str,
     node_id: Option<String>,
     root_workflow_run_id: Uuid,
     signal_payload_raw: Option<&[u8]>,
+    work_end: Option<&ResolvedStepEndCause>,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowStepRecord, WorkflowReadError> {
     let kind_raw: i16 = row_col(row, stmt, "kind")?;
@@ -2187,6 +2500,18 @@ fn decode_workflow_step_row(
         }
     };
 
+    let child_workflow_run_id: Option<Uuid> = row_col(row, stmt, "child_workflow_run_id")?;
+    let ended_at: Option<DateTime<Utc>> = row_col(row, stmt, "ended_at")?;
+    let ended = StepEndInputs {
+        stmt,
+        state,
+        node_id: node_id.as_deref(),
+        child: child_workflow_run_id,
+        ended_at,
+        work_end,
+    };
+    let outcome = typed_step_outcome(&ended, outcome)?;
+    let end = step_end_kind(state, outcome.as_ref());
     Ok(WorkflowStepRecord {
         workflow_run_id: row_col(row, stmt, "workflow_run_id")?,
         step_seq: row_col(row, stmt, "step_seq")?,
@@ -2194,16 +2519,202 @@ fn decode_workflow_step_row(
         kind,
         state,
         task_run_id: row_col(row, stmt, "task_run_id")?,
-        child_workflow_run_id: row_col(row, stmt, "child_workflow_run_id")?,
+        child_workflow_run_id,
         due_at: row_col(row, stmt, "due_at")?,
         started_at: row_col(row, stmt, "started_at")?,
-        ended_at: row_col(row, stmt, "ended_at")?,
+        ended_at,
+        recorded_at: row_col(row, stmt, "recorded_at")?,
         ended_rank: row_col(row, stmt, "ended_rank")?,
         remaining_dependencies: row_col(row, stmt, "remaining_dependencies")?,
         succeeded_dependencies: row_col(row, stmt, "succeeded_dependencies")?,
         failed_dependencies: row_col(row, stmt, "failed_dependencies")?,
         outcome,
+        end,
     })
+}
+
+/// What the typed outcome of a step needs besides its stored outcome.
+struct StepEndInputs<'a> {
+    stmt: &'static str,
+    state: WorkflowStepState,
+    node_id: Option<&'a str>,
+    child: Option<Uuid>,
+    ended_at: Option<DateTime<Utc>>,
+    /// How the step's work ended, for a step whose work was cancelled.
+    work_end: Option<&'a ResolvedStepEndCause>,
+}
+
+/// The typed outcome of a step from its state and its stored outcome.
+///
+/// - A succeeded step keeps its value; a failed step is classified by the
+///   code of its stored error: a code that horsies wrote, a cancel or
+///   deadline cause of its work, an unmet end join, or a declared error.
+/// - A skipped step is a skipped node; a released step is a released child.
+/// - A cancelled step takes the cause of its work's end; a step with no
+///   resolvable work (a wait that the run's ending cancelled) was cancelled
+///   by the run's ending.
+fn typed_step_outcome(
+    ended: &StepEndInputs<'_>,
+    stored: Option<WorkflowStepOutcomeRead>,
+) -> Result<Option<WorkflowStepOutcomeRead>, WorkflowReadError> {
+    let shape = |reason: String| -> WorkflowReadError {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: ended.stmt,
+            reason,
+        })
+        .into()
+    };
+    match (ended.state, stored) {
+        (
+            WorkflowStepState::Pending | WorkflowStepState::Ready | WorkflowStepState::Started,
+            _,
+        ) => Ok(None),
+        (
+            WorkflowStepState::Succeeded,
+            Some(
+                outcome @ (WorkflowStepOutcomeRead::Succeeded { .. }
+                | WorkflowStepOutcomeRead::SignalConsumed { .. }),
+            ),
+        ) => Ok(Some(outcome)),
+        (WorkflowStepState::Succeeded, other) => Err(shape(format!(
+            "a succeeded step holds the outcome {other:?}"
+        ))),
+        (WorkflowStepState::Failed, Some(WorkflowStepOutcomeRead::Failed {
+            code,
+            message,
+            data,
+            error_code_id,
+        })) => classify_failed_step(&shape, code, message, data, error_code_id).map(Some),
+        (WorkflowStepState::Failed, other) => Err(shape(format!(
+            "a failed step holds the outcome {other:?}"
+        ))),
+        (WorkflowStepState::Skipped, _) => ended
+            .node_id
+            .map(|node| {
+                Some(WorkflowStepOutcomeRead::NodeSkipped {
+                    node: node.to_owned(),
+                })
+            })
+            .ok_or_else(|| shape("a skipped step has no node id".to_owned())),
+        (WorkflowStepState::Cancelled, _) => Ok(Some(cancelled_outcome(ended.work_end, &shape)?)),
+        (WorkflowStepState::Released, _) => {
+            let (Some(child), Some(released_at)) = (ended.child, ended.ended_at) else {
+                return Err(shape("a released step names no child or no end".to_owned()));
+            };
+            Ok(Some(WorkflowStepOutcomeRead::ChildStepReleased {
+                child,
+                released_at,
+            }))
+        }
+    }
+}
+
+/// The outcome of a cancelled step from the end of its work.
+fn cancelled_outcome(
+    work_end: Option<&ResolvedStepEndCause>,
+    shape: &dyn Fn(String) -> WorkflowReadError,
+) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
+    match work_end {
+        None => Ok(WorkflowStepOutcomeRead::Cancelled {
+            cause: CancelCause::CancelledByWorkflowEnding,
+        }),
+        Some(ResolvedStepEndCause::WorkEnded(ResolvedEndCause::Cancel(cause))) => {
+            Ok(WorkflowStepOutcomeRead::Cancelled { cause: *cause })
+        }
+        Some(ResolvedStepEndCause::WorkEnded(ResolvedEndCause::Deadline(cause))) => {
+            Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause: *cause })
+        }
+        Some(other) => Err(shape(format!(
+            "a cancelled step's work ended with {other:?}"
+        ))),
+    }
+}
+
+/// A failed step by the code of its stored error.
+fn classify_failed_step(
+    shape: &dyn Fn(String) -> WorkflowReadError,
+    code: String,
+    message: Option<String>,
+    data: Option<DecodedValue>,
+    error_code_id: i32,
+) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
+    if let Some(built_in) = BuiltInCode::from_str_code(&code) {
+        return Ok(WorkflowStepOutcomeRead::SystemFailure {
+            code: StepFailureCode::BuiltIn(built_in),
+            message,
+        });
+    }
+    if let Some(cause) = CancelCause::from_str_code(&code) {
+        return Ok(WorkflowStepOutcomeRead::Cancelled { cause });
+    }
+    if let Some(cause) = DeadlineCause::from_str_code(&code) {
+        return Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause });
+    }
+    match WorkflowFailureCause::from_str_code(&code) {
+        Some(WorkflowFailureCause::EndJoinNotMet) => {
+            let Some(DecodedValue::Decoded(json)) = data.as_ref() else {
+                return Err(shape("an unmet end join stores no readable detail".to_owned()));
+            };
+            let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
+                .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
+            let total = u32::try_from(detail.total_not_completed)
+                .map_err(|_| shape("the end join total is over u32".to_owned()))?;
+            Ok(WorkflowStepOutcomeRead::EndJoinNotMet {
+                not_completed: detail.not_completed_node_ids,
+                total,
+            })
+        }
+        Some(cause @ (WorkflowFailureCause::FailedByOperator | WorkflowFailureCause::FailedByRun)) => {
+            Ok(WorkflowStepOutcomeRead::SystemFailure {
+                code: StepFailureCode::Workflow(cause),
+                message,
+            })
+        }
+        None => Ok(WorkflowStepOutcomeRead::Failed {
+            code,
+            message,
+            data,
+            error_code_id,
+        }),
+    }
+}
+
+/// The run end kind of the work of a step, from its typed outcome. A step
+/// that has not ended, one that ran no work (a skipped node) and a released
+/// child have none.
+fn step_end_kind(
+    state: WorkflowStepState,
+    outcome: Option<&WorkflowStepOutcomeRead>,
+) -> Option<RunEndKind> {
+    match (state, outcome) {
+        (
+            WorkflowStepState::Succeeded,
+            Some(
+                WorkflowStepOutcomeRead::Succeeded { .. }
+                | WorkflowStepOutcomeRead::SignalConsumed { .. },
+            ),
+        ) => Some(RunEndKind::Completed),
+        (WorkflowStepState::Failed, Some(WorkflowStepOutcomeRead::Cancelled { .. })) => {
+            Some(RunEndKind::Cancelled)
+        }
+        (WorkflowStepState::Failed, Some(WorkflowStepOutcomeRead::DeadlinePassed { .. })) => {
+            Some(RunEndKind::DeadlinePassed)
+        }
+        (WorkflowStepState::Failed, Some(_) | None) => Some(RunEndKind::Failed),
+        (WorkflowStepState::Cancelled, Some(WorkflowStepOutcomeRead::DeadlinePassed { .. })) => {
+            Some(RunEndKind::DeadlinePassed)
+        }
+        (WorkflowStepState::Cancelled, _) => Some(RunEndKind::Cancelled),
+        (
+            WorkflowStepState::Pending
+            | WorkflowStepState::Ready
+            | WorkflowStepState::Started
+            | WorkflowStepState::Succeeded
+            | WorkflowStepState::Skipped
+            | WorkflowStepState::Released,
+            _,
+        ) => None,
+    }
 }
 
 async fn probe_wake_up_queue_in(
@@ -2463,9 +2974,87 @@ where
     })
 }
 
+/// The idempotency key text of a workflow run row, through the value codec.
+/// A workflow key is encoded under the root of its own run.
+fn decode_workflow_key_text(
+    row: &Row,
+    run_id: Uuid,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Option<RunKeyText>, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+    let stored: Option<Vec<u8>> = row_col(row, STMT, "key_text")?;
+    let Some(bytes) = stored else {
+        return Ok(None);
+    };
+    let ctx = CodecContext::new(CodecRole::KeyText, run_id);
+    match decode_value_with_erasure(codec, &bytes, &ctx)? {
+        DecodedValue::Decoded(plain) => String::from_utf8(plain)
+            .map(|text| Some(RunKeyText::Decoded(text)))
+            .map_err(|_| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: STMT,
+                    reason: "the idempotency key text is not UTF-8".to_owned(),
+                })
+                .into()
+            }),
+        DecodedValue::Erased(erased) => Ok(Some(RunKeyText::Erased(erased))),
+    }
+}
+
+/// The current quarantine of a workflow run row. `None`: no quarantine. The
+/// reason, the event seq, the time and the detail are stored together.
+fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+    let reason: Option<i16> = row_col(row, STMT, "quarantine_reason")?;
+    let event_seq: Option<i64> = row_col(row, STMT, "quarantine_event_seq")?;
+    let since: Option<DateTime<Utc>> = row_col(row, STMT, "quarantined_at")?;
+    let stored: Option<Vec<u8>> = row_col(row, STMT, "quarantine_detail")?;
+    let shape = |reason: String| -> WorkflowReadError {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: STMT,
+            reason,
+        })
+        .into()
+    };
+    match (reason, event_seq, since, stored) {
+        (None, None, None, None) => Ok(None),
+        (Some(_), Some(event_seq), Some(since), Some(bytes)) => {
+            let detail = QuarantineDetail::decode(&bytes)
+                .map_err(|cause| shape(format!("the quarantine detail does not decode: {cause}")))?;
+            Ok(Some(ListedQuarantine {
+                id: QuarantineId::from_event_seq(event_seq),
+                detail,
+                since,
+            }))
+        }
+        (reason, event_seq, since, stored) => Err(shape(format!(
+            "a quarantine is stored in parts: reason {reason:?}, event {event_seq:?}, time {since:?}, \
+             detail {} bytes",
+            stored.map_or(0, |bytes| bytes.len())
+        ))),
+    }
+}
+
+/// The fire source of the nullable column `fired_by`.
+fn decode_fired_by(row: &Row) -> Result<Option<ScheduleFiredBy>, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+    let raw: Option<i16> = row_col(row, STMT, "fired_by")?;
+    raw.map(|code| {
+        ScheduleFiredBy::from_db_code(code).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: format!("unknown fired_by {code}"),
+            })
+            .into()
+        })
+    })
+    .transpose()
+}
+
 fn decode_workflow_run_row(
     row: &Row,
     live_wake_up: Option<&LiveWakeUpFacts>,
+    codec: Option<&dyn ValueCodec>,
 ) -> Result<(WorkflowRunRecord, Option<Vec<u8>>), WorkflowReadError> {
     const STMT: &str = "workflow_reads_by_id";
 
@@ -2560,8 +3149,22 @@ fn decode_workflow_run_row(
     let limit_place = compute_limit_place(run_limit_id, state, live_wake_up.map(|w| w.state));
     let raw_outcome: Option<Vec<u8>> = row_col(row, STMT, "result_or_error")?;
 
+    let workflow_run_id: Uuid = row_col(row, STMT, "id")?;
+    let fire_time = match origin {
+        WorkflowOrigin::ScheduleFire => Some(uuid_time_birth_at(workflow_run_id).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: STMT,
+                reason: "a schedule fire run id holds no fire time".to_owned(),
+            })
+        })?),
+        WorkflowOrigin::CallerStart
+        | WorkflowOrigin::ChildStart
+        | WorkflowOrigin::Rerun
+        | WorkflowOrigin::DurableStart
+        | WorkflowOrigin::EndHook => None,
+    };
     let record = WorkflowRunRecord {
-        workflow_run_id: row_col(row, STMT, "id")?,
+        workflow_run_id,
         root_workflow_run_id: row_col(row, STMT, "root_workflow_run_id")?,
         parent_workflow_run_id: row_col(row, STMT, "parent_workflow_run_id")?,
         parent_step_seq: row_col(row, STMT, "parent_step_seq")?,
@@ -2592,10 +3195,23 @@ fn decode_workflow_run_row(
         intended_end,
         ending_task_policy,
         pending_version_id: row_col(row, STMT, "pending_version_id")?,
+        pending_version: row_col(row, STMT, "pending_version")?,
         run_limit_id,
         limit_key_digest: row_col(row, STMT, "limit_key_digest")?,
         request_digest: row_col(row, STMT, "request_digest")?,
         key_digest: row_col(row, STMT, "key_digest")?,
+        idempotency_key: decode_workflow_key_text(row, workflow_run_id, codec)?,
+        quarantine: decode_quarantine(row)?,
+        schedule_name: row_col(row, STMT, "schedule_name")?,
+        fire_time,
+        fired_by: decode_fired_by(row)?,
+        skipped_before: row_col(row, STMT, "skipped_before")?,
+        rerun_of_workflow_run_id: row_col(row, STMT, "rerun_of_workflow_run_id")?,
+        started_by_workflow_run_id: row_col(row, STMT, "started_by_workflow_run_id")?,
+        started_by_step_seq: row_col(row, STMT, "started_by_step_seq")?,
+        hook_of_workflow_run_id: row_col(row, STMT, "hook_of_workflow_run_id")?,
+        hook_of_step_seq: row_col(row, STMT, "hook_of_step_seq")?,
+        end_requested_at: None,
         trace_id: row_col(row, STMT, "trace_id")?,
         trace_carrier: row_col(row, STMT, "trace_carrier")?,
         started_at: row_col(row, STMT, "started_at")?,

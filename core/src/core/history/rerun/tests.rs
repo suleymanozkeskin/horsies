@@ -6,12 +6,14 @@ use super::steps::{
     prepare_task_rerun_from_source, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
     TaskRerunRefusal, TaskRerunRequest,
 };
-use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
+use crate::broker::schedules::ScheduleFiredBy;
+use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode, TaskRunStateCode};
+use crate::feed::event::TaskRunEndCause;
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendTrace};
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, mint_task_id};
 use crate::core::history::reads::{
-    DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunRecord,
+    DecodedValue, RunQueue, TaskAbsenceReason, TaskRunEndRecord, TaskRunRecord,
 };
 use crate::core::task::{InvocationKind, SendOnce, TaskRunOrigin};
 use crate::core::value_codec::{
@@ -53,7 +55,7 @@ pub(super) fn sample_run(origin: TaskRunOrigin, root_override: Option<Uuid>) -> 
         task_name: "plain_task".to_owned(),
         route_id: Some(1),
         queue_id: Some(1),
-        queue_name: Some("default".to_owned()),
+        queue: RunQueue::Named("default".to_owned()),
         options_id: 1,
         run_limit_id: None,
         limit_key_digest: None,
@@ -72,13 +74,16 @@ pub(super) fn sample_run(origin: TaskRunOrigin, root_override: Option<Uuid>) -> 
             .then(|| mint_task_id().unwrap()),
         sent_by_step_seq: (origin == TaskRunOrigin::SentByDurableFunction).then_some(2),
         schedule_name_id: (origin == TaskRunOrigin::ScheduleFire).then_some(5),
-        fired_by: (origin == TaskRunOrigin::ScheduleFire).then_some(1),
+        schedule_name: (origin == TaskRunOrigin::ScheduleFire).then(|| "nightly".to_owned()),
+        fire_time: (origin == TaskRunOrigin::ScheduleFire).then_some(now),
+        fired_by: (origin == TaskRunOrigin::ScheduleFire).then_some(ScheduleFiredBy::Scheduler),
         fire_command_id: None,
         skipped_before: (origin == TaskRunOrigin::ScheduleFire).then_some(0),
         rerun_of_task_run_id: (origin == TaskRunOrigin::Rerun).then(|| mint_task_id().unwrap()),
         rerun_root_task_run_id: root_override,
         request_digest: Some(Uuid::new_v4()),
         key_digest: None,
+        idempotency_key: None,
         trace_id: Some(Uuid::new_v4()),
         trace_carrier: Some("{\"traceparent\":\"00-source-trace\"}".to_owned()),
         sent_at: now,
@@ -104,12 +109,13 @@ pub(super) fn sample_end(run: &TaskRunRecord, outcome: RunEndKind) -> TaskRunEnd
         claim_generation: Some(1),
         claimed_at: Some(now),
         began_at: Some(now),
-        ended_how: Some(19),
+        ended_how: Some(SeatEndCode::BodyEnded),
         exit_kind: None,
         exit_value: None,
         error_code_id: (outcome != RunEndKind::Completed).then_some(1),
         error_code: (outcome != RunEndKind::Completed).then(|| "BOOM".to_owned()),
         error_message: (outcome != RunEndKind::Completed).then(|| "failed".to_owned()),
+        cause: TaskRunEndCause::NoCause,
         result: None,
         error_data: None,
     }

@@ -24,7 +24,7 @@ use crate::broker::workflow_reads::{
     WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepRecord, WorkflowStepState,
 };
 use crate::catalog::{
-    AttemptEndedBy, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason,
+    AttemptEndedBy, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason,
     RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowOrigin,
     WorkflowRunState, WorkflowRunStateCode,
 };
@@ -245,7 +245,7 @@ impl From<&TaskRunEndRecord> for EndedRunView {
             claims: end.claims,
             worker_id: end.worker_id,
             began_at: end.began_at,
-            exit_kind: end.exit_kind,
+            exit_kind: end.exit_kind.map(ChildProcessExitKind::to_db_code),
             exit_value: end.exit_value,
             error_code: end.error_code.clone(),
             error_message: end.error_message.clone(),
@@ -299,7 +299,7 @@ impl From<&TaskRunDetail> for TaskRunView {
             task_run_id: run.task_run_id,
             retention_class_id: run.retention_class_id,
             task_name: run.task_name.clone(),
-            queue_name: run.queue_name.clone(),
+            queue_name: run.queue.name().map(str::to_owned),
             run_limit_id: run.run_limit_id,
             priority: run.priority,
             max_attempts: run.max_attempts,
@@ -368,7 +368,7 @@ impl From<&TaskRunAttemptEntry> for AttemptView {
             ended_at: entry.ended_at,
             retry_due_at: entry.retry_due_at,
             ended_by: entry.ended_by,
-            exit_kind: entry.exit_kind,
+            exit_kind: entry.exit_kind.map(ChildProcessExitKind::to_db_code),
             exit_value: entry.exit_value,
             error_code: entry.error_code.clone(),
             error_message: entry.error_message.clone(),
