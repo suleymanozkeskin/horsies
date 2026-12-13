@@ -33,6 +33,7 @@ use crate::operations::reads::context::{
     ReadContext,
 };
 use crate::operations::reads::convert::{plain_of_published, workflow_absent_failure};
+use crate::operations::reads::public_state::PublicWorkflowRunState;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{workflow_detail, ExpectedDefinition};
 use crate::operations::{
@@ -213,7 +214,9 @@ async fn wait_workflow_run(
     match waited {
         WorkflowWaitOutcome::Ended(detail) => {
             end_value_present(&detail)?;
-            Ok(WorkflowWaitAnswer::Ended(detail))
+            Ok(WorkflowWaitAnswer::Ended(Box::new(
+                PublicWorkflowRunState::from(detail.as_ref()),
+            )))
         }
         WorkflowWaitOutcome::TimedOut { state, .. } => Ok(WorkflowWaitAnswer::TimedOut { state }),
         WorkflowWaitOutcome::Absent { reason, .. } => {
@@ -296,7 +299,7 @@ async fn state_answer(
         ChangeWaitOutcome::StateChanged { token, skipped, .. } => {
             let detail = workflow_detail(on, ctx, call, run, &ExpectedDefinition::Any).await?;
             Ok(StateChangeAnswer::Changed(Seen {
-                value: Box::new(detail),
+                value: Box::new(PublicWorkflowRunState::from(&detail)),
                 token,
                 skipped,
             }))

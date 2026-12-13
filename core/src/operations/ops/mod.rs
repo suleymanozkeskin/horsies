@@ -29,7 +29,7 @@ use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
 use crate::broker::ops::health::{read_health, HealthReadSettings, HealthReport};
 use crate::broker::ops::health_facts::FeedSequencerWatch;
-use crate::broker::ops::list_runs::{list_runs, RunListRequest, RunPage};
+use crate::broker::ops::list_runs::{list_runs, RunListRequest};
 use crate::broker::ops::registered::{
     read_registered_workflow, RegisteredWorkflow, RegisteredWorkflowRead,
 };
@@ -43,6 +43,7 @@ use crate::operations::commands::support::{command_record, command_site, open_po
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
 };
+use crate::operations::ops::public_runs::PublicRunPage;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -59,7 +60,7 @@ impl sealed::Sealed for ListRuns {}
 impl CoreOperation for ListRuns {
     const CALL: CallName = CallName::ListRuns;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
-    type Answer = RunPage;
+    type Answer = PublicRunPage;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::NoTarget
@@ -69,12 +70,13 @@ impl CoreOperation for ListRuns {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, RunPage> {
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, PublicRunPage> {
         Box::pin(async move {
             let site = read_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             list_runs(pools.main(), on.statement_log(), &self.request)
                 .await
+                .map(|page| PublicRunPage::from(&page))
                 .map_err(|error| error.failure(&site))
         })
     }

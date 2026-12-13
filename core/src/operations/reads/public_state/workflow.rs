@@ -21,9 +21,9 @@ use crate::catalog::{
     EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
     WakeUpQueueState, WorkflowCommand, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
+use crate::core::cut_text::cut_text_to_bytes;
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
-use crate::operations::wire::families::feed_ops::kit::cut_text;
 use crate::workflow_engine::hooks::end_cause::ResolvedEndCause;
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
@@ -123,10 +123,10 @@ impl From<&ListedQuarantine> for PublicQuarantine {
         Self {
             id: quarantine.id,
             reason: quarantine.detail.reason(),
-            detail: cut_text::<QUARANTINE_DETAIL_MAXIMUM>(&render_quarantine_detail(
-                &quarantine.detail,
-            ))
-            .0,
+            detail: cut_text_to_bytes(
+                &render_quarantine_detail(&quarantine.detail),
+                QUARANTINE_DETAIL_MAXIMUM,
+            ),
             since: quarantine.since,
         }
     }

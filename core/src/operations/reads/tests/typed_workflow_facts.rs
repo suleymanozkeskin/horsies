@@ -20,16 +20,16 @@ use uuid::Uuid;
 use super::support::{connect_plain, run};
 use super::workflow_world::{durable_turn, raises, run_id, world, yields};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{
-    WorkflowRunFailureCause, WorkflowRunLocation, WorkflowStepOutcomeRead,
-};
+use crate::broker::workflow_reads::{WorkflowRunFailureCause, WorkflowRunLocation};
 use crate::catalog::{
     CancelCause, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowRunState,
     WorkflowRunStateCode,
 };
 use crate::core::history::reads::RunKeyText;
 use crate::operations::reads::paging::PageAsked;
+use crate::operations::reads::public_state::PublicStepOutcome;
 use crate::operations::reads::*;
+use crate::operations::wire::run::encode_answer;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -92,6 +92,36 @@ async fn an_unmet_end_join_reads_back_the_nodes_that_did_not_complete_and_their_
 }
 
 #[tokio::test]
+async fn the_steps_of_a_failed_graph_hold_no_fact_that_exists_only_in_the_database() {
+    let (h, id) = failed_graph().await;
+    let on = connect_plain(h.db.url()).await;
+    let page = run(
+        &on,
+        ReadSteps {
+            run: run_id(id),
+            expected: ExpectedDefinition::Any,
+            page: PageAsked {
+                size: 10,
+                after: None,
+            },
+        },
+    )
+    .await
+    .expect("the steps");
+    assert!(matches!(
+        &page.items[0].outcome,
+        Some(PublicStepOutcome::Failed { .. })
+    ));
+    let mut database_only = super::public_state_answers::WORKFLOW_DATABASE_ONLY_FACTS.to_vec();
+    database_only.push("error_code_id");
+    assert_eq!(
+        super::public_state_answers::held_of(&encode_answer(&page).json, &database_only),
+        Vec::<String>::new()
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
 async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kinds() {
     let (h, id) = failed_graph().await;
     let on = connect_plain(h.db.url()).await;
@@ -117,13 +147,13 @@ async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kind
     assert_eq!(failed.node_id.as_deref(), Some("req_fail"));
     assert!(matches!(
         &failed.outcome,
-        Some(WorkflowStepOutcomeRead::Failed { code, .. }) if code == "BOOM"
+        Some(PublicStepOutcome::Failed { code, .. }) if code == "BOOM"
     ));
     assert_eq!(failed.end, Some(RunEndKind::Failed));
     let skipped = &steps.items[1];
     assert_eq!(
         skipped.outcome,
-        Some(WorkflowStepOutcomeRead::NodeSkipped {
+        Some(PublicStepOutcome::NodeSkipped {
             node: "after_fail".to_owned()
         })
     );

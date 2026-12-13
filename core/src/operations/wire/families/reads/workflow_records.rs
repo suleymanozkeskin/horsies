@@ -11,9 +11,8 @@
 //! (`wake_up_state`, `wake_up_generation`, `wake_up_placement`,
 //! `claim_generation`), the place in the wait line of a run limit
 //! (`limit_wait_seq`), the next rank of an ended step (`next_ended_rank`) and
-//! the trace carrier. The public records do not have them. The stored detail of
-//! a workflow run crosses as its public form ([`wire_through!`]), for the waits
-//! that answer it.
+//! the trace carrier. The public records do not have them. The steps and
+//! their outcomes write and read the same way.
 
 #![deny(
     clippy::too_many_lines,
@@ -30,8 +29,8 @@ use uuid::Uuid;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{
-    StepFailureCode, WorkflowRunDetail, WorkflowRunFailureCause, WorkflowRunFailureRead,
-    WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepRecord, WorkflowStepState,
+    StepFailureCode, WorkflowRunFailureCause, WorkflowRunFailureRead, WorkflowStepKind,
+    WorkflowStepState,
 };
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
@@ -43,14 +42,15 @@ use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::feed::event::DeclaredErrorCode;
 use crate::operations::reads::public_state::{
-    PublicLiveWakeUp, PublicQuarantine, PublicWorkflowRunFacts, PublicWorkflowRunState,
+    PublicLiveWakeUp, PublicQuarantine, PublicStepOutcome, PublicWorkflowRunFacts,
+    PublicWorkflowRunState, PublicWorkflowStep,
 };
 use crate::operations::wire::scalars::Int;
 use crate::operations::wire::scalars::{Items, Text};
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
 use crate::workflow_engine::quarantine::QuarantineId;
-use crate::{wire_answer, wire_answer_rw, wire_through, wire_union, wire_union_rw};
+use crate::{wire_answer_rw, wire_union_rw};
 
 use super::codes::{
     bigint, count_of, int_of, integer, small_of, smallint, unsigned, Code, StoredBigint,
@@ -106,13 +106,13 @@ wire_union_rw!(WorkflowRunFailureCause, "kind", {
     },
 });
 
-wire_union!(StepFailureCode, "kind", {
+wire_union_rw!(StepFailureCode, "kind", {
     StepFailureCode::BuiltIn(code) => "built_in" {
         code: Code<BuiltInCode> = Code(*code),
-    },
+    } => StepFailureCode::BuiltIn(code.0),
     StepFailureCode::Workflow(cause) => "workflow_failure_cause" {
         cause: Code<WorkflowFailureCause> = Code(*cause),
-    },
+    } => StepFailureCode::Workflow(cause.0),
 });
 
 wire_answer_rw!(PublicWorkflowRunFacts {
@@ -262,47 +262,52 @@ wire_answer_rw!(PublicWorkflowRunState {
     end_cause: Option<ResolvedEndCause> = |detail| detail.end_cause.clone(),
 } reads PublicWorkflowRunState { run, live_wake_up, result_or_error, failure, end_cause });
 
-wire_through!(WorkflowRunDetail => PublicWorkflowRunState);
-
-wire_union!(WorkflowStepOutcomeRead, "kind", {
-    WorkflowStepOutcomeRead::Succeeded { value } => "succeeded" {
+wire_union_rw!(PublicStepOutcome, "kind", {
+    PublicStepOutcome::Succeeded { value } => "succeeded" {
         value: DecodedValue = value.clone(),
-    },
-    WorkflowStepOutcomeRead::Failed { code, message, data, error_code_id: _ } => "failed" {
+    } => PublicStepOutcome::Succeeded { value },
+    PublicStepOutcome::Failed { code, message, data } => "failed" {
         code: ErrorCodeText = text(code),
         message: Option<ErrorMessageText> = message.as_deref().map(text),
         data: Option<DecodedValue> = data.clone(),
+    } => PublicStepOutcome::Failed {
+        code: code.0,
+        message: message.map(|message| message.0),
+        data,
     },
-    WorkflowStepOutcomeRead::SignalConsumed { signal_seq, payload } => "signal_consumed" {
+    PublicStepOutcome::SignalConsumed { signal_seq, payload } => "signal_consumed" {
         signal_seq: StoredBigint = bigint(*signal_seq),
         payload: Option<DecodedValue> = payload.clone(),
-    },
-    WorkflowStepOutcomeRead::SystemFailure { code, message } => "system_failure" {
+    } => PublicStepOutcome::SignalConsumed { signal_seq: signal_seq.0, payload },
+    PublicStepOutcome::SystemFailure { code, message } => "system_failure" {
         code: StepFailureCode = *code,
         message: Option<ErrorMessageText> = message.as_deref().map(text),
-    },
-    WorkflowStepOutcomeRead::Cancelled { cause } => "cancelled" {
+    } => PublicStepOutcome::SystemFailure { code, message: message.map(|message| message.0) },
+    PublicStepOutcome::Cancelled { cause } => "cancelled" {
         cause: Code<CancelCause> = Code(*cause),
-    },
-    WorkflowStepOutcomeRead::DeadlinePassed { cause } => "deadline_passed" {
+    } => PublicStepOutcome::Cancelled { cause: cause.0 },
+    PublicStepOutcome::DeadlinePassed { cause } => "deadline_passed" {
         cause: Code<DeadlineCause> = Code(*cause),
-    },
-    WorkflowStepOutcomeRead::EndJoinNotMet { not_completed, total } => "end_join_not_met" {
+    } => PublicStepOutcome::DeadlinePassed { cause: cause.0 },
+    PublicStepOutcome::EndJoinNotMet { not_completed, total } => "end_join_not_met" {
         not_completed: Items<NodeIdText, END_JOIN_NODES_MAXIMUM> = Items(
             not_completed.iter().map(|node| text(node)).collect(),
         ),
         total: UnsignedCount = unsigned(*total),
+    } => PublicStepOutcome::EndJoinNotMet {
+        not_completed: not_completed.0.into_iter().map(|node| node.0).collect(),
+        total: count_of(total),
     },
-    WorkflowStepOutcomeRead::NodeSkipped { node } => "node_skipped" {
+    PublicStepOutcome::NodeSkipped { node } => "node_skipped" {
         node: NodeIdText = text(node),
-    },
-    WorkflowStepOutcomeRead::ChildStepReleased { child, released_at } => "child_step_released" {
+    } => PublicStepOutcome::NodeSkipped { node: node.0 },
+    PublicStepOutcome::ChildStepReleased { child, released_at } => "child_step_released" {
         child: Uuid = *child,
         released_at: DateTime<Utc> = *released_at,
-    },
+    } => PublicStepOutcome::ChildStepReleased { child, released_at },
 });
 
-wire_answer!(WorkflowStepRecord {
+wire_answer_rw!(PublicWorkflowStep {
     workflow_run_id: Uuid = |step| step.workflow_run_id,
     step_seq: StoredInteger = |step| integer(step.step_seq),
     node_id: Option<NodeIdText> = |step| step.node_id.as_deref().map(text),
@@ -319,5 +324,23 @@ wire_answer!(WorkflowStepRecord {
     remaining_dependencies: Option<StoredSmallint> = |step| step.remaining_dependencies.map(smallint),
     succeeded_dependencies: Option<StoredSmallint> = |step| step.succeeded_dependencies.map(smallint),
     failed_dependencies: Option<StoredSmallint> = |step| step.failed_dependencies.map(smallint),
-    outcome: Option<WorkflowStepOutcomeRead> = |step| step.outcome.clone(),
+    outcome: Option<PublicStepOutcome> = |step| step.outcome.clone(),
+} reads PublicWorkflowStep {
+    workflow_run_id,
+    step_seq: int_of(step_seq),
+    node_id: node_id.map(|node| node.0),
+    kind: kind.0,
+    state: state.0,
+    task_run_id,
+    child_workflow_run_id,
+    due_at,
+    started_at,
+    ended_at,
+    recorded_at,
+    end: end.map(|code| code.0),
+    ended_rank: ended_rank.map(int_of),
+    remaining_dependencies: remaining_dependencies.map(small_of),
+    succeeded_dependencies: succeeded_dependencies.map(small_of),
+    failed_dependencies: failed_dependencies.map(small_of),
+    outcome,
 });

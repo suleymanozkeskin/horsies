@@ -371,6 +371,6 @@ async fn a_superseded_attempt_reads_back_its_cause_and_the_final_attempt_its_own
         entry.cause,
         TaskRunEndCause::BuiltIn(BuiltInCode::TaskTimeout)
     );
-    assert_eq!(entry.ended_how, Some(SeatEndCode::TimeLimitAloneInOwnCode));
+    assert_eq!(entry.ended_how, Some(BuiltInCode::TaskTimeout));
     assert_eq!(entry.exit_kind, Some(ChildProcessExitKind::OsSignal));
 }

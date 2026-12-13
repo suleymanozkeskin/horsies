@@ -38,6 +38,7 @@ use crate::operations::reads::context::{
 use crate::operations::reads::convert::{
     plain_of_published, published_value_failure, task_absent_failure,
 };
+use crate::operations::reads::public_state::PublicTaskRunEnd;
 use crate::operations::reads::published::value_not_declared;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{task_detail, ExpectedDefinition};
@@ -196,7 +197,9 @@ async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer
     match waited {
         TaskWaitOutcome::Ended(end) => {
             end_value_present(&end)?;
-            Ok(TaskWaitAnswer::Ended(end))
+            Ok(TaskWaitAnswer::Ended(Box::new(PublicTaskRunEnd::from(
+                end.as_ref(),
+            ))))
         }
         TaskWaitOutcome::TimedOut { last_state, .. } => Ok(TaskWaitAnswer::TimedOut { last_state }),
         TaskWaitOutcome::Absent { reason, .. } => {
@@ -358,9 +361,9 @@ async fn wait_output_once(
     let class = detail.run.retention_class_id;
     let Some(attempt) = newest_attempt(&detail) else {
         return match detail.state {
-            TaskRunLifecycleState::Ended(end) => {
-                Ok(OutputStep::Answered(OutputWaitAnswer::Done(end)))
-            }
+            TaskRunLifecycleState::Ended(end) => Ok(OutputStep::Answered(OutputWaitAnswer::Done(
+                Box::new(PublicTaskRunEnd::from(end.as_ref())),
+            ))),
             TaskRunLifecycleState::Live(_) => Err(read_contract_broken()),
         };
     };
@@ -396,7 +399,9 @@ async fn wait_output_once(
                 attempt_ended,
             }))
         }
-        TaskOutputWaitOutcome::Ended(end) => Ok(OutputStep::Answered(OutputWaitAnswer::Done(end))),
+        TaskOutputWaitOutcome::Ended(end) => Ok(OutputStep::Answered(OutputWaitAnswer::Done(
+            Box::new(PublicTaskRunEnd::from(end.as_ref())),
+        ))),
         TaskOutputWaitOutcome::TimedOut { last_state, .. } => {
             Ok(OutputStep::Answered(OutputWaitAnswer::TimedOut {
                 last_state,
@@ -417,7 +422,9 @@ async fn run_end_after_attempt(
 ) -> Result<OutputStep, Failure> {
     let detail = task_detail(on, ctx, CallName::WaitOutput, op.run, &op.expected).await?;
     Ok(match detail.state {
-        TaskRunLifecycleState::Ended(end) => OutputStep::Answered(OutputWaitAnswer::Done(end)),
+        TaskRunLifecycleState::Ended(end) => OutputStep::Answered(OutputWaitAnswer::Done(
+            Box::new(PublicTaskRunEnd::from(end.as_ref())),
+        )),
         TaskRunLifecycleState::Live(_) => OutputStep::AttemptEndedRunOpen,
     })
 }

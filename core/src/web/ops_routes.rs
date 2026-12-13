@@ -25,16 +25,16 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthStatus};
 use crate::broker::ops::limits::{
-    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitStanding, LimitedRun,
+    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitStanding,
 };
 use crate::broker::ops::list_runs::{
-    RunFilter, RunListCursor, RunListRequest, RunPage, RunPageScan, RunState, RunSubject,
-    RunSummary,
+    RunFilter, RunListCursor, RunListRequest, RunPageScan, RunState, RunSubject,
 };
 use crate::broker::ops::worker_facts::read_worker_facts;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
 use crate::operations::commands::ListLimitRuns;
+use crate::operations::ops::public_runs::{PublicLimitedRun, PublicRunPage, PublicRunSummary};
 use crate::operations::ops::{ListRuns, ReadHealth};
 
 use super::app::WebState;
@@ -195,8 +195,8 @@ enum StateView {
     Workflow(crate::catalog::WorkflowRunStateCode),
 }
 
-impl From<&RunSummary> for RunSummaryView {
-    fn from(run: &RunSummary) -> Self {
+impl From<&PublicRunSummary> for RunSummaryView {
+    fn from(run: &PublicRunSummary) -> Self {
         let (kind, run_id) = match run.subject {
             RunSubject::TaskRun(id) => (RunKindView::TaskRun, id),
             RunSubject::WorkflowRun(id) => (RunKindView::WorkflowRun, id),
@@ -218,7 +218,7 @@ impl From<&RunSummary> for RunSummaryView {
                 .as_ref()
                 .map(|quarantine| QuarantineMarkView {
                     quarantine_id: quarantine.id.event_seq(),
-                    reason: quarantine.detail.reason(),
+                    reason: quarantine.reason,
                     since: quarantine.since,
                 }),
         }
@@ -241,7 +241,7 @@ fn text_of<E: std::fmt::Display>(what: &str, text: Result<String, E>) -> Result<
     text.map_err(|error| ApiError::stored_row(what, &error))
 }
 
-fn run_page_view(page: &RunPage) -> Result<RunPageView, ApiError> {
+fn run_page_view(page: &PublicRunPage) -> Result<RunPageView, ApiError> {
     let next_cursor = page
         .next_after
         .map(|cursor| text_of("page cursor", cursor.to_text()))
@@ -294,8 +294,8 @@ pub(crate) struct LimitedRunView {
     standing: StandingView,
 }
 
-impl From<&LimitedRun> for LimitedRunView {
-    fn from(limited: &LimitedRun) -> Self {
+impl From<&PublicLimitedRun> for LimitedRunView {
+    fn from(limited: &PublicLimitedRun) -> Self {
         Self {
             run: RunSummaryView::from(&limited.summary),
             key_digest: limited.key_digest,

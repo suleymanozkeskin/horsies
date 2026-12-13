@@ -37,22 +37,22 @@ use crate::operations::wire::WireReply;
 use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
 use crate::workflow_engine::quarantine::QuarantineId;
 
-fn id(number: u128) -> Uuid {
+pub(super) fn id(number: u128) -> Uuid {
     Uuid::from_u128(number)
 }
 
-fn at(seconds: i64) -> DateTime<Utc> {
+pub(super) fn at(seconds: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(1_700_000_000 + seconds, 0)
         .single()
         .expect("a time")
 }
 
 /// The variant `index` of a stored enum.
-fn any<T: WireCode>(index: usize) -> T {
+pub(super) fn any<T: WireCode>(index: usize) -> T {
     T::VARIANTS[index % T::VARIANTS.len()]
 }
 
-fn erased() -> ValueErased {
+pub(super) fn erased() -> ValueErased {
     ValueErased {
         role: any::<CodecRole>(2),
         root: id(77),
@@ -60,7 +60,7 @@ fn erased() -> ValueErased {
 }
 
 /// The answer written, read back through the reply of the parent.
-fn round_trip<A: WriteWire + ReadWire + PartialEq + Debug>(answer: &A) {
+pub(super) fn round_trip<A: WriteWire + ReadWire + PartialEq + Debug>(answer: &A) {
     let written = encode_answer(answer);
     let reply = WireReply::Answered {
         meta: serde_json::to_vec(&json!({ "answer": written.json })).expect("writes"),
@@ -73,7 +73,7 @@ fn round_trip<A: WriteWire + ReadWire + PartialEq + Debug>(answer: &A) {
 }
 
 /// The failure of reading `document` as `A`.
-fn read_failure_of<A: ReadWire + Debug>(document: &serde_json::Value) -> ReadFailure {
+pub(super) fn read_failure_of<A: ReadWire + Debug>(document: &serde_json::Value) -> ReadFailure {
     let reader = Reader::root(document, ValueArea::new(&[]));
     match A::read(&reader) {
         Err(failure) => failure,
@@ -81,7 +81,7 @@ fn read_failure_of<A: ReadWire + Debug>(document: &serde_json::Value) -> ReadFai
     }
 }
 
-fn shape_cause_of(failure: ReadFailure) -> ShapeCause {
+pub(super) fn shape_cause_of(failure: ReadFailure) -> ShapeCause {
     match failure {
         ReadFailure::Shape(shape) => shape.cause,
         ReadFailure::Value(refused) => panic!("a value refusal: {refused:?}"),
@@ -172,7 +172,7 @@ fn live_attempt(populated: bool) -> PublicLiveAttempt {
     }
 }
 
-fn task_end(populated: bool, cause: TaskRunEndCause) -> PublicTaskRunEnd {
+pub(super) fn task_end(populated: bool, cause: TaskRunEndCause) -> PublicTaskRunEnd {
     let some = |seconds: i64| populated.then(|| at(seconds));
     PublicTaskRunEnd {
         task_run_id: id(1),
@@ -260,7 +260,7 @@ fn a_stored_value_that_the_codec_erased_reads_back_as_erased() {
     round_trip(&state);
 }
 
-fn quarantine() -> PublicQuarantine {
+pub(super) fn quarantine() -> PublicQuarantine {
     PublicQuarantine {
         id: QuarantineId::from_event_seq(41),
         reason: any(1),
@@ -343,7 +343,7 @@ fn wake_up() -> PublicLiveWakeUp {
     }
 }
 
-fn workflow_state(populated: bool) -> PublicWorkflowRunState {
+pub(super) fn workflow_state(populated: bool) -> PublicWorkflowRunState {
     PublicWorkflowRunState {
         run: workflow_facts(populated),
         live_wake_up: populated.then(wake_up),

@@ -80,6 +80,36 @@ async fn a_list_of_runs_gives_the_run_that_was_sent_and_refuses_the_cursor_of_an
     );
 }
 
+/// The facts of a listed run that exist only inside the database. The
+/// retention class id is not one of them: the list states it.
+const LISTED_RUN_DATABASE_ONLY_FACTS: [&str; 8] = [
+    "task_name_id",
+    "route_id",
+    "queue_id",
+    "xact_id",
+    "claim_generation",
+    "limit_key_digest",
+    "quarantine_event_seq",
+    "detail_json",
+];
+
+#[tokio::test]
+async fn a_page_of_runs_holds_no_fact_that_exists_only_in_the_database() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    send_plain(&fx, "listed").await;
+    let request = RunListRequest::new(every_task_run(), 10, None).expect("a request");
+    let page = run_first(&on, ListRuns { request })
+        .await
+        .expect("the page reads");
+    assert_eq!(page.items.len(), 1);
+    let written = crate::operations::wire::run::encode_answer(&page).json;
+    let held = written.to_string();
+    for fact in LISTED_RUN_DATABASE_ONLY_FACTS {
+        assert!(!held.contains(&format!("\"{fact}\"")), "{fact}");
+    }
+}
+
 #[tokio::test]
 async fn the_health_report_holds_its_seven_checks() {
     let fx = TaskSendFixture::new().await;
