@@ -5,6 +5,7 @@
 
 pub(crate) mod support;
 
+mod codec_root;
 mod completion_path;
 mod dataflow;
 mod error_handling;
