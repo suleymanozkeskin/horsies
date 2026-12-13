@@ -16,13 +16,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{json, Value};
 
 use super::tests::{
-    app_call, definitions, end_outcome, idle, runtime_on, runtime_with, send_echo, ECHO,
-    PUBLISHED_VALUE, SLEEP_LENGTH,
+    app_call, class_of, definitions, end_outcome, failing_stand_in, idle, runtime_on, runtime_with,
+    send_echo, start_flow, ECHO, PARENT_FLOW, PUBLISHED_VALUE, SLEEP_LENGTH,
 };
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
+use crate::broker::registries::RetentionFamily;
 use crate::catalog::CodeEnum;
 use crate::client::AttemptHandle;
+use crate::core::value_codec::ValueCodec;
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
@@ -30,6 +32,8 @@ use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject,
 use crate::test_support::TestDatabase;
 use crate::testing::refusal::CreateRefusal;
 use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
+use crate::worker::from_manifest::AppCodec;
+use uuid::Uuid;
 
 /// A runtime of `family` on a fresh database, and the family that the database
 /// stores.
@@ -488,4 +492,180 @@ fn a_step_failure_is_a_transient_refusal_or_a_defect() {
         DefectSubject::Component(CoreComponent::TestRuntime),
     );
     assert_eq!(defect.cause, DefectCause::TestRuntimeRecoveryFailed);
+}
+
+/// A codec that frames each value with the root of its run tree, so that a
+/// value reads back only under the root that wrote it, and that can erase one
+/// root.
+struct RootFramedCodec {
+    erased: Mutex<Option<Uuid>>,
+}
+
+impl crate::core::value_codec::ValueCodec for RootFramedCodec {
+    fn encode(&self, data: &[u8], context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
+        let mut framed = context.root.as_bytes().to_vec();
+        framed.extend_from_slice(data);
+        framed
+    }
+
+    fn decode(
+        &self,
+        data: &[u8],
+        context: &crate::core::value_codec::CodecContext,
+    ) -> Option<Vec<u8>> {
+        let erased = *self.erased.lock().unwrap_or_else(PoisonError::into_inner);
+        match erased == Some(context.root) {
+            true => None,
+            false => data
+                .strip_prefix(context.root.as_bytes().as_slice())
+                .map(<[u8]>::to_vec),
+        }
+    }
+}
+
+/// A stand-in that publishes `{"pct":40}` and notes the id of its run. The
+/// retention class of a run is a fact of its claim that the view does not
+/// carry: the stand-in names the class of the family that its run belongs to
+/// by trying the classes in `classes` until the publish finds the run.
+fn publishing_stand_in(run: &Arc<Mutex<Option<Uuid>>>, classes: Vec<i16>) -> AsyncStandIn {
+    let run = Arc::clone(run);
+    Arc::new(move |handle: AttemptHandle, view: AttemptView| {
+        let run = Arc::clone(&run);
+        let classes = classes.clone();
+        Box::pin(async move {
+            *run.lock().unwrap_or_else(PoisonError::into_inner) = Some(view.task_run_id);
+            let value = br#"{"pct":40}"#;
+            let mut replies = Vec::new();
+            for class in classes {
+                let args = json!({
+                    "run": {"id": view.task_run_id.to_string(), "retention_class": class},
+                    "name": PUBLISHED_VALUE,
+                    "value": {"offset": 0, "length": value.len()},
+                });
+                let call = WireCall {
+                    meta: serde_json::to_vec(&json!({"op": "publish_from_attempt", "args": args}))
+                        .expect("meta"),
+                    values: value.to_vec(),
+                };
+                let reply = run_attempt_wire(call, &handle, ClientFamily::Rust).await;
+                let answered = matches!(reply, WireReply::Answered { .. });
+                replies.push(reply);
+                if answered {
+                    return StandInResult::Completed(view.input);
+                }
+            }
+            panic!("the stand-in publishes under no class: {replies:?}")
+        })
+    })
+}
+
+/// A stand-in attempt in a child workflow tree writes its values under the
+/// root of the tree: its task run is a step of a child workflow, so its root
+/// is the root workflow run. The values read back through the app, which
+/// decodes under the root of the tree, and read as erased once that root is
+/// erased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stand_in_attempt_in_a_child_workflow_tree_writes_its_values_under_the_tree_root() {
+    let database = TestDatabase::create_empty().await;
+    let codec = Arc::new(RootFramedCodec {
+        erased: Mutex::new(None),
+    });
+    let mut inputs = definitions();
+    inputs.code.codec = AppCodec::Codec(Arc::clone(&codec) as Arc<dyn ValueCodec>);
+    let runtime = runtime_with(inputs, &database).await;
+    let task_run = Arc::new(Mutex::new(None));
+    let classes = vec![
+        class_of(&runtime, RetentionFamily::Task).await,
+        class_of(&runtime, RetentionFamily::Workflow).await,
+    ];
+    runtime
+        .with_body(ECHO, publishing_stand_in(&task_run, classes))
+        .expect("declared");
+    let tree_root = start_flow(&runtime, PARENT_FLOW).await;
+    idle(&runtime).await;
+    let task_run = task_run
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .expect("the stand-in ran for the step of the child workflow");
+    assert_ne!(
+        task_run, tree_root,
+        "the task run is not its own tree root: it is a step of a child workflow"
+    );
+
+    let read = json!({"run": task_run.to_string(), "expected": null, "value": PUBLISHED_VALUE});
+    let (answer, values) =
+        answered(app_call(&runtime, "read_task_published", read.clone(), &[]).await);
+    assert_eq!(answer["kind"], "published", "{answer}");
+    assert_eq!(
+        crate::operations::wire::test_support::slot_bytes(&answer["value"], &values),
+        br#"{"pct":40}"#,
+        "the value reads back under the tree root"
+    );
+
+    *codec.erased.lock().unwrap_or_else(PoisonError::into_inner) = Some(tree_root);
+    let record = refused(app_call(&runtime, "read_task_published", read, &[]).await);
+    assert_eq!(record["class"], "ValueErased", "{record}");
+    runtime.close().await.expect("close");
+}
+
+/// A stand-in attempt in a tree whose root is not its own run writes its values
+/// under the root of the tree. A rerun is in the tree of its chain: the root is
+/// the first run of the chain. The values read back through the app, which
+/// decodes under the root of the tree, and read as erased once that root is
+/// erased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_root() {
+    let database = TestDatabase::create_empty().await;
+    let codec = Arc::new(RootFramedCodec {
+        erased: Mutex::new(None),
+    });
+    let mut inputs = definitions();
+    inputs.code.codec = AppCodec::Codec(Arc::clone(&codec) as Arc<dyn ValueCodec>);
+    let runtime = runtime_with(inputs, &database).await;
+    runtime
+        .with_body(ECHO, failing_stand_in())
+        .expect("declared");
+    let tree_root = send_echo(&runtime, b"{}").await;
+    idle(&runtime).await;
+    assert!(
+        end_outcome(&database, tree_root).await.is_some(),
+        "the source of the rerun ended"
+    );
+
+    let task_run = Arc::new(Mutex::new(None));
+    let classes = vec![
+        class_of(&runtime, RetentionFamily::Task).await,
+        class_of(&runtime, RetentionFamily::Workflow).await,
+    ];
+    runtime
+        .with_body(ECHO, publishing_stand_in(&task_run, classes))
+        .expect("declared");
+    let rerun = json!({
+        "source": tree_root.to_string(),
+        "reason": "the stand-in publishes",
+        "retention": {"kind": "days", "days": 14},
+    });
+    let (answer, _) = answered(app_call(&runtime, "rerun_task_run", rerun, &[]).await);
+    idle(&runtime).await;
+    let task_run = task_run
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .expect("the stand-in ran for the rerun");
+    assert_eq!(task_run.to_string(), answer["run"].as_str().expect("a run"));
+    assert_ne!(task_run, tree_root, "the rerun is not its own tree root");
+
+    let read = json!({"run": task_run.to_string(), "expected": null, "value": PUBLISHED_VALUE});
+    let (answer, values) =
+        answered(app_call(&runtime, "read_task_published", read.clone(), &[]).await);
+    assert_eq!(answer["kind"], "published", "{answer}");
+    assert_eq!(
+        crate::operations::wire::test_support::slot_bytes(&answer["value"], &values),
+        br#"{"pct":40}"#,
+        "the value reads back under the root of the chain"
+    );
+
+    *codec.erased.lock().unwrap_or_else(PoisonError::into_inner) = Some(tree_root);
+    let record = refused(app_call(&runtime, "read_task_published", read, &[]).await);
+    assert_eq!(record["class"], "ValueErased", "{record}");
+    runtime.close().await.expect("close");
 }

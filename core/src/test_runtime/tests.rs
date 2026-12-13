@@ -44,8 +44,8 @@ use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableStepOutcome,
-    DurableTaskRequest,
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskRequest,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -62,6 +62,7 @@ pub(super) const LIMIT: &str = "limit.one";
 pub(super) const PUBLISHED_VALUE: &str = "progress";
 pub(super) const WRITE_STEP: &str = "t.write";
 pub(super) const TASK_FLOW: &str = "wf.task";
+pub(super) const PARENT_FLOW: &str = "wf.parent";
 pub(super) const SLEEP_FLOW: &str = "wf.sleep";
 pub(super) const WRITE_FLOW: &str = "wf.write";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
@@ -115,7 +116,8 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 9] = [
+const DURABLE_FLOWS: [&str; 10] = [
+    PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
     TASK_FLOW,
@@ -171,6 +173,13 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
     for declared in &mut versions {
         if declared.workflow_name == SLEEP_FLOW {
             declared.signals = vec![APPROVAL.to_owned()];
+        }
+    }
+    for declared in &mut versions {
+        if declared.workflow_name == PARENT_FLOW {
+            declared
+                .step_definitions
+                .push(WaitTarget::Workflow(TASK_FLOW.to_owned()));
         }
     }
     let mut second_sleep = version(SLEEP_FLOW, every_step.clone());
@@ -280,6 +289,29 @@ fn task_flow() -> Arc<dyn DurableBody> {
                 | DurableStepOutcome::Cancelled
                 | DurableStepOutcome::Released) => {
                     panic!("the echo step did not succeed: {other:?}")
+                }
+            }
+        })
+    })
+}
+
+/// A durable function that runs [`TASK_FLOW`] as a child workflow: its task
+/// step is in the run tree of this flow, one workflow level below it.
+fn parent_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
+        Box::pin(async move {
+            let input = ctx.input().to_vec();
+            let child = ctx
+                .run_child(DurableChildRequest::new(TASK_FLOW, input))
+                .await?;
+            match child {
+                DurableStepOutcome::Succeeded(_) => {
+                    Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+                }
+                other @ (DurableStepOutcome::Failed { .. }
+                | DurableStepOutcome::Cancelled
+                | DurableStepOutcome::Released) => {
+                    panic!("the child workflow did not succeed: {other:?}")
                 }
             }
         })
@@ -451,6 +483,7 @@ pub(super) fn code_with_hooks(
     register(&mut code, HOOKED_FLOW, hooked_flow());
     register(&mut code, HOOK_FLOW, hook_flow(texts));
     register(&mut code, TASK_FLOW, task_flow());
+    register(&mut code, PARENT_FLOW, parent_flow());
     register(&mut code, SEGMENT_FLOW, segment_flow());
     register(&mut code, SLEEP_FLOW, sleep_flow());
     register_version(&mut code, SLEEP_FLOW, 2, sleep_flow());
@@ -915,7 +948,7 @@ async fn a_sleep_fires_when_the_test_clock_passes_its_due_time() {
 }
 
 /// An async stand-in that fails with `FAKE`.
-fn failing_stand_in() -> AsyncStandIn {
+pub(super) fn failing_stand_in() -> AsyncStandIn {
     Arc::new(|_handle, _view| {
         Box::pin(async {
             StandInResult::Failed(StandInFailure {
