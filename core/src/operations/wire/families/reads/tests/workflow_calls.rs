@@ -211,10 +211,9 @@ async fn a_history_page_crosses_the_events_of_the_run_in_order() {
         })
         .collect();
     assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "{times:?}");
-    assert!(
-        items[0]["notice"][0]
-            .as_str()
-            .is_some_and(|tag| tag.contains("Started")),
+    assert_eq!(
+        items[0]["notice"][1][1][0],
+        json!("Started"),
         "the first event is the start: {}",
         items[0]
     );

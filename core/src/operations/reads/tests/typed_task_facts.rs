@@ -224,9 +224,23 @@ async fn a_live_attempt_with_a_stop_request_reads_back_the_cause_of_the_stop() {
     assert_eq!(live.stop_cause, Some(AttemptStopCause::TaskRunCancel));
 }
 
+/// Registers the engine-written error code `code`.
+async fn register_error_code(fx: &TaskSendFixture, code: &str) {
+    let _ = sql::query(
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+         SELECT coalesce(max(error_code_id), 0) + 1, $1 FROM horsies.horsies_error_codes \
+         ON CONFLICT (code) DO NOTHING",
+    )
+    .bind(code.to_owned())
+    .execute(&fx.pool)
+    .await
+    .expect("register the error code");
+}
+
 /// Ends the begun attempt of `id` as failed with `code`, the seat end
 /// `seat_end` and the exit of its child process.
 async fn end_failed(fx: &TaskSendFixture, id: TaskRunId, code: &str, seat_end: SeatEndCode) {
+    register_error_code(fx, code).await;
     let generation = begin_attempt(fx, id).await;
     let _ = sql::query(
         "SELECT write_status FROM horsies.horsies_end_task_run( \
@@ -283,6 +297,8 @@ async fn a_cancelled_and_an_expired_attempt_read_back_their_cause_in_the_closed_
     let fx = TaskSendFixture::new().await;
     let on = connect_plain(fx.pool.url()).await;
     let cancelled = send_task_run(&fx, "plain_task").await;
+    register_error_code(&fx, "CANCELLED_BY_WORKFLOW_ENDING").await;
+    register_error_code(&fx, "DEADLINE_PASSED_BEFORE_ATTEMPT").await;
     let generation = begin_attempt(&fx, cancelled).await;
     let _ = sql::query(
         "SELECT write_status FROM horsies.horsies_end_task_run( \

@@ -80,18 +80,40 @@ fn raw_codes_of_fields(path: &str, fields: &[WireField], found: &mut Vec<String>
     }
 }
 
+/// The reads and the waits of the family.
+const READS: [&str; 20] = [
+    "read_task_state",
+    "read_workflow_state",
+    "read_task_input",
+    "read_workflow_input",
+    "read_task_published",
+    "read_workflow_published",
+    "read_attempts",
+    "read_steps",
+    "read_step",
+    "read_run_end_hooks",
+    "read_step_end_hooks",
+    "read_history",
+    "wait_task_run",
+    "wait_workflow_run",
+    "wait_change",
+    "wait_change_after",
+    "wait_task_published",
+    "wait_workflow_published",
+    "wait_reply",
+    "wait_output",
+];
+
 #[test]
 fn no_answer_of_a_read_carries_a_stored_code_as_a_number() {
-    let reads = OPERATION_SCHEMAS
-        .iter()
-        .filter(|schema| schema.name.starts_with("read_") || schema.name.starts_with("wait_"));
     let mut found = Vec::new();
-    let mut checked = 0;
-    for schema in reads {
-        checked += 1;
+    for name in READS {
+        let schema = OPERATION_SCHEMAS
+            .iter()
+            .find(|schema| schema.name == name)
+            .unwrap_or_else(|| panic!("the schema has the operation {name}"));
         raw_codes_in(schema.name, &schema.answer, &mut found);
     }
-    assert_eq!(checked, 20, "the twenty reads and waits");
     assert!(found.is_empty(), "stored codes as numbers: {found:?}");
 }
 
