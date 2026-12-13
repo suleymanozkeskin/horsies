@@ -69,20 +69,27 @@ fn echo_request() -> DurableTaskRequest {
     DurableTaskRequest::new("work.echo", b"1".to_vec())
 }
 
+/// The longest that a test waits for a wake-up. A body that never ends would
+/// otherwise hang the test: the engine alone enforces no time limit on a body
+/// that stays pending (the child host does).
+const WAKE_UP_WAIT: Duration = Duration::from_secs(20);
+
 async fn run_hosted(
     fx: &DurableFixture,
     begun: &BegunWakeUp,
     body: &dyn DurableBody,
 ) -> DurableWakeUpReport {
-    run_hosted_wake_up(
+    let run = run_hosted_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         begun,
         &DurableRunOptions::for_test_url(fx.db.url()),
         body,
-    )
-    .await
-    .expect("the wake-up runs")
+    );
+    tokio::time::timeout(WAKE_UP_WAIT, run)
+        .await
+        .expect("the wake-up ends within the wait of the test")
+        .expect("the wake-up runs")
 }
 
 /// The journal of `run`: `(step, kind, state)` in step order.
