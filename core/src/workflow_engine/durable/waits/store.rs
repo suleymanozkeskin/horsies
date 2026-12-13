@@ -132,7 +132,7 @@ async fn resolve_arrival(
     arrival: &SignalArrival,
     deadline: WorkDeadline,
 ) -> Result<StoredMember, crate::workflow_engine::durable::DurableBodyError> {
-    use crate::workflow_engine::durable::DurableBodyError;
+    use crate::workflow_engine::durable::{DurableBodyError, InvalidDurableCall};
     let (name, match_key, kind) = match arrival {
         SignalArrival::Declared { name, match_key } => {
             (name.as_str(), match_key.clone(), ArrivalKind::Declared)
@@ -144,7 +144,7 @@ async fn resolve_arrival(
         ),
     };
     let key = prepare_match_key(match_key)
-        .map_err(|err| DurableBodyError::InvalidCall(format!("signal member match key: {err}")))?;
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err)))?;
     let statement = LOOKUP_SIGNAL_NAME_ID
         .bind()
         .value(&workflow_id)
@@ -152,9 +152,11 @@ async fn resolve_arrival(
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
     let Some(row) = first_row(rows) else {
-        return Err(DurableBodyError::InvalidCall(format!(
-            "the workflow declares no signal named {name:?}"
-        )));
+        return Err(DurableBodyError::InvalidCall(
+            InvalidDurableCall::SignalMemberNotDeclared {
+                name: name.to_owned(),
+            },
+        ));
     };
     Ok(StoredMember::Signal {
         name_id: column(&row, &LOOKUP_SIGNAL_NAME_ID, "signal_name_id")?,
@@ -240,7 +242,7 @@ pub(super) async fn insert_open_wait_step_in_tx(
     deadline: WorkDeadline,
 ) -> Result<(), crate::workflow_engine::durable::DurableBodyError> {
     let columns = member_columns(step.stored);
-    let static_input = step.stored.encode()?;
+    let static_input = step.stored.encode();
     let kind = step_kind_code(step.stored.kind);
     let sql = format!(
         "INSERT INTO horsies.{} ( \

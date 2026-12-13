@@ -33,7 +33,7 @@ use crate::host::hosted_steps::{
     InlineStepCall, StepTxToken,
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
-use crate::refusal::HorsiesDefect;
+use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
@@ -279,6 +279,10 @@ fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
         Err(CallError::AnotherCallRuns) => {
             ContextReply::Defect(crate::host::CallWhileAnotherRuns.defect())
         }
+        Err(CallError::ClientClosed) => ContextReply::Defect(HorsiesDefect {
+            subject: DefectSubject::Component(CoreComponent::DurableContext),
+            cause: DefectCause::ClientClosedDuringCall,
+        }),
         Err(CallError::Body(error)) => ContextReply::of_body_error(error),
     }
 }
@@ -706,5 +710,19 @@ impl DurableContextHandle {
             "wait_all",
             WaitAll
         )
+    }
+}
+
+#[cfg(test)]
+mod client_closed_tests {
+    use super::*;
+
+    #[test]
+    fn a_call_cancelled_with_its_runtime_replies_the_defect_client_closed_during_call() {
+        let reply = reply_of(Err(CallError::ClientClosed));
+        let ContextReply::Defect(defect) = reply else {
+            panic!("a closed client is a defect, got {reply:?}")
+        };
+        assert_eq!(defect.cause, DefectCause::ClientClosedDuringCall);
     }
 }

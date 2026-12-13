@@ -34,7 +34,9 @@ use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
 };
-use crate::catalog::{BuiltInCode, QuarantineReason, SeatEndCode, WorkflowRunState};
+use crate::catalog::{
+    BuiltInCode, InvalidCallCode, QuarantineReason, SeatEndCode, WorkflowRunState,
+};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -44,7 +46,9 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::task::DeadlineScope;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::CorePool;
+use crate::refusal::CallField;
 use crate::test_support::TestDatabase;
+use crate::workflow_engine::durable::V9Code;
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
@@ -2442,12 +2446,15 @@ pub(super) async fn deadline_step_body(
         scope: DeadlineScope::BeforeFirstAttempt,
     });
     let refusal = match ctx.start_task(late).await {
-        Err(DurableBodyError::InvalidCall(text)) => text,
-        other => format!("not refused: {other:?}"),
+        Err(DurableBodyError::InvalidCall(cause)) => cause,
+        other => panic!("the deadline is refused as an invalid call: {other:?}"),
     };
-    assert!(
-        refusal.starts_with("DEADLINE_NOT_AFTER_DUE_TIME"),
-        "{refusal}"
+    assert_eq!(
+        refusal.v9_code(),
+        V9Code::Coded {
+            code: InvalidCallCode::DeadlineNotAfterDueTime,
+            field: CallField::Deadline,
+        }
     );
     match ctx.await_step(handle)? {
         DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),

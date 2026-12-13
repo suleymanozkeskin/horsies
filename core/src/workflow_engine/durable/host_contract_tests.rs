@@ -33,6 +33,7 @@ use crate::host::{
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
+use crate::workflow_engine::durable::InvalidDurableCall;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
@@ -611,10 +612,18 @@ async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
         report.outcome,
         DurableTurnOutcome::Completed { .. }
     ));
-    for refusal in refusals.lock().expect("the refusal lock").iter() {
+    for (refusal, given) in refusals
+        .lock()
+        .expect("the refusal lock")
+        .iter()
+        .zip([0, 1_001])
+    {
         match refusal {
-            Err(DurableBodyError::InvalidCall(text)) => {
-                assert!(text.contains("1..=1000"), "{text}");
+            Err(DurableBodyError::InvalidCall(cause)) => {
+                assert_eq!(
+                    cause,
+                    &InvalidDurableCall::StopStepsCountOutOfRange { given },
+                );
             }
             other => panic!("the call is refused as invalid: {other:?}"),
         }

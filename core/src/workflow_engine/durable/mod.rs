@@ -508,10 +508,10 @@ pub enum DurableBodyError {
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
     },
-    /// Invalid caller argument passed to a durable context method (e.g.
-    /// non-positive sleep duration or empty/oversized `stop_steps` list).
+    /// An argument of a durable context method that the call refuses, for one
+    /// cause (for example a sleep of zero, or an empty `stop_steps` list).
     #[error("invalid durable call argument: {0}")]
-    InvalidCall(String),
+    InvalidCall(InvalidDurableCall),
     /// Wake-up time limit or cancellation fired during an inline or database step.
     #[error("durable wake-up time limit fired during step {step_seq}")]
     WakeUpTimeLimit { step_seq: i32 },
@@ -736,10 +736,7 @@ pub(crate) async fn lookup_engine_error_code_id_in(
 /// quarantined as every invalid call is). Pure.
 pub(crate) fn declared_error_code_of(code: &str) -> Result<ErrorCodeText, DurableBodyError> {
     ErrorCodeText::parse(code).map_err(|refusal| {
-        DurableBodyError::InvalidCall(format!(
-            "the declared error code of {} bytes is refused: {refusal}",
-            code.len()
-        ))
+        DurableBodyError::InvalidCall(InvalidDurableCall::DeclaredErrorCodeRefused(refusal))
     })
 }
 

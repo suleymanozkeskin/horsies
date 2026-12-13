@@ -17,6 +17,7 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -42,7 +43,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
 };
-use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
+use crate::catalog::{DeployCode, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
     DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
     MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
@@ -1230,7 +1231,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(format!("task step input invalid: {err}")))?;
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
@@ -1311,9 +1312,10 @@ impl DurableContext {
                 )
                 .await?;
                 let Some(qrow) = qrows.first() else {
-                    return Err(DurableBodyError::InvalidCall(format!(
-                        "queue override {qname:?} is not registered"
-                    )));
+                    return Err(step_start_deployment_problem(
+                        step_seq,
+                        DeployCode::QueueNotRegistered,
+                    ));
                 };
                 (
                     column(qrow, &LOOKUP_QUEUE_BY_NAME, "queue_id")?,
@@ -1321,10 +1323,10 @@ impl DurableContext {
                 )
             } else {
                 let Some(qid) = default_queue_id else {
-                    return Err(DurableBodyError::InvalidCall(format!(
-                        "task {:?} has no default queue",
-                        req.task_name
-                    )));
+                    return Err(step_start_deployment_problem(
+                        step_seq,
+                        DeployCode::QueueNotRegistered,
+                    ));
                 };
                 (qid, queue_priority.unwrap_or(50))
             };
@@ -1342,9 +1344,10 @@ impl DurableContext {
             )
             .await?;
             let Some(rrow) = route_rows.first() else {
-                return Err(DurableBodyError::InvalidCall(format!(
-                    "no claim route for queue {queue_id} mode {execution_mode}"
-                )));
+                return Err(step_start_deployment_problem(
+                    step_seq,
+                    DeployCode::QueueNotServedForTaskMode,
+                ));
             };
             let route_id: i32 = column(rrow, &LOOKUP_ATTEMPT_ROUTE, "route_id")?;
 
@@ -1735,10 +1738,11 @@ impl DurableContext {
         }
 
         let Some(step) = self.cursor.step(handle.step_seq) else {
-            return Err(DurableBodyError::InvalidCall(format!(
-                "step handle {} does not exist in active segment",
-                handle.step_seq
-            )));
+            return Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::StepHandleNotInSegment {
+                    step_seq: handle.step_seq,
+                },
+            ));
         };
 
         if step.state.is_ended() {
@@ -1814,7 +1818,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(format!("child input invalid: {err}")))?;
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
@@ -2323,7 +2327,7 @@ impl DurableContext {
         if let GraphTimerTarget::AfterDuration { duration_micros } = req.target {
             if duration_micros <= 0 {
                 return Err(DurableBodyError::InvalidCall(
-                    "durable sleep duration must be strictly greater than zero".to_owned(),
+                    InvalidDurableCall::SleepNotAboveZero,
                 ));
             }
         }
@@ -2584,10 +2588,11 @@ impl DurableContext {
     /// until all named members have ended.
     pub async fn stop_steps(&mut self, handles: &[DurableHandle]) -> Result<(), DurableBodyError> {
         if handles.is_empty() || handles.len() > STOP_STEPS_MAXIMUM {
-            return Err(DurableBodyError::InvalidCall(format!(
-                "stop_steps requires 1..={STOP_STEPS_MAXIMUM} handles, got {}",
-                handles.len()
-            )));
+            return Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::StopStepsCountOutOfRange {
+                    given: handles.len(),
+                },
+            ));
         }
 
         let mut member_seqs: Vec<i32> = Vec::with_capacity(handles.len());
@@ -2640,9 +2645,9 @@ impl DurableContext {
 
             for &mseq in &member_seqs {
                 let Some(mstep) = self.cursor.step(mseq) else {
-                    return Err(DurableBodyError::InvalidCall(format!(
-                        "stop_steps target step {mseq} does not exist in active segment"
-                    )));
+                    return Err(DurableBodyError::InvalidCall(
+                        InvalidDurableCall::StepHandleNotInSegment { step_seq: mseq },
+                    ));
                 };
                 if mstep.state.is_ended() {
                     continue;
@@ -3497,10 +3502,12 @@ impl DurableContext {
             let Some((pub_out, envelope, noticed)) =
                 persist_durable_publish_in_tx(&mut tx, self.log, &write, deadline).await?
             else {
-                return Err(DurableBodyError::InvalidCall(format!(
-                    "published value name {:?} is not registered for workflow {:?}",
-                    name, self.version_meta.workflow_name
-                )));
+                return Err(DurableBodyError::InvalidCall(
+                    InvalidDurableCall::PublishedValueNotDeclared {
+                        name: name.to_owned(),
+                        workflow: self.version_meta.workflow_name.clone(),
+                    },
+                ));
             };
             let is_failed = matches!(pub_out, DurablePublishOutcome::ValueTooLarge { .. });
             let upd_sql = if is_failed {
@@ -4097,9 +4104,13 @@ impl DurableContext {
         op: &DurableReplayOp,
     ) -> Result<ReplayDecision, DurableBodyError> {
         if self.pending_record.is_some() {
-            return Err(DurableBodyError::InvalidCall(
-                "a context call began between record_begin and its record_finish".to_owned(),
-            ));
+            crate::refusal::HorsiesDefect {
+                subject: crate::refusal::DefectSubject::Component(
+                    crate::refusal::CoreComponent::DurableContext,
+                ),
+                cause: crate::refusal::DefectCause::DurableContextCallWhileAnotherRuns,
+            }
+            .raise();
         }
         let advanced = self.cursor.advance(op);
         if self.dry_replay {
@@ -5133,8 +5144,9 @@ where
                 segment_first_seq: active_segment_first_seq,
             })
         }
-        Err(DurableBodyError::InvalidCall(msg)) => {
-            let detail = QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &msg);
+        Err(DurableBodyError::InvalidCall(cause)) => {
+            let detail =
+                QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &cause.to_string());
             let reason = detail.reason();
             quarantine_durable_run(
                 &pool,
@@ -6672,6 +6684,17 @@ async fn deliver_child_cascades(
     }
 }
 
+/// The quarantine of a task step whose start meets the deployment cause
+/// `deploy_code`: no step is written, and the call is made again at the next
+/// wake-up after an unblock. Pure.
+fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> DurableBodyError {
+    DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
+        step_seq,
+        call: StepCallKind::RunStep,
+        deploy_code,
+    })
+}
+
 fn compute_limit_key_digest(
     scope_code: i16,
     limit_name: &str,
@@ -6686,9 +6709,11 @@ fn compute_limit_key_digest(
         RunLimitScope::CreatingRun => Ok(creating_run_limit_key_digest(creating_run_id)),
         RunLimitScope::InputField => {
             let Some(val) = input_field_value else {
-                return Err(DurableBodyError::InvalidCall(format!(
-                    "run limit {limit_name:?} requires an input-field key value"
-                )));
+                return Err(DurableBodyError::InvalidCall(
+                    InvalidDurableCall::RunLimitKeyMissingAtRun {
+                        limit: limit_name.to_owned(),
+                    },
+                ));
             };
             Ok(input_field_limit_key_digest(
                 limit_name,

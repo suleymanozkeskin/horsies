@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, RowDecodeError};
@@ -143,10 +144,11 @@ impl DurableContext {
             match kind {
                 Some(DurableStepKind::QueuedTask | DurableStepKind::ChildWorkflow) => {}
                 Some(_) | None => {
-                    return Err(DurableBodyError::InvalidCall(format!(
-                        "wait member step {} is not a pending task step or child of this segment",
-                        handle.step_seq
-                    )));
+                    return Err(DurableBodyError::InvalidCall(
+                        InvalidDurableCall::StepHandleNotInSegment {
+                            step_seq: handle.step_seq,
+                        },
+                    ));
                 }
             }
         }

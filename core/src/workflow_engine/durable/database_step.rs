@@ -41,6 +41,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -639,7 +640,7 @@ async fn prepare_step(
         &input_context,
         Some(req.config.stored_value_limit),
     )
-    .map_err(|err| DurableBodyError::InvalidCall(format!("database step input invalid: {err}")))?;
+    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
     let pool = &call.target.pool;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOOKUP_TASK_NAME_META, deadline).await?;
@@ -1332,9 +1333,9 @@ async fn end_attempt(
         }
         BodyEnd::DeclaredCodeRefused(refusal) => {
             roll_back_attempt(tx, deadline).await;
-            Err(DurableBodyError::InvalidCall(format!(
-                "the database step declared an error code that is refused: {refusal}"
-            )))
+            Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::DeclaredErrorCodeRefused(refusal),
+            ))
         }
         BodyEnd::Returned(output) => end_returned(tx, call, step, open, output, deadline).await,
         BodyEnd::Failed(failure) => end_failed(tx, call, step, open, failure, deadline).await,

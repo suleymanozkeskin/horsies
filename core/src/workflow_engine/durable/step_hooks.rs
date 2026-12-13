@@ -22,7 +22,9 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
 use crate::db::{CorePool, ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
-use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind, DurableStepState};
+use crate::workflow_engine::durable::{
+    DurableBodyError, DurableStepKind, DurableStepState, InvalidDurableCall,
+};
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList};
 use crate::workflow_engine::hooks::run_end::read_hook_owner_in;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
@@ -74,11 +76,25 @@ pub(crate) async fn resolve_step_end_hooks(
                     target: hook_detail_target(&target),
                 }),
             ),
-            refused @ (EndHookDeclarationRefusal::TooManyHooks { .. }
-            | EndHookDeclarationRefusal::InvalidDeadline { .. }
-            | EndHookDeclarationRefusal::TaskTargetNotQueued { .. }
-            | EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. }) => Err(
-                DurableBodyError::InvalidCall(format!("step {}: {refused}", step.step_seq)),
+            refused @ EndHookDeclarationRefusal::TooManyHooks { .. } => Err(
+                DurableBodyError::InvalidCall(InvalidDurableCall::EndHooksAboveMaximum {
+                    detail: format!("step {}: {refused}", step.step_seq),
+                }),
+            ),
+            refused @ EndHookDeclarationRefusal::InvalidDeadline { .. } => Err(
+                DurableBodyError::InvalidCall(InvalidDurableCall::EndHookDeadlineRefused {
+                    detail: format!("step {}: {refused}", step.step_seq),
+                }),
+            ),
+            refused @ EndHookDeclarationRefusal::TaskTargetNotQueued { .. } => Err(
+                DurableBodyError::InvalidCall(InvalidDurableCall::EndHookTargetNotQueuedTask {
+                    detail: format!("step {}: {refused}", step.step_seq),
+                }),
+            ),
+            refused @ EndHookDeclarationRefusal::TargetRunLimitKeyedByInputField { .. } => Err(
+                DurableBodyError::InvalidCall(InvalidDurableCall::EndHookTargetKeyedByInputField {
+                    detail: format!("step {}: {refused}", step.step_seq),
+                }),
             ),
         },
     }

@@ -25,7 +25,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::catalog::{CodeEnum, QuarantineReason};
+use crate::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
 use crate::operations::wire::context::members::{
     ErrorCodeText, LongText, MessageText, SuspendReasonWire,
 };
@@ -34,10 +34,10 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{DefectCauseCode, HorsiesDefect};
+use crate::refusal::{CallField, DefectCauseCode, HorsiesDefect};
 use crate::workflow_engine::durable::version_move::MoveDifference;
 use crate::workflow_engine::durable::{
-    DeferredCallCause, DurableBodyError, DurableBodyResult, NewSegmentError,
+    DeferredCallCause, DurableBodyError, DurableBodyResult, NewSegmentError, V9Code,
 };
 use crate::workflow_engine::quarantine::render_quarantine_detail;
 
@@ -117,6 +117,85 @@ impl ReadWire for DefectCauseWire {
 impl WriteWire for DefectCauseWire {
     fn write(&self, _out: &mut WireOut) -> Value {
         Value::String(self.0.wire_value().to_owned())
+    }
+}
+
+/// The count of the codes of an invalid call.
+const INVALID_CALL_CODE_COUNT: usize = InvalidCallCode::ALL.len();
+
+/// The texts of the codes of an invalid call, in catalog order.
+const INVALID_CALL_CODE_TEXTS: [&str; INVALID_CALL_CODE_COUNT] = {
+    let mut texts = [""; INVALID_CALL_CODE_COUNT];
+    let mut index = 0;
+    while index < INVALID_CALL_CODE_COUNT {
+        texts[index] = InvalidCallCode::ALL[index].as_str();
+        index += 1;
+    }
+    texts
+};
+
+/// The code of an invalid call: one text of the catalog `InvalidCallCode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidCallCodeWire(pub InvalidCallCode);
+
+impl WireShape for InvalidCallCodeWire {
+    const SHAPE: WireType = WireType::Choice(&INVALID_CALL_CODE_TEXTS);
+}
+
+impl ReadWire for InvalidCallCodeWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = from.text()?;
+        InvalidCallCode::ALL
+            .iter()
+            .find(|code| code.as_str() == text)
+            .map(|code| Self(*code))
+            .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))
+    }
+}
+
+impl WriteWire for InvalidCallCodeWire {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.0.as_str().to_owned())
+    }
+}
+
+/// The count of the arguments that a call names.
+const CALL_FIELD_COUNT: usize = CallField::ALL.len();
+
+/// The texts of the arguments that a call names, in catalog order.
+const CALL_FIELD_TEXTS: [&str; CALL_FIELD_COUNT] = {
+    let mut texts = [""; CALL_FIELD_COUNT];
+    let mut index = 0;
+    while index < CALL_FIELD_COUNT {
+        texts[index] = CallField::ALL[index].snake_text();
+        index += 1;
+    }
+    texts
+};
+
+/// The argument that an invalid call names: one text of the catalog
+/// `CallField`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallFieldWire(pub CallField);
+
+impl WireShape for CallFieldWire {
+    const SHAPE: WireType = WireType::Choice(&CALL_FIELD_TEXTS);
+}
+
+impl ReadWire for CallFieldWire {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = from.text()?;
+        CallField::ALL
+            .iter()
+            .find(|field| field.snake_text() == text)
+            .map(|field| Self(*field))
+            .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))
+    }
+}
+
+impl WriteWire for CallFieldWire {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.0.snake_text().to_owned())
     }
 }
 
@@ -242,7 +321,12 @@ context_union! {
             error_code: ErrorCodeText,
             error_message: Option<MessageText>,
         },
-        InvalidCall = "invalid_call" { detail: HostText },
+        InvalidCall = "invalid_call" {
+            detail: HostText,
+            code: InvalidCallCodeWire,
+            field: CallFieldWire,
+        },
+        InvalidCallWithoutCode = "invalid_call_without_code" { detail: HostText },
         WakeUpTimeLimit = "wake_up_time_limit" { detail: HostText, step_seq: Int32 },
         LostClaim = "lost_claim" { detail: HostText },
         RunAbsent = "run_absent" { detail: HostText },
@@ -288,9 +372,17 @@ impl From<DurableBodyError> for BodyErrorWire {
                 error_code: Text(error_code),
                 error_message: error_message.map(Text),
             },
-            DurableBodyError::InvalidCall(text) => Self::InvalidCall {
-                detail: HostText::of(&text),
-            },
+            DurableBodyError::InvalidCall(cause) => {
+                let detail = HostText::of(&cause.to_string());
+                match cause.v9_code() {
+                    V9Code::Coded { code, field } => Self::InvalidCall {
+                        detail,
+                        code: InvalidCallCodeWire(code),
+                        field: CallFieldWire(field),
+                    },
+                    V9Code::NotInV9 => Self::InvalidCallWithoutCode { detail },
+                }
+            }
             DurableBodyError::WakeUpTimeLimit { step_seq } => Self::WakeUpTimeLimit {
                 detail,
                 step_seq: Int32(step_seq),
@@ -386,5 +478,36 @@ impl From<DurableBodyResult> for BodyResultWire {
                 command_id: cancelled.command_id(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod invalid_call_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::workflow_engine::durable::InvalidDurableCall;
+
+    fn written(error: DurableBodyError) -> Value {
+        BodyErrorWire::from(error).write(&mut WireOut::new())
+    }
+
+    #[test]
+    fn an_invalid_call_with_a_v9_code_crosses_with_its_code_and_its_argument() {
+        let record = written(DurableBodyError::InvalidCall(
+            InvalidDurableCall::SleepNotAboveZero,
+        ));
+        assert_eq!(record["class"], "invalid_call");
+        assert_eq!(record["code"], json!("DURATION_OUT_OF_RANGE"));
+        assert_eq!(record["field"], json!("until"));
+    }
+
+    #[test]
+    fn an_invalid_call_that_no_v9_code_names_crosses_as_its_own_class() {
+        let record = written(DurableBodyError::InvalidCall(
+            InvalidDurableCall::StepHandleNotInSegment { step_seq: 3 },
+        ));
+        assert_eq!(record["class"], "invalid_call_without_code");
+        assert!(record.get("code").is_none(), "{record}");
     }
 }

@@ -150,6 +150,10 @@ pub enum ContractDefect {
     WireValueRefusedWithoutField,
     /// An answer of an operation does not write as the shape that it states.
     WireAnswerNotWritable,
+    /// The state of a durable wait (its members, or the digest form of its
+    /// call) does not write as JSON: the core builds it from numbers, texts
+    /// and lists, so it always writes.
+    DurableWaitStateNotWritable,
     /// A staged history row broke its read contract.
     HistoryReadContract,
     /// A claim, release or settle row broke its row contract.
