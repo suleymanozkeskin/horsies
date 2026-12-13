@@ -35,6 +35,8 @@
 //! holds one dedicated connection with a session advisory lock.
 
 mod connect;
+#[cfg(test)]
+pub(crate) use connect::connections_opened_in_this_process;
 mod ddl;
 mod deadline;
 mod environment;
