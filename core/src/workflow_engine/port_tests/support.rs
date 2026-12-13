@@ -229,6 +229,9 @@ pub(crate) struct HarnessConfig {
     pub(crate) workflows: Vec<WorkflowSpecConfig>,
     pub(crate) run_limits: Vec<RunLimitDeclaration>,
     pub(crate) error_codes: Vec<String>,
+    /// Workflow retention classes that register before the class of the
+    /// harness, so their ids are lower than `workflow_class_id`.
+    pub(crate) workflow_classes_below: Vec<RetentionKind>,
 }
 
 pub(crate) struct WorkflowSpecConfig {
@@ -349,11 +352,19 @@ impl Default for HarnessConfig {
                 "TASK_CANCELLED".to_owned(),
                 "END_JOIN_NOT_MET".to_owned(),
             ],
+            workflow_classes_below: Vec::new(),
         }
     }
 }
 
 impl HarnessConfig {
+    /// Registers a workflow retention class of `kind` before the class of the
+    /// harness: the class of the harness then has a higher id.
+    pub(crate) fn with_workflow_class_below(mut self, kind: RetentionKind) -> Self {
+        self.workflow_classes_below.push(kind);
+        self
+    }
+
     pub(crate) fn with_task(
         mut self,
         name: impl Into<String>,
@@ -440,6 +451,7 @@ fn registration_request(
         kind: RetentionKind::Period { days: 14 },
     };
 
+    let workflow_classes_below = cfg.workflow_classes_below.clone();
     let mut error_codes: Vec<String> = BuiltInCode::ALL
         .iter()
         .map(|c| c.as_str().to_owned())
@@ -575,7 +587,14 @@ fn registration_request(
             capabilities: vec![1],
         },
         prefetch_buffer: 0,
-        retention_classes: vec![wf_rc, task_rc],
+        retention_classes: workflow_classes_below
+            .into_iter()
+            .map(|kind| RetentionClassDeclaration {
+                family: RetentionFamily::Workflow,
+                kind,
+            })
+            .chain([wf_rc, task_rc])
+            .collect(),
         error_codes,
         queues: vec![QueueDeclaration {
             name: "default".to_owned(),
