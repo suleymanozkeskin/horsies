@@ -71,6 +71,7 @@ impl WatchedTelemetry {
         let (on, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
             crate::telemetry::worker::EVENT_QUEUE_CAPACITY,
+            crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
             SentEventTypes::all(),
         )
         .expect("the telemetry of a worker registry");

@@ -12,10 +12,16 @@ use tokio::time::Instant;
 use super::end_points::EndNoted;
 use super::points::QueueWaitFacts;
 use super::*;
-use crate::events::AnyEvent;
+use crate::catalog::ChildProcessExitKind;
+use crate::core::config::bounded::BoundedU32;
+use crate::events::{
+    AnyEvent, FeedEventNotice, FeedNotice, IncidentModeNotice, IncidentSuspectsNotice,
+    OptionalCount, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
+};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::notices::{numbered_notice, numbers_of};
 use crate::test_support::telemetry::{series_of, worker_registry, WatchedTelemetry};
+use crate::worker::executor::protocol::BoundedText;
 
 fn capacity(events: usize) -> NonZeroUsize {
     NonZeroUsize::new(events).unwrap()
@@ -24,9 +30,13 @@ fn capacity(events: usize) -> NonZeroUsize {
 #[tokio::test]
 async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
     let registry = worker_registry();
-    let (on, mut queue) =
-        TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(2), SentEventTypes::all())
-            .expect("the telemetry of a worker registry");
+    let (on, mut queue) = TelemetryOn::with_event_queue(
+        Arc::clone(&registry),
+        capacity(2),
+        EVENT_QUEUE_BYTE_BOUND,
+        SentEventTypes::all(),
+    )
+    .expect("the telemetry of a worker registry");
 
     let emitted: Vec<Emitted> = (0..3)
         .map(|slot| on.emit(|| numbered_notice(slot)))
@@ -53,9 +63,13 @@ async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
 #[tokio::test]
 async fn an_offer_after_the_reader_is_gone_drops_the_event_and_counts_child_down() {
     let registry = worker_registry();
-    let (on, queue) =
-        TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(2), SentEventTypes::all())
-            .expect("the telemetry of a worker registry");
+    let (on, queue) = TelemetryOn::with_event_queue(
+        Arc::clone(&registry),
+        capacity(2),
+        EVENT_QUEUE_BYTE_BOUND,
+        SentEventTypes::all(),
+    )
+    .expect("the telemetry of a worker registry");
     drop(queue);
 
     let emitted = on.emit(|| numbered_notice(0));
@@ -72,9 +86,13 @@ async fn an_offer_after_the_reader_is_gone_drops_the_event_and_counts_child_down
 
 #[tokio::test]
 async fn the_queue_ends_after_the_link_is_gone_and_its_events_are_read() {
-    let (on, mut queue) =
-        TelemetryOn::with_event_queue(worker_registry(), capacity(4), SentEventTypes::all())
-            .expect("the telemetry of a worker registry");
+    let (on, mut queue) = TelemetryOn::with_event_queue(
+        worker_registry(),
+        capacity(4),
+        EVENT_QUEUE_BYTE_BOUND,
+        SentEventTypes::all(),
+    )
+    .expect("the telemetry of a worker registry");
     let _first = on.emit(|| numbered_notice(0));
     drop(on);
 
@@ -94,9 +112,13 @@ async fn the_queue_ends_after_the_link_is_gone_and_its_events_are_read() {
 #[test]
 fn an_event_of_a_type_that_the_child_does_not_take_is_not_built() {
     let registry = worker_registry();
-    let (on, mut queue) =
-        TelemetryOn::with_event_queue(Arc::clone(&registry), capacity(4), SentEventTypes::of([]))
-            .expect("the telemetry of a worker registry");
+    let (on, mut queue) = TelemetryOn::with_event_queue(
+        Arc::clone(&registry),
+        capacity(4),
+        EVENT_QUEUE_BYTE_BOUND,
+        SentEventTypes::of([]),
+    )
+    .expect("the telemetry of a worker registry");
     let built = Cell::new(false);
 
     let not_sent = on.emit(|| {
@@ -1040,4 +1062,102 @@ fn the_beat_and_listener_points_count_failed_beats_and_listener_events() {
         counter_of(&watched, MetricId::ListenerEvents),
         vec![(texts(&["reconnected"]), 2), (texts(&["stopped"]), 1)]
     );
+}
+
+/// A child process incident with one suspect group of `runs` run ids: an
+/// event whose wire form grows with `runs`.
+fn incident_with_runs(runs: usize) -> FeedNotice {
+    let ids: Vec<uuid::Uuid> = (0..runs)
+        .map(|at| uuid::Uuid::from_u128(at as u128))
+        .collect();
+    FeedNotice {
+        event: FeedEventNotice::ChildProcessIncident {
+            incident_id: 1,
+            at: Utc::now(),
+            execution_mode: IncidentModeNotice::SharedThread,
+            exit_kind: ChildProcessExitKind::ALL[0],
+            worker_id: 1,
+            exit_value: OptionalCount::Absent,
+            suspect_count: BoundedU32::try_from(1).unwrap(),
+            suspects: IncidentSuspectsNotice::Groups {
+                groups: SuspectGroupList::new(vec![SuspectGroupNotice::TaskRuns {
+                    name: BoundedText::new("jobs.send_mail".to_owned()).unwrap(),
+                    count: BoundedU32::try_from(1).unwrap(),
+                    already_suspects: BoundedU32::try_from(0).unwrap(),
+                    runs: SuspectRunIds::new(ids).unwrap(),
+                }])
+                .unwrap(),
+            },
+        },
+    }
+}
+
+fn wire_bytes(notice: FeedNotice) -> usize {
+    wire_bytes_of(&notice.into())
+}
+
+fn byte_bound(bytes: usize) -> NonZeroUsize {
+    NonZeroUsize::new(bytes).unwrap()
+}
+
+#[tokio::test]
+async fn an_event_that_does_not_fit_the_byte_bound_is_dropped_while_the_count_has_room() {
+    let small = wire_bytes(numbered_notice(0));
+    let large = wire_bytes(incident_with_runs(32));
+    assert!(large > 4 * small, "{large} against {small}");
+    let registry = worker_registry();
+    let (on, mut queue) = TelemetryOn::with_event_queue(
+        Arc::clone(&registry),
+        capacity(64),
+        byte_bound(small + large - 1),
+        SentEventTypes::all(),
+    )
+    .expect("the telemetry of a worker registry");
+
+    let first = on.emit(|| numbered_notice(0));
+    let too_large = on.emit(|| incident_with_runs(32));
+    let second = on.emit(|| numbered_notice(1));
+
+    assert_eq!(first, Emitted::Offered(Offer::Queued));
+    assert_eq!(
+        too_large,
+        Emitted::Offered(Offer::Dropped(EventDropCause::QueueFull))
+    );
+    assert_eq!(second, Emitted::Offered(Offer::Queued));
+    assert_eq!(
+        series_of(&registry, MetricId::EventsDropped),
+        vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
+    );
+    assert_eq!(numbers_of(&queue.take_waiting(capacity(8))), vec![0, 1]);
+    // The read gave the bytes back: the large event fits an empty queue.
+    let after_read = on.emit(|| incident_with_runs(32));
+    assert_eq!(after_read, Emitted::Offered(Offer::Queued));
+}
+
+#[tokio::test]
+async fn small_events_fill_the_queue_to_its_count_bound_under_the_byte_bound() {
+    let registry = worker_registry();
+    let (on, mut queue) = TelemetryOn::with_event_queue(
+        Arc::clone(&registry),
+        EVENT_QUEUE_CAPACITY,
+        EVENT_QUEUE_BYTE_BOUND,
+        SentEventTypes::all(),
+    )
+    .expect("the telemetry of a worker registry");
+    let count = EVENT_QUEUE_CAPACITY.get();
+
+    let offers: Vec<Emitted> = (0..=count)
+        .map(|slot| on.emit(|| numbered_notice(slot as u32)))
+        .collect();
+
+    let queued = offers
+        .iter()
+        .filter(|offer| **offer == Emitted::Offered(Offer::Queued))
+        .count();
+    assert_eq!(queued, count);
+    assert_eq!(
+        offers[count],
+        Emitted::Offered(Offer::Dropped(EventDropCause::QueueFull))
+    );
+    assert_eq!(queue.take_waiting(capacity(count + 1)).len(), count);
 }

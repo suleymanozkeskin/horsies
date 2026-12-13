@@ -29,7 +29,8 @@ use crate::telemetry::declared::warn_folded_names;
 use crate::telemetry::listen::ListenAddress;
 use crate::telemetry::registry::WorkerFacts;
 use crate::telemetry::worker::{
-    EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry, EVENT_QUEUE_CAPACITY,
+    EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry, EVENT_QUEUE_BYTE_BOUND,
+    EVENT_QUEUE_CAPACITY,
 };
 use crate::telemetry::worker_registry::{worker_registry, WorkerNames, WorkerRegistry};
 use crate::worker::executor::handler_child::{
@@ -186,6 +187,7 @@ fn with_handler_child(
     let (on, events) = match TelemetryOn::with_event_queue(
         registry,
         EVENT_QUEUE_CAPACITY,
+        EVENT_QUEUE_BYTE_BOUND,
         sent_types_of(&start.manifest.handlers),
     ) {
         Ok(linked) => linked,

@@ -9,8 +9,9 @@
 //! - [`WorkerTelemetry::On`] with [`EventRoute::HandlerChildLink`]: a point
 //!   also builds its event, when the handler child takes events of its type
 //!   ([`SentEventTypes`]), and offers it to the event queue
-//!   ([`EventLink::offer`]). An offer never waits: a full queue drops the
-//!   event and counts `queue_full`, a closed queue drops it and counts
+//!   ([`EventLink::offer`]). An offer never waits: a full queue (at its
+//!   event count or at its wire bytes) drops the event and counts
+//!   `queue_full`, a closed queue drops it and counts
 //!   `child_down` (`horsies.telemetry.events.dropped{cause}`). An event of
 //!   a type that the child does not take is not built.
 //!
@@ -19,6 +20,7 @@
 //! that is not queued is counted here.
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -39,6 +41,7 @@ use crate::telemetry::labels::{
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
 };
+use crate::worker::executor::protocol::{WireEvent, MAX_EVENT_WIRE_BYTES};
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::TaskAttemptOutcome;
 
@@ -64,6 +67,22 @@ pub(crate) use workflow_points::RefusedSchedule;
 pub const EVENT_QUEUE_CAPACITY: NonZeroUsize = match NonZeroUsize::new(8_192) {
     Some(capacity) => capacity,
     None => panic!("8,192 is not zero"),
+};
+
+/// The most wire bytes of events that wait in the event queue of a worker:
+/// 64 MiB. An offer of an event that does not fit drops it and counts
+/// `queue_full`, as at the count bound.
+///
+/// The sum: 64 MiB / [`EVENT_QUEUE_CAPACITY`] is 8,192 bytes of wire form
+/// per event. Every event type of the contract has a wire form of at most
+/// 6,799 bytes except the child process incident with its suspect groups
+/// (at most 65,708 bytes), so a load of events of those types fills the
+/// count bound before the byte bound. A load of maximal incident events
+/// holds 1,021 events. Without this bound the worst case is
+/// 8,192 x [`MAX_EVENT_WIRE_BYTES`] (66 KiB), about 528 MiB.
+pub const EVENT_QUEUE_BYTE_BOUND: NonZeroUsize = match NonZeroUsize::new(64 * 1024 * 1024) {
+    Some(bound) => bound,
+    None => panic!("64 MiB is not zero"),
 };
 
 /// The telemetry of a worker, chosen at start. Clones share one value.
@@ -283,7 +302,8 @@ impl TelemetryOn {
     }
 
     /// Telemetry that records the metrics of `registry` and offers each
-    /// event of a type in `sent` to a queue of at most `capacity` events.
+    /// event of a type in `sent` to a queue of at most `capacity` events
+    /// and at most `byte_bound` bytes of wire form.
     /// The writer of the handler child reads the queue that this returns.
     ///
     /// Errors: as [`TelemetryOn::metrics_only`], and when `registry` does
@@ -291,12 +311,13 @@ impl TelemetryOn {
     pub fn with_event_queue(
         registry: Arc<Registry>,
         capacity: NonZeroUsize,
+        byte_bound: NonZeroUsize,
         sent: SentEventTypes,
     ) -> Result<(Self, EventQueue), HandleRefused> {
         let dropped = registry.counter(MetricId::EventsDropped)?;
         let metrics = PointMetrics::of(&registry)?;
         require_worker_facts(&registry)?;
-        let (link, queue) = event_link(capacity, dropped, sent);
+        let (link, queue) = event_link(capacity, byte_bound, dropped, sent);
         let on = Self {
             registry,
             metrics,
@@ -365,26 +386,65 @@ pub enum Offer {
     Dropped(EventDropCause),
 }
 
+/// An event in the queue, with the wire bytes that it holds of the byte
+/// bound.
+struct QueuedEvent {
+    event: AnyEvent,
+    wire_bytes: usize,
+}
+
 /// The points' end of the event queue.
 pub struct EventLink {
-    sender: mpsc::Sender<AnyEvent>,
+    sender: mpsc::Sender<QueuedEvent>,
+    /// The wire bytes of the events that wait in the queue.
+    queued_bytes: Arc<AtomicUsize>,
+    byte_bound: usize,
     dropped: Counter<(EventDropCause,)>,
     /// The event types that the points build and offer.
     sent: SentEventTypes,
 }
 
+/// The wire bytes that `event` holds of the byte bound: its wire form. An
+/// event with no wire form holds [`MAX_EVENT_WIRE_BYTES`]: the writer of the
+/// handler child refuses it and counts that, so it is a short stay.
+fn wire_bytes_of(event: &AnyEvent) -> usize {
+    match WireEvent::of(event) {
+        Ok(wire) => wire.as_str().len(),
+        Err(_refusal) => MAX_EVENT_WIRE_BYTES,
+    }
+}
+
 impl EventLink {
     /// Put `event` in the queue, or drop it and count the drop: `queue_full`
-    /// when the queue holds its capacity, `child_down` when its reader is
-    /// gone. Never waits.
+    /// when the queue holds its capacity or the event does not fit the
+    /// byte bound, `child_down` when its reader is gone. Never waits.
     pub fn offer(&self, event: AnyEvent) -> Offer {
-        let cause = match self.sender.try_send(event) {
-            Ok(()) => return Offer::Queued,
-            Err(TrySendError::Full(_dropped)) => EventDropCause::QueueFull,
-            Err(TrySendError::Closed(_dropped)) => EventDropCause::ChildDown,
+        let wire_bytes = wire_bytes_of(&event);
+        let cause = match self.reserve(wire_bytes) {
+            false => EventDropCause::QueueFull,
+            true => match self.sender.try_send(QueuedEvent { event, wire_bytes }) {
+                Ok(()) => return Offer::Queued,
+                Err(failed) => {
+                    self.queued_bytes.fetch_sub(wire_bytes, Ordering::AcqRel);
+                    match failed {
+                        TrySendError::Full(_dropped) => EventDropCause::QueueFull,
+                        TrySendError::Closed(_dropped) => EventDropCause::ChildDown,
+                    }
+                }
+            },
         };
         let _recorded = self.dropped.add((cause,), 1);
         Offer::Dropped(cause)
+    }
+
+    /// Hold `wire_bytes` of the byte bound; false when they do not fit.
+    fn reserve(&self, wire_bytes: usize) -> bool {
+        self.queued_bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_add(wire_bytes)
+                    .filter(|total| *total <= self.byte_bound)
+            })
+            .is_ok()
     }
 }
 
@@ -413,7 +473,8 @@ pub enum EventBatch {
 
 /// The reader's end of the event queue: the writer of the handler child.
 pub struct EventQueue {
-    receiver: mpsc::Receiver<AnyEvent>,
+    receiver: mpsc::Receiver<QueuedEvent>,
+    queued_bytes: Arc<AtomicUsize>,
 }
 
 impl EventQueue {
@@ -421,11 +482,19 @@ impl EventQueue {
     /// order of their offers. Cancel safe: a read dropped before it returns
     /// takes no event.
     pub async fn next_batch(&mut self, limit: NonZeroUsize) -> EventBatch {
-        let mut events = Vec::new();
-        match self.receiver.recv_many(&mut events, limit.get()).await {
+        let mut taken = Vec::new();
+        match self.receiver.recv_many(&mut taken, limit.get()).await {
             0 => EventBatch::LinkClosed,
-            _taken => EventBatch::Events(events),
+            _count => EventBatch::Events(self.release(taken)),
         }
+    }
+
+    /// The events of `taken`, with their wire bytes given back to the byte
+    /// bound.
+    fn release(&self, taken: Vec<QueuedEvent>) -> Vec<AnyEvent> {
+        let bytes: usize = taken.iter().map(|queued| queued.wire_bytes).sum();
+        self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
+        taken.into_iter().map(|queued| queued.event).collect()
     }
 
     /// Close the queue to new events: an offer after it drops its event and
@@ -439,32 +508,40 @@ impl EventQueue {
     /// their offers; none when the queue is empty or the link is gone.
     /// Never waits.
     pub fn take_waiting(&mut self, limit: NonZeroUsize) -> Vec<AnyEvent> {
-        let mut events = Vec::new();
-        while events.len() < limit.get() {
+        let mut taken = Vec::new();
+        while taken.len() < limit.get() {
             match self.receiver.try_recv() {
-                Ok(event) => events.push(event),
+                Ok(queued) => taken.push(queued),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
-        events
+        self.release(taken)
     }
 }
 
-/// A queue of at most `capacity` events of the types `sent`: the link that
+/// A queue of at most `capacity` events and `byte_bound` wire bytes of the
+/// types `sent`: the link that
 /// offers them, with the counter of its drops, and the queue that reads
 /// them.
 fn event_link(
     capacity: NonZeroUsize,
+    byte_bound: NonZeroUsize,
     dropped: Counter<(EventDropCause,)>,
     sent: SentEventTypes,
 ) -> (EventLink, EventQueue) {
     let (sender, receiver) = mpsc::channel(capacity.get());
+    let queued_bytes = Arc::new(AtomicUsize::new(0));
     (
         EventLink {
             sender,
+            queued_bytes: Arc::clone(&queued_bytes),
+            byte_bound: byte_bound.get(),
             dropped,
             sent,
         },
-        EventQueue { receiver },
+        EventQueue {
+            receiver,
+            queued_bytes,
+        },
     )
 }

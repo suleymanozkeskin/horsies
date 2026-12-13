@@ -109,6 +109,7 @@ impl Harness {
         let (points, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
             NonZeroUsize::new(capacity).unwrap(),
+            crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
             sent,
         )
         .unwrap();
