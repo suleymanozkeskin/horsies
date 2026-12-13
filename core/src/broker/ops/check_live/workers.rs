@@ -18,7 +18,9 @@ use super::{bound, count_of, CheckLiveError, LiveFinding, FINDINGS_PER_CHECK_MAX
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{read_worker_facts, WorkerStateOfRow};
-use crate::broker::registries::{ClusterSettingsDeclaration, ExecutionMode, TaskDeclaration};
+use crate::broker::registries::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, ExecutionMode, TaskDeclaration,
+};
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::worker::worker_state::ChildState;
 
@@ -99,6 +101,18 @@ pub(super) fn task_disagreements(
 pub(super) struct RegisteredCluster {
     pub settings: ClusterSettingsDeclaration,
     pub registered_by: i32,
+}
+
+/// The cap of the registered row. The stripe count is not stored on the row,
+/// so it is the declared one. Pure.
+fn registered_cap(
+    limit: Option<i32>,
+    declared: &ClusterSettingsDeclaration,
+) -> Option<ClusterCapDeclaration> {
+    limit.map(|limit| ClusterCapDeclaration {
+        limit,
+        stripes: declared.cluster_cap.and_then(|cap| cap.stripes),
+    })
 }
 
 /// The names of the cluster settings that differ between the registered and
@@ -182,8 +196,10 @@ pub(super) async fn registration_findings(
         let registered = RegisteredCluster {
             settings: ClusterSettingsDeclaration {
                 stored_value_limit: column(row, &CLUSTER_REGISTRATION, "stored_value_limit")?,
-                cluster_cap: column(row, &CLUSTER_REGISTRATION, "cluster_cap")?,
-                cluster_cap_stripes: cluster.cluster_cap_stripes,
+                cluster_cap: registered_cap(
+                    column(row, &CLUSTER_REGISTRATION, "cluster_cap")?,
+                    cluster,
+                ),
                 worker_snapshot_days: column(row, &CLUSTER_REGISTRATION, "worker_snapshot_days")?,
                 incident_record_days: column(row, &CLUSTER_REGISTRATION, "incident_record_days")?,
                 request_record_days: column(row, &CLUSTER_REGISTRATION, "request_record_days")?,

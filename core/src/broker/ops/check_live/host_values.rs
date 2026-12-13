@@ -33,11 +33,14 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 static TASK_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
     "check_live_task_outcome_sample",
-    "SELECT e.task_run_id, e.result \
-     FROM horsies.horsies_task_run_ends e \
-     JOIN horsies.horsies_task_names t ON t.task_name_id = e.task_name_id \
-     WHERE t.name = $1::text AND e.outcome = 1 AND e.result IS NOT NULL \
-     ORDER BY e.task_run_id DESC LIMIT $2::bigint",
+    concat!(
+        "SELECT ",
+        stored_result_sample_columns!(),
+        stored_result_sample_from!(),
+        "JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id \
+         WHERE n.name = $1::text AND e.outcome = 1 AND e.result IS NOT NULL \
+         ORDER BY e.task_run_id DESC LIMIT $2::bigint"
+    ),
     &[ParameterType::Text, ParameterType::Int8],
 );
 
@@ -132,7 +135,8 @@ async fn outcome_findings(
         for row in &query_on(conn, log, &read, deadline).await? {
             let run_id: Uuid = column(row, &TASK_OUTCOME_SAMPLE, "task_run_id")?;
             let stored: Vec<u8> = column(row, &TASK_OUTCOME_SAMPLE, "result")?;
-            let context = CodecContext::new(CodecRole::Output, run_id);
+            let codec_root: Uuid = column(row, &TASK_OUTCOME_SAMPLE, "codec_root")?;
+            let context = CodecContext::new(CodecRole::Output, codec_root);
             findings.extend(mismatch_finding(
                 inputs,
                 &*check,

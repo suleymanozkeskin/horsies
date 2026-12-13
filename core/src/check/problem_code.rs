@@ -36,6 +36,8 @@ pub enum CheckProblemCode {
     QuorumNotAboveZero,
     /// The check problem `GRAPH_TOO_MANY_NODES`.
     GraphTooManyNodes,
+    /// The graph blueprint text of a graph is over the bound of the stored blueprint text.
+    GraphTooLarge,
     /// The check problem `GRAPH_BUILDER_READS_CLOCK`.
     GraphBuilderReadsClock,
     /// The check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
@@ -92,8 +94,6 @@ pub enum CheckProblemCode {
     WakeUpSliceAndLingerNotBelowTimeLimit,
     /// The check problem `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`.
     SelfStopNotAboveBeatInterval,
-    /// The check problem `SCHEDULER_CONFIG_MISSING`.
-    SchedulerConfigMissing,
     /// The check problem `CLUSTER_CAP_WITH_PREFETCH`.
     ClusterCapWithPrefetch,
     /// The check problem `TASK_NAME_REPEATED`.
@@ -164,8 +164,6 @@ pub enum CheckProblemCode {
     InlineStepOfLimitedTask,
     /// The check problem `DATABASE_STEP_CONNECTIONS_ABOVE_POOL_SIZE`.
     DatabaseStepConnectionsAbovePoolSize,
-    /// The check problem `WORKER_PROFILE_NAME_REPEATED`.
-    WorkerProfileNameRepeated,
     /// The check problem `DURABLE_BODY_READS_ENVIRONMENT`.
     DurableBodyReadsEnvironment,
     /// The check problem `DURABLE_BODY_READS_FILE`.

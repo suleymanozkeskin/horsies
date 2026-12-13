@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 125 codes of the closed catalog"
+        reason = "one arm for each of the 124 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -40,6 +40,7 @@ impl CheckProblemCode {
             CheckProblemCode::NodeInputNotADependency => CheckOrigin::CoreStatic,
             CheckProblemCode::QuorumAboveDependencyCount => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphTooManyNodes => CheckOrigin::CoreStatic,
+            CheckProblemCode::GraphTooLarge => CheckOrigin::CoreStatic,
             CheckProblemCode::SinkNodeNotInEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::OutputNodeNotRequiredByEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::RunLimitWaitCycle => CheckOrigin::CoreStatic,
@@ -61,10 +62,6 @@ impl CheckProblemCode {
             CheckProblemCode::WorkerHasNoChildProcesses => CheckOrigin::CoreStatic,
             CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit => CheckOrigin::CoreStatic,
             CheckProblemCode::SelfStopNotAboveBeatInterval => CheckOrigin::CoreStatic,
-            // No rule produces it: the definitions of an app are shared by
-            // processes that run no scheduler, so a scheduler that is not
-            // configured is never a problem of the definitions or the config.
-            CheckProblemCode::SchedulerConfigMissing => CheckOrigin::CoreStatic,
             CheckProblemCode::ClusterCapWithPrefetch => CheckOrigin::CoreStatic,
             CheckProblemCode::TaskNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkflowVersionListedTwice => CheckOrigin::CoreStatic,
@@ -93,7 +90,6 @@ impl CheckProblemCode {
             CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepOfLimitedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::DatabaseStepConnectionsAbovePoolSize => CheckOrigin::CoreStatic,
-            CheckProblemCode::WorkerProfileNameRepeated => CheckOrigin::Client,
             CheckProblemCode::StepCallNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepIsolationRefused => CheckOrigin::CoreStatic,
             CheckProblemCode::ObservedRunNotInDefinitions => CheckOrigin::CoreStatic,

@@ -47,9 +47,12 @@ use crate::worker_manifest::tests::{full_profile, manifest, named, parsed};
 use crate::worker_manifest::SchedulerChoice;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::durable::DurableBodyResult;
+use crate::workflow_engine::graph_blueprint_data::{
+    GraphBlueprintDataRefused, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuilder, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
 };
 
 struct Echo;
@@ -137,7 +140,6 @@ fn clean_definitions() -> AppDefinitions {
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
-            cluster_cap_stripes: None,
             worker_snapshot_days: 7,
             incident_record_days: 7,
             request_record_days: 7,
@@ -1029,15 +1031,6 @@ rule_case!(
     }
 );
 
-#[test]
-fn a_process_with_code_schedules_and_no_scheduler_has_no_scheduler_problem() {
-    let mut fixture = Fixture::clean();
-    fixture.defs.code_schedules = vec![schedule("s", Vec::new())];
-    assert!(!fixture
-        .problems()
-        .contains(&CheckProblemCode::SchedulerConfigMissing));
-}
-
 rule_case!(
     a_prefetch_buffer_with_a_cluster_cap_is_cluster_cap_with_prefetch,
     ClusterCapWithPrefetch,
@@ -1467,4 +1460,35 @@ fn a_retry_policy_of_declared_and_retryable_codes_with_every_loss_code_is_clean(
     let mut fixture = Fixture::clean();
     fixture.task_checks = vec![retry_check("t.a", &["MY_ERROR"], codes)];
     assert_eq!(fixture.problems(), Vec::new());
+}
+
+fn refused_builder_text(refused: GraphBlueprintDataRefused) -> GraphValidationProblem {
+    GraphValidationProblem::BuilderDataRefused {
+        input_index: 0,
+        refused,
+    }
+}
+
+#[test]
+fn a_blueprint_text_over_the_bound_is_graph_too_large() {
+    let problem = refused_builder_text(GraphBlueprintDataRefused::TextTooLong {
+        length: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM + 1,
+        maximum: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+    });
+    assert_eq!(
+        crate::check::rules::route_of(&problem),
+        crate::check::rules::BlueprintProblemRoute::Code(CheckProblemCode::GraphTooLarge)
+    );
+}
+
+#[test]
+fn a_blueprint_text_with_a_refused_field_is_a_defect_of_the_client() {
+    let problem = refused_builder_text(GraphBlueprintDataRefused::FieldRefused {
+        field_path: "nodes[0]".to_owned(),
+        cause: "missing field".to_owned(),
+    });
+    assert_eq!(
+        crate::check::rules::route_of(&problem),
+        crate::check::rules::BlueprintProblemRoute::ClientDefect
+    );
 }

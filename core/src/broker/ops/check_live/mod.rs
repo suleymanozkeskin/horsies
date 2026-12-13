@@ -33,6 +33,29 @@
     clippy::unused_result_ok
 )]
 
+/// The `SELECT` columns of a sample of stored task results. `codec_root` is
+/// the id that the end of the task run encoded its result with.
+/// A task run of a workflow tree uses the root workflow run of the tree, a
+/// rerun uses the first task run of its chain, and any other run uses its own
+/// id. A sample that decoded with the task run id would report a false
+/// failure for the first two.
+macro_rules! stored_result_sample_columns {
+    () => {
+        "e.task_run_id, e.result, \
+         coalesce(w.root_workflow_run_id, t.rerun_root_task_run_id, e.task_run_id) AS codec_root "
+    };
+}
+
+/// The `FROM` clause that gives the columns of [`stored_result_sample_columns`].
+macro_rules! stored_result_sample_from {
+    () => {
+        "FROM horsies.horsies_task_run_ends e \
+         JOIN horsies.horsies_task_runs t \
+           ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
+         LEFT JOIN horsies.horsies_workflow_runs w ON w.id = t.workflow_run_id "
+    };
+}
+
 mod host_values;
 mod problems;
 mod registry;

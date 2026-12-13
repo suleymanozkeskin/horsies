@@ -858,7 +858,6 @@ mod tests {
                 cluster_settings: ClusterSettingsDeclaration {
                     stored_value_limit: 8 * 1024 * 1024,
                     cluster_cap: None,
-                    cluster_cap_stripes: None,
                     worker_snapshot_days: 7,
                     incident_record_days: 30,
                     request_record_days: 1,
