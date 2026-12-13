@@ -80,8 +80,11 @@ pub enum WireType {
     Uuid,
     /// An instant: whole microseconds since the Unix epoch, a JSON integer.
     EpochMicros,
-    /// A length of time: whole microseconds, a JSON integer inside `0..=max`.
+    /// A length of time: whole microseconds, a JSON integer inside
+    /// `min..=max`. A wait or a window that must be above zero states
+    /// `min: 1`.
     Micros {
+        min: i64,
         max: i64,
     },
     /// A value slot: `{"offset": n, "length": m}` into the value area.

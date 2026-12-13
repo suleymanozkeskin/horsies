@@ -127,6 +127,60 @@ fn a_record_of_a_schema_names_each_member_once() {
     }
 }
 
+/// The members of `shape` called `name`, each with its type.
+fn members_named(shape: &WireType, name: &str) -> Vec<WireType> {
+    let mut found = Vec::new();
+    walk(shape, &mut |node| {
+        let fields: Vec<&WireField> = match node {
+            WireType::Record(fields) => fields.iter().collect(),
+            WireType::Tagged { variants, .. } => variants
+                .iter()
+                .flat_map(|variant| variant.fields.iter())
+                .collect(),
+            WireType::Bool
+            | WireType::Text { .. }
+            | WireType::Integer { .. }
+            | WireType::DecimalText { .. }
+            | WireType::Uuid
+            | WireType::EpochMicros
+            | WireType::Micros { .. }
+            | WireType::Slot { .. }
+            | WireType::List { .. }
+            | WireType::Map { .. }
+            | WireType::Optional(_)
+            | WireType::Choice(_)
+            | WireType::Document { .. } => Vec::new(),
+        };
+        found.extend(
+            fields
+                .into_iter()
+                .filter(|field| field.name == name)
+                .map(|field| field.ty),
+        );
+    });
+    found
+}
+
+#[test]
+fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
+    let mut waits = 0_usize;
+    for schema in OPERATION_SCHEMAS {
+        for member in members_named(&schema.request, "max_wait") {
+            let inner = match member {
+                WireType::Optional(inner) => *inner,
+                other => other,
+            };
+            assert!(
+                matches!(inner, WireType::Micros { min: 1, .. }),
+                "{}: max_wait is {inner:?}, not a length of at least 1 microsecond",
+                schema.name
+            );
+            waits += 1;
+        }
+    }
+    assert_eq!(waits, 8, "the eight waits of the list state max_wait");
+}
+
 #[test]
 fn a_request_of_a_schema_is_a_record_and_the_slots_of_a_request_hold_a_bound() {
     for schema in OPERATION_SCHEMAS {

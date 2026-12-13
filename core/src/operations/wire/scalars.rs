@@ -177,7 +177,10 @@ impl WriteWire for DateTime<Utc> {
 pub struct Span<const MAX_MICROS: i64>(pub Duration);
 
 impl<const MAX_MICROS: i64> WireShape for Span<MAX_MICROS> {
-    const SHAPE: WireType = WireType::Micros { max: MAX_MICROS };
+    const SHAPE: WireType = WireType::Micros {
+        min: 0,
+        max: MAX_MICROS,
+    };
 }
 
 impl<const MAX_MICROS: i64> ReadWire for Span<MAX_MICROS> {

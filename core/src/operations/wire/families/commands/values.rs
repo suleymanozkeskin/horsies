@@ -146,6 +146,7 @@ fn micros_at(from: &Reader<'_>) -> Result<Result<Duration, i64>, ReadFailure> {
 
 impl WireShape for EndWindow {
     const SHAPE: WireType = WireType::Micros {
+        min: 1,
         max: DURATION_MICROS_MAXIMUM,
     };
 }
@@ -168,6 +169,7 @@ pub struct DeadlineAfter(pub Duration);
 
 impl WireShape for DeadlineAfter {
     const SHAPE: WireType = WireType::Micros {
+        min: 1,
         max: DURATION_MICROS_MAXIMUM,
     };
 }

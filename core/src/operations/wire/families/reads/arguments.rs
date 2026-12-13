@@ -54,7 +54,10 @@ pub const WAIT_MICROS_MAXIMUM: i64 = JSON_INTEGER_MAXIMUM;
 pub struct MaxWait(pub Duration);
 
 impl WireShape for MaxWait {
-    const SHAPE: WireType = <Span<WAIT_MICROS_MAXIMUM> as WireShape>::SHAPE;
+    const SHAPE: WireType = WireType::Micros {
+        min: 1,
+        max: WAIT_MICROS_MAXIMUM,
+    };
 }
 
 impl ReadWire for MaxWait {
