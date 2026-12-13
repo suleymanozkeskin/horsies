@@ -2581,6 +2581,8 @@ fn typed_step_outcome(
                 | WorkflowStepOutcomeRead::SignalConsumed { .. }),
             ),
         ) => Ok(Some(outcome)),
+        // A join node succeeds with no outcome row: it has no value.
+        (WorkflowStepState::Succeeded, None) => Ok(None),
         (WorkflowStepState::Succeeded, other) => Err(shape(format!(
             "a succeeded step holds the outcome {other:?}"
         ))),
@@ -2692,13 +2694,7 @@ fn step_end_kind(
     outcome: Option<&WorkflowStepOutcomeRead>,
 ) -> Option<RunEndKind> {
     match (state, outcome) {
-        (
-            WorkflowStepState::Succeeded,
-            Some(
-                WorkflowStepOutcomeRead::Succeeded { .. }
-                | WorkflowStepOutcomeRead::SignalConsumed { .. },
-            ),
-        ) => Some(RunEndKind::Completed),
+        (WorkflowStepState::Succeeded, _) => Some(RunEndKind::Completed),
         (WorkflowStepState::Failed, Some(WorkflowStepOutcomeRead::Cancelled { .. })) => {
             Some(RunEndKind::Cancelled)
         }
@@ -2714,7 +2710,6 @@ fn step_end_kind(
             WorkflowStepState::Pending
             | WorkflowStepState::Ready
             | WorkflowStepState::Started
-            | WorkflowStepState::Succeeded
             | WorkflowStepState::Skipped
             | WorkflowStepState::Released,
             _,

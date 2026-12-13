@@ -164,21 +164,16 @@ async fn child_failure_propagates_direct_error_without_wrapper_and_fails_require
         other => panic!("expected Found sub step, got {other:?}"),
     };
     assert_eq!(sub_step.state, WorkflowStepState::Failed);
-    match sub_step.outcome {
-        Some(WorkflowStepOutcomeRead::Failed {
-            ref code,
-            ref message,
-            ..
-        }) => {
-            assert_ne!(code, "SUB_WORKFLOW_FAILED", "must never wrap child error");
-            assert_eq!(code, "END_JOIN_NOT_MET");
-            assert!(
-                message.as_deref().unwrap_or("").contains("CHILD_ERR"),
-                "expected direct child error preserved in message, got {message:?}"
-            );
-        }
-        other => panic!("expected Failed outcome on sub step, got {other:?}"),
-    }
+    // The child's own end join error reaches the parent step directly, with the
+    // nodes that did not complete, and never as a wrapper code.
+    assert_eq!(
+        sub_step.outcome,
+        Some(WorkflowStepOutcomeRead::EndJoinNotMet {
+            not_completed: vec!["bad_leaf".to_owned()],
+            total: 1,
+        })
+    );
+    assert_eq!(sub_step.end, Some(crate::catalog::RunEndKind::Failed));
 
     h.teardown().await;
 }
@@ -306,9 +301,13 @@ async fn child_depth_exceeding_32_fails_step_with_child_depth_limit_reached() {
             );
             assert_eq!(step.state, WorkflowStepState::Failed);
             match step.outcome {
-                Some(WorkflowStepOutcomeRead::Failed { ref code, .. }) => {
-                    assert_eq!(code, "CHILD_DEPTH_LIMIT_REACHED");
-                }
+                Some(WorkflowStepOutcomeRead::SystemFailure {
+                    code:
+                        crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                            crate::catalog::BuiltInCode::ChildDepthLimitReached,
+                        ),
+                    ..
+                }) => {}
                 other => panic!("expected CHILD_DEPTH_LIMIT_REACHED, got {other:?}"),
             }
         } else {

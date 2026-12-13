@@ -179,9 +179,12 @@ async fn child_refuse_run_limit_fails_parent_step_with_run_limit_full() {
     assert_eq!(c2.state, WorkflowStepState::Failed);
     assert!(c2.child_workflow_run_id.is_none());
     match c2.outcome {
-        Some(WorkflowStepOutcomeRead::Failed { ref code, .. }) => {
-            assert_eq!(code, "RUN_LIMIT_FULL");
-        }
+        Some(WorkflowStepOutcomeRead::SystemFailure {
+            code: crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                crate::catalog::BuiltInCode::RunLimitFull,
+            ),
+            ..
+        }) => {}
         other => panic!("expected RUN_LIMIT_FULL on c2, got {other:?}"),
     }
 
