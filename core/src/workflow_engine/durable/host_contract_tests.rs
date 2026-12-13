@@ -458,12 +458,19 @@ async fn a_raised_record_compute_quarantines_with_the_recorded_function_place() 
             ..
         }
     ));
-    let detail = crate::workflow_engine::quarantine::QuarantineDetail::code_raised(
-        crate::workflow_engine::quarantine::CodePlace::RecordedFunction,
-        "ValueError: the seed is odd",
-    );
-    let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
-    assert!(text.contains("compute function"), "{text}");
+    let stored: Vec<u8> = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the quarantine detail")
+        .get("quarantine_detail");
+    let text = String::from_utf8_lossy(&stored);
+    assert!(text.contains("RECORDED_FUNCTION"), "{text}");
+    assert!(text.contains("ValueError: the seed is odd"), "{text}");
     let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
     assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
 }
