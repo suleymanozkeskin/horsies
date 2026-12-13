@@ -23,18 +23,19 @@ use super::health::{
     ClassHorizonFacts, FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthInputs,
     HealthReadSettings, OldestOpenRun, PinnedRangeFacts, RetentionHealthFacts,
 };
+use crate::broker::core_rows::RowDecodeError;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::broker::ops::database_time::read_database_time;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::periods::uuid_utc_datetime;
 use crate::core::history::purge::{
     read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange,
 };
-use crate::db::CorePool;
+use crate::db::{CorePool, StatementFailure};
 use crate::feed::health::{
-    read_lag_facts, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
+    read_lag_facts, FeedHealthError, FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact,
 };
-use crate::workflow_engine::quarantine::list::read_database_time;
 
 /// The oldest pending group of the feed and when a read first saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,12 +90,26 @@ fn pending_count(groups: PendingGroups) -> u64 {
     }
 }
 
+/// Why the feed lag read failed. A read has no effect.
+#[derive(Debug, thiserror::Error)]
+pub enum FeedLagFailure {
+    /// A statement of the read failed.
+    #[error("the feed lag read failed: {0}")]
+    Statement(#[source] StatementFailure),
+    /// A row of the read does not decode.
+    #[error(transparent)]
+    Unreadable(#[from] RowDecodeError),
+    /// A stored feed position is negative.
+    #[error("a stored feed position is negative: {0}")]
+    StoredPositionNegative(String),
+}
+
 /// Why the feed or retention facts cannot be read.
 #[derive(Debug, thiserror::Error)]
 pub enum HealthInputsError {
-    /// The feed lag read failed. The cause is the feed module's error text.
-    #[error("the feed facts of the health read failed: {cause}")]
-    Feed { cause: String },
+    /// The feed lag read failed.
+    #[error("the feed facts of the health read failed: {failure}")]
+    Feed { failure: FeedLagFailure },
     #[error("the retention facts of the health read failed: {0}")]
     Retention(#[from] HistoryError),
     #[error("the database time of the health read failed: {0}")]
@@ -112,7 +127,13 @@ pub(crate) async fn read_health_inputs(
     let lag = read_lag_facts(pool, log)
         .await
         .map_err(|cause| HealthInputsError::Feed {
-            cause: cause.to_string(),
+            failure: match cause {
+                FeedHealthError::Statement(failure) => FeedLagFailure::Statement(failure),
+                FeedHealthError::Unreadable(error) => FeedLagFailure::Unreadable(error),
+                FeedHealthError::StoredPositionNegative(error) => {
+                    FeedLagFailure::StoredPositionNegative(error.to_string())
+                }
+            },
         })?;
     let feed = feed_facts(&lag, settings.sequencer_watch, Instant::now());
     let pinned = read_pinned_ranges(pool, log).await?;

@@ -134,7 +134,10 @@ pub enum EndRequestRefusal {
     /// The run is paused, quarantined or ending.
     NotAllowedInState { state: WorkflowRunState },
     /// The run has ended.
-    RunAlreadyEnded { state: WorkflowRunState },
+    RunAlreadyEnded {
+        state: WorkflowRunState,
+        ended_at: DateTime<Utc>,
+    },
     /// A run's recorded command named the run itself.
     CommandOnOwnRun,
     /// No row of this command id, and the sweep may have deleted it.
@@ -395,8 +398,13 @@ pub(crate) async fn request_end_locked_in_tx(
             return refuse(EndRequestRefusal::RequestRecordLostToRetention { deleted_below });
         }
     }
-    if let Some(refusal) = static_refusal(command, &facts) {
-        return refuse(refusal);
+    match static_refusal(command, &facts) {
+        Some(StaticRefusal::Refusal(refusal)) => return refuse(refusal),
+        Some(StaticRefusal::RunEnded { state }) => {
+            let ended_at = read_ended_at(tx, log, &leaves, command.target, deadline).await?;
+            return refuse(EndRequestRefusal::RunAlreadyEnded { state, ended_at });
+        }
+        None => {}
     }
     if let EndWindow::EndsAt(window_ends_at) = facts.end_window {
         return Ok(EndRequestOutcome::NothingWritten(Ok(
@@ -475,21 +483,28 @@ const fn form_refusal(form: WorkflowForm) -> Option<EndRequestRefusal> {
     }
 }
 
+/// A refusal that the facts of the run decide, before the time of its end is
+/// read.
+enum StaticRefusal {
+    Refusal(EndRequestRefusal),
+    /// The run ended in `state`; its refusal also names the end time.
+    RunEnded {
+        state: WorkflowRunState,
+    },
+}
+
 /// The refusals that the run's form, state and the issuer give. Pure.
-fn static_refusal(
-    command: &EndRequestCommand,
-    facts: &TargetRunFacts,
-) -> Option<EndRequestRefusal> {
+fn static_refusal(command: &EndRequestCommand, facts: &TargetRunFacts) -> Option<StaticRefusal> {
     if let EndRequestIssuer::DurableRun {
         workflow_run_id, ..
     } = command.issuer
     {
         if workflow_run_id == command.target.workflow_run_id {
-            return Some(EndRequestRefusal::CommandOnOwnRun);
+            return Some(StaticRefusal::Refusal(EndRequestRefusal::CommandOnOwnRun));
         }
     }
     if let Some(refusal) = form_refusal(facts.form) {
-        return Some(refusal);
+        return Some(StaticRefusal::Refusal(refusal));
     }
     match facts.state {
         WorkflowRunState::Active => None,
@@ -497,16 +512,58 @@ fn static_refusal(
         | WorkflowRunState::Quarantined
         | WorkflowRunState::Ending
         | WorkflowRunState::QuarantinedWhileEnding
-        | WorkflowRunState::QuarantinedWhilePaused => {
-            Some(EndRequestRefusal::NotAllowedInState { state: facts.state })
-        }
+        | WorkflowRunState::QuarantinedWhilePaused => Some(StaticRefusal::Refusal(
+            EndRequestRefusal::NotAllowedInState { state: facts.state },
+        )),
         WorkflowRunState::Completed
         | WorkflowRunState::Failed
         | WorkflowRunState::Cancelled
-        | WorkflowRunState::Expired => {
-            Some(EndRequestRefusal::RunAlreadyEnded { state: facts.state })
-        }
+        | WorkflowRunState::Expired => Some(StaticRefusal::RunEnded { state: facts.state }),
     }
+}
+
+/// The time at which the run ended. The run row is locked and its state is an
+/// end state, so its end time is set.
+async fn read_ended_at(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<DateTime<Utc>, EndRequestError> {
+    let sql = format!(
+        "SELECT ended_at FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+        leaves.run
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "end_request_read_ended_at",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&location.workflow_run_id, &location.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let row = first_row(rows).ok_or_else(|| {
+        EndRequestError::Broker(BrokerError::HistoryReadContract(format!(
+            "run {} has an end state and no row",
+            location.workflow_run_id
+        )))
+    })?;
+    let ended_at: Option<DateTime<Utc>> = row.try_get("ended_at").map_err(|cause| {
+        BrokerError::from(RowDecodeError::Column {
+            statement: "end_request_read_ended_at",
+            column: "ended_at",
+            cause,
+        })
+    })?;
+    ended_at.ok_or_else(|| {
+        EndRequestError::Broker(BrokerError::HistoryReadContract(format!(
+            "run {} has an end state and no end time",
+            location.workflow_run_id
+        )))
+    })
 }
 
 enum CommandProbe {

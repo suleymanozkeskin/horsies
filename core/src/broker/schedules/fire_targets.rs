@@ -174,16 +174,32 @@ impl FireRefusal {
         }
     }
 
-    /// The refusal that ‹fire_slot› returns for `name` at `fire_time`. Pure.
-    fn into_error(self, name: &str, fire_time: DateTime<Utc>) -> ScheduleError {
+    /// The refusal that ‹fire_slot› returns for `name` at `fire_time`. A full
+    /// run limit reads its live bound in the command's transaction.
+    ///
+    /// Errors: the failed read of the bound of a full run limit.
+    async fn into_error(
+        self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        name: &str,
+        fire_time: DateTime<Utc>,
+        deadline: WorkDeadline,
+    ) -> ScheduleError {
         let name = name.to_owned();
         match self {
             Self::IdRangeClosed => ScheduleError::IdRangeClosed { name, fire_time },
-            Self::RunLimitFull { limit_name } => ScheduleError::RunLimitFull {
-                name,
-                fire_time,
-                limit_name,
-            },
+            Self::RunLimitFull { limit_name } => {
+                match read_run_limit_max_open_in_tx(tx, log, &limit_name, deadline).await {
+                    Ok(max_open) => ScheduleError::RunLimitFull {
+                        name,
+                        fire_time,
+                        limit_name,
+                        max_open,
+                    },
+                    Err(error) => error,
+                }
+            }
             Self::QueueNotServed => ScheduleError::QueueNotServedForTaskMode { name, fire_time },
             Self::ValueOverRegisteredLimit {
                 actual_bytes,
@@ -194,6 +210,32 @@ impl FireRefusal {
             },
         }
     }
+}
+
+static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
+    "schedule_fire_read_run_limit_max_open",
+    "SELECT max_open FROM horsies.horsies_run_limits WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+/// The live bound of the run limit `limit_name`, read in the transaction of a
+/// fire that the limit refused.
+async fn read_run_limit_max_open_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    limit_name: &str,
+    deadline: WorkDeadline,
+) -> Result<i32, ScheduleError> {
+    let statement = READ_RUN_LIMIT_MAX_OPEN.bind().value(&limit_name).finish();
+    let rows = query_in(tx, log, &statement, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let row = first_row(rows).ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "run limit {limit_name:?} refused a fire and has no row"
+        ))
+    })?;
+    Ok(column(&row, &READ_RUN_LIMIT_MAX_OPEN, "max_open").map_err(BrokerError::from)?)
 }
 
 /// Why the write of a fire's run did not apply.
@@ -742,7 +784,9 @@ pub(super) async fn fire_slot_of_command_in_tx(
             route_id: written.route_id,
             poke_notices: written.poke_notices,
         }),
-        Err(FireFailure::Refused(refusal)) => Err(refusal.into_error(&def.name, slot.fire_time)),
+        Err(FireFailure::Refused(refusal)) => Err(refusal
+            .into_error(tx, log, &def.name, slot.fire_time, deadline)
+            .await),
         Err(FireFailure::RunIdTaken) => Err(held(run)),
         Err(FireFailure::Error(error)) => Err(error),
     }

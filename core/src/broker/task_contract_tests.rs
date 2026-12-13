@@ -1105,10 +1105,6 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
         data_err,
         ScheduleError::ScheduleTargetNotRegistered { .. }
     ));
-    assert_eq!(
-        data_err.deploy_code(),
-        Some(DeployCode::ScheduleTargetNotRegistered)
-    );
 
     let code_err = sync_code_schedules(
         &fx.core,
@@ -1134,10 +1130,6 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
         code_err,
         ScheduleError::ScheduleTargetNotRegistered { .. }
     ));
-    assert_eq!(
-        code_err.deploy_code(),
-        Some(DeployCode::ScheduleTargetNotRegistered)
-    );
 
     let sched_rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_state")
         .fetch_one(&fx.pool)
@@ -1279,10 +1271,6 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
         data_err,
         ScheduleError::ValueOverRegisteredLimit { .. }
     ));
-    assert_eq!(
-        data_err.deploy_code(),
-        Some(DeployCode::ValueOverRegisteredLimit)
-    );
 
     // 3. Code schedule sync with payload over stored_value_limit is refused.
     let code_err = sync_code_schedules(

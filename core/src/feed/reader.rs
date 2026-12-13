@@ -37,7 +37,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
 use crate::broker::repeat::FeedPositionWithin;
-use crate::catalog::InvalidCallCode;
 use crate::core::defaults::FEED_PAGE_EVENTS_MAXIMUM;
 use crate::core::defaults::{
     FEED_DOORBELL_CHANNEL, FEED_PAGE_ROWS, FEED_POSITION_SAVE_INTERVAL_SECS,
@@ -59,11 +58,11 @@ pub(crate) const MAX_LAG_STORAGE_LIMIT_SECS: u64 = 9_000_000_000_000;
 
 /// The name of a feed reader: 1 to [`READER_NAME_MAX_BYTES`] UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct FeedReaderName(String);
+pub struct FeedReaderName(String);
 
 /// Why a reader name is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FeedReaderNameError {
+pub enum FeedReaderNameError {
     #[error("a feed reader name is not empty")]
     Empty,
     #[error("a feed reader name is at most {READER_NAME_MAX_BYTES} bytes, not {bytes}")]
@@ -72,7 +71,7 @@ pub(crate) enum FeedReaderNameError {
 
 impl FeedReaderName {
     /// The name of a text. Pure.
-    pub(crate) fn parse(text: &str) -> Result<FeedReaderName, FeedReaderNameError> {
+    pub fn parse(text: &str) -> Result<FeedReaderName, FeedReaderNameError> {
         match text.len() {
             0 => Err(FeedReaderNameError::Empty),
             bytes if bytes > READER_NAME_MAX_BYTES => Err(FeedReaderNameError::TooLong { bytes }),
@@ -80,7 +79,7 @@ impl FeedReaderName {
         }
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -89,11 +88,11 @@ impl FeedReaderName {
 /// that the reader has not read. At least one minute; no maximum except the
 /// storage limit [`MAX_LAG_STORAGE_LIMIT_SECS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FeedMaxLag(Duration);
+pub struct FeedMaxLag(Duration);
 
 /// Why a maximum lag is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FeedMaxLagError {
+pub enum FeedMaxLagError {
     #[error("a feed reader declares a maximum lag of at least {FEED_READER_MIN_LAG_SECS} seconds, not {given:?}")]
     BelowMinimum { given: Duration },
     #[error("a feed reader maximum lag is at most {MAX_LAG_STORAGE_LIMIT_SECS} seconds (the interval storage), not {given:?}")]
@@ -102,7 +101,7 @@ pub(crate) enum FeedMaxLagError {
 
 impl FeedMaxLag {
     /// The maximum lag of a duration. Pure.
-    pub(crate) fn new(given: Duration) -> Result<FeedMaxLag, FeedMaxLagError> {
+    pub fn new(given: Duration) -> Result<FeedMaxLag, FeedMaxLagError> {
         if given < Duration::from_secs(FEED_READER_MIN_LAG_SECS) {
             return Err(FeedMaxLagError::BelowMinimum { given });
         }
@@ -110,6 +109,11 @@ impl FeedMaxLag {
             return Err(FeedMaxLagError::OverStorageLimit { given });
         }
         Ok(FeedMaxLag(given))
+    }
+
+    /// The lag as a duration.
+    pub const fn get(self) -> Duration {
+        self.0
     }
 
     fn seconds(self) -> f64 {
@@ -170,22 +174,6 @@ pub(crate) enum FeedRegisterError {
     Unreadable(#[from] crate::broker::core_rows::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
-}
-
-impl FeedRegisterError {
-    /// The closed invalid-call code when the caller's input caused the refusal.
-    /// The client call of a registration maps its error with it. Pure.
-    pub(crate) const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            FeedRegisterError::StartPositionOutOfRange { .. } => {
-                Some(InvalidCallCode::FeedStartPositionOutOfRange)
-            }
-            FeedRegisterError::NotCommitted(_)
-            | FeedRegisterError::OutcomeUnknown(_)
-            | FeedRegisterError::Unreadable(_)
-            | FeedRegisterError::StoredPositionNegative(_) => None,
-        }
-    }
 }
 
 static LOCK_REGISTRY: TypedStatement = TypedStatement::new(

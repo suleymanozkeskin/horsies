@@ -31,7 +31,6 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::db::{
@@ -174,22 +173,6 @@ pub enum DrainError {
     },
     #[error(transparent)]
     Broker(#[from] BrokerError),
-}
-
-impl DrainError {
-    /// The closed invalid-call code of a refusal of the caller's input.
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::InvalidOperatorReason { .. } => Some(InvalidCallCode::TextSizeOutOfRange),
-            Self::InvalidCommandId { .. } => Some(InvalidCallCode::TextFormMalformed),
-            Self::WorkerNotFound { .. }
-            | Self::WorkerAlreadyDeclaredDead { .. }
-            | Self::CommandIdReused { .. }
-            | Self::RequestRecordLostToRetention { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
 }
 
 /// What the probe found for the command id.

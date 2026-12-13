@@ -32,7 +32,6 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::{
     MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
@@ -295,27 +294,6 @@ pub enum QueuePauseError {
 
     #[error(transparent)]
     Broker(#[from] BrokerError),
-}
-
-impl QueuePauseError {
-    /// Closed invalid-call catalog code when this error is a caller validation refusal.
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::InvalidQueueName { .. } | Self::InvalidOperatorReason { .. } => {
-                Some(InvalidCallCode::TextSizeOutOfRange)
-            }
-            Self::InvalidCommandId { .. } => Some(InvalidCallCode::TextFormMalformed),
-            _ => None,
-        }
-    }
-
-    /// Closed deploy catalog code when the named queue is missing from the registry.
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::QueueNotRegistered { .. } => Some(DeployCode::QueueNotRegistered),
-            _ => None,
-        }
-    }
 }
 
 fn validate_queue_name(queue_name: &str) -> Result<(), QueuePauseError> {
@@ -733,6 +711,50 @@ pub(crate) async fn read_queue_pause_state(
     }
 }
 
+static COUNT_QUEUE_ENTRIES: TypedStatement = TypedStatement::new(
+    "queue_pauses_count_entries",
+    "SELECT count(*) FILTER (WHERE q.state = 1) AS waiting, \
+            count(*) FILTER (WHERE q.state IN (2, 3, 5)) AS claimed \
+     FROM horsies.horsies_attempt_queue q \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+     WHERE r.queue_id = $1",
+    &[ParameterType::Int2],
+);
+
+/// How many attempts a queue holds: those that wait for a claim and those
+/// that a worker holds (claimed, begun or asked to stop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueEntryCounts {
+    pub waiting: u64,
+    pub claimed: u64,
+}
+
+/// Counts the entries of the queue `queue_id`: one read of the entries of its
+/// routes. Writes nothing. The count is as old as its statement, and not
+/// atomic with [`read_queue_pause_state`].
+///
+/// Errors: [`QueuePauseError::Broker`] for a failed statement or a row that
+/// does not decode.
+pub(crate) async fn read_queue_entry_counts(
+    pool: &CorePool,
+    log: StatementLog,
+    queue_id: i16,
+) -> Result<QueueEntryCounts, QueuePauseError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &COUNT_QUEUE_ENTRIES, deadline).await?;
+    let stmt = COUNT_QUEUE_ENTRIES.bind().value(&queue_id).finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let row = one_row(rows, &COUNT_QUEUE_ENTRIES).map_err(BrokerError::from)?;
+    let waiting: i64 = column(&row, &COUNT_QUEUE_ENTRIES, "waiting").map_err(BrokerError::from)?;
+    let claimed: i64 = column(&row, &COUNT_QUEUE_ENTRIES, "claimed").map_err(BrokerError::from)?;
+    Ok(QueueEntryCounts {
+        waiting: u64::try_from(waiting).unwrap_or(0),
+        claimed: u64::try_from(claimed).unwrap_or(0),
+    })
+}
+
 /// Lists all currently paused queues ordered by queue name.
 pub(crate) async fn list_paused_queues(
     pool: &CorePool,
@@ -1131,7 +1153,7 @@ mod tests {
         )
         .await
         .expect_err("unregistered queue refused");
-        assert_eq!(err.deploy_code(), Some(DeployCode::QueueNotRegistered));
+        assert!(matches!(err, QueuePauseError::QueueNotRegistered { .. }));
 
         // Reusing a pause command_id on a different queue or for resume fails loud.
         let shared_cmd = mint_task_id().unwrap();
