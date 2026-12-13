@@ -162,13 +162,16 @@ async fn a_task_published_wait_crosses_the_value_and_a_token_that_the_next_wait_
     let generation = begin_attempt(&fixture.fx, run).await;
     publish(&fixture.fx, (run, generation), value_name_id, b"7").await;
     let wait = |after: serde_json::Value, max_wait: i64| {
-        json!({
+        let mut args = json!({
             "run": id_text(run.uuid()),
             "expected": null,
             "value": "progress",
-            "after": after,
             "max_wait": max_wait,
-        })
+        });
+        if !after.is_null() {
+            args["after"] = after;
+        }
+        args
     };
     let first = fixture
         .call(
@@ -185,7 +188,7 @@ async fn a_task_published_wait_crosses_the_value_and_a_token_that_the_next_wait_
     assert!(token.starts_with("ct_"), "{token}");
     let second = fixture
         .call(
-            "wait_task_published",
+            "wait_task_published_after",
             wait(json!(token), SHORT_WAIT_MICROS),
             &[],
         )
@@ -206,7 +209,7 @@ async fn a_published_wait_given_a_cursor_text_as_its_token_is_a_text_of_another_
         .expect("a cursor text");
     let reply = fixture
         .call(
-            "wait_task_published",
+            "wait_task_published_after",
             json!({
                 "run": id_text(run.uuid()),
                 "expected": null,

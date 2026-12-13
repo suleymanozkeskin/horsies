@@ -93,13 +93,16 @@ async fn a_workflow_published_wait_crosses_the_value_and_a_token_that_the_next_w
     let id = world.h.start_graph("dur.w", 1, b"{}").await;
     let _report = world.h.durable_turn_of("dur.w", publishes_one).await;
     let wait = |after: Value, max_wait: i64| {
-        json!({
+        let mut args = json!({
             "run": id_text(id),
             "expected": null,
             "value": "status",
-            "after": after,
             "max_wait": max_wait,
-        })
+        });
+        if !after.is_null() {
+            args["after"] = after;
+        }
+        args
     };
     let (answer, values) = answered(
         world
@@ -115,7 +118,10 @@ async fn a_workflow_published_wait_crosses_the_value_and_a_token_that_the_next_w
     assert!(token.is_string(), "{answer}");
     let (answer, _values) = answered(
         world
-            .call("wait_workflow_published", wait(token, SHORT_WAIT_MICROS))
+            .call(
+                "wait_workflow_published_after",
+                wait(token, SHORT_WAIT_MICROS),
+            )
             .await,
     );
     assert_eq!(answer, json!({"kind": "timed_out", "state": "ACTIVE"}));
@@ -175,11 +181,11 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
         ),
         (
             "wait_task_published",
-            json!({"run": run, "expected": null, "value": "v", "after": null, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "value": "v", "max_wait": max_wait}),
         ),
         (
             "wait_workflow_published",
-            json!({"run": run, "expected": null, "value": "v", "after": null, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "value": "v", "max_wait": max_wait}),
         ),
         ("wait_reply", json!({"sent": sent, "max_wait": max_wait})),
         (

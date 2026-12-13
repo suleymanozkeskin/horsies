@@ -254,7 +254,7 @@ async fn a_wire_list_answers_the_sent_run_with_its_state_in_a_page_of_one_snapsh
     assert_eq!(items[0]["name"], "plain_task");
     assert_eq!(
         items[0]["state"],
-        json!({"kind": "task", "code": "WAITING"})
+        json!({"kind": "task", "state": "WAITING"})
     );
     assert_eq!(items[0]["quarantine"], Value::Null);
     assert_eq!(page["next_page"], Value::Null);

@@ -157,7 +157,7 @@ async fn the_runs_under_a_limit_page_by_the_cursor_text_with_each_summary_and_st
         json!({"kind": "task", "id": sent[0].to_string()})
     );
     assert_eq!(runs[0]["summary"]["name"], "wait_whole_task");
-    assert_eq!(runs[0]["summary"]["state"]["run_kind"], "task");
+    assert_eq!(runs[0]["summary"]["state"]["kind"], "task");
     assert_eq!(runs[0]["standing"]["kind"], "holds_place");
     assert!(first["position"].is_string(), "{first}");
     let cursor = first["next"].clone();
