@@ -85,6 +85,11 @@ pub(crate) enum ApiCode {
     DatabaseSchemaNewerThanClient,
     /// The schema is of a version below the one of this build.
     DatabaseSchemaOlderThanClient,
+    /// A bookkeeping row of the schema records a text that is not the text of
+    /// this build's migration.
+    DatabaseSchemaVersionDiffersFromClient,
+    /// The database was made by a client of another family.
+    DatabaseOfOtherClientFamily,
     /// A row of the schema probe did not decode; repeating does not help.
     DatabaseSchemaRowUnreadable,
     /// The database did not answer; the same request may succeed later.
