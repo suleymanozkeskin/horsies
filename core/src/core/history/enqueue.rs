@@ -348,62 +348,6 @@ pub enum SendValidationError {
     IdGenerationFailed(#[from] Uuid7Error),
 }
 
-impl SendValidationError {
-    /// Corresponding frozen [`InvalidCallCode`], when this failure is a caller
-    /// mistake.
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::PriorityOutOfRange { .. }
-            | Self::MaxAttemptsOutOfRange { .. }
-            | Self::InvalidRetentionClassId { .. }
-            | Self::BatchEmpty
-            | Self::BatchOverMaximum { .. }
-            | Self::IdGenerationFailed(_) => Some(InvalidCallCode::CountOutOfRange),
-            Self::InvalidTaskName { .. } | Self::InvalidQueueName { .. } => {
-                Some(InvalidCallCode::NameInvalid)
-            }
-            Self::InvalidTaskRunId { .. } => Some(InvalidCallCode::TextFormMalformed),
-            Self::KeyRepeatedInBatch { .. } => Some(InvalidCallCode::KeyRepeatedInBatch),
-            Self::InvalidKey { .. } | Self::TraceCarrierTooLarge { .. } => {
-                Some(InvalidCallCode::TextSizeOutOfRange)
-            }
-            Self::KeyWindowOutOfRange { .. } => Some(InvalidCallCode::DurationOutOfRange),
-            Self::DueTimeOverMaximum { .. } => Some(InvalidCallCode::DueTimeOverMaximum),
-            Self::DeadlineNotAfterDueTime => Some(InvalidCallCode::DeadlineNotAfterDueTime),
-            Self::ValueOverRegisteredLimit { .. }
-            | Self::BatchTooLarge { .. }
-            | Self::ValueCodecRefused { .. }
-            | Self::SendsAndStartsTurnedOff => None,
-        }
-    }
-
-    /// Corresponding frozen [`DeployCode`], when this failure is a deployment
-    /// or configuration refusal.
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::SendsAndStartsTurnedOff => Some(DeployCode::SendsAndStartsTurnedOff),
-            Self::ValueOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
-            Self::BatchTooLarge { .. } => Some(DeployCode::BatchTooLarge),
-            Self::ValueCodecRefused { .. } => Some(DeployCode::ValueCodecRefused),
-            Self::PriorityOutOfRange { .. }
-            | Self::MaxAttemptsOutOfRange { .. }
-            | Self::InvalidTaskName { .. }
-            | Self::InvalidQueueName { .. }
-            | Self::InvalidRetentionClassId { .. }
-            | Self::InvalidTaskRunId { .. }
-            | Self::BatchEmpty
-            | Self::BatchOverMaximum { .. }
-            | Self::KeyRepeatedInBatch { .. }
-            | Self::InvalidKey { .. }
-            | Self::KeyWindowOutOfRange { .. }
-            | Self::DueTimeOverMaximum { .. }
-            | Self::DeadlineNotAfterDueTime
-            | Self::TraceCarrierTooLarge { .. }
-            | Self::IdGenerationFailed(_) => None,
-        }
-    }
-}
-
 /// Deterministic binary fingerprint of logical send options (excluding
 /// ephemeral `task_run_id`, `sent_at`, and `trace` so identical keyed sends
 /// produce identical `request_digest` values).
@@ -981,6 +925,8 @@ pub(crate) mod resolve;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::CallName;
+    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
 
     #[test]
     fn a_long_integer_is_kept_in_input_and_refused_in_options() {
@@ -1312,7 +1258,12 @@ mod tests {
         let base = TaskSendItem::new("app.t", 1, b"{}".to_vec());
         let err = prepare_task_send(&base, &off_cfg).unwrap_err();
         assert_eq!(err, SendValidationError::SendsAndStartsTurnedOff);
-        assert_eq!(err.deploy_code(), Some(DeployCode::SendsAndStartsTurnedOff));
+        assert_eq!(
+            stored_code_in_test(err, CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::SendsAndStartsTurnedOff
+            ))
+        );
 
         // PriorityOutOfRange
         for bad_prio in [0_i16, 101] {
@@ -1324,8 +1275,10 @@ mod tests {
                 SendValidationError::PriorityOutOfRange { priority: bad_prio }
             );
             assert_eq!(
-                err.invalid_call_code(),
-                Some(InvalidCallCode::CountOutOfRange)
+                stored_code_in_test(err.clone(), CallName::Send),
+                Some(StoredRefusalCode::InvalidCall(
+                    InvalidCallCode::CountOutOfRange
+                ))
             );
         }
 
@@ -1333,8 +1286,10 @@ mod tests {
         let empty = prepare_task_send_batch(&TaskSendBatch::new(vec![]), &cfg).unwrap_err();
         assert_eq!(empty, SendValidationError::BatchEmpty);
         assert_eq!(
-            empty.invalid_call_code(),
-            Some(InvalidCallCode::CountOutOfRange)
+            stored_code_in_test(empty.clone(), CallName::Send),
+            Some(StoredRefusalCode::InvalidCall(
+                InvalidCallCode::CountOutOfRange
+            ))
         );
 
         let ok_1000 = prepare_task_send_batch(
@@ -1372,8 +1327,10 @@ mod tests {
             }
         ));
         assert_eq!(
-            dup_err.invalid_call_code(),
-            Some(InvalidCallCode::KeyRepeatedInBatch)
+            stored_code_in_test(dup_err.clone(), CallName::Send),
+            Some(StoredRefusalCode::InvalidCall(
+                InvalidCallCode::KeyRepeatedInBatch
+            ))
         );
 
         // InvalidKey & KeyWindowOutOfRange (overflow only; extended durations & forever accepted)
@@ -1450,8 +1407,10 @@ mod tests {
             SendValidationError::ValueOverRegisteredLimit { .. }
         ));
         assert_eq!(
-            val_err.deploy_code(),
-            Some(DeployCode::ValueOverRegisteredLimit)
+            stored_code_in_test(val_err.clone(), CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::ValueOverRegisteredLimit
+            ))
         );
 
         let mut half = base.clone();
@@ -1463,6 +1422,9 @@ mod tests {
             batch_err,
             SendValidationError::BatchTooLarge { .. }
         ));
-        assert_eq!(batch_err.deploy_code(), Some(DeployCode::BatchTooLarge));
+        assert_eq!(
+            stored_code_in_test(batch_err, CallName::Send),
+            Some(StoredRefusalCode::Deploy(DeployCode::BatchTooLarge))
+        );
     }
 }

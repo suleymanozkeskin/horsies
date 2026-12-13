@@ -26,7 +26,7 @@ use super::task_support::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode, SendTxPolicy,
+    apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode,
 };
 use crate::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
 use crate::broker::task_run_cancel::test_cancels::cancel_of;
@@ -278,7 +278,6 @@ async fn a_lease_expiry_pass_returns_a_claimed_holder_to_waiting_without_waiting
         StatementLog::Off,
         std::slice::from_ref(&arrival),
         SendMode::Repeat,
-        SendTxPolicy::EngineTransaction,
         deadline,
     )
     .await

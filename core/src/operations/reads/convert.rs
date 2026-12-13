@@ -23,7 +23,7 @@ use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::broker::workflow_waits::{ChangeWaitError, WorkflowWaitError};
 use crate::catalog::InvalidCallCode;
 use crate::core::history::reads::{DecodedValue, PageRequestError, TaskAbsenceReason};
-use crate::core::value_codec::ValueCodecError;
+use crate::core::value_codec::{ValueCodecError, ValueCodecRefusalClass};
 use crate::operations::reads::answers::PlainValue;
 use crate::operations::reads::context::{invalid_call, read_contract_broken};
 use crate::operations::CallSite;
@@ -100,14 +100,16 @@ pub(super) fn workflow_absent_failure(reason: WorkflowAbsenceReason, run: &str) 
 }
 
 /// The failure of a value that the codec refused. The deployment code of a
-/// codec refusal is the rule of [`ValueCodecError::deploy_code`]; a refusal
-/// that has none cannot occur on a read.
+/// codec refusal is the rule of [`ValueCodecError::refusal_class`]; a refusal
+/// over a bound cannot occur on a read.
 pub(super) fn codec_failure(error: &ValueCodecError) -> Failure {
     let detail = error.to_string();
-    match (error, error.deploy_code()) {
-        (ValueCodecError::Erased(_), _) => Failure::refused(RefusalKind::ValueErased, &detail),
-        (_, Some(code)) => Failure::refused(RefusalKind::Deploy(code), &detail),
-        (_, None) => defect(
+    match error.refusal_class() {
+        ValueCodecRefusalClass::Erased => Failure::refused(RefusalKind::ValueErased, &detail),
+        ValueCodecRefusalClass::Deploy(code) => {
+            Failure::refused(RefusalKind::Deploy(code), &detail)
+        }
+        ValueCodecRefusalClass::BoundExceeded => defect(
             DefectCause::StoredValueCorrupt {
                 what: StoredWhat::RowShape,
             },

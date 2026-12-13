@@ -20,11 +20,12 @@ pub use operations::{TaskRerunAnswer, OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMM
 pub use provenance::{
     disposition_of, RerunFieldDisposition, RerunFieldProvenance, RERUN_FIELD_PROVENANCE,
 };
-pub(crate) use rerun_in::{
-    outbox_rerun_task_in_tx, prepare_task_rerun_on_pool, rerun_task_in_caller_tx,
-    to_rerun_command_payload,
+#[cfg(test)]
+pub(crate) use rerun_in::own_transaction_calls::{
+    outbox_rerun_task_in_tx, rerun_task_in_caller_tx,
 };
 pub use rerun_in::{outcome_task_run_id, CallerRerunOutcome, OutboxRerunOutcome};
+pub(crate) use rerun_in::{prepare_task_rerun_on_pool, to_rerun_command_payload};
 pub use steps::{
     prepare_task_rerun_from_source, validate_operator_reason, PrepareTaskRerunOutcome,
     PreparedTaskRerun, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,

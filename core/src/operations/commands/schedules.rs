@@ -25,7 +25,7 @@ use crate::broker::schedules::{
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
 use crate::core::config::schedule::SchedulePattern;
-use crate::core::value_codec::ValueCodecError;
+use crate::core::value_codec::{ValueCodecError, ValueCodecRefusalClass};
 use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
@@ -83,9 +83,13 @@ fn row_shape_corrupt() -> Failure {
 /// The refusal of a value codec that the schedule input meets.
 fn codec_failure(error: &ValueCodecError) -> Failure {
     let detail = error.to_string();
-    match error.deploy_code() {
-        Some(code) => Failure::refused(RefusalKind::Deploy(code), &detail),
-        None => invalid_call(InvalidCallCode::ValueTooLarge, CallField::Input, &detail),
+    match error.refusal_class() {
+        ValueCodecRefusalClass::Deploy(code) => {
+            Failure::refused(RefusalKind::Deploy(code), &detail)
+        }
+        ValueCodecRefusalClass::Erased | ValueCodecRefusalClass::BoundExceeded => {
+            invalid_call(InvalidCallCode::ValueTooLarge, CallField::Input, &detail)
+        }
     }
 }
 

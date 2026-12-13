@@ -21,7 +21,7 @@ use super::support::{checkout_statement, pid_in};
 use super::task_support::{plain_item, sent, PLAIN_TASK};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendMode, SendTxPolicy,
+    apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendMode,
 };
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
@@ -127,7 +127,6 @@ async fn a_send_that_waits_for_a_key_row_while_a_registration_commits_keeps_the_
         StatementLog::Off,
         std::slice::from_ref(&first),
         SendMode::Fresh,
-        SendTxPolicy::EngineTransaction,
         deadline,
     )
     .await

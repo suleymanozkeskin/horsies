@@ -525,62 +525,6 @@ pub enum StartWorkflowError {
     Broker(#[from] BrokerError),
 }
 
-impl StartWorkflowError {
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::Validation(v) => v.invalid_call_code(),
-            Self::DeadlineNotAfterDueTime { .. } => Some(InvalidCallCode::DeadlineNotAfterDueTime),
-            Self::ClusterSettingsNotRegistered
-            | Self::ValueOverRegisteredLimit { .. }
-            | Self::BatchTooLarge { .. }
-            | Self::ClientClockSkewTooLarge { .. }
-            | Self::RetentionClassNotRegistered { .. }
-            | Self::IdRangeNotOpen { .. }
-            | Self::WorkflowVersionNotRegistered { .. }
-            | Self::WakeUpRouteNotRegistered { .. }
-            | Self::RunLimitOfDefinitionDiffers { .. }
-            | Self::KeyConflict { .. }
-            | Self::RunLimitFull { .. }
-            | Self::WorkflowRunIdConflict { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
-
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::Validation(v) => v.deploy_code(),
-            Self::ClusterSettingsNotRegistered => Some(DeployCode::ClusterSettingsNotRegistered),
-            Self::ValueOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
-            Self::BatchTooLarge { .. } => Some(DeployCode::BatchTooLarge),
-            Self::ClientClockSkewTooLarge { .. } => Some(DeployCode::ClientClockSkewTooLarge),
-            Self::RetentionClassNotRegistered { .. } => {
-                Some(DeployCode::RetentionClassNotRegistered)
-            }
-            Self::WorkflowVersionNotRegistered { .. } | Self::WakeUpRouteNotRegistered { .. } => {
-                Some(DeployCode::WorkflowVersionNotRegistered)
-            }
-            Self::RunLimitOfDefinitionDiffers { .. } => {
-                Some(DeployCode::RunLimitOfDefinitionDiffers)
-            }
-            Self::DeadlineNotAfterDueTime { .. }
-            | Self::IdRangeNotOpen { .. }
-            | Self::KeyConflict { .. }
-            | Self::RunLimitFull { .. }
-            | Self::WorkflowRunIdConflict { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
-
-    pub const fn transient_code(&self) -> Option<TransientCode> {
-        match self {
-            Self::IdRangeNotOpen { .. } => Some(TransientCode::IdRangeNotOpen),
-            _ => None,
-        }
-    }
-}
-
 /// Starts a single prepared root workflow run in one synchronous transaction.
 pub async fn start_workflow(
     pool: &CorePool,

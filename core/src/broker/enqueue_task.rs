@@ -424,23 +424,6 @@ pub enum SendMode {
     Repeat,
 }
 
-/// Execution policy controlling whether a send runs inside an engine-owned
-/// transaction or inline inside a caller-owned transaction on the horsies DB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SendTxPolicy {
-    /// Direct send or relay apply: upserts `horsies_route_priorities`, locks
-    /// run-limit keys for non-delayed limited items, processes idempotency
-    /// keys, and arrives immediate limited items directly.
-    EngineTransaction,
-    /// Inline caller transaction on the horsies DB:
-    /// - Rejects any keyed item (keyed calls must be held in `horsies_caller_commands`).
-    /// - Never writes to `horsies_route_priorities` (pre-inserted in autocommit
-    ///   before the caller transaction).
-    /// - Never locks `horsies_run_limit_keys` or takes `LOCK_NS_LIMIT_KEY`.
-    /// - Inserts all limited items in `state = 7, arrives_at = due_at`.
-    InlineCallerTransaction,
-}
-
 /// Provenance attached when an enqueued task run is a rerun (`origin = 3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RerunLineage {
@@ -667,68 +650,6 @@ pub enum SendTaskError {
     },
     #[error(transparent)]
     Broker(#[from] BrokerError),
-}
-
-impl SendTaskError {
-    pub const fn invalid_call_code(&self) -> Option<InvalidCallCode> {
-        match self {
-            Self::Validation(v) => v.invalid_call_code(),
-            Self::DueTimeOverMaximum { .. } => Some(InvalidCallCode::DueTimeOverMaximum),
-            Self::DeadlineNotAfterDueTime { .. } => Some(InvalidCallCode::DeadlineNotAfterDueTime),
-            Self::ClusterSettingsNotRegistered
-            | Self::ValueOverRegisteredLimit { .. }
-            | Self::BatchTooLarge { .. }
-            | Self::ClientClockSkewTooLarge { .. }
-            | Self::RetentionClassNotRegistered { .. }
-            | Self::IdRangeNotOpen { .. }
-            | Self::TaskNotRegistered { .. }
-            | Self::TaskNotQueued { .. }
-            | Self::QueueNotRegistered { .. }
-            | Self::QueueNotServedForTaskMode { .. }
-            | Self::RunLimitOfDefinitionDiffers { .. }
-            | Self::KeyConflict { .. }
-            | Self::RunLimitFull { .. }
-            | Self::TaskRunIdConflict { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
-
-    pub const fn deploy_code(&self) -> Option<DeployCode> {
-        match self {
-            Self::Validation(v) => v.deploy_code(),
-            Self::ClusterSettingsNotRegistered => Some(DeployCode::ClusterSettingsNotRegistered),
-            Self::ValueOverRegisteredLimit { .. } => Some(DeployCode::ValueOverRegisteredLimit),
-            Self::BatchTooLarge { .. } => Some(DeployCode::BatchTooLarge),
-            Self::ClientClockSkewTooLarge { .. } => Some(DeployCode::ClientClockSkewTooLarge),
-            Self::RetentionClassNotRegistered { .. } => {
-                Some(DeployCode::RetentionClassNotRegistered)
-            }
-            Self::TaskNotRegistered { .. } | Self::TaskNotQueued { .. } => {
-                Some(DeployCode::TaskNotRegistered)
-            }
-            Self::QueueNotRegistered { .. } => Some(DeployCode::QueueNotRegistered),
-            Self::QueueNotServedForTaskMode { .. } => Some(DeployCode::QueueNotServedForTaskMode),
-            Self::RunLimitOfDefinitionDiffers { .. } => {
-                Some(DeployCode::RunLimitOfDefinitionDiffers)
-            }
-            Self::DueTimeOverMaximum { .. }
-            | Self::DeadlineNotAfterDueTime { .. }
-            | Self::IdRangeNotOpen { .. }
-            | Self::KeyConflict { .. }
-            | Self::RunLimitFull { .. }
-            | Self::TaskRunIdConflict { .. }
-            | Self::OutcomeUnknown { .. }
-            | Self::Broker(_) => None,
-        }
-    }
-
-    pub const fn transient_code(&self) -> Option<TransientCode> {
-        match self {
-            Self::IdRangeNotOpen { .. } => Some(TransientCode::IdRangeNotOpen),
-            _ => None,
-        }
-    }
 }
 
 /// What a send does with the notices that its commit owes: the doorbells of
@@ -1033,16 +954,7 @@ async fn send_items_in_tx(
         .await
         .map_err(BrokerError::from)?;
 
-    let applied = match apply_send_items_on_tx(
-        &mut tx,
-        log,
-        items,
-        mode,
-        SendTxPolicy::EngineTransaction,
-        deadline,
-    )
-    .await
-    {
+    let applied = match apply_send_items_on_tx(&mut tx, log, items, mode, deadline).await {
         Ok(applied) => applied,
         Err(err) => {
             let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
@@ -1072,10 +984,9 @@ pub(crate) async fn apply_send_items_on_tx(
     log: StatementLog,
     items: &[PreparedTaskSend],
     mode: SendMode,
-    policy: SendTxPolicy,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, policy, deadline).await
+    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, deadline).await
 }
 
 /// Applies one task rerun (`origin = 3`) inside an already-open `READ COMMITTED`
@@ -1087,7 +998,6 @@ pub(crate) async fn apply_rerun_item_on_tx(
     item: &PreparedTaskSend,
     lineage: RerunLineage,
     mode: SendMode,
-    policy: SendTxPolicy,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
     let lineages = [Some(SendTaskLineage::Rerun(lineage))];
@@ -1097,7 +1007,6 @@ pub(crate) async fn apply_rerun_item_on_tx(
         std::slice::from_ref(item),
         Some(&lineages),
         mode,
-        policy,
         deadline,
     )
     .await
@@ -1124,7 +1033,6 @@ pub(crate) async fn apply_schedule_fire_item_on_tx(
         std::slice::from_ref(item),
         Some(&lineages),
         SendMode::Repeat,
-        SendTxPolicy::EngineTransaction,
         deadline,
     )
     .await
@@ -1136,7 +1044,6 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     items: &[PreparedTaskSend],
     lineages: Option<&[Option<SendTaskLineage>]>,
     mode: SendMode,
-    policy: SendTxPolicy,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
     if items.is_empty() {
@@ -1149,18 +1056,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         }
         .into());
     }
-    // Re-verify intra-batch key uniqueness (and inline caller-tx unkeyed rule).
+    // Re-verify intra-batch key uniqueness .
     {
         let mut seen: HashMap<Uuid, usize> = HashMap::new();
         for (idx, item) in items.iter().enumerate() {
             if let Some(once) = &item.once {
-                if policy == SendTxPolicy::InlineCallerTransaction {
-                    return Err(BrokerError::HistoryReadContract(format!(
-                        "keyed send at item {idx} cannot run inline inside a caller transaction; \
-                         hold in horsies_caller_commands instead"
-                    ))
-                    .into());
-                }
                 if let Some(&first_index) = seen.get(&once.key_digest) {
                     return Err(SendValidationError::KeyRepeatedInBatch {
                         first_index,
@@ -1382,57 +1282,54 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
     // 4. Acquire limit-key advisory locks (NS 1213354828) in ascending lock-key
     //    order for non-delayed limited items BEFORE any in-flight row lock/write.
-    //    Skipped completely in InlineCallerTransaction (all limited items enter state 7).
-    if policy == SendTxPolicy::EngineTransaction {
-        let mut direct_limit_ids: Vec<i32> = Vec::new();
-        let mut direct_limit_keys: Vec<Uuid> = Vec::new();
-        for r in &resolved {
-            if !r.is_delayed {
-                if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
-                    direct_limit_ids.push(lid);
-                    direct_limit_keys.push(lk);
-                }
+    let mut direct_limit_ids: Vec<i32> = Vec::new();
+    let mut direct_limit_keys: Vec<Uuid> = Vec::new();
+    for r in &resolved {
+        if !r.is_delayed {
+            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
+                direct_limit_ids.push(lid);
+                direct_limit_keys.push(lk);
             }
         }
-        if !direct_limit_ids.is_empty() {
-            let ns = LOCK_NS_LIMIT_KEY;
-            let _ = query_in(
-                tx,
-                log,
-                &ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND
-                    .bind()
-                    .value(&ns)
-                    .value(&direct_limit_ids)
-                    .value(&direct_limit_keys)
-                    .finish(),
-                deadline,
-            )
-            .await
-            .map_err(BrokerError::from)?;
-        }
-
-        // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
-        //    touching horsies_idempotency_keys.
-        //    Inline caller transactions pre-insert these in autocommit before BEGIN.
-        let route_priority_pairs: BTreeSet<(i32, i16)> = resolved
-            .iter()
-            .map(|r| (r.route_id, items[r.index].priority))
-            .collect();
-        let rp_routes: Vec<i32> = route_priority_pairs.iter().map(|(r, _)| *r).collect();
-        let rp_priorities: Vec<i16> = route_priority_pairs.iter().map(|(_, p)| *p).collect();
-        let _ = execute_in(
+    }
+    if !direct_limit_ids.is_empty() {
+        let ns = LOCK_NS_LIMIT_KEY;
+        let _ = query_in(
             tx,
             log,
-            &UPSERT_ROUTE_PRIORITIES
+            &ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND
                 .bind()
-                .value(&rp_routes)
-                .value(&rp_priorities)
+                .value(&ns)
+                .value(&direct_limit_ids)
+                .value(&direct_limit_keys)
                 .finish(),
             deadline,
         )
         .await
         .map_err(BrokerError::from)?;
     }
+
+    // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
+    //    touching horsies_idempotency_keys.
+    //    Inline caller transactions pre-insert these in autocommit before BEGIN.
+    let route_priority_pairs: BTreeSet<(i32, i16)> = resolved
+        .iter()
+        .map(|r| (r.route_id, items[r.index].priority))
+        .collect();
+    let rp_routes: Vec<i32> = route_priority_pairs.iter().map(|(r, _)| *r).collect();
+    let rp_priorities: Vec<i16> = route_priority_pairs.iter().map(|(_, p)| *p).collect();
+    let _ = execute_in(
+        tx,
+        log,
+        &UPSERT_ROUTE_PRIORITIES
+            .bind()
+            .value(&rp_routes)
+            .value(&rp_priorities)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
 
     // 6. Process keyed sends in strictly ascending key_digest order.
     let mut keyed_by_digest: BTreeMap<Uuid, usize> = BTreeMap::new();
@@ -1606,18 +1503,16 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     // 8. Drain due state-7 entries for each touched non-delayed limit key, then
     //    arrive every non-replayed item in batch order.
     let mut state7_drained: usize = 0;
-    if policy == SendTxPolicy::EngineTransaction {
-        let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
-        for r in &resolved {
-            if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
-                if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
-                    touched_direct_keys.insert((lid, lk));
-                }
+    let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
+    for r in &resolved {
+        if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
+            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
+                touched_direct_keys.insert((lid, lk));
             }
         }
-        for (lid, lk) in touched_direct_keys {
-            state7_drained += arrive_due_state7_for_key(tx, log, lid, lk, deadline).await?;
-        }
+    }
+    for (lid, lk) in touched_direct_keys {
+        state7_drained += arrive_due_state7_for_key(tx, log, lid, lk, deadline).await?;
     }
 
     let mut to_insert: Vec<PreparedInsertRow> =
@@ -1642,9 +1537,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                     disposition: SendLimitDisposition::Unlimited,
                 });
             }
-            (Some(run_limit_id), Some(_limit_key_digest))
-                if r.is_delayed || policy == SendTxPolicy::InlineCallerTransaction =>
-            {
+            (Some(run_limit_id), Some(_limit_key_digest)) if r.is_delayed => {
                 to_insert.push(PreparedInsertRow {
                     item_index: r.index,
                     entry_due_at: r.due_at,
@@ -2088,6 +1981,8 @@ fn is_unique_violation(failure: &StatementFailure) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::operations::CallName;
+    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::time::Duration;
 
@@ -2805,8 +2700,10 @@ mod tests {
             SendTaskError::ClientClockSkewTooLarge { .. }
         ));
         assert_eq!(
-            skew_err.deploy_code(),
-            Some(DeployCode::ClientClockSkewTooLarge)
+            stored_code_in_test(skew_err, CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::ClientClockSkewTooLarge
+            ))
         );
 
         // 2. Long future delays (> 365 days) commit cleanly without artificial cap.
@@ -2879,8 +2776,10 @@ mod tests {
             SendTaskError::RunLimitOfDefinitionDiffers { .. }
         ));
         assert_eq!(
-            mis_err.deploy_code(),
-            Some(DeployCode::RunLimitOfDefinitionDiffers)
+            stored_code_in_test(mis_err, CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::RunLimitOfDefinitionDiffers
+            ))
         );
 
         // 5. Database step task refused for queued send.

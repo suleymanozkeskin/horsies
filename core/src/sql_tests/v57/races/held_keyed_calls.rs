@@ -24,7 +24,7 @@ use super::support::{checkout_statement, pid_in};
 use super::task_support::{limited_item, plain_item, sent, take_entry};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode, SendTxPolicy,
+    apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode,
 };
 use crate::broker::outbox::{
     call_answer_horsies, send_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
@@ -189,7 +189,6 @@ async fn relay_beside_a_held_send_of_the_key(
         StatementLog::Off,
         std::slice::from_ref(&prepared),
         SendMode::Repeat,
-        SendTxPolicy::EngineTransaction,
         deadline,
     )
     .await

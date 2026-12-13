@@ -68,6 +68,8 @@ use crate::db::{
     ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, PoolPlan, PoolRole, PoolSizing,
     Reserve, StatementProtocol, TypedStatement, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
+use crate::operations::CallName;
+use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -345,8 +347,10 @@ async fn unregistered_retention_class_refused_at_send_writes_zero_rows() {
         }
     ));
     assert_eq!(
-        err.deploy_code(),
-        Some(DeployCode::RetentionClassNotRegistered)
+        stored_code_in_test(err, CallName::Send),
+        Some(StoredRefusalCode::Deploy(
+            DeployCode::RetentionClassNotRegistered
+        ))
     );
 
     let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
@@ -1237,8 +1241,10 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
         SendTaskError::ValueOverRegisteredLimit { .. }
     ));
     assert_eq!(
-        send_err.deploy_code(),
-        Some(DeployCode::ValueOverRegisteredLimit)
+        stored_code_in_test(send_err, CallName::Send),
+        Some(StoredRefusalCode::Deploy(
+            DeployCode::ValueOverRegisteredLimit
+        ))
     );
 
     // 2. Data schedule creation with payload over stored_value_limit is refused.
@@ -1475,15 +1481,19 @@ fn sends_and_starts_turned_off_refuses_single_and_batch_before_write() {
     let single_err = prepare_task_send(&item, &disabled_cfg)
         .expect_err("disabled sends must refuse single send");
     assert_eq!(
-        single_err.deploy_code(),
-        Some(DeployCode::SendsAndStartsTurnedOff)
+        stored_code_in_test(single_err, CallName::Send),
+        Some(StoredRefusalCode::Deploy(
+            DeployCode::SendsAndStartsTurnedOff
+        ))
     );
 
     let batch_err = prepare_task_send_batch(&TaskSendBatch::new(vec![item]), &disabled_cfg)
         .expect_err("disabled sends must refuse batch send");
     assert_eq!(
-        batch_err.deploy_code(),
-        Some(DeployCode::SendsAndStartsTurnedOff)
+        stored_code_in_test(batch_err, CallName::Send),
+        Some(StoredRefusalCode::Deploy(
+            DeployCode::SendsAndStartsTurnedOff
+        ))
     );
 }
 

@@ -19,6 +19,7 @@
 pub mod broker_error;
 pub mod connect;
 pub mod database;
+pub(crate) mod stored_code;
 pub mod worker_boot;
 pub mod worker_start;
 

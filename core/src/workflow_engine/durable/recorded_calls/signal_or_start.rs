@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::send_start::{
-    deployment_quarantine, start_digest, start_refusal, NewRecordedStep, RecordedLimit,
-    RecordedRunRefusal,
+    deployment_quarantine, recorded_call_refusal_of, start_digest, start_refusal, NewRecordedStep,
+    RecordedCallRefusal, RecordedLimit, RecordedRunRefusal,
 };
 use super::{
     decode_record, encode_record, signal_digest, signal_send_failure, RecordedOutcome,
@@ -36,6 +36,7 @@ use crate::catalog::DeployCode;
 use crate::core::defaults::SIGNAL_OR_START_TRIES;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
+use crate::operations::CallName;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
@@ -179,10 +180,9 @@ impl DurableContext {
         let start = match self.prepare_frontier_start(request.start) {
             Ok(start) => start,
             Err(refused) => {
-                let deployment = refused.deploy_code();
-                return self
-                    .refuse_input(&step, deployment, refused.to_string())
-                    .await;
+                let cause = refused.to_string();
+                let refusal = recorded_call_refusal_of(refused, CallName::Start);
+                return self.refuse_input(&step, refusal, cause).await;
             }
         };
         let call = SignalOrStartRequest {
@@ -198,7 +198,15 @@ impl DurableContext {
         };
         let prepared = match prepare_signal_or_start(call, sender) {
             Ok(prepared) => prepared,
-            Err(refused) => return self.refuse_input(&step, None, refused.to_string()).await,
+            Err(refused) => {
+                return self
+                    .refuse_input(
+                        &step,
+                        RecordedCallRefusal::InputRefused,
+                        refused.to_string(),
+                    )
+                    .await
+            }
         };
         self.apply_signal_or_start_tries(&step, &prepared).await
     }
@@ -208,10 +216,10 @@ impl DurableContext {
     async fn refuse_input(
         &mut self,
         step: &NewRecordedStep,
-        deployment_cause: Option<DeployCode>,
+        refusal: RecordedCallRefusal,
         cause: String,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
-        if let Some(deployment) = deployment_cause {
+        if let RecordedCallRefusal::DeploymentCause(deployment) = refusal {
             return Err(deployment_quarantine(
                 step.step_seq,
                 StepCallKind::SignalOrStart,
