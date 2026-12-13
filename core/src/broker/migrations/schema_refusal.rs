@@ -53,6 +53,10 @@ pub enum SchemaRefusal {
     /// later build applied a later version of the chain.
     #[error("database schema version {stored} is newer than this build supports ({own})")]
     SchemaNewer { stored: i64, own: i64 },
+    /// The bookkeeping is a prefix of this build's chain, and this build has
+    /// no migration to apply to it: a version of the chain is missing.
+    #[error("database schema version {stored} is older than this build requires ({own})")]
+    SchemaOlder { stored: i64, own: i64 },
     /// The schema `horsies` exists, and it does not hold this build's chain:
     /// `content` says what it holds instead.
     #[error(
@@ -78,6 +82,7 @@ impl SchemaRefusal {
     pub const fn deploy_code(&self) -> DeployCode {
         match self {
             Self::SchemaNewer { .. } => DeployCode::DatabaseSchemaNewerThanClient,
+            Self::SchemaOlder { .. } => DeployCode::DatabaseSchemaOlderThanClient,
             Self::NotOwnChain { .. } => DeployCode::DatabaseSchemaNotOwnChain,
             Self::MigrationEdited { .. } => DeployCode::DatabaseSchemaVersionDiffersFromClient,
         }

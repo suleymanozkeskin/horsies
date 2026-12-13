@@ -109,7 +109,7 @@ fn migration_lock_wait_clamps_to_server_bounds() {
 }
 
 /// The bookkeeping of `rows`, recorded by `family`.
-fn bookkeeping(rows: Vec<AppliedMigration>, family: RecordedFamily) -> Bookkeeping {
+fn bookkeeping(rows: Vec<StoredMigration>, family: RecordedFamily) -> Bookkeeping {
     Bookkeeping {
         applied: rows,
         family,
@@ -117,8 +117,8 @@ fn bookkeeping(rows: Vec<AppliedMigration>, family: RecordedFamily) -> Bookkeepi
 }
 
 /// A bookkeeping row of `version` and `checksum`.
-fn row(version: i64, checksum: &[u8]) -> AppliedMigration {
-    AppliedMigration {
+fn row(version: i64, checksum: &[u8]) -> StoredMigration {
+    StoredMigration {
         version,
         checksum: checksum.to_vec(),
     }

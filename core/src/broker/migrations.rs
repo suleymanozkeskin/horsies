@@ -66,9 +66,12 @@ use crate::db::{
     WorkDeadline, HORSIES_SCHEMA,
 };
 
+pub(crate) mod chain;
 pub(crate) mod proof;
 mod schema_refusal;
 
+use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigration};
+pub(crate) use chain::StoredMigration;
 use proof::{InstallLockHeld, SchemaChange};
 pub use schema_refusal::{SchemaContent, SchemaRefusal};
 
@@ -194,6 +197,20 @@ impl EmbeddedBaseline {
             checksum,
         }
     }
+}
+
+/// The chain that this build ships for `baseline`: one migration.
+fn shipped_chain_of(baseline: &EmbeddedBaseline) -> ShippedChain {
+    ShippedChain::single(ShippedMigration {
+        version: baseline.version,
+        checksum: baseline.checksum.to_vec(),
+    })
+}
+
+/// The chain that this build installs (the compact baseline). An app admits
+/// a database against it.
+pub(crate) fn shipped_chain() -> ShippedChain {
+    shipped_chain_of(embedded_baseline(BaselineForm::Compact))
 }
 
 fn embedded_baseline(form: BaselineForm) -> &'static EmbeddedBaseline {
@@ -413,17 +430,9 @@ pub(crate) static SET_LOCAL_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
 
 // ---- Classification types ----
 
-/// One row of the bookkeeping: a version whose text committed, and the
-/// checksum of that text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct AppliedMigration {
-    version: i64,
-    checksum: Vec<u8>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bookkeeping {
-    applied: Vec<AppliedMigration>,
+    applied: Vec<StoredMigration>,
     family: RecordedFamily,
 }
 
@@ -630,51 +639,48 @@ impl From<SchemaInstallError> for BrokerError {
 // ---- Pure classification ----
 
 /// The state of a database whose `horsies_migrations` table holds
-/// `bookkeeping`, for `baseline`. Pure.
+/// `bookkeeping`, for `baseline`. Pure. The chain rule is
+/// [`classify_chain`]; its refusals are the refusals of the install:
 ///
 /// - a version above this build's newest: [`SchemaRefusal::SchemaNewer`];
+/// - a version below this build's newest ([`ChainRefusal::Older`]): the
+///   install has no migration to apply, so it refuses
+///   ([`SchemaRefusal::SchemaOlder`]);
 /// - versions that are not the chain of this build (no row, or a version
 ///   below the newest that this build does not ship):
 ///   [`SchemaRefusal::NotOwnChain`] with [`SchemaContent::OtherVersions`];
-/// - the baseline row of another checksum:
-///   [`SchemaRefusal::MigrationEdited`];
+/// - a row of another checksum: [`SchemaRefusal::MigrationEdited`];
 /// - this build's chain with no family row: [`SchemaRefusal::NotOwnChain`]
 ///   with [`SchemaContent::NoClientFamily`] (the install writes the family
 ///   row in the transaction that writes the chain);
 /// - otherwise [`DatabaseState::Current`] with the recorded family.
 fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -> DatabaseState {
     let Bookkeeping { applied, family } = bookkeeping;
-    let own = baseline.version;
-    let versions: Vec<i64> = applied.iter().map(|row| row.version).collect();
-    if let Some(&stored) = versions.last().filter(|stored| **stored > own) {
-        return DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own });
-    }
-    let not_own_chain = |versions: Vec<i64>| {
-        DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
-            content: SchemaContent::OtherVersions { versions },
-        })
-    };
-    let [row] = applied.as_slice() else {
-        return not_own_chain(versions);
-    };
-    if row.version != own {
-        return not_own_chain(versions);
-    }
-    match (
-        row.checksum.as_slice() == baseline.checksum.as_slice(),
-        family,
-    ) {
-        (false, _) => DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
-            version: row.version,
-            stored_checksum: row.checksum.clone(),
-            own_checksum: baseline.checksum.to_vec(),
-        }),
-        (true, RecordedFamily::Recorded(family)) => DatabaseState::Current { family },
-        (true, RecordedFamily::NotRecorded) => {
-            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::NoClientFamily,
-            })
+    match classify_chain(&applied, &shipped_chain_of(baseline)) {
+        ChainState::Refused(ChainRefusal::Newer { stored, own }) => {
+            DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own })
         }
+        ChainState::Refused(ChainRefusal::Older { stored, own }) => {
+            DatabaseState::Unsupported(SchemaRefusal::SchemaOlder { stored, own })
+        }
+        ChainState::Refused(ChainRefusal::NotOwnChain { content }) => {
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain { content })
+        }
+        ChainState::Refused(ChainRefusal::Edited {
+            version,
+            stored_checksum,
+            own_checksum,
+        }) => DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
+            version,
+            stored_checksum,
+            own_checksum,
+        }),
+        ChainState::Current => match family {
+            RecordedFamily::Recorded(family) => DatabaseState::Current { family },
+            RecordedFamily::NotRecorded => DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            }),
+        },
     }
 }
 
@@ -767,10 +773,10 @@ async fn read_catalog(
 fn applied_migration(
     row: &Row,
     statement: &TypedStatement,
-) -> Result<AppliedMigration, RowDecodeError> {
+) -> Result<StoredMigration, RowDecodeError> {
     let version: i64 = column(row, statement, "version")?;
     let checksum: Vec<u8> = column(row, statement, "checksum")?;
-    Ok(AppliedMigration { version, checksum })
+    Ok(StoredMigration { version, checksum })
 }
 
 /// The bookkeeping rows and the recorded family of the schema.

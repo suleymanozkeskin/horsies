@@ -20,9 +20,13 @@ use std::time::Duration;
 
 use crate::broker::core_rows::{column, one_row, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::migrations::chain::{
+    classify_chain, ChainRefusal, ChainState, ShippedChain, StoredMigration,
+};
 use crate::broker::migrations::{
     catalog_columns_of, install_lock_key, is_lock_wait_cause, shared_install_lock_wait,
-    CatalogColumns, MigrationLockWait, READ_SCHEMA_CATALOG, SET_LOCAL_LOCK_TIMEOUT,
+    CatalogColumns, MigrationLockWait, SchemaContent, CATALOG_ROW_LIMIT, READ_SCHEMA_CATALOG,
+    SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::pools::PoolSettingsError;
 use crate::db::{
@@ -168,6 +172,9 @@ pub(crate) enum FamilyCheckError {
         waited: Duration,
     },
     ReadFailed(FamilyCheckFailure),
+    /// The database records the family of the handle, and its migration
+    /// chain is not the chain of this build. Not retryable.
+    ChainRefused(ChainRefusal),
 }
 
 pub(crate) const READ_FAMILY_SQL: &str = "SELECT family FROM horsies.horsies_client_family";
@@ -182,6 +189,14 @@ pub(crate) static READ_CLIENT_FAMILY: TypedStatement =
 static WAIT_FOR_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
     "wait_for_install_lock_shared",
     "SELECT pg_advisory_xact_lock_shared($1)",
+    &[ParameterType::Int8],
+);
+
+/// The bookkeeping rows of the chain, oldest first: `$1` the most rows
+/// ([`CATALOG_ROW_LIMIT`]).
+static READ_CHAIN_FOR_ADMISSION: TypedStatement = TypedStatement::new(
+    "read_chain_for_admission",
+    "SELECT version, checksum FROM horsies.horsies_migrations ORDER BY version ASC LIMIT $1",
     &[ParameterType::Int8],
 );
 
@@ -225,13 +240,14 @@ pub(crate) fn admit_family(stored: ClientFamily, own: ClientFamily) -> Result<()
     }
 }
 
-/// Reads the family row once on `pool` and admits a handle of family `own`
-/// ([`admit_family`]). In one `READ COMMITTED` transaction: waits for the
+/// Reads the family row and the migration chain once on `pool` and admits
+/// a handle of family `own` that ships `shipped` ([`admit_family`],
+/// [`classify_chain`]). In one `READ COMMITTED` transaction: waits for the
 /// install lock in share mode (at most one unit of caller work,
 /// [`shared_install_lock_wait`]), reads the catalog of the schema `horsies`,
-/// reads the family row, and rolls back (it writes nothing; the rollback
-/// releases the lock). Bounded by one unit of caller work after the lock
-/// wait ([`WorkDeadline::caller_work_after_lock_wait`]).
+/// reads the family row and the bookkeeping rows, and rolls back (it writes
+/// nothing; the rollback releases the lock). Bounded by one unit of caller
+/// work after the lock wait ([`WorkDeadline::caller_work_after_lock_wait`]).
 ///
 /// Errors: [`FamilyCheckError::Mismatch`] for a database of another family;
 /// [`FamilyCheckError::NoClientFamily`] for a schema that holds objects and
@@ -240,7 +256,8 @@ pub(crate) fn admit_family(stored: ClientFamily, own: ClientFamily) -> Result<()
 /// [`FamilyCheckError::InstallLockWaitExpired`] for an install that held
 /// the lock for the whole wait; [`FamilyCheckError::ReadFailed`] with
 /// [`FamilyCheckFailure::Statement`] or
-/// [`FamilyCheckFailure::FamilyColumnUndecodable`] for a read that failed.
+/// [`FamilyCheckFailure::FamilyColumnUndecodable`] for a read that failed;
+/// [`FamilyCheckError::ChainRefused`] for a chain that is not `shipped`.
 ///
 /// # Panics
 ///
@@ -248,6 +265,7 @@ pub(crate) fn admit_family(stored: ClientFamily, own: ClientFamily) -> Result<()
 pub(crate) async fn admit_family_on(
     pool: &CorePool,
     own: ClientFamily,
+    shipped: &ShippedChain,
     log: StatementLog,
 ) -> Result<(), FamilyCheckError> {
     let lock_wait = shared_install_lock_wait(pool.caller_work_bound());
@@ -268,11 +286,50 @@ pub(crate) async fn admit_family_on(
         .map_err(read_failed)?;
     let read = read_family_after_installs(&mut transaction, lock_wait, log, deadline).await;
     let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
-    match recorded_family_from(read?) {
-        RecordedFamily::Recorded(stored) => {
-            admit_family(stored, own).map_err(FamilyCheckError::Mismatch)
+    match read? {
+        AdmissionRead::NoFamily => Err(FamilyCheckError::NoClientFamily),
+        AdmissionRead::Recorded { family, chain } => {
+            let stored = match recorded_family_from(Some(family)) {
+                RecordedFamily::Recorded(stored) => stored,
+                RecordedFamily::NotRecorded => return Err(FamilyCheckError::NoClientFamily),
+            };
+            admit_family(stored, own).map_err(FamilyCheckError::Mismatch)?;
+            admit_chain(chain, shipped)
         }
-        RecordedFamily::NotRecorded => Err(FamilyCheckError::NoClientFamily),
+    }
+}
+
+/// What the admission read: the family row, and the chain when a family is
+/// recorded.
+#[derive(Debug)]
+enum AdmissionRead {
+    /// The schema records no family: no table, or no row.
+    NoFamily,
+    /// The family text of the row, and the bookkeeping of the chain.
+    Recorded { family: String, chain: ChainRead },
+}
+
+/// The bookkeeping of the chain in the schema of a recorded family.
+#[derive(Debug)]
+enum ChainRead {
+    /// The schema has no `horsies_migrations` table.
+    NoChainTable,
+    /// The bookkeeping rows, oldest first.
+    Rows(Vec<StoredMigration>),
+}
+
+/// The admission of the chain `chain` for a build that ships `shipped`. Pure.
+fn admit_chain(chain: ChainRead, shipped: &ShippedChain) -> Result<(), FamilyCheckError> {
+    match chain {
+        ChainRead::NoChainTable => Err(FamilyCheckError::ChainRefused(
+            ChainRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable,
+            },
+        )),
+        ChainRead::Rows(rows) => match classify_chain(&rows, shipped) {
+            ChainState::Current => Ok(()),
+            ChainState::Refused(refusal) => Err(FamilyCheckError::ChainRefused(refusal)),
+        },
     }
 }
 
@@ -304,15 +361,15 @@ fn family_target_of(columns: CatalogColumns) -> FamilyTarget {
 }
 
 /// The statements of [`admit_family_on`] in its open `transaction`: the
-/// `lock_timeout` (`lock_wait`), the shared install lock, the catalog read
-/// and the family read. Returns the stored family text (`None`: no row, or
-/// no family table). Writes nothing; it does not end the transaction.
+/// `lock_timeout` (`lock_wait`), the shared install lock, the catalog read,
+/// the family read and the chain read. Writes nothing; it does not end the
+/// transaction.
 async fn read_family_after_installs(
     transaction: &mut Transaction<'_>,
     lock_wait: MigrationLockWait,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<Option<String>, FamilyCheckError> {
+) -> Result<AdmissionRead, FamilyCheckError> {
     let lock_timeout_text = lock_wait.setting();
     let _set = query_in(
         transaction,
@@ -347,9 +404,44 @@ async fn read_family_after_installs(
     let columns = catalog_columns_of(&row).map_err(undecodable)?;
     match family_target_of(columns) {
         FamilyTarget::NotInstalled => Err(FamilyCheckError::SchemaMissing),
-        FamilyTarget::NoFamilyTable => Ok(None),
-        FamilyTarget::FamilyTable => read_family_in(transaction, log, deadline).await,
+        FamilyTarget::NoFamilyTable => Ok(AdmissionRead::NoFamily),
+        FamilyTarget::FamilyTable => {
+            let Some(family) = read_family_in(transaction, log, deadline).await? else {
+                return Ok(AdmissionRead::NoFamily);
+            };
+            let chain = match columns.migrations_table {
+                true => ChainRead::Rows(read_chain_in(transaction, log, deadline).await?),
+                false => ChainRead::NoChainTable,
+            };
+            Ok(AdmissionRead::Recorded { family, chain })
+        }
     }
+}
+
+/// The bookkeeping rows of the chain in `transaction`, oldest first, at most
+/// [`CATALOG_ROW_LIMIT`].
+async fn read_chain_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Vec<StoredMigration>, FamilyCheckError> {
+    let statement = &READ_CHAIN_FOR_ADMISSION;
+    let limit = CATALOG_ROW_LIMIT;
+    let rows = query_in(
+        transaction,
+        log,
+        &statement.bind().value(&limit).finish(),
+        deadline,
+    )
+    .await
+    .map_err(read_failed)?;
+    let mut chain = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let version: i64 = column(row, statement, "version").map_err(undecodable)?;
+        let checksum: Vec<u8> = column(row, statement, "checksum").map_err(undecodable)?;
+        chain.push(StoredMigration { version, checksum });
+    }
+    Ok(chain)
 }
 
 /// The family row in `transaction` ([`READ_CLIENT_FAMILY`]): its text, or
