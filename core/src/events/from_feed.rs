@@ -29,12 +29,13 @@ use super::feed_values::{
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
     IncidentSuspectsNotice, NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
     OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
-    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepNumber,
-    SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice,
-    TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
+    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepKindField,
+    StepKindNotice, StepNumber, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
+    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use super::records::FeedNotice;
 use super::schema::ListRefusal;
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::WorkflowRunStateCode;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::error::ErrorCodeText;
@@ -175,6 +176,40 @@ fn step_field(field: &'static str, source: &FeedField<u32>) -> Result<StepField,
     Ok(field_of!(StepField, source, |value: &u32| step(
         field, *value
     )))
+}
+
+fn step_kind_field(source: &FeedField<WorkflowStepKind>) -> StepKindField {
+    match source {
+        FeedField::Known(kind) => StepKindField::Known {
+            value: step_kind_notice(*kind),
+        },
+        FeedField::NotPacked => StepKindField::NotPacked,
+        FeedField::FactRowGone => StepKindField::DroppedByRetention,
+    }
+}
+
+fn step_kind_notice(kind: WorkflowStepKind) -> StepKindNotice {
+    match kind {
+        WorkflowStepKind::QueuedTask => StepKindNotice::QueuedTask,
+        WorkflowStepKind::InlineTask => StepKindNotice::InlineTask,
+        WorkflowStepKind::DatabaseTask => StepKindNotice::DatabaseTask,
+        WorkflowStepKind::ChildWorkflow => StepKindNotice::ChildWorkflow,
+        WorkflowStepKind::Sleep => StepKindNotice::Sleep,
+        WorkflowStepKind::SignalWait => StepKindNotice::SignalWait,
+        WorkflowStepKind::RecordedCommand => StepKindNotice::RecordedCommand,
+        WorkflowStepKind::PublishedValue => StepKindNotice::PublishedValue,
+        WorkflowStepKind::RecordedValue => StepKindNotice::RecordedValue,
+        WorkflowStepKind::SignalReply => StepKindNotice::SignalReply,
+        WorkflowStepKind::RecordedRead => StepKindNotice::RecordedRead,
+        WorkflowStepKind::SignalOrStart => StepKindNotice::SignalOrStart,
+        WorkflowStepKind::WaitForFirst => StepKindNotice::WaitForFirst,
+        WorkflowStepKind::WaitForAll => StepKindNotice::WaitForAll,
+        WorkflowStepKind::StopSteps => StepKindNotice::StopSteps,
+        WorkflowStepKind::Signal => StepKindNotice::Signal,
+        WorkflowStepKind::Join => StepKindNotice::Join,
+        WorkflowStepKind::Send => StepKindNotice::Send,
+        WorkflowStepKind::Start => StepKindNotice::Start,
+    }
 }
 
 fn optional_step_field(
@@ -488,10 +523,12 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             run,
             event_seq,
             step,
+            kind,
         } => Ok(WorkflowRunNotice::StepRecorded {
             run: *run,
             event_seq: *event_seq,
             step: step_field("step", step)?,
+            kind: step_kind_field(kind),
         }),
         WorkflowRunEvent::ChildStepReleased {
             run,

@@ -71,7 +71,6 @@ pub(crate) struct PlacedEvent {
     pub position: HistoryPosition,
     pub at: DateTime<Utc>,
     pub event: UndecodedEvent,
-    pub step_kind: Option<WorkflowStepKind>,
 }
 
 /// The state of the run after a state change or a quarantine, from the
@@ -437,7 +436,6 @@ pub(crate) fn place_events(
             position: started,
             at: detail.run.started_at,
             event: UndecodedEvent::Typed(started_event(detail)?),
-            step_kind: None,
         });
     }
     for row in &rows.events {
@@ -445,21 +443,6 @@ pub(crate) fn place_events(
             position: HistoryPosition::of(row.at, HistorySource::StoredEvent, row.seq),
             at: row.at,
             event: stored_event(detail, row, &states)?,
-            step_kind: match row.kind {
-                WorkflowEventKind::NonTaskStepChange => row
-                    .step_seq
-                    .and_then(|step| rows.step_kinds.get(&step).copied()),
-                WorkflowEventKind::StateChange
-                | WorkflowEventKind::Quarantined
-                | WorkflowEventKind::UnconsumedSignalAtEnd
-                | WorkflowEventKind::DuplicateInboxDropped
-                | WorkflowEventKind::ReleasedChildStep
-                | WorkflowEventKind::NoStateChangeCommand
-                | WorkflowEventKind::VersionMoveRefused
-                | WorkflowEventKind::VersionMoved
-                | WorkflowEventKind::EndHookNotStarted
-                | WorkflowEventKind::SignalConsumed => None,
-            },
         });
     }
     for row in &rows.signals {
@@ -467,7 +450,6 @@ pub(crate) fn place_events(
             position: HistoryPosition::of(row.arrived_at, HistorySource::Signal, row.signal_seq),
             at: row.arrived_at,
             event: UndecodedEvent::Typed(signal_event(detail, row, codec)?),
-            step_kind: None,
         });
     }
     for row in &rows.wake_ups {
@@ -475,7 +457,6 @@ pub(crate) fn place_events(
             position: HistoryPosition::of(row.ended_at, HistorySource::WakeUp, row.generation),
             at: row.ended_at,
             event: UndecodedEvent::Typed(wake_up_event(run, row)),
-            step_kind: None,
         });
     }
     placed.sort_by_key(|event| event.position);

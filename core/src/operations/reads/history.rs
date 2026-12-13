@@ -111,7 +111,6 @@ async fn decode_page(
         items.push(HistoryEventRead {
             at: item.at,
             notice,
-            step_kind: item.step_kind,
         });
     }
     Ok(items)

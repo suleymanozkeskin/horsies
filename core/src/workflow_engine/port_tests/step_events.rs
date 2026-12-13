@@ -72,8 +72,8 @@ async fn a_sleep_step_that_ends_writes_its_change_and_a_task_step_writes_none() 
         .map(|event| event.data.as_deref().map(<[u8]>::len))
         .collect::<Vec<_>>();
     assert!(
-        generation.iter().all(|length| *length == Some(8)),
-        "the data of each change is the 8 bytes of the wake-up generation"
+        generation.iter().all(|length| *length == Some(10)),
+        "the data of each change is the 8 bytes of the wake-up generation and the 2 bytes of the step kind"
     );
     h.teardown().await;
 }

@@ -563,6 +563,7 @@ async fn record_step_changes(
         if step.kind != TASK_STEP_KIND {
             changes.push(StepStateChange {
                 step_seq: step.step_seq,
+                step_kind: step.kind,
                 state_after: step.state,
             });
         }

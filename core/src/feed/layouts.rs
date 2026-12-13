@@ -15,6 +15,10 @@
 //! | 9 child process incident | worker i32, exit value i32, suspect count i16 |
 //! | 10 schedule fire refused | refused_at i64, skipped_before i32 |
 //!
+//! The body of a kind 8 event of the event kind 3 (a step change): the
+//! generation of the wake-up that wrote it i64, then the stored kind of the
+//! step i16.
+//!
 //! The body of a kind 8 event of the event kinds 8 and 9 (version move refused,
 //! moved): the run's version id i32, the moved-to or refused version id i32,
 //! then for a refusal at a step or for a buffered signal one more i32.
@@ -60,6 +64,15 @@ pub(crate) fn split_workflow_event_data(data: &[u8]) -> Option<(&[u8], WorkflowE
             state_after: (state != 0).then_some(state),
         },
     ))
+}
+
+/// The offset of the step kind in the body of a step change event: it follows
+/// the generation of the wake-up (8 bytes).
+pub(crate) const STEP_CHANGE_KIND_OFFSET: usize = 8;
+
+pub(crate) fn i16_at(data: &[u8], from: usize) -> Option<i16> {
+    let bytes: [u8; 2] = data.get(from..from.checked_add(2)?)?.try_into().ok()?;
+    Some(i16::from_be_bytes(bytes))
 }
 
 pub(crate) fn i32_at(data: &[u8], from: usize) -> Option<i32> {

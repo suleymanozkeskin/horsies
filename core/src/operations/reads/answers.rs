@@ -178,15 +178,12 @@ pub struct Page<T> {
 /// A page of the steps of a workflow run.
 pub type StepsPage = Page<WorkflowStepRecord>;
 
-/// One event of the history of a workflow run: when it happened, the event as
-/// the event contract states it, and for a step that a run recorded, the kind
-/// of the step.
+/// One event of the history of a workflow run: when it happened and the event
+/// as the event contract states it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEventRead {
     pub at: DateTime<Utc>,
     pub notice: FeedNotice,
-    /// The kind of the step of a step record event; none for every other event.
-    pub step_kind: Option<WorkflowStepKind>,
 }
 
 /// A page of the history of a workflow run.

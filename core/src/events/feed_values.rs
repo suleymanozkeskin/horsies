@@ -273,6 +273,11 @@ feed_field!(
 );
 feed_field!(RunField, Uuid, "A run id that the feed event may not hold.");
 feed_field!(
+    StepKindField,
+    StepKindNotice,
+    "A step kind that the feed event may not hold."
+);
+feed_field!(
     StepField,
     StepNumber,
     "A step number that the feed event may not hold."
@@ -389,6 +394,30 @@ pub enum InboxItemNotice {
     Command,
     OtherRunChanged,
     ReplyArrived,
+}
+
+/// The kind of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum StepKindNotice {
+    QueuedTask,
+    InlineTask,
+    DatabaseTask,
+    ChildWorkflow,
+    Sleep,
+    SignalWait,
+    RecordedCommand,
+    PublishedValue,
+    RecordedValue,
+    SignalReply,
+    RecordedRead,
+    SignalOrStart,
+    WaitForFirst,
+    WaitForAll,
+    StopSteps,
+    Signal,
+    Join,
+    Send,
+    Start,
 }
 
 /// Why an end hook started no run.
@@ -593,6 +622,7 @@ pub enum WorkflowRunNotice {
         run: Uuid,
         event_seq: i64,
         step: StepField,
+        kind: StepKindField,
     },
     /// A child step was released.
     ChildStepReleased {

@@ -4,8 +4,10 @@
 //! the same statement.
 //!
 //! - A step change event (`NonTaskStepChange`) has the step, the state that
-//!   the step has after the change as its code, and the generation of the
-//!   wake-up that wrote it as its data (8 bytes, big-endian).
+//!   the step has after the change as its code, and as its data the
+//!   generation of the wake-up that wrote it (8 bytes, big-endian) and the
+//!   kind of the step (2 bytes, big-endian), so a feed event names the kind
+//!   of its step without a read of the step row.
 //! - A dropped duplicate event (`DuplicateInboxDropped`) has the step and the
 //!   inbox kind as its code.
 //!
@@ -46,6 +48,8 @@ pub(crate) fn events_leaf_of(run_leaf: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StepStateChange {
     pub step_seq: i32,
+    /// The stored kind of the step (`horsies_workflow_run_steps.kind`).
+    pub step_kind: i16,
     /// The stored step state after the change.
     pub state_after: i16,
 }
@@ -67,8 +71,9 @@ fn step_change_events_sql(events_leaf: &str) -> String {
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
              ) \
              SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), horsies.horsies_now(), \
-                    u.step_seq, $4::smallint, u.state_after, $2, $3::bytea \
-             FROM unnest($5::int4[], $6::int2[]) WITH ORDINALITY AS u(step_seq, state_after, ord) \
+                    u.step_seq, $4::smallint, u.state_after, $2, $3::bytea || int2send(u.step_kind) \
+             FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
+                  WITH ORDINALITY AS u(step_seq, state_after, step_kind, ord) \
              ORDER BY u.ord \
              RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
          ) \
@@ -106,10 +111,11 @@ pub(crate) async fn record_step_changes_in(
 ) -> Result<(), BrokerError> {
     let sql = step_change_events_sql(scope.events_leaf);
     let kind = WorkflowEventKind::NonTaskStepChange.to_db_code();
-    let data = scope.wake_up_generation.to_be_bytes().to_vec();
+    let generation = scope.wake_up_generation.to_be_bytes().to_vec();
     for chunk in changes.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
         let steps: Vec<i32> = chunk.iter().map(|change| change.step_seq).collect();
         let states: Vec<i16> = chunk.iter().map(|change| change.state_after).collect();
+        let kinds: Vec<i16> = chunk.iter().map(|change| change.step_kind).collect();
         execute_unnamed_in(
             tx,
             log,
@@ -122,14 +128,16 @@ pub(crate) async fn record_step_changes_in(
                 ParameterType::Int2,
                 ParameterType::Int4Array,
                 ParameterType::Int2Array,
+                ParameterType::Int2Array,
             ],
             &[
                 &scope.workflow_run_id,
                 &scope.retention_class_id,
-                &data,
+                &generation,
                 &kind,
                 &steps,
                 &states,
+                &kinds,
             ],
             deadline,
         )
@@ -162,6 +170,7 @@ pub(crate) async fn record_durable_step_change_in(
         false => {
             let change = StepStateChange {
                 step_seq,
+                step_kind: kind.to_db_code(),
                 state_after: state_after.to_db_code(),
             };
             record_step_changes_in(tx, log, scope, &[change], deadline).await

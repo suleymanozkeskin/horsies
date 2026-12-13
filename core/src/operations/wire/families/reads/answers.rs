@@ -165,7 +165,6 @@ wire_answer!(Page<WorkflowStepRecord> {
 wire_answer!(HistoryEventRead {
     at: DateTime<Utc> = |event| event.at,
     notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
-    step_kind: Option<Code<WorkflowStepKind>> = |event| event.step_kind.map(Code),
 });
 
 wire_answer!(Page<HistoryEventRead> {

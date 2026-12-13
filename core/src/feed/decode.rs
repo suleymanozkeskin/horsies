@@ -27,6 +27,7 @@ use std::sync::{Mutex, PoisonError};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
@@ -44,7 +45,8 @@ use crate::feed::event::{
 };
 use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
 use crate::feed::layouts::{
-    i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
+    i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
+    STEP_CHANGE_KIND_OFFSET,
 };
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::workflow_engine::durable::version_move::MoveDifference;
@@ -961,6 +963,22 @@ fn command_facts(event: &PackedEvent) -> Result<Option<CommandFacts>, EventDecod
     }))
 }
 
+/// The kind of the step of a step change event. Short data: the kind is not
+/// packed.
+fn step_kind_of(event: &PackedEvent) -> Result<FeedField<WorkflowStepKind>, EventDecodeError> {
+    let Some(code) = i16_at(&event.data, STEP_CHANGE_KIND_OFFSET) else {
+        return Ok(FeedField::NotPacked);
+    };
+    match WorkflowStepKind::from_db_code(code) {
+        Some(kind) => Ok(FeedField::Known(kind)),
+        None => Err(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "step kind",
+            code: i64::from(code),
+        }),
+    }
+}
+
 fn inbox_item_kind(event: &PackedEvent) -> Result<InboxItemKind, EventDecodeError> {
     match event.detail {
         1 => Ok(InboxItemKind::StepEnded),
@@ -1012,6 +1030,7 @@ fn decode_workflow_event(
             run,
             event_seq: seq,
             step: known_step(),
+            kind: step_kind_of(event)?,
         },
         WorkflowEventKind::UnconsumedSignalAtEnd => WorkflowRunEvent::SignalNotConsumedAtEnd {
             run,
