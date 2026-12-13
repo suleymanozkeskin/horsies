@@ -34,8 +34,8 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 15] = [
     RefusalCode::AppDatabaseUnreachable,
 ];
 
-/// Every code of the `DeployError` class (34).
-pub(super) const DEPLOY_CODES: [RefusalCode; 34] = [
+/// Every code of the `DeployError` class (72).
+pub(super) const DEPLOY_CODES: [RefusalCode; 72] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -70,6 +70,44 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 34] = [
     RefusalCode::ValueCodecRefused,
     RefusalCode::EndHookTargetMaximumReached,
     RefusalCode::DatabaseConnectionSettingsUnreadable,
+    RefusalCode::RunLimitDefinitionConflict,
+    RefusalCode::TaskRunLimitConflict,
+    RefusalCode::WorkflowFormConflict,
+    RefusalCode::VersionDefinitionConflict,
+    RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::SegmentLimitOnGraphVersion,
+    RefusalCode::SegmentLimitMissing,
+    RefusalCode::WorkerHostNameInvalid,
+    RefusalCode::RegistryIdRangeExhausted,
+    RefusalCode::QueuedTaskWithoutQueueName,
+    RefusalCode::QueuedTaskWithoutExecutionMode,
+    RefusalCode::DatabaseStepTaskWithQueueOrExecutionMode,
+    RefusalCode::DatabaseStepTaskWithRunLimit,
+    RefusalCode::EndHookTargetNotQueuedTask,
+    RefusalCode::ScheduleTargetNotQueuedTask,
+    RefusalCode::TaskScheduleRetentionClassNotOfTasks,
+    RefusalCode::WorkflowScheduleRetentionClassNotOfWorkflows,
+    RefusalCode::SchedulePriorityOutOfRange,
+    RefusalCode::GraphVersionDeclaresObservedOrSentRuns,
+    RefusalCode::WorkerServesNoQueue,
+    RefusalCode::ServedQueueNameEmpty,
+    RefusalCode::ServedQueueNameTooLong,
+    RefusalCode::ServedQueueCapOfZero,
+    RefusalCode::WorkerPlacementNotOnLinux,
+    RefusalCode::WorkerAllowedCpusUnreadable,
+    RefusalCode::WorkerTooFewCoresForOwnCore,
+    RefusalCode::WorkerCpuTopologyUnreadable,
+    RefusalCode::WorkerThreadsUnlisted,
+    RefusalCode::WorkerThreadsAboveMaximum,
+    RefusalCode::WorkerThreadCpusRefused,
+    RefusalCode::ChildStartHookFailed,
+    RefusalCode::ChildBootAttemptsExhausted,
+    RefusalCode::ChildSlotDefectsRepeated,
+    RefusalCode::ChildBaselineOverLimit,
+    RefusalCode::SessionUrlKeepsNoSessionState,
+    RefusalCode::AppDatabaseRelayListenNotDelivered,
+    RefusalCode::ListenerSubscriptionLimitReached,
+    RefusalCode::WorkflowListedTwice,
 ];
 
 /// The three answers of a run that is not there.
@@ -81,7 +119,7 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
 
 /// The refusals of a read or a wait of one run by its ref: the run is absent,
 /// it is a run of another definition, or the database could not serve the call.
-pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 15 + 34] = join_codes(&[
+pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 15 + 72] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
     &TRANSIENT_CODES as &[RefusalCode],
