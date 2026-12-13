@@ -1,0 +1,100 @@
+//! `state`: the facts of one run now.
+//!
+//! One operation for each kind of run, so each answers its own record. An
+//! erased value stays inside the record: a state read has no `ValueErased`
+//! refusal.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::broker::workflow_reads::WorkflowRunDetail;
+use crate::client::Connected;
+use crate::core::history::reads::TaskRunDetail;
+use crate::operations::reads::context::{until_closed, ReadContext};
+use crate::operations::reads::refusals::READ_REFUSAL_CODES;
+use crate::operations::reads::target::{task_detail, workflow_detail, ExpectedDefinition};
+use crate::operations::{
+    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
+};
+use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
+
+/// `state` of a task run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadTaskState {
+    pub run: TaskRunId,
+    pub expected: ExpectedDefinition,
+}
+
+/// `state` of a workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadWorkflowState {
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+}
+
+async fn read_task_state(on: &Connected, op: ReadTaskState) -> Result<TaskRunDetail, Failure> {
+    let ctx = ReadContext::open(on, CallName::State)?;
+    task_detail(on, &ctx, CallName::State, op.run, &op.expected).await
+}
+
+async fn read_workflow_state(
+    on: &Connected,
+    op: ReadWorkflowState,
+) -> Result<WorkflowRunDetail, Failure> {
+    let ctx = ReadContext::open(on, CallName::State)?;
+    workflow_detail(on, &ctx, CallName::State, op.run, &op.expected).await
+}
+
+impl sealed::Sealed for ReadTaskState {}
+
+impl CoreOperation for ReadTaskState {
+    const CALL: CallName = CallName::State;
+    const REFUSALS: &'static [RefusalCode] = &READ_REFUSAL_CODES;
+    type Answer = TaskRunDetail;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, TaskRunDetail> {
+        Box::pin(until_closed(on, Self::CALL, read_task_state(on, self)))
+    }
+}
+
+impl NoWaitOperation for ReadTaskState {}
+
+impl sealed::Sealed for ReadWorkflowState {}
+
+impl CoreOperation for ReadWorkflowState {
+    const CALL: CallName = CallName::State;
+    const REFUSALS: &'static [RefusalCode] = &READ_REFUSAL_CODES;
+    type Answer = WorkflowRunDetail;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, WorkflowRunDetail> {
+        Box::pin(until_closed(on, Self::CALL, read_workflow_state(on, self)))
+    }
+}
+
+impl NoWaitOperation for ReadWorkflowState {}

@@ -1,0 +1,127 @@
+//! What every read and wait of this family runs on, and the shared steps of
+//! its failures.
+//!
+//! - [`ReadContext`]: the pools and the statement log of one call.
+//! - [`until_closed`]: a call in flight ends with the defect
+//!   `ClientClosedDuringCall` when its client closes.
+//! - [`read_failure`]: the conversion of an error of a read or a wait, which
+//!   writes nothing, so a lost reply is a transient refusal.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::future::Future;
+use std::sync::Arc;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::OpenPools;
+use crate::broker::process_listener::ProcessListener;
+use crate::catalog::InvalidCallCode;
+use crate::client::connected::ListenerAccess;
+use crate::client::Connected;
+use crate::core::value_codec::ValueCodec;
+use crate::db::CorePool;
+use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use crate::refusal::convert::database::defect;
+use crate::refusal::RefusalKind;
+use crate::refusal::{
+    CallField, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalOf,
+};
+
+/// The pools and the statement log that one call reads on.
+pub(super) struct ReadContext {
+    pools: Arc<OpenPools>,
+    log: StatementLog,
+}
+
+impl ReadContext {
+    /// The context of `call` on `on`.
+    ///
+    /// Errors: the failure of the pool settings, as the call answers it.
+    pub(super) fn open(on: &Connected, call: CallName) -> Result<Self, Failure> {
+        match on.open_pools() {
+            Ok(pools) => Ok(Self {
+                pools,
+                log: on.statement_log(),
+            }),
+            Err(refused) => Err(refused.failure(&read_site(call))),
+        }
+    }
+
+    /// The pool that the reads check connections out of.
+    pub(super) fn pool(&self) -> &CorePool {
+        self.pools.main()
+    }
+
+    /// The statement log of the client.
+    pub(super) const fn log(&self) -> StatementLog {
+        self.log
+    }
+}
+
+/// The site of a call that reads: it writes nothing, so a lost reply means a
+/// lost connection and nothing else.
+pub(super) fn read_site(call: CallName) -> CallSite {
+    CallSite {
+        call,
+        access: StatementAccess::ReadOnly,
+        lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+/// The failure of `error` at a call that reads.
+pub(super) fn read_failure<E: RefusalOf>(call: CallName, error: E) -> Failure {
+    error.failure(&read_site(call))
+}
+
+/// The app codec of the client, as the reads take it.
+pub(super) fn codec_of(on: &Connected) -> Option<&dyn ValueCodec> {
+    Some(on.codec().as_ref())
+}
+
+/// The process listener of the client, when its scope has one.
+pub(super) fn listener_of(on: &Connected) -> Option<&ProcessListener> {
+    match on.listener() {
+        ListenerAccess::Listener(listener) => Some(listener),
+        ListenerAccess::NoListener => None,
+    }
+}
+
+/// Runs `work`. When the client closes first, the call ends with the defect
+/// `ClientClosedDuringCall`: no read of a closed client answers.
+pub(super) async fn until_closed<A>(
+    on: &Connected,
+    call: CallName,
+    work: impl Future<Output = Result<A, Failure>>,
+) -> Result<A, Failure> {
+    tokio::select! {
+        biased;
+        () = on.calls().cancelled() => Err(Failure::Defect(HorsiesDefect {
+            subject: DefectSubject::Call(call),
+            cause: DefectCause::ClientClosedDuringCall,
+        })),
+        answered = work => answered,
+    }
+}
+
+/// The refusal `InvalidCall` of `code` for the argument `field`.
+pub(super) fn invalid_call(code: InvalidCallCode, field: CallField, detail: &str) -> Failure {
+    Failure::refused(RefusalKind::InvalidCall { code, field }, detail)
+}
+
+/// A defect of a stored fact that a read could not take: the row has not the
+/// shape that the contract of the read states.
+pub(super) fn read_contract_broken() -> Failure {
+    defect(
+        DefectCause::ContractBroken {
+            what: crate::refusal::ContractDefect::HistoryReadContract,
+        },
+        CoreComponent::Conversion,
+    )
+}

@@ -1,7 +1,9 @@
 //! Replies to signals as the sender sees them: the reply fact of one sent
 //! signal, read in one snapshot (the reply row, else the receiver's end and the
-//! signal's consumption), and the caller's wait for it, which polls that read
-//! with a bounded backoff until its bound.
+//! signal's consumption), and the caller's wait for it. A reply writes no
+//! notice, so the wait polls that read with a bounded backoff until its
+//! bound. The end of the receiver owes `run_done`: a wait with a listener wakes
+//! at it and reads at once.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,13 +22,15 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PayloadFilter, Row, Transaction, TypedStatement,
+    WakeEvent, WakeSubscription, WorkDeadline,
 };
 use crate::workflow_engine::signals::target_run::{workflow_run_leaves_in, WorkflowRunLeaves};
 
@@ -222,11 +226,29 @@ pub enum ReplyWaitError {
     Broker(#[from] BrokerError),
 }
 
-/// Waits up to `max_wait` for the reply to `sent`. Each read checks out a
+/// Waits up to `max_wait` for the reply to `sent`, with no listener: every
+/// wait between two reads is a sleep of the backoff. Each read checks out a
 /// connection for one statement and returns it, so no pooled connection is
 /// held between reads.
 pub async fn wait_for_reply(
     pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    sent: SentSignalRef,
+    max_wait: Duration,
+) -> Result<ReplyWaitAnswer, ReplyWaitError> {
+    wait_for_reply_listening(pool, None, log, codec, sent, max_wait).await
+}
+
+/// Waits up to `max_wait` for the reply to `sent`. With a listener, the wait
+/// reads again at the `run_done` notice of the receiver; a listener that
+/// cannot subscribe, or that stops, leaves the wait on the backoff.
+///
+/// Errors: a bound of zero (before any read); a failed read; a receiver or a
+/// signal that is not there; a reply that does not decode.
+pub async fn wait_for_reply_listening(
+    pool: &CorePool,
+    listener: Option<&ProcessListener>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     sent: SentSignalRef,
@@ -237,6 +259,7 @@ pub async fn wait_for_reply(
     }
     let started = Instant::now();
     let mut pause = REPLY_POLL_FIRST_PAUSE;
+    let mut wake = subscribe_receiver_end(listener, sent, max_wait).await;
     loop {
         let fact = read_reply_fact(pool, log, sent).await?;
         let receiver_state = match fact {
@@ -264,8 +287,48 @@ pub async fn wait_for_reply(
         if waited >= max_wait {
             return Ok(ReplyWaitAnswer::TimedOut { receiver_state });
         }
-        tokio::time::sleep(pause.min(max_wait - waited)).await;
+        wake = wait_one_pause(wake, pause.min(max_wait - waited)).await;
         pause = (pause * 2).min(REPLY_POLL_LONGEST_PAUSE);
+    }
+}
+
+/// Subscribes to the `run_done` notice of the receiver, within the bound of
+/// the wait. None: no listener, a refused subscription, or the bound passed.
+async fn subscribe_receiver_end(
+    listener: Option<&ProcessListener>,
+    sent: SentSignalRef,
+    max_wait: Duration,
+) -> Option<WakeSubscription> {
+    let listener = listener?;
+    let channel = fixed_channel(RUN_DONE_CHANNEL);
+    let filter = PayloadFilter::Payload(sent.receiver.workflow_run_id.to_string());
+    match tokio::time::timeout(max_wait, listener.subscribe_wake(channel, filter)).await {
+        Ok(Ok(subscription)) => Some(subscription),
+        Ok(Err(_refused)) => None,
+        Err(_elapsed) => None,
+    }
+}
+
+/// Waits `pause`, or less when the receiver's end notice arrives. A stopped
+/// listener leaves the wait on the sleeps.
+async fn wait_one_pause(
+    wake: Option<WakeSubscription>,
+    pause: Duration,
+) -> Option<WakeSubscription> {
+    match wake {
+        Some(subscription) => {
+            tokio::select! {
+                event = subscription.recv() => match event {
+                    WakeEvent::Notified | WakeEvent::Gap => Some(subscription),
+                    WakeEvent::Stopped => None,
+                },
+                () = tokio::time::sleep(pause) => Some(subscription),
+            }
+        }
+        None => {
+            tokio::time::sleep(pause).await;
+            None
+        }
     }
 }
 

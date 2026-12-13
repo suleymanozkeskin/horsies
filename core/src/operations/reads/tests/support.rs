@@ -1,0 +1,171 @@
+//! The fixtures of the database tests of the family.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use crate::broker::client_family::ClientFamily;
+use crate::broker::connect::{connect_process, ConnectingProcess};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::client::connected::ConnectedScope;
+use crate::client::{Connected, FaultSeam};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
+use crate::manifest::SchemaMode;
+use crate::operations::{dispatch, CallMode, CoreOperation};
+use crate::refusal::{HorsiesDefect, Refusal, RefusalKind, TaskRunId};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// A client scope on the migrated database at `url` with the codec `codec`.
+pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connected {
+    let mut config = crate::core::PostgresConfig::from_database_url(url);
+    config.pool_size = 4;
+    config.max_overflow = 0;
+    let connection = connect_process(
+        &config,
+        ClientFamily::Rust,
+        ConnectingProcess::App {
+            schema: SchemaMode::ObserveOnly,
+        },
+    )
+    .await
+    .expect("an app connects to the migrated test database");
+    Connected::new(ConnectedScope::Client(Box::new(connection)), codec, 8)
+}
+
+/// A client scope with plain values.
+pub(super) async fn connect_plain(url: &str) -> Connected {
+    connect_app(url, Arc::new(NoValueCodec)).await
+}
+
+/// Runs `op` through the shared steps of every call, as the app does.
+pub(super) async fn run<O: CoreOperation>(on: &Connected, op: O) -> Result<O::Answer, Refusal> {
+    dispatch(on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await
+}
+
+/// The kind of the refusal that `op` answers.
+pub(super) async fn refusal_of<O: CoreOperation>(on: &Connected, op: O) -> RefusalKind
+where
+    O::Answer: std::fmt::Debug,
+{
+    match run(on, op).await {
+        Err(refusal) => refusal.kind,
+        Ok(answer) => panic!("a refusal was expected, got the answer {answer:?}"),
+    }
+}
+
+/// A codec of one key that can erase it.
+pub(super) struct ErasableCodec {
+    pub(super) erased: AtomicBool,
+}
+
+impl ErasableCodec {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            erased: AtomicBool::new(false),
+        })
+    }
+
+    pub(super) fn erase(&self) {
+        self.erased.store(true, Ordering::SeqCst);
+    }
+}
+
+impl ValueCodec for ErasableCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.iter().map(|byte| byte ^ 0x5a).collect()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        match self.erased.load(Ordering::SeqCst) {
+            true => None,
+            false => Some(data.iter().map(|byte| byte ^ 0x5a).collect()),
+        }
+    }
+}
+
+/// The defect that a call raised: the panic payload of its future.
+pub(super) fn defect_of_panic_payload(payload: Box<dyn std::any::Any + Send>) -> HorsiesDefect {
+    match payload.downcast::<HorsiesDefect>() {
+        Ok(defect) => *defect,
+        Err(other) => panic!("a HorsiesDefect payload was expected, got {other:?}"),
+    }
+}
+
+/// Sends one run of `task` (plain input `{}`) and gives its id.
+pub(super) async fn send_task_run(fx: &TaskSendFixture, task: &str) -> TaskRunId {
+    send_task_run_with(fx, task, b"{}", None).await
+}
+
+/// Sends one run of `task` with `input`, encoded by `codec` when one is given.
+pub(super) async fn send_task_run_with(
+    fx: &TaskSendFixture,
+    task: &str,
+    input: &[u8],
+    codec: Option<&dyn ValueCodec>,
+) -> TaskRunId {
+    let item = TaskSendItem::new(task, fx.period_14d_class, input.to_vec());
+    let config = PrepareSendConfig {
+        codec,
+        ..PrepareSendConfig::default()
+    };
+    let prepared = prepare_task_send(&item, &config).expect("prepare the send");
+    let sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send the task");
+    match sent.item {
+        SendItemOutcome::Sent { task_run_id, .. } => TaskRunId::new(task_run_id),
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+/// Moves the waiting attempt of `run` to begun, and gives its claim generation.
+pub(super) async fn begin_attempt(fx: &TaskSendFixture, run: TaskRunId) -> i64 {
+    sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue          SET state = 3, worker_id = $2,              claim_generation = nextval('horsies.horsies_claim_generation'),              claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(),              lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1          WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(run.uuid())
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("begin the attempt")
+}
+
+/// Sends the owed notices of the database.
+pub(super) async fn send_owed_notices(fx: &TaskSendFixture) {
+    let (_sent, _gaps): (i32, i32) = sql::query_as(
+        "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("send the owed notices");
+}
+
+/// A slice far longer than any test: an answer inside the test came from a
+/// notice or from the first read, never from a slice.
+pub(super) const SLICE_BEYOND_THE_TEST: Duration = Duration::from_secs(3_600);
+
+/// A bound that no wait of a test reaches unless the test means it to.
+pub(super) const LONG_WAIT: Duration = Duration::from_secs(60);
+
+/// An id that no run has: a nil id is no run id of either kind.
+pub(super) const NO_RUN: Uuid = Uuid::nil();

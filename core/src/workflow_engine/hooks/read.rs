@@ -66,8 +66,10 @@ pub enum EndHooksRead {
     SubjectNotEnded,
     /// A durable function run has no step of this number yet.
     StepNotRecordedYet,
-    /// The graph has no such node (or a node id names a durable function step).
+    /// The graph has no such node.
     StepNotInGraph,
+    /// A node id names a step of a durable function run, which has none.
+    NodeIdOnDurableFunctionRun,
     /// The graph run has not built its shape yet.
     GraphNotBuiltYet,
     /// The run has no row.
@@ -257,7 +259,9 @@ async fn step_hooks_in(
         graph_step_in(tx, log, row, selector, deadline).await?
     } else {
         match selector {
-            StepSelector::ByNodeId(_) => StepLocated::Answer(EndHooksRead::StepNotInGraph),
+            StepSelector::ByNodeId(_) => {
+                StepLocated::Answer(EndHooksRead::NodeIdOnDurableFunctionRun)
+            }
             StepSelector::BySeq(seq) => StepLocated::Durable(*seq),
         }
     };
