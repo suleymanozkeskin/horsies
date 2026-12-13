@@ -16,8 +16,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::values::{
-    build_refused, named, new_command_id, refused_as, tag_of, NameArgs, NamedCommandArgs, PageSize,
-    TAG,
+    build_refused, named, new_command_id, refused_as, tag_of, tagged_object, NameArgs,
+    NamedCommandArgs, PageSize, TAG,
 };
 use crate::broker::ops::limits::{
     LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsPage, LimitRunsRequest,
@@ -41,6 +41,7 @@ use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, 
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::shared::{count_text, cursor_text, INT8_MAXIMUM};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId};
 use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
@@ -167,7 +168,26 @@ wire_choice!(LimitRole {
 /// of the input field that keys the limit (a user value in a slot: a JSON
 /// text or integer), the runs of one creating run, or the runs created
 /// outside any run.
-pub struct LimitKeyArgs(LimitKeyFilter);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitKeyArgs {
+    EveryKey,
+    InputValue(LimitKeyValue),
+    /// The run that created the limited runs, of either kind.
+    CreatingRun(RunId),
+    CreatedByNoRun,
+}
+
+impl LimitKeyArgs {
+    /// The filter that the page request takes.
+    fn filter(self) -> LimitKeyFilter {
+        match self {
+            Self::EveryKey => LimitKeyFilter::EveryKey,
+            Self::InputValue(value) => LimitKeyFilter::InputValue(value),
+            Self::CreatingRun(run) => LimitKeyFilter::CreatingRun(run_uuid(run)),
+            Self::CreatedByNoRun => LimitKeyFilter::CreatedByNoRun,
+        }
+    }
+}
 
 impl WireShape for LimitKeyArgs {
     const SHAPE: WireType = WireType::Tagged {
@@ -229,7 +249,7 @@ impl ReadWire for LimitKeyArgs {
         let filter = match tag {
             "every_key" => {
                 from.only_members(&[TAG])?;
-                LimitKeyFilter::EveryKey
+                LimitKeyArgs::EveryKey
             }
             "input_value" => {
                 from.only_members(&[TAG, "value"])?;
@@ -237,20 +257,38 @@ impl ReadWire for LimitKeyArgs {
                 let json = serde_json::from_slice::<Value>(&value.0).map_err(|error| {
                     refused_as(from, (InvalidCallCode::InputRefused, CallField::Key), error)
                 })?;
-                LimitKeyFilter::InputValue(key_value_of(from, &json)?)
+                LimitKeyArgs::InputValue(key_value_of(from, &json)?)
             }
             "creating_run" => {
                 from.only_members(&[TAG, "run"])?;
                 let run: RunId = read_member(from, "run", CallField::Key)?;
-                LimitKeyFilter::CreatingRun(run_uuid(run))
+                LimitKeyArgs::CreatingRun(run)
             }
             "created_by_no_run" => {
                 from.only_members(&[TAG])?;
-                LimitKeyFilter::CreatedByNoRun
+                LimitKeyArgs::CreatedByNoRun
             }
             _ => return Err(at.shape(ShapeCause::VariantUnknown)),
         };
-        Ok(Self(filter))
+        Ok(filter)
+    }
+}
+
+impl WriteWire for LimitKeyArgs {
+    fn write(&self, out: &mut WireOut) -> Value {
+        match self {
+            Self::EveryKey => tagged_object("every_key", Vec::new()),
+            Self::InputValue(value) => {
+                let json = match value {
+                    LimitKeyValue::Text(text) => Value::String(text.clone()),
+                    LimitKeyValue::Int(number) => Value::from(*number),
+                };
+                let bytes = json.to_string().into_bytes();
+                tagged_object("input_value", vec![("value", out.slot(&bytes))])
+            }
+            Self::CreatingRun(run) => tagged_object("creating_run", vec![("run", run.write(out))]),
+            Self::CreatedByNoRun => tagged_object("created_by_no_run", Vec::new()),
+        }
     }
 }
 
@@ -263,12 +301,19 @@ fn run_uuid(run: RunId) -> Uuid {
 }
 
 /// The cursor of the next page of a limit run list: its text form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitRunsAfter(LimitRunsCursor);
 
 impl WireShape for LimitRunsAfter {
     const SHAPE: WireType = WireType::Text {
         max_bytes: TEXT_FORM_MAX_PAGE_CURSOR,
     };
+}
+
+impl WriteWire for LimitRunsAfter {
+    fn write(&self, out: &mut WireOut) -> Value {
+        cursor_text(self.0.to_text()).write(out)
+    }
 }
 
 impl ReadWire for LimitRunsAfter {
@@ -320,7 +365,7 @@ impl WireOperation for ListLimitRuns {
     fn build<'a>(request: LimitRunsArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         let page = LimitRunsRequest::new(
             request.name.as_str(),
-            request.key.0,
+            request.key.filter(),
             request.role,
             request.page_size.0,
             request.after.map(|after| after.0),

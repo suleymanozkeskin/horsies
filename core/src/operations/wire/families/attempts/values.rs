@@ -76,6 +76,18 @@ impl ReadWire for AttemptRun {
     }
 }
 
+impl WriteWire for AttemptRun {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let mut object = Map::new();
+        object.insert("id".to_owned(), self.run.write(out));
+        object.insert(
+            "retention_class".to_owned(),
+            Value::from(i64::from(self.retention_class.get())),
+        );
+        Value::Object(object)
+    }
+}
+
 impl WireShape for OutputSeq {
     const SHAPE: WireType = WireType::Integer {
         min: 1,
@@ -90,6 +102,12 @@ impl ReadWire for OutputSeq {
             Ok(Ok(seq)) => Ok(seq),
             Ok(Err(_)) | Err(_) => Err(from.shape(ShapeCause::IntegerOutsideWireRange)),
         }
+    }
+}
+
+impl WriteWire for OutputSeq {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::from(i64::from(self.get()))
     }
 }
 
@@ -108,6 +126,12 @@ impl ReadWire for OutputChunk {
     }
 }
 
+impl WriteWire for OutputChunk {
+    fn write(&self, out: &mut WireOut) -> Value {
+        out.slot(self.as_bytes())
+    }
+}
+
 impl WireShape for PublishedValueName {
     const SHAPE: WireType = WireType::Text {
         max_bytes: DEFINITION_NAME_MAX_BYTES,
@@ -120,6 +144,12 @@ impl ReadWire for PublishedValueName {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         PublishedValueName::new(from.text()?.to_owned())
             .map_err(|error| from.refuse(InvalidCallCode::NameInvalid, error.to_string()))
+    }
+}
+
+impl WriteWire for PublishedValueName {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.as_str().to_owned())
     }
 }
 
@@ -188,6 +218,30 @@ impl WriteWire for () {
     /// The answer of a call that answers nothing but its success: `{}`.
     fn write(&self, _out: &mut WireOut) -> Value {
         Value::Object(Map::new())
+    }
+}
+
+impl ReadWire for () {
+    /// The answer of a call that answers nothing but its success: `{}`.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.only_members(&[])
+    }
+}
+
+impl ReadWire for PublishedRead {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let kind = from.member("kind")?;
+        match kind.text()? {
+            "published" => {
+                from.only_members(&["kind", "value"])?;
+                PublishedBytes::read(&from.member("value")?).map(PublishedRead::Value)
+            }
+            "not_published_yet" => {
+                from.only_members(&["kind"])?;
+                Ok(PublishedRead::NotPublishedYet)
+            }
+            _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+        }
     }
 }
 

@@ -175,6 +175,18 @@ pub struct LimitRunsCursor {
     ord: i64,
 }
 
+#[cfg(test)]
+impl LimitRunsCursor {
+    /// A cursor of the list, for the tests of the wire.
+    pub(crate) fn sample() -> Self {
+        Self {
+            role: 1,
+            key_digest: Uuid::nil(),
+            ord: 1,
+        }
+    }
+}
+
 impl LimitRunsCursor {
     /// The cursor's text form (`pc_...`).
     ///

@@ -12,6 +12,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::values::{refused_as, PageSize};
@@ -29,16 +30,24 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::shared::{cursor_text, INT2_MAXIMUM, INT4_MAXIMUM};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{CallField, RegisteredName, TaskRunId, WorkflowRunId};
 use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
 /// The cursor of the next page of a fire list: its text form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FiresAfter(ScheduleFiresCursor);
 
 impl WireShape for FiresAfter {
     const SHAPE: WireType = WireType::Text {
         max_bytes: TEXT_FORM_MAX_PAGE_CURSOR,
     };
+}
+
+impl WriteWire for FiresAfter {
+    fn write(&self, out: &mut WireOut) -> Value {
+        cursor_text(self.0.to_text()).write(out)
+    }
 }
 
 impl ReadWire for FiresAfter {

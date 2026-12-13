@@ -31,9 +31,11 @@ use crate::operations::wire::families::sends::values::{
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{CallField, KeyText, RegisteredName, TaskRunId, WorkflowRunId};
 use crate::wire_request;
 use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
+use serde_json::Value;
 
 /// The highest priority of a task run (v9: "priority 1 is the highest (1 to
 /// 100)"). The core states this bound only as a literal of its send check.
@@ -306,6 +308,12 @@ impl ReadWire for KeyText {
                 refused.to_string(),
             )
         })
+    }
+}
+
+impl WriteWire for KeyText {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.as_str().to_owned())
     }
 }
 

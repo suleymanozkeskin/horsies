@@ -11,7 +11,7 @@
 
 use serde_json::{json, Value};
 
-use crate::operations::wire::shape::WireShape;
+use crate::operations::wire::shape::{Presence, WireShape};
 
 /// The value area of an answer: the bytes that its slots name, one after the
 /// other.
@@ -44,4 +44,37 @@ impl WireOut {
 pub trait WriteWire: WireShape {
     /// The JSON of this value. Bytes go to the value area of `out`.
     fn write(&self, out: &mut WireOut) -> Value;
+}
+
+/// A request record in the making: the members that are present, in the
+/// order of the shape. A member that is absent (an optional member with no
+/// value) is not written.
+pub struct RecordOut<'a> {
+    out: &'a mut WireOut,
+    members: serde_json::Map<String, Value>,
+}
+
+impl<'a> RecordOut<'a> {
+    /// An empty record that writes its slots into `out`.
+    pub fn new(out: &'a mut WireOut) -> Self {
+        Self {
+            out,
+            members: serde_json::Map::new(),
+        }
+    }
+
+    /// Adds the member `name` with the value `value`.
+    pub fn member<W: WriteWire>(mut self, name: &str, value: &W) -> Self {
+        let written = value.write(self.out);
+        let absent = W::PRESENCE == Presence::Optional && written.is_null();
+        if !absent {
+            self.members.insert(name.to_owned(), written);
+        }
+        self
+    }
+
+    /// The JSON object of the record.
+    pub fn finish(self) -> Value {
+        Value::Object(self.members)
+    }
 }

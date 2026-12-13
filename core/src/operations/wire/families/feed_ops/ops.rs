@@ -73,6 +73,12 @@ impl ReadWire for ReasonWire {
     }
 }
 
+impl WriteWire for ReasonWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.0.write(out)
+    }
+}
+
 /// The members of a `drain_worker` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainWorkerRequest {
@@ -165,6 +171,12 @@ impl ReadWire for VersionWire {
         VersionNumber::new(number)
             .map(Self)
             .map_err(|error| refused(error.to_string()))
+    }
+}
+
+impl WriteWire for VersionWire {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.0.write(out)
     }
 }
 
