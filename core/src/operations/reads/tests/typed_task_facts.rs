@@ -20,6 +20,7 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::client::Connected;
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, ScheduleFiredBy, ScheduleTarget,
@@ -296,55 +297,54 @@ async fn a_failed_attempt_reads_back_its_seat_end_its_exit_kind_and_its_built_in
     );
 }
 
+/// Ends the waiting run `id` by `ended_by` as `outcome` with the error code `code`.
+async fn end_waiting(fx: &TaskSendFixture, id: TaskRunId, ended_by: i16, outcome: i16, code: &str) {
+    register_error_code(fx, code).await;
+    let status: String = sql::query_scalar(
+        "SELECT write_status FROM horsies.horsies_end_task_run( \
+             p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => $3::smallint, \
+             p_outcome => $4::smallint, p_error_code => $5)",
+    )
+    .bind(id.uuid())
+    .bind(fx.period_14d_class)
+    .bind(ended_by)
+    .bind(outcome)
+    .bind(code.to_owned())
+    .fetch_one(&fx.pool)
+    .await
+    .expect("end the waiting run");
+    assert_eq!(status, "APPLIED");
+}
+
+/// The end cause that the read of `id` answers.
+async fn end_cause_of(on: &Connected, id: TaskRunId) -> TaskRunEndCause {
+    let detail = run(on, state_of(id)).await.expect("the ended run");
+    let TaskRunLifecycleState::Ended(end) = detail.state else {
+        panic!("the run ended");
+    };
+    end.cause
+}
+
 #[tokio::test]
-async fn a_cancelled_and_an_expired_attempt_read_back_their_cause_in_the_closed_lists() {
+async fn a_cancelled_and_an_expired_run_read_back_their_cause_in_the_closed_lists() {
     let fx = TaskSendFixture::new().await;
     let on = connect_plain(fx.pool.url()).await;
     let cancelled = send_task_run(&fx, "plain_task").await;
-    register_error_code(&fx, "CANCELLED_BY_WORKFLOW_ENDING").await;
-    register_error_code(&fx, "DEADLINE_PASSED_BEFORE_ATTEMPT").await;
-    let generation = begin_attempt(&fx, cancelled).await;
-    let _ = sql::query(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
-             p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 4::smallint, \
-             p_outcome => 3::smallint, p_worker_id => $3, p_claim_generation => $4, \
-             p_attempt => 1::smallint, p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING')",
-    )
-    .bind(cancelled.uuid())
-    .bind(fx.period_14d_class)
-    .bind(fx.ids.worker_id)
-    .bind(generation)
-    .fetch_one(&fx.pool)
-    .await
-    .expect("end the attempt as cancelled");
-    let detail = run(&on, state_of(cancelled))
-        .await
-        .expect("the cancelled run");
-    let TaskRunLifecycleState::Ended(end) = detail.state else {
-        panic!("the run ended");
-    };
+    end_waiting(&fx, cancelled, 3, 3, "TASK_RUN_CANCELLED_BY_OPERATOR").await;
     assert_eq!(
-        end.cause,
-        TaskRunEndCause::Cancel(CancelCause::CancelledByWorkflowEnding)
+        end_cause_of(&on, cancelled).await,
+        TaskRunEndCause::Cancel(CancelCause::TaskRunCancelledByOperator)
     );
-
-    let expired = send_task_run(&fx, "plain_task").await;
-    let _ = sql::query(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
-             p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 5::smallint, \
-             p_outcome => 4::smallint, p_error_code => 'DEADLINE_PASSED_BEFORE_ATTEMPT')",
-    )
-    .bind(expired.uuid())
-    .bind(fx.period_14d_class)
-    .fetch_one(&fx.pool)
-    .await
-    .expect("end the run at its deadline");
-    let detail = run(&on, state_of(expired)).await.expect("the expired run");
-    let TaskRunLifecycleState::Ended(end) = detail.state else {
-        panic!("the run ended");
-    };
+    let stopped = send_task_run(&fx, "plain_task").await;
+    end_waiting(&fx, stopped, 3, 3, "TASK_CANCELLED").await;
     assert_eq!(
-        end.cause,
+        end_cause_of(&on, stopped).await,
+        TaskRunEndCause::StoppedAtStopRequest
+    );
+    let expired = send_task_run(&fx, "plain_task").await;
+    end_waiting(&fx, expired, 5, 4, "DEADLINE_PASSED_BEFORE_ATTEMPT").await;
+    assert_eq!(
+        end_cause_of(&on, expired).await,
         TaskRunEndCause::Deadline(DeadlineCause::DeadlinePassedBeforeAttempt)
     );
 }
