@@ -17,6 +17,8 @@
 
 use std::num::NonZeroU32;
 
+use crate::worker::executor::protocol::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+
 use super::worker_profile::{
     ExecutorThreadCount, PoolConnectionCount, MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS,
 };
@@ -62,9 +64,19 @@ pub const PARENT_POOL_RESERVE: u32 = 2;
 pub const PARENT_POOL_MIN_CONNECTIONS: u32 =
     PARENT_POOL_CLAIM_CONNECTIONS + FINALIZE_BATCH_FLUSHERS + PARENT_POOL_RESERVE;
 
+/// The connections of the parent pool that the attempt calls relayed from
+/// the children use at once: the most attempt calls of a worker in flight.
+/// More calls wait in turn.
+pub const PARENT_POOL_RELAY_CONNECTIONS: u32 = ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER as u32;
+
 /// The fewest connections of a parent pool size derived from the seats of
-/// the worker: the minimum of an explicit size.
-pub const PARENT_POOL_CONNECTIONS_FLOOR: u32 = PARENT_POOL_MIN_CONNECTIONS;
+/// the worker: [`PARENT_POOL_MIN_CONNECTIONS`] for the needs of the worker
+/// process, and [`PARENT_POOL_RELAY_CONNECTIONS`] for the relayed attempt
+/// calls. An explicit size is refused only below
+/// [`PARENT_POOL_MIN_CONNECTIONS`]: a smaller pool than the floor queues
+/// relayed calls and fails none.
+pub const PARENT_POOL_CONNECTIONS_FLOOR: u32 =
+    PARENT_POOL_MIN_CONNECTIONS + PARENT_POOL_RELAY_CONNECTIONS;
 
 /// Seats of the worker per connection of a derived parent pool size.
 pub const PARENT_SEATS_PER_POOL_CONNECTION: u32 = 10;
@@ -257,7 +269,7 @@ mod tests {
     /// and `::test_a_profile_with_no_children_resolves_to_the_floor`.
     #[test]
     fn the_parent_pool_follows_every_seat_of_the_worker() {
-        for (count, connections) in [(0, 5), (1, 5), (50, 5), (51, 6), (200, 20), (1000, 20)] {
+        for (count, connections) in [(0, 13), (1, 13), (130, 13), (131, 14), (200, 20), (1000, 20)] {
             assert_eq!(
                 parent_pool_connections(count).get(),
                 connections,
@@ -265,7 +277,11 @@ mod tests {
             );
         }
         assert_eq!(PARENT_POOL_MIN_CONNECTIONS, 5);
-        assert_eq!(PARENT_POOL_CONNECTIONS_FLOOR, PARENT_POOL_MIN_CONNECTIONS);
+        assert_eq!(PARENT_POOL_RELAY_CONNECTIONS, 8);
+        assert_eq!(
+            PARENT_POOL_CONNECTIONS_FLOOR,
+            PARENT_POOL_MIN_CONNECTIONS + PARENT_POOL_RELAY_CONNECTIONS,
+        );
     }
 
     #[test]
