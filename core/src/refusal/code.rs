@@ -413,6 +413,10 @@ impl From<TransientCode> for RefusalCode {
 
 impl From<DeployCode> for RefusalCode {
     /// The code of `code` in the flat catalog. Pure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table with one arm for each member of the deploy catalog"
+    )]
     fn from(code: DeployCode) -> Self {
         match code {
             DeployCode::DatabaseServerDiskFull => Self::DatabaseServerDiskFull,

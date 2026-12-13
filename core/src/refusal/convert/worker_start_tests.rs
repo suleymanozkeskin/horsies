@@ -91,10 +91,10 @@ fn a_setting_that_the_check_passes_and_the_start_refuses_is_a_defect() {
 
 /// The deploy code of a refused start.
 fn deploy_code_of(refused: WorkerStartRefused) -> DeployCode {
-    match kind_of(refused) {
-        RefusalKind::Deploy(code) => code,
-        other => panic!("a deploy error was expected, not {other:?}"),
-    }
+    let RefusalKind::Deploy(code) = kind_of(refused) else {
+        panic!("a deploy error was expected");
+    };
+    code
 }
 
 fn registry(error: RegistrationError) -> WorkerStartRefused {
@@ -213,6 +213,16 @@ fn each_registry_refusal_of_the_declarations_has_its_own_deploy_code() {
             RegistrationError::DatabaseStepTaskWithRunLimit { task_name: task() },
             DeployCode::DatabaseStepTaskWithRunLimit,
         ),
+    ];
+    for (error, expected) in cases {
+        assert_eq!(deploy_code_of(registry(error)), expected);
+    }
+}
+
+#[test]
+fn each_registry_refusal_of_a_task_or_schedule_declaration_has_its_own_deploy_code() {
+    let task = || "t".to_owned();
+    let cases = [
         (
             RegistrationError::EndHookTargetNotQueuedTask { task_name: task() },
             DeployCode::EndHookTargetNotQueuedTask,

@@ -70,7 +70,7 @@ fn assert_deploy(refused: &Refusal, code: DeployCode) {
 
 /// The refusal of a worker whose manifest lists `queues` as its custom
 /// queues.
-async fn serve_refused_for_queues(queues: Value) -> Refusal {
+async fn serve_refused_for_queues(queues: &Value) -> Refusal {
     let database = TestDatabase::create().await;
     let refused = serve_refused_on(
         small_config(database.url()),
@@ -84,19 +84,19 @@ async fn serve_refused_for_queues(queues: Value) -> Refusal {
     refused
 }
 
-fn queue(name: &str, max_concurrency: Value) -> Value {
+fn queue(name: &str, max_concurrency: &Value) -> Value {
     json!({"name": name, "priority": 50, "max_concurrency": max_concurrency})
 }
 
 #[tokio::test]
 async fn a_worker_with_an_empty_list_of_custom_queues_is_refused_with_workers_serves_no_queue() {
-    let refused = serve_refused_for_queues(json!([])).await;
+    let refused = serve_refused_for_queues(&json!([])).await;
     assert_deploy(&refused, DeployCode::WorkerServesNoQueue);
 }
 
 #[tokio::test]
 async fn a_custom_queue_with_an_empty_name_is_refused_with_its_own_code() {
-    let refused = serve_refused_for_queues(json!([queue("", json!({"kind": "NO_LIMIT"}))])).await;
+    let refused = serve_refused_for_queues(&json!([queue("", &json!({"kind": "NO_LIMIT"}))])).await;
     assert_deploy(&refused, DeployCode::ServedQueueNameEmpty);
 }
 
@@ -104,15 +104,15 @@ async fn a_custom_queue_with_an_empty_name_is_refused_with_its_own_code() {
 async fn a_custom_queue_with_a_name_above_the_registry_bound_is_refused_with_its_own_code() {
     let long = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
     let refused =
-        serve_refused_for_queues(json!([queue(&long, json!({"kind": "NO_LIMIT"}))])).await;
+        serve_refused_for_queues(&json!([queue(&long, &json!({"kind": "NO_LIMIT"}))])).await;
     assert_deploy(&refused, DeployCode::ServedQueueNameTooLong);
 }
 
 #[tokio::test]
 async fn a_custom_queue_with_a_cap_of_zero_is_refused_with_its_own_code() {
-    let refused = serve_refused_for_queues(json!([queue(
+    let refused = serve_refused_for_queues(&json!([queue(
         "capped",
-        json!({"kind": "TASKS", "tasks": 0})
+        &json!({"kind": "TASKS", "tasks": 0})
     )]))
     .await;
     assert_deploy(&refused, DeployCode::ServedQueueCapOfZero);
