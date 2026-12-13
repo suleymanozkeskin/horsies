@@ -32,7 +32,7 @@ use crate::operations::wire::families::sends::answers::{
 };
 use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::refusal::{TaskRunId, WorkflowRunId};
-use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
+use crate::workflow_engine::signals::{SentSignalRef, SignalDelivery, SignalSendAnswer};
 use crate::{wire_answer, wire_union};
 
 wire_union!(KeyedTaskRunRead, "kind", {
@@ -179,12 +179,14 @@ wire_union!(AppliedCommandOutcome, "kind", {
         receiver: WorkflowRunLocation = *receiver,
         answer: SignalSendAnswer = *answer,
     },
-    AppliedCommandOutcome::RunStartedWithSignal { run, signal_seq, delivery, buffered } =>
-        "run_started_with_signal" {
+    AppliedCommandOutcome::RunStartedWithSignal {
+        run, signal_seq, delivery, buffered, dedup_digest,
+    } => "run_started_with_signal" {
         run: WorkflowRunLocation = *run,
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
         buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
+        sent: SentSignalRef = SentSignalRef { receiver: *run, dedup_digest: *dedup_digest },
     },
     AppliedCommandOutcome::SignaledOpenRun { run, answer } => "signaled_open_run" {
         run: WorkflowRunLocation = *run,

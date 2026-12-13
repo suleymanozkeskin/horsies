@@ -16,7 +16,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::broker::output_chunks::{OutputChunkData, ReadOutputChunksRequest};
+use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, ReadOutputChunksRequest};
 use crate::broker::published_values::resolve_task_value_name_id;
 use crate::broker::task_waits::{
     wait_task_run_end, wait_task_run_output, wait_task_run_published, TaskOutputWaitOutcome,
@@ -301,6 +301,25 @@ fn newest_attempt(detail: &TaskRunDetail) -> Option<i16> {
     }
 }
 
+/// The chunks of `rows` without the end marker, and the number of the end
+/// marker row when `rows` hold it: the output reached its bound there.
+fn split_end_marker(
+    rows: Vec<crate::broker::output_chunks::OutputChunkRow>,
+) -> (
+    Vec<crate::broker::output_chunks::OutputChunkRow>,
+    Option<i32>,
+) {
+    let mut end_marker = None;
+    let mut chunks = Vec::with_capacity(rows.len());
+    for row in rows {
+        match row.kind {
+            OutputChunkKind::EndMarker => end_marker = Some(row.seq),
+            OutputChunkKind::Chunk => chunks.push(row),
+        }
+    }
+    (chunks, end_marker)
+}
+
 /// Refuses a chunk whose value the key of the run erased.
 fn chunks_present(chunks: &[crate::broker::output_chunks::OutputChunkRow]) -> Result<(), Failure> {
     for chunk in chunks {
@@ -369,8 +388,10 @@ async fn wait_output_once(
             if chunks.is_empty() && attempt_ended {
                 return run_end_after_attempt(on, ctx, op).await;
             }
+            let (chunks, end_marker) = split_end_marker(chunks);
             Ok(OutputStep::Answered(OutputWaitAnswer::Chunks {
                 chunks,
+                end_marker,
                 has_more,
                 attempt_ended,
             }))

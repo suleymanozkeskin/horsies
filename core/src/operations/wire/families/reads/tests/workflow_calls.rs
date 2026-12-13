@@ -201,22 +201,21 @@ async fn a_history_page_crosses_the_events_of_the_run_in_order() {
     );
     let items = answer["items"].as_array().expect("a list");
     assert!(!items.is_empty(), "{answer}");
-    let positions: Vec<i64> = items
+    let times: Vec<i64> = items
         .iter()
         .map(|event| {
-            assert_eq!(event["workflow_run_id"], id_text(id));
-            assert!(event["kind"].is_string(), "{event}");
-            assert!(event["at"].is_i64(), "{event}");
-            event["seq"]
-                .as_str()
-                .expect("a decimal text")
-                .parse()
-                .expect("an integer")
+            let notice = event["notice"].as_array().expect("an event document");
+            assert!(notice[0].is_string(), "{event}");
+            assert!(event["step_kind"].is_null() || event["step_kind"].is_string());
+            event["at"].as_i64().expect("an instant in microseconds")
         })
         .collect();
-    assert!(
-        positions.windows(2).all(|pair| pair[0] < pair[1]),
-        "{positions:?}"
+    assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "{times:?}");
+    assert_eq!(
+        items[0]["notice"][1][1][0],
+        json!("Started"),
+        "the first event is the start: {}",
+        items[0]
     );
     assert_eq!(answer["next"], Value::Null);
     world.teardown().await;

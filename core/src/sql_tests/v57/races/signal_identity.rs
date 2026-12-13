@@ -101,7 +101,7 @@ async fn a_copy_of_a_request_that_waits_for_the_first_finds_its_own_row_and_answ
     assert!(
         matches!(
             copy,
-            Ok(SignalSendAnswer::AlreadyApplied { signal_seq, delivery: SignalDelivery::Buffered })
+            Ok(SignalSendAnswer::AlreadyApplied { signal_seq, delivery: SignalDelivery::Buffered, .. })
                 if signal_seq == first_seq
         ),
         "got {copy:?}"
@@ -132,7 +132,7 @@ async fn a_dedup_key_whose_first_request_rolls_back_is_taken_by_the_second_and_t
     };
     let repeat_a = send_signal(&h.pool, StatementLog::Off, None, None, &request_a).await;
     assert!(
-        matches!(repeat_a, Ok(SignalSendAnswer::Duplicate { signal_seq }) if signal_seq == seq_b),
+        matches!(repeat_a, Ok(SignalSendAnswer::Duplicate { signal_seq, .. }) if signal_seq == seq_b),
         "a request that did not apply is never answered as applied: {repeat_a:?}"
     );
     assert_eq!(signal_rows(&h, run).await, 1);
@@ -154,7 +154,7 @@ async fn a_second_sender_of_one_dedup_key_waits_and_answers_a_duplicate_of_the_f
     let (first_seq, second) =
         second_request_beside_a_held_first(&h, run, &sender_1, &sender_2, FirstEnds::Commits).await;
     assert!(
-        matches!(second, Ok(SignalSendAnswer::Duplicate { signal_seq }) if signal_seq == first_seq),
+        matches!(second, Ok(SignalSendAnswer::Duplicate { signal_seq, .. }) if signal_seq == first_seq),
         "got {second:?}"
     );
     assert_eq!(signal_rows(&h, run).await, 1);

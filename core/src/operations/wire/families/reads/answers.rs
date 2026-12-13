@@ -13,18 +13,20 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
+
 use crate::broker::output_chunks::OutputChunkRow;
-use crate::broker::workflow_reads::{
-    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowStepRecord,
-};
-use crate::catalog::{TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind, WorkflowStepRecord};
+use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM, PAGE_MAXIMUM};
 use crate::core::history::reads::detail::TaskRunEndRecord;
+use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::{
     EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedRead, ReplyAnswer,
     StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
     WorkflowWaitAnswer,
 };
+use crate::operations::wire::families::feed_ops::feed::NoticeDocument;
 use crate::operations::wire::scalars::{Int, Items};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
@@ -34,7 +36,7 @@ use crate::workflow_engine::signals::ReplyNotComingCause;
 use crate::{wire_answer, wire_union};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
-use super::codes::{unsigned, Code, UnsignedCount};
+use super::codes::{integer, unsigned, Code, StoredInteger, UnsignedCount};
 
 impl WireShape for PlainValue {
     const SHAPE: WireType = WireType::Slot {
@@ -118,16 +120,17 @@ wire_union!(ReplyAnswer, "kind", {
     },
     ReplyAnswer::NotComing { cause, receiver_end } => "not_coming" {
         cause: Code<ReplyNotComingCause> = Code(*cause),
-        receiver_end: Code<WorkflowRunState> = Code(*receiver_end),
+        receiver_end: Code<RunEndKind> = Code(*receiver_end),
     },
     ReplyAnswer::TimedOut { receiver_state } => "timed_out" {
-        receiver_state: Code<WorkflowRunState> = Code(*receiver_state),
+        receiver_state: Code<WorkflowRunStateCode> = Code(*receiver_state),
     },
 });
 
 wire_union!(OutputWaitAnswer, "kind", {
-    OutputWaitAnswer::Chunks { chunks, has_more, attempt_ended } => "chunks" {
+    OutputWaitAnswer::Chunks { chunks, end_marker, has_more, attempt_ended } => "chunks" {
         chunks: Items<OutputChunkRow, OUTPUT_READ_CHUNKS_MAXIMUM> = Items(chunks.clone()),
+        end_marker: Option<StoredInteger> = end_marker.map(integer),
         has_more: bool = *has_more,
         attempt_ended: bool = *attempt_ended,
     },
@@ -159,7 +162,13 @@ wire_answer!(Page<WorkflowStepRecord> {
     next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
 });
 
-wire_answer!(Page<WorkflowRunEventRecord> {
-    items: Items<WorkflowRunEventRecord, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
+wire_answer!(HistoryEventRead {
+    at: DateTime<Utc> = |event| event.at,
+    notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
+    step_kind: Option<Code<WorkflowStepKind>> = |event| event.step_kind.map(Code),
+});
+
+wire_answer!(Page<HistoryEventRead> {
+    items: Items<HistoryEventRead, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
 });

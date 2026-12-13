@@ -13,11 +13,12 @@ use std::sync::Arc;
 
 use super::support::{connect_app, refusal_of, run, ErasableCodec, NO_RUN};
 use super::workflow_world::{durable_turn, name_of, named, publishes_one, run_id, world, yields};
+use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::broker::workflow_reads::StepSelector;
 use crate::catalog::{InvalidCallCode, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::ValueCodec;
-use crate::operations::reads::paging::{cursor_at, ListKind};
+use crate::operations::reads::paging::{cursor_at, history_cursor_at, ListKind};
 use crate::operations::reads::*;
 use crate::refusal::{CallField, NameKind, NamedTarget, RefusalKind};
 
@@ -144,7 +145,11 @@ async fn a_steps_read_refuses_a_bad_size_a_cursor_of_another_list_and_an_unbuilt
     );
     let events = PageAsked {
         size: 1,
-        after: Some(cursor_at(ListKind::Events, 1)),
+        after: Some(history_cursor_at(HistoryPosition {
+            at_micros: 1,
+            source: HistorySource::StoredEvent,
+            id: 1,
+        })),
     };
     assert_eq!(
         refusal_of(&on, steps(events)).await,

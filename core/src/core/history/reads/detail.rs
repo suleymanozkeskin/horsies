@@ -6,10 +6,14 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::catalog::{AttemptEndedBy, LimitPlace, RunEndKind, TaskRunStateCode};
+use crate::broker::schedules::ScheduleFiredBy;
+use crate::catalog::{
+    AttemptEndedBy, ChildProcessExitKind, LimitPlace, RunEndKind, SeatEndCode, TaskRunStateCode,
+};
 use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::{DeadlineScope, InvocationKind, TaskRunOrigin};
+use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
 use crate::core::value_codec::ValueErased;
+use crate::feed::event::TaskRunEndCause;
 
 /// Why a by-id read found neither a live queue entry nor a stored task run row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
@@ -107,6 +111,55 @@ pub enum DecodedValue {
     Erased(ValueErased),
 }
 
+/// The idempotency key text of a run, after the value codec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunKeyText {
+    /// The plain key text.
+    Decoded(String),
+    /// The stored key existed, and the [`crate::ValueCodec`] reported key erasure.
+    Erased(ValueErased),
+}
+
+/// The queue of a task run. An inline step task and a database step task run
+/// inside a wake-up of their workflow run and have no queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunQueue {
+    /// A queued task run: the queue that serves its route.
+    Named(String),
+    /// A task run with no queue (invocation inline or database step).
+    NotQueued,
+}
+
+/// A queued task run whose route names no queue: the stored rows do not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a queued task run has no queue name")]
+pub struct QueuedRunWithoutQueue;
+
+impl RunQueue {
+    /// The queue of a run from its invocation and the queue name of its
+    /// route. An inline or database step task run has no route and no queue.
+    ///
+    /// Errors: [`QueuedRunWithoutQueue`] for a queued run with no queue name.
+    pub fn of(
+        invocation: InvocationKind,
+        queue_name: Option<String>,
+    ) -> Result<Self, QueuedRunWithoutQueue> {
+        match (invocation, queue_name) {
+            (_, Some(name)) => Ok(Self::Named(name)),
+            (InvocationKind::Inline | InvocationKind::DatabaseStep, None) => Ok(Self::NotQueued),
+            (InvocationKind::Queued, None) => Err(QueuedRunWithoutQueue),
+        }
+    }
+
+    /// The queue name, or `None` for a task run with no queue.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::NotQueued => None,
+        }
+    }
+}
+
 /// Immutable creation facts read from a `horsies_task_runs` partition leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRunRecord {
@@ -116,7 +169,7 @@ pub struct TaskRunRecord {
     pub task_name: String,
     pub route_id: Option<i32>,
     pub queue_id: Option<i16>,
-    pub queue_name: Option<String>,
+    pub queue: RunQueue,
     pub options_id: i32,
     pub run_limit_id: Option<i32>,
     pub limit_key_digest: Option<Uuid>,
@@ -130,13 +183,19 @@ pub struct TaskRunRecord {
     pub sent_by_workflow_run_id: Option<Uuid>,
     pub sent_by_step_seq: Option<i32>,
     pub schedule_name_id: Option<i32>,
-    pub fired_by: Option<i16>,
+    /// Origin schedule fire: the name of the schedule.
+    pub schedule_name: Option<String>,
+    /// Origin schedule fire: the fire time, the time part of the fixed fire id.
+    pub fire_time: Option<DateTime<Utc>>,
+    pub fired_by: Option<ScheduleFiredBy>,
     pub fire_command_id: Option<Uuid>,
     pub skipped_before: Option<i32>,
     pub rerun_of_task_run_id: Option<Uuid>,
     pub rerun_root_task_run_id: Option<Uuid>,
     pub request_digest: Option<Uuid>,
     pub key_digest: Option<Uuid>,
+    /// The idempotency key text, present exactly with `key_digest`.
+    pub idempotency_key: Option<RunKeyText>,
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub sent_at: DateTime<Utc>,
@@ -153,6 +212,13 @@ impl TaskRunRecord {
             Some(root) => root,
             None => self.task_run_id,
         }
+    }
+
+    /// The operation key of the run: the id of the first task run of its
+    /// operation chain, as text. Equal across the retries of the run and across
+    /// the reruns of its chain.
+    pub fn operation_key(&self) -> String {
+        self.chain_root_id().to_string()
     }
 }
 
@@ -172,7 +238,7 @@ pub struct LiveAttemptFacts {
     pub begun_at: Option<DateTime<Utc>>,
     pub lease_until: Option<DateTime<Utc>>,
     pub stop_requested_at: Option<DateTime<Utc>>,
-    pub stop_cause: Option<i16>,
+    pub stop_cause: Option<AttemptStopCause>,
     pub worker_id: Option<i32>,
     pub claim_generation: Option<i64>,
     pub limit_wait_seq: Option<i64>,
@@ -216,12 +282,14 @@ pub struct TaskRunEndRecord {
     pub claim_generation: Option<i64>,
     pub claimed_at: Option<DateTime<Utc>>,
     pub began_at: Option<DateTime<Utc>>,
-    pub ended_how: Option<i16>,
-    pub exit_kind: Option<i16>,
+    pub ended_how: Option<SeatEndCode>,
+    pub exit_kind: Option<ChildProcessExitKind>,
     pub exit_value: Option<i32>,
     pub error_code_id: Option<i32>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    /// Why the run ended, from its end kind and its stored error code.
+    pub cause: TaskRunEndCause,
     pub result: Option<DecodedValue>,
     pub error_data: Option<DecodedValue>,
 }
@@ -277,12 +345,15 @@ pub struct TaskRunAttemptEntry {
     pub ended_at: Option<DateTime<Utc>>,
     pub retry_due_at: Option<DateTime<Utc>>,
     pub ended_by: Option<AttemptEndedBy>,
-    pub ended_how: Option<i16>,
-    pub exit_kind: Option<i16>,
+    pub ended_how: Option<SeatEndCode>,
+    pub exit_kind: Option<ChildProcessExitKind>,
     pub exit_value: Option<i32>,
     pub error_code_id: Option<i32>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    /// Why the attempt ended: the cause of its stored error code. A live
+    /// attempt has none.
+    pub cause: TaskRunEndCause,
     pub error_data: Option<DecodedValue>,
 }
 

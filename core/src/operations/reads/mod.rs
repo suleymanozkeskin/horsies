@@ -36,6 +36,7 @@ pub mod attempts;
 mod context;
 mod convert;
 pub mod history;
+mod history_events;
 pub mod hooks;
 pub mod input;
 pub mod paging;

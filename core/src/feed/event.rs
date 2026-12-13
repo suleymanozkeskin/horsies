@@ -85,7 +85,7 @@ pub(crate) enum RunOrigin {
 /// The code of a declared error, as an event carries it. An event never
 /// carries the data of the error: the outcome of the run holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DeclaredErrorCode {
+pub struct DeclaredErrorCode {
     pub code: ErrorCodeText,
 }
 
@@ -102,7 +102,7 @@ impl DeclaredErrorCode {
 /// Why a task run ended, by the end kind. The declared error is its code
 /// only.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TaskRunEndCause {
+pub enum TaskRunEndCause {
     /// The run completed: no cause.
     NoCause,
     BuiltIn(BuiltInCode),
@@ -138,7 +138,7 @@ pub(crate) enum WorkflowRunEndCause {
 
 /// The failure code of a superseded attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AttemptFailureCode {
+pub enum AttemptFailureCode {
     BuiltIn(BuiltInCode),
     DeclaredError(DeclaredErrorCode),
 }

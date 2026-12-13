@@ -57,7 +57,7 @@ use crate::broker::registries::{
     TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowForm,
 };
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
-use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
+use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::detail::DecodedValue;
 use crate::db::CorePool;
@@ -407,11 +407,7 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
     for run in [refused, holder] {
         let record = ended_run(&worker.pool, run).await;
         assert_eq!(record.outcome, RunEndKind::Failed, "{run}");
-        assert_eq!(
-            record.ended_how,
-            Some(SeatEndCode::SeatDefect.to_db_code()),
-            "{run}"
-        );
+        assert_eq!(record.ended_how, Some(SeatEndCode::SeatDefect), "{run}");
         assert_eq!(
             record.error_code.as_deref(),
             Some("ATTEMPT_LOST_SEAT_DEFECT"),
@@ -419,7 +415,7 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
         );
         assert_eq!(
             (record.exit_kind, record.exit_value),
-            (Some(1), Some(9)),
+            (Some(ChildProcessExitKind::OsSignal), Some(9)),
             "the exit facts of the kill: {run}"
         );
     }
@@ -495,11 +491,11 @@ async fn a_blocking_body_past_its_timeout_ends_only_at_the_kill_of_its_draining_
     let record = ended_run(&worker.pool, run).await;
     assert_eq!(record.outcome, RunEndKind::Failed);
     assert_eq!(record.error_code.as_deref(), Some("TASK_STUCK"));
+    assert_eq!(record.ended_how, Some(SeatEndCode::StuckChildKilled));
     assert_eq!(
-        record.ended_how,
-        Some(SeatEndCode::StuckChildKilled.to_db_code())
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::OsSignal), Some(9))
     );
-    assert_eq!((record.exit_kind, record.exit_value), (Some(1), Some(9)));
     let began = record.began_at.expect("the attempt began");
     let held = (record.ended_at - began)
         .to_std()
@@ -1474,11 +1470,11 @@ async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_tas
     ];
     for (record, seat_end, code) in expected {
         assert_eq!(record.outcome, RunEndKind::Failed, "{code}");
-        assert_eq!(record.ended_how, Some(seat_end.to_db_code()), "{code}");
+        assert_eq!(record.ended_how, Some(seat_end), "{code}");
         assert_eq!(record.error_code.as_deref(), Some(code));
         assert_eq!(
             (record.exit_kind, record.exit_value),
-            (Some(1), Some(9)),
+            (Some(ChildProcessExitKind::OsSignal), Some(9)),
             "{code}"
         );
         let began = record.began_at.expect("the attempt began");
@@ -1738,11 +1734,11 @@ async fn assert_replaced_at_the_drain_time(
     assert_eq!(neighbour_end.error_code.as_deref(), Some("NEIGHBOUR_STUCK"));
     assert_eq!(
         neighbour_end.ended_how,
-        Some(SeatEndCode::KilledAsNeighbourOfStuckOccupant.to_db_code())
+        Some(SeatEndCode::KilledAsNeighbourOfStuckOccupant)
     );
     assert_eq!(
         (neighbour_end.exit_kind, neighbour_end.exit_value),
-        (Some(1), Some(9))
+        (Some(ChildProcessExitKind::OsSignal), Some(9))
     );
 }
 
@@ -2484,7 +2480,7 @@ async fn a_wake_up_past_its_time_limit_at_a_draining_kill_is_recorded_with_seat_
     assert_eq!(neighbour_end.error_code.as_deref(), Some("TASK_STUCK"));
     assert_eq!(
         (neighbour_end.exit_kind, neighbour_end.exit_value),
-        (Some(1), Some(9))
+        (Some(ChildProcessExitKind::OsSignal), Some(9))
     );
     pool.close();
     let stopped = worker.stop().await;

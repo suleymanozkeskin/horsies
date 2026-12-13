@@ -31,7 +31,9 @@ use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, StoredWhat,
     TaskRunId, WorkflowRunId,
 };
-use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
+use crate::workflow_engine::signals::{
+    SentSignalRef, SignalDelivery, SignalOrStartAnswer, SignalSendAnswer,
+};
 use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };
@@ -381,30 +383,51 @@ unit_union!(SignalDelivery, {
     SignalDelivery::Buffered => "buffered",
 });
 
+/// The receiving run of a signal that a reply wait names, with the member
+/// names that the wait reads (`wait_reply.sent.receiver`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SentReceiver(pub(crate) crate::broker::workflow_reads::WorkflowRunLocation);
+
+wire_answer!(SentReceiver {
+    workflow_run_id: uuid::Uuid = |receiver| receiver.0.workflow_run_id,
+    retention_class_id: ClassId = |receiver| Int(i64::from(receiver.0.retention_class_id)),
+});
+
+// A signal as a reply wait names it (`wait_reply.sent`): the receiving run and
+// the dedup digest of the signal in it.
+wire_answer!(SentSignalRef {
+    receiver: SentReceiver = |sent| SentReceiver(sent.receiver),
+    dedup_digest: uuid::Uuid = |sent| sent.dedup_digest,
+});
+
 wire_union!(SignalSendAnswer, "kind", {
-    SignalSendAnswer::Accepted { signal_seq, delivery, buffered } => "accepted" {
+    SignalSendAnswer::Accepted { signal_seq, delivery, buffered, sent } => "accepted" {
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
         buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
+        sent: SentSignalRef = *sent,
     },
-    SignalSendAnswer::AlreadyApplied { signal_seq, delivery } => "already_applied" {
+    SignalSendAnswer::AlreadyApplied { signal_seq, delivery, sent } => "already_applied" {
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
+        sent: SentSignalRef = *sent,
     },
-    SignalSendAnswer::Duplicate { signal_seq } => "duplicate" {
+    SignalSendAnswer::Duplicate { signal_seq, sent } => "duplicate" {
         signal_seq: Int8 = Decimal(*signal_seq),
+        sent: SentSignalRef = *sent,
     },
 });
 
 wire_union!(SignalOrStartAnswer, "kind", {
     SignalOrStartAnswer::StartedWithSignal {
-        workflow_run_id, signal_seq, delivery, buffered, limit,
+        workflow_run_id, signal_seq, delivery, buffered, limit, sent,
     } => "started_with_signal" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
         buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
         limit: StartLimitDisposition = *limit,
+        sent: SentSignalRef = *sent,
     },
     SignalOrStartAnswer::SignaledOpenRun { workflow_run_id, retention_class_id, signal } =>
         "signaled_open_run" {

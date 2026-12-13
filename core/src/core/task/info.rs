@@ -123,6 +123,53 @@ impl InvocationKind {
     }
 }
 
+/// Why a live attempt was asked to stop (`horsies_attempt_queue.stop_cause`). Each
+/// variant is one of the stop causes of [`AttemptEndedBy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AttemptStopCause {
+    TaskRunCancel,
+    WorkflowRunEnding,
+    StoppedByWorkflowCode,
+    TaskRunCancelByRun,
+}
+
+impl AttemptStopCause {
+    pub const ALL: [Self; 4] = [
+        Self::TaskRunCancel,
+        Self::WorkflowRunEnding,
+        Self::StoppedByWorkflowCode,
+        Self::TaskRunCancelByRun,
+    ];
+
+    /// The stop cause of a stored `stop_cause` code. `None`: the code is no
+    /// stop cause of the stored list.
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match AttemptEndedBy::from_db_code(code) {
+            Some(AttemptEndedBy::TaskRunCancel) => Some(Self::TaskRunCancel),
+            Some(AttemptEndedBy::WorkflowRunEnding) => Some(Self::WorkflowRunEnding),
+            Some(AttemptEndedBy::StoppedByWorkflowCode) => Some(Self::StoppedByWorkflowCode),
+            Some(AttemptEndedBy::TaskRunCancelByRun) => Some(Self::TaskRunCancelByRun),
+            Some(
+                AttemptEndedBy::Worker
+                | AttemptEndedBy::Recovery
+                | AttemptEndedBy::DeadlineExpiry
+                | AttemptEndedBy::RefusedByRunLimit,
+            )
+            | None => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TaskRunCancel => "TASK_RUN_CANCEL",
+            Self::WorkflowRunEnding => "WORKFLOW_RUN_ENDING",
+            Self::StoppedByWorkflowCode => "STOPPED_BY_WORKFLOW_CODE",
+            Self::TaskRunCancelByRun => "TASK_RUN_CANCEL_BY_RUN",
+        }
+    }
+}
+
 /// Terminal task-run facts matching `horsies_task_run_ends` in the 0.9.0 schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskEndFacts {

@@ -88,7 +88,7 @@ async fn remote_drain_triggers_graceful_stop() {
     assert_eq!(record.outcome, RunEndKind::Failed);
     assert_eq!(
         record.ended_how,
-        Some(SeatEndCode::WorkerShutdownDrainBound.to_db_code()),
+        Some(SeatEndCode::WorkerShutdownDrainBound),
         "seat end 7"
     );
     let pid = std::fs::read_to_string(&pid_file)

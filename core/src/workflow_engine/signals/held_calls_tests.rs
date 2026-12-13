@@ -285,7 +285,12 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
     let h = held_fixture().await;
     let run = h.start_graph("dur.sig", 1, b"{}").await;
     let direct = request(&h, run, "dur.sig", "approval", b"1");
-    let Ok(SignalSendAnswer::Accepted { signal_seq, .. }) = send(&h, direct.clone()).await else {
+    let Ok(SignalSendAnswer::Accepted {
+        signal_seq,
+        sent: direct_sent,
+        ..
+    }) = send(&h, direct.clone()).await
+    else {
         panic!("the direct signal is accepted");
     };
     let repeat = hold_signal(&h, None, &prepared(direct)).await;
@@ -295,6 +300,7 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
     };
     let Ok(SignalSendAnswer::Accepted {
         signal_seq: keyed_seq,
+        sent: keyed_sent,
         ..
     }) = send(&h, keyed(b"2")).await
     else {
@@ -313,13 +319,15 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
         answer_of(&h, &repeat).await,
         sent(SignalSendAnswer::AlreadyApplied {
             signal_seq,
-            delivery: SignalDelivery::Buffered
+            delivery: SignalDelivery::Buffered,
+            sent: direct_sent,
         })
     );
     assert_eq!(
         answer_of(&h, &duplicate).await,
         sent(SignalSendAnswer::Duplicate {
-            signal_seq: keyed_seq
+            signal_seq: keyed_seq,
+            sent: keyed_sent,
         })
     );
     let signals =

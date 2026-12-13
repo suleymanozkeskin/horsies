@@ -30,7 +30,7 @@ use super::tests::{
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::TaskOptionsSpec;
-use crate::catalog::RunEndKind;
+use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX;
 use crate::worker::executor::slots::scripted::{
@@ -106,12 +106,19 @@ async fn a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child()
     let record = ended_run(&pool, task_run_id).await;
     pool.close();
     assert_eq!(record.outcome, RunEndKind::Failed);
-    assert_eq!(record.ended_how, Some(8), "crashed alone in a fresh child");
+    assert_eq!(
+        record.ended_how,
+        Some(SeatEndCode::CrashedAloneInFreshChildProcess),
+        "crashed alone in a fresh child"
+    );
     assert_eq!(
         record.error_code.as_deref(),
         Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS")
     );
-    assert_eq!((record.exit_kind, record.exit_value), (Some(1), Some(9)));
+    assert_eq!(
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::OsSignal), Some(9))
+    );
     let message = record
         .error_message
         .expect("the end has the loss as its message");

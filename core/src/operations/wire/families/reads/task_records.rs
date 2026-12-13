@@ -22,20 +22,25 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
-use crate::catalog::{AttemptEndedBy, LimitPlace, RunEndKind, TaskRunStateCode};
+use crate::broker::schedules::ScheduleFiredBy;
+use crate::catalog::{
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, LimitPlace,
+    RunEndKind, SeatEndCode, TaskRunStateCode,
+};
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
-    OUTPUT_CHUNK_BYTES_MAXIMUM, QUEUE_NAME_MAX_BYTES,
+    KEY_TEXT_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
 use crate::core::history::reads::detail::{
-    DecodedValue, LiveAttemptFacts, TaskAttemptEntryStatus, TaskRunAttemptEntry, TaskRunDetail,
-    TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+    DecodedValue, LiveAttemptFacts, RunKeyText, RunQueue, TaskAttemptEntryStatus,
+    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
 use crate::core::history::reads::result::TaskAttemptsRead;
 use crate::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
-use crate::core::task::info::{InvocationKind, TaskRunOrigin};
+use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
 use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
 use crate::operations::wire::scalars::{Items, RawBytes, Text, UserJson};
 use crate::{wire_answer, wire_union};
 
@@ -49,6 +54,9 @@ type QueueNameText = Text<QUEUE_NAME_MAX_BYTES>;
 pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
 /// The message of an error.
 pub type ErrorMessageText = Text<ERROR_MESSAGE_MAXIMUM>;
+
+/// The bytes of an operation key: a hyphenated uuid.
+const OPERATION_KEY_BYTES: usize = 36;
 
 /// The most attempts of a task run.
 const ATTEMPTS_MAXIMUM: usize = MAX_TASK_ATTEMPTS as usize;
@@ -72,10 +80,57 @@ wire_union!(DecodedValue, "kind", {
     },
 });
 
+wire_union!(RunKeyText, "kind", {
+    RunKeyText::Decoded(text) => "decoded" {
+        text: Text<KEY_TEXT_PLAIN_MAXIMUM> = Text(text.clone()),
+    },
+    RunKeyText::Erased(erased) => "erased" {
+        erased: ValueErased = *erased,
+    },
+});
+
+wire_union!(RunQueue, "kind", {
+    RunQueue::Named(name) => "named" {
+        name: QueueNameText = text(name),
+    },
+    RunQueue::NotQueued => "not_queued" {},
+});
+
+wire_answer!(DeclaredErrorCode {
+    code: ErrorCodeText = |declared| text(declared.code.as_str()),
+});
+
+wire_union!(TaskRunEndCause, "kind", {
+    TaskRunEndCause::NoCause => "no_cause" {},
+    TaskRunEndCause::BuiltIn(code) => "built_in" {
+        code: Code<BuiltInCode> = Code(*code),
+    },
+    TaskRunEndCause::Cancel(cause) => "cancel" {
+        cause: Code<CancelCause> = Code(*cause),
+    },
+    TaskRunEndCause::StoppedAtStopRequest => "stopped_at_stop_request" {},
+    TaskRunEndCause::Deadline(cause) => "deadline" {
+        cause: Code<DeadlineCause> = Code(*cause),
+    },
+    TaskRunEndCause::DeclaredError(declared) => "declared_error" {
+        error: DeclaredErrorCode = declared.clone(),
+    },
+});
+
+/// The built-in code of an attempt's seat end (`ended_how` of the v9 attempt
+/// facts). A body that ended, and a stop that the body saw, have none.
+fn attempt_ended_how(seat_end: Option<SeatEndCode>) -> Option<Code<BuiltInCode>> {
+    seat_end
+        .and_then(SeatEndCode::attempt_built_in_code)
+        .map(Code)
+}
+
 wire_answer!(TaskRunRecord {
     task_run_id: Uuid = |run| run.task_run_id,
     task_name: DefinitionNameText = |run| text(&run.task_name),
-    queue_name: Option<QueueNameText> = |run| run.queue_name.as_deref().map(text),
+    queue: RunQueue = |run| run.queue.clone(),
+    operation_key: Text<OPERATION_KEY_BYTES> = |run| Text(run.operation_key()),
+    idempotency_key: Option<RunKeyText> = |run| run.idempotency_key.clone(),
     priority: StoredSmallint = |run| smallint(run.priority),
     max_attempts: StoredSmallint = |run| smallint(run.max_attempts),
     origin: Code<TaskRunOrigin> = |run| Code(run.origin),
@@ -85,7 +140,9 @@ wire_answer!(TaskRunRecord {
     hook_index: Option<StoredSmallint> = |run| run.hook_index.map(smallint),
     sent_by_workflow_run_id: Option<Uuid> = |run| run.sent_by_workflow_run_id,
     sent_by_step_seq: Option<StoredInteger> = |run| run.sent_by_step_seq.map(integer),
-    fired_by: Option<StoredSmallint> = |run| run.fired_by.map(smallint),
+    schedule_name: Option<DefinitionNameText> = |run| run.schedule_name.as_deref().map(text),
+    fire_time: Option<DateTime<Utc>> = |run| run.fire_time,
+    fired_by: Option<Code<ScheduleFiredBy>> = |run| run.fired_by.map(Code),
     fire_command_id: Option<Uuid> = |run| run.fire_command_id,
     skipped_before: Option<StoredInteger> = |run| run.skipped_before.map(integer),
     rerun_of_task_run_id: Option<Uuid> = |run| run.rerun_of_task_run_id,
@@ -111,7 +168,7 @@ wire_answer!(LiveAttemptFacts {
     begun_at: Option<DateTime<Utc>> = |live| live.begun_at,
     lease_until: Option<DateTime<Utc>> = |live| live.lease_until,
     stop_requested_at: Option<DateTime<Utc>> = |live| live.stop_requested_at,
-    stop_cause: Option<StoredSmallint> = |live| live.stop_cause.map(smallint),
+    stop_cause: Option<Code<AttemptStopCause>> = |live| live.stop_cause.map(Code),
     worker_id: Option<StoredInteger> = |live| live.worker_id.map(integer),
     deadline: Option<DateTime<Utc>> = |live| live.deadline,
 });
@@ -127,9 +184,10 @@ wire_answer!(TaskRunEndRecord {
     worker_id: Option<StoredInteger> = |end| end.worker_id.map(integer),
     claimed_at: Option<DateTime<Utc>> = |end| end.claimed_at,
     began_at: Option<DateTime<Utc>> = |end| end.began_at,
-    ended_how: Option<StoredSmallint> = |end| end.ended_how.map(smallint),
-    exit_kind: Option<StoredSmallint> = |end| end.exit_kind.map(smallint),
+    ended_how: Option<Code<BuiltInCode>> = |end| attempt_ended_how(end.ended_how),
+    exit_kind: Option<Code<ChildProcessExitKind>> = |end| end.exit_kind.map(Code),
     exit_value: Option<StoredInteger> = |end| end.exit_value.map(integer),
+    cause: TaskRunEndCause = |end| end.cause.clone(),
     error_code: Option<ErrorCodeText> = |end| end.error_code.as_deref().map(text),
     error_message: Option<ErrorMessageText> = |end| end.error_message.as_deref().map(text),
     result: Option<DecodedValue> = |end| end.result.clone(),
@@ -170,9 +228,10 @@ wire_answer!(TaskRunAttemptEntry {
     ended_at: Option<DateTime<Utc>> = |entry| entry.ended_at,
     retry_due_at: Option<DateTime<Utc>> = |entry| entry.retry_due_at,
     ended_by: Option<Code<AttemptEndedBy>> = |entry| entry.ended_by.map(Code),
-    ended_how: Option<StoredSmallint> = |entry| entry.ended_how.map(smallint),
-    exit_kind: Option<StoredSmallint> = |entry| entry.exit_kind.map(smallint),
+    ended_how: Option<Code<BuiltInCode>> = |entry| attempt_ended_how(entry.ended_how),
+    exit_kind: Option<Code<ChildProcessExitKind>> = |entry| entry.exit_kind.map(Code),
     exit_value: Option<StoredInteger> = |entry| entry.exit_value.map(integer),
+    cause: TaskRunEndCause = |entry| entry.cause.clone(),
     error_code: Option<ErrorCodeText> = |entry| entry.error_code.as_deref().map(text),
     error_message: Option<ErrorMessageText> = |entry| entry.error_message.as_deref().map(text),
     error_data: Option<DecodedValue> = |entry| entry.error_data.clone(),

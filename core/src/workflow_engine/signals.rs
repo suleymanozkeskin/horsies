@@ -212,6 +212,14 @@ impl PreparedSignal {
     pub fn dedup_digest(&self) -> Uuid {
         self.dedup_digest
     }
+
+    /// The signal as a reply wait names it.
+    pub fn sent_ref(&self) -> SentSignalRef {
+        SentSignalRef {
+            receiver: self.target,
+            dedup_digest: self.dedup_digest,
+        }
+    }
 }
 
 /// A signal request that the client boundary refuses before any database work.
@@ -370,14 +378,32 @@ pub enum SignalSendAnswer {
         signal_seq: i64,
         delivery: SignalDelivery,
         buffered: u32,
+        /// The signal as a reply wait names it.
+        sent: SentSignalRef,
     },
     /// A repeat of this request found its own row: the first answer.
     AlreadyApplied {
         signal_seq: i64,
         delivery: SignalDelivery,
+        sent: SentSignalRef,
     },
     /// Another request with this dedup key, name, match key and payload was accepted first.
-    Duplicate { signal_seq: i64 },
+    Duplicate {
+        signal_seq: i64,
+        sent: SentSignalRef,
+    },
+}
+
+impl SignalSendAnswer {
+    /// The signal as a reply wait names it: the receiving run with its
+    /// retention class, and the identity of the signal in it.
+    pub const fn sent(&self) -> SentSignalRef {
+        match self {
+            Self::Accepted { sent, .. }
+            | Self::AlreadyApplied { sent, .. }
+            | Self::Duplicate { sent, .. } => *sent,
+        }
+    }
 }
 
 /// A signal send that the run refuses; nothing is written.
@@ -444,6 +470,7 @@ pub(crate) fn classify_found_signal(
         return Ok(SignalSendAnswer::AlreadyApplied {
             signal_seq: stored.signal_seq,
             delivery: stored.delivery,
+            sent: prepared.sent_ref(),
         });
     }
     let same_request_shape = Some(stored.signal_name_id) == signal_name_id
@@ -452,6 +479,7 @@ pub(crate) fn classify_found_signal(
     if same_request_shape {
         Ok(SignalSendAnswer::Duplicate {
             signal_seq: stored.signal_seq,
+            sent: prepared.sent_ref(),
         })
     } else {
         Err(SignalRefusal::DedupKeyConflict {
@@ -492,6 +520,7 @@ pub async fn send_signal(
                 signal_seq: written.signal_seq,
                 delivery: written.delivery,
                 buffered: written.buffered,
+                sent: prepared.sent_ref(),
             });
         }
         SignalApplyOutcome::DedupRowFound {

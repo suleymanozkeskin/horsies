@@ -22,7 +22,7 @@ use super::workflow_world::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
-use crate::catalog::{InvalidCallCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::catalog::{InvalidCallCode, RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
 use crate::refusal::{CallField, DefectCause, NameKind, RefusalKind, WorkflowRunId};
@@ -468,7 +468,7 @@ async fn a_reply_wait_times_out_while_the_receiver_is_open_and_refuses_a_zero_wa
         .await
         .expect("the wait"),
         ReplyAnswer::TimedOut {
-            receiver_state: WorkflowRunState::Active
+            receiver_state: WorkflowRunStateCode::Active
         }
     );
     assert_eq!(
@@ -524,7 +524,7 @@ async fn a_reply_wait_wakes_at_the_run_done_notice_of_the_receiver_and_answers_n
         answer.expect("the wait"),
         ReplyAnswer::NotComing {
             cause: ReplyNotComingCause::SignalNotConsumed,
-            receiver_end: WorkflowRunState::Completed,
+            receiver_end: RunEndKind::Completed,
         }
     );
     h.teardown().await;

@@ -22,7 +22,8 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{
-    StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepRecord,
+    StepFailureCode, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome,
+    WorkflowStepRecord,
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, WorkflowSpecConfig};
@@ -88,8 +89,19 @@ pub(crate) async fn step_of(h: &GraphTestHarness, run: Uuid, node_id: &str) -> W
 pub(crate) fn failed_code(step: &WorkflowStepRecord) -> Option<&str> {
     match &step.outcome {
         Some(WorkflowStepOutcomeRead::Failed { code, .. }) => Some(code.as_str()),
-        Some(WorkflowStepOutcomeRead::Succeeded { .. })
-        | Some(WorkflowStepOutcomeRead::SignalConsumed { .. })
+        Some(WorkflowStepOutcomeRead::SystemFailure { code, .. }) => Some(match code {
+            StepFailureCode::BuiltIn(built_in) => built_in.as_str(),
+            StepFailureCode::Workflow(cause) => cause.as_str(),
+        }),
+        Some(
+            WorkflowStepOutcomeRead::Succeeded { .. }
+            | WorkflowStepOutcomeRead::SignalConsumed { .. }
+            | WorkflowStepOutcomeRead::Cancelled { .. }
+            | WorkflowStepOutcomeRead::DeadlinePassed { .. }
+            | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
+            | WorkflowStepOutcomeRead::NodeSkipped { .. }
+            | WorkflowStepOutcomeRead::ChildStepReleased { .. },
+        )
         | None => None,
     }
 }

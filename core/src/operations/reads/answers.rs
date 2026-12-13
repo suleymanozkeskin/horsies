@@ -14,14 +14,15 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
+
 use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::repeat::PageCursorText;
-use crate::broker::workflow_reads::{
-    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowStepRecord,
-};
+use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind, WorkflowStepRecord};
 use crate::broker::workflow_waits::ChangeToken;
-use crate::catalog::{TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::history::reads::TaskRunEndRecord;
+use crate::events::FeedNotice;
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
 
@@ -128,7 +129,11 @@ pub enum WorkflowPublishedWaitAnswer {
 pub enum OutputWaitAnswer {
     /// The chunks after the position that the call gave, in order.
     Chunks {
+        /// The chunks only, in order: the end marker is not one of them.
         chunks: Vec<OutputChunkRow>,
+        /// The number of the end marker row when the output reached its bound
+        /// within these rows.
+        end_marker: Option<i32>,
         has_more: bool,
         attempt_ended: bool,
     },
@@ -145,11 +150,11 @@ pub enum ReplyAnswer {
     /// The receiver ended and no reply can come.
     NotComing {
         cause: ReplyNotComingCause,
-        receiver_end: WorkflowRunState,
+        receiver_end: RunEndKind,
     },
     /// The bound passed; the receiver was in this state at the last read.
     TimedOut {
-        receiver_state: WorkflowRunState,
+        receiver_state: WorkflowRunStateCode,
     },
 }
 
@@ -173,5 +178,16 @@ pub struct Page<T> {
 /// A page of the steps of a workflow run.
 pub type StepsPage = Page<WorkflowStepRecord>;
 
-/// A page of the events of a workflow run.
-pub type HistoryPage = Page<WorkflowRunEventRecord>;
+/// One event of the history of a workflow run: when it happened, the event as
+/// the event contract states it, and for a step that a run recorded, the kind
+/// of the step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEventRead {
+    pub at: DateTime<Utc>,
+    pub notice: FeedNotice,
+    /// The kind of the step of a step record event; none for every other event.
+    pub step_kind: Option<WorkflowStepKind>,
+}
+
+/// A page of the history of a workflow run.
+pub type HistoryPage = Page<HistoryEventRead>;

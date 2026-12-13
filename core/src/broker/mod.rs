@@ -52,6 +52,7 @@ pub(crate) mod value_tree_root;
 pub mod wait_limit;
 #[cfg(test)]
 mod worker_state_read_tests;
+pub mod workflow_history;
 pub mod workflow_operations;
 pub mod workflow_reads;
 pub mod workflow_start;

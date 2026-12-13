@@ -23,7 +23,7 @@ use super::{
 use crate::broker::repeat::BinaryReader;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::COMMAND_ANSWER_DETAIL_MAXIMUM;
-use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
+use crate::workflow_engine::signals::{SentSignalRef, SignalDelivery, SignalSendAnswer};
 
 pub(super) const ANSWER_TAG_SIGNAL_SENT: u8 = 9;
 pub(super) const ANSWER_TAG_RUN_STARTED_WITH_SIGNAL: u8 = 10;
@@ -110,12 +110,15 @@ fn read_delivery(reader: &mut BinaryReader<'_>) -> Result<SignalDelivery, Outbox
         .ok_or_else(|| corrupt(format!("unknown signal delivery code {code}")))
 }
 
+/// Writes the answer of a signal send: its tag, its facts, then the dedup
+/// digest of the signal. The receiver is stored before the answer.
 fn write_send_answer(buf: &mut Vec<u8>, answer: &SignalSendAnswer) {
     match answer {
         SignalSendAnswer::Accepted {
             signal_seq,
             delivery,
             buffered,
+            ..
         } => {
             buf.push(SEND_ANSWER_ACCEPTED);
             buf.extend_from_slice(&signal_seq.to_be_bytes());
@@ -125,34 +128,63 @@ fn write_send_answer(buf: &mut Vec<u8>, answer: &SignalSendAnswer) {
         SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery,
+            ..
         } => {
             buf.push(SEND_ANSWER_ALREADY_APPLIED);
             buf.extend_from_slice(&signal_seq.to_be_bytes());
             buf.extend_from_slice(&delivery.to_db_code().to_be_bytes());
         }
-        SignalSendAnswer::Duplicate { signal_seq } => {
+        SignalSendAnswer::Duplicate { signal_seq, .. } => {
             buf.push(SEND_ANSWER_DUPLICATE);
             buf.extend_from_slice(&signal_seq.to_be_bytes());
         }
     }
+    buf.extend_from_slice(answer.sent().dedup_digest.as_bytes());
 }
 
-fn read_send_answer(reader: &mut BinaryReader<'_>) -> Result<SignalSendAnswer, OutboxError> {
+/// Reads the dedup digest of a signal that `receiver` took.
+fn read_sent(
+    reader: &mut BinaryReader<'_>,
+    receiver: WorkflowRunLocation,
+) -> Result<SentSignalRef, OutboxError> {
+    Ok(SentSignalRef {
+        receiver,
+        dedup_digest: read_uuid_detail(reader)?,
+    })
+}
+
+/// Reads the answer of a signal send that `receiver` took.
+fn read_send_answer(
+    reader: &mut BinaryReader<'_>,
+    receiver: WorkflowRunLocation,
+) -> Result<SignalSendAnswer, OutboxError> {
     let tag = read_u8_detail(reader)?;
     let signal_seq = read_i64_detail(reader)?;
-    Ok(match tag {
-        SEND_ANSWER_ACCEPTED => SignalSendAnswer::Accepted {
+    match tag {
+        SEND_ANSWER_ACCEPTED => {
+            let delivery = read_delivery(reader)?;
+            let buffered = read_u32_detail(reader)?;
+            Ok(SignalSendAnswer::Accepted {
+                signal_seq,
+                delivery,
+                buffered,
+                sent: read_sent(reader, receiver)?,
+            })
+        }
+        SEND_ANSWER_ALREADY_APPLIED => {
+            let delivery = read_delivery(reader)?;
+            Ok(SignalSendAnswer::AlreadyApplied {
+                signal_seq,
+                delivery,
+                sent: read_sent(reader, receiver)?,
+            })
+        }
+        SEND_ANSWER_DUPLICATE => Ok(SignalSendAnswer::Duplicate {
             signal_seq,
-            delivery: read_delivery(reader)?,
-            buffered: read_u32_detail(reader)?,
-        },
-        SEND_ANSWER_ALREADY_APPLIED => SignalSendAnswer::AlreadyApplied {
-            signal_seq,
-            delivery: read_delivery(reader)?,
-        },
-        SEND_ANSWER_DUPLICATE => SignalSendAnswer::Duplicate { signal_seq },
-        other => return Err(corrupt(format!("unknown signal send answer tag {other}"))),
-    })
+            sent: read_sent(reader, receiver)?,
+        }),
+        other => Err(corrupt(format!("unknown signal send answer tag {other}"))),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -176,12 +208,14 @@ pub(crate) fn encode_run_started_with_signal_answer(
     signal_seq: i64,
     delivery: SignalDelivery,
     buffered: u32,
+    dedup_digest: Uuid,
 ) -> Result<(CallerCommandAnswerCode, Vec<u8>), OutboxError> {
     let mut buf = vec![ANSWER_DETAIL_VERSION, ANSWER_TAG_RUN_STARTED_WITH_SIGNAL];
     write_location(&mut buf, run);
     buf.extend_from_slice(&signal_seq.to_be_bytes());
     buf.extend_from_slice(&delivery.to_db_code().to_be_bytes());
     buf.extend_from_slice(&buffered.to_be_bytes());
+    buf.extend_from_slice(dedup_digest.as_bytes());
     bounded(CallerCommandAnswerCode::Applied, buf)
 }
 
@@ -200,10 +234,11 @@ pub(crate) fn encode_signaled_open_run_answer(
 pub(super) fn read_signal_sent(
     reader: &mut BinaryReader<'_>,
 ) -> Result<CallAnswerOutcome, OutboxError> {
+    let receiver = read_location(reader)?;
     Ok(CallAnswerOutcome::Applied(
         AppliedCommandOutcome::SignalSent {
-            receiver: read_location(reader)?,
-            answer: read_send_answer(reader)?,
+            receiver,
+            answer: read_send_answer(reader, receiver)?,
         },
     ))
 }
@@ -218,6 +253,7 @@ pub(super) fn read_run_started_with_signal(
             signal_seq: read_i64_detail(reader)?,
             delivery: read_delivery(reader)?,
             buffered: read_u32_detail(reader)?,
+            dedup_digest: read_uuid_detail(reader)?,
         },
     ))
 }
@@ -226,10 +262,11 @@ pub(super) fn read_run_started_with_signal(
 pub(super) fn read_signaled_open_run(
     reader: &mut BinaryReader<'_>,
 ) -> Result<CallAnswerOutcome, OutboxError> {
+    let run = read_location(reader)?;
     Ok(CallAnswerOutcome::Applied(
         AppliedCommandOutcome::SignaledOpenRun {
-            run: read_location(reader)?,
-            answer: read_send_answer(reader)?,
+            run,
+            answer: read_send_answer(reader, run)?,
         },
     ))
 }

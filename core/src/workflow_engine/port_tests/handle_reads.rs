@@ -148,7 +148,12 @@ async fn step_and_shape_reads_cover_unbuilt_built_succeeded_failed_skipped_and_c
 
     assert_eq!(steps[2].node_id.as_deref(), Some("skipped_task"));
     assert_eq!(steps[2].state, WorkflowStepState::Skipped);
-    assert!(steps[2].outcome.is_none());
+    assert_eq!(
+        steps[2].outcome,
+        Some(WorkflowStepOutcomeRead::NodeSkipped {
+            node: "skipped_task".to_owned()
+        })
+    );
 
     assert_eq!(steps[3].node_id.as_deref(), Some("sub_call"));
     assert_eq!(steps[3].kind, WorkflowStepKind::ChildWorkflow);

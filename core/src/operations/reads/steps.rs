@@ -120,6 +120,14 @@ fn step_value_present(record: &WorkflowStepRecord) -> Result<(), Failure> {
         }) => plain_of(payload.clone()).map(drop),
         Some(WorkflowStepOutcomeRead::Failed { data: None, .. })
         | Some(WorkflowStepOutcomeRead::SignalConsumed { payload: None, .. })
+        | Some(
+            WorkflowStepOutcomeRead::SystemFailure { .. }
+            | WorkflowStepOutcomeRead::Cancelled { .. }
+            | WorkflowStepOutcomeRead::DeadlinePassed { .. }
+            | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
+            | WorkflowStepOutcomeRead::NodeSkipped { .. }
+            | WorkflowStepOutcomeRead::ChildStepReleased { .. },
+        )
         | None => Ok(()),
     }
 }

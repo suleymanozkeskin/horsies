@@ -325,9 +325,13 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
     assert_eq!(s2.state, WorkflowStepState::Failed);
     assert!(s2.task_run_id.is_none(), "REFUSE must create NO task run");
     match s2.outcome {
-        Some(WorkflowStepOutcomeRead::Failed { ref code, .. }) => {
-            assert_eq!(code, "RUN_LIMIT_FULL");
-        }
+        Some(WorkflowStepOutcomeRead::SystemFailure {
+            code:
+                crate::broker::workflow_reads::StepFailureCode::BuiltIn(
+                    crate::catalog::BuiltInCode::RunLimitFull,
+                ),
+            ..
+        }) => {}
         other => panic!("expected RUN_LIMIT_FULL outcome, got {other:?}"),
     }
 

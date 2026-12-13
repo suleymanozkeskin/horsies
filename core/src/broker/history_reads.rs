@@ -36,30 +36,36 @@ use crate::broker::published_values::{
     ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome,
 };
 use crate::broker::registries::RetentionFamily;
+use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::value_tree_root::{
     root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql, TaskRunTreeFacts,
     TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
 };
-use crate::catalog::{AttemptEndedBy, RunEndKind, TaskRunStateCode};
+use crate::catalog::{
+    AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
+};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
 use crate::core::history::identity::keys::task_key_digest;
-use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8};
+use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
-    RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
-    TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
-    TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead, TaskReadOutcome,
-    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+    RangeAbsenceObservation, RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
+    TaskAttemptsRead, TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage,
+    TaskListPageRequest, TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead,
+    TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
+    TaskRunRecord,
 };
 use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::{DeadlineScope, InvocationKind, TaskRunOrigin};
+use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::feed::decode::end_cause_of;
+use crate::feed::event::TaskRunEndCause;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
@@ -259,14 +265,16 @@ pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
              t.priority, t.max_attempts, t.origin, t.invocation, \
              t.workflow_run_id, t.step_seq, t.hook_index, \
              t.sent_by_workflow_run_id, t.sent_by_step_seq, \
-             t.schedule_name_id, t.fired_by, t.fire_command_id, t.skipped_before, \
+             t.schedule_name_id, sn.name AS schedule_name, \
+             t.fired_by, t.fire_command_id, t.skipped_before, \
              t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
-             t.request_digest, t.key_digest, t.trace_id, t.trace_carrier, \
+             t.request_digest, t.key_digest, t.key_text, t.trace_id, t.trace_carrier, \
              t.sent_at, t.due_at, t.deadline, t.deadline_scope \
          FROM horsies.{leaf_name} t \
          JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
          LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
          LEFT JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id \
+         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -621,6 +629,21 @@ fn decode_value_with_codec(
     }
 }
 
+/// The typed stop cause of a live attempt row. `None`: no stop was requested.
+fn stop_cause_of(row: &Row) -> Result<Option<AttemptStopCause>, BrokerError> {
+    let stmt = &PROBE_ATTEMPT_QUEUE_BY_ID;
+    let raw: Option<i16> = column(row, stmt, "stop_cause")?;
+    raw.map(|code| {
+        AttemptStopCause::from_db_code(code).ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: stmt.name(),
+                reason: format!("unknown stop cause {code}"),
+            })
+        })
+    })
+    .transpose()
+}
+
 fn decode_live_attempt_row(row: &Row) -> Result<(i16, LiveAttemptFacts), BrokerError> {
     let stmt = &PROBE_ATTEMPT_QUEUE_BY_ID;
     let retention_class_id: i16 = column(row, stmt, "retention_class_id")?;
@@ -646,7 +669,7 @@ fn decode_live_attempt_row(row: &Row) -> Result<(i16, LiveAttemptFacts), BrokerE
         begun_at: column(row, stmt, "begun_at")?,
         lease_until: column(row, stmt, "lease_until")?,
         stop_requested_at: column(row, stmt, "stop_requested_at")?,
-        stop_cause: column(row, stmt, "stop_cause")?,
+        stop_cause: stop_cause_of(row)?,
         worker_id: column(row, stmt, "worker_id")?,
         claim_generation: column(row, stmt, "claim_generation")?,
         limit_wait_seq: column(row, stmt, "limit_wait_seq")?,
@@ -655,41 +678,87 @@ fn decode_live_attempt_row(row: &Row) -> Result<(i16, LiveAttemptFacts), BrokerE
     Ok((retention_class_id, facts))
 }
 
-fn decode_task_run_row(row: &Row) -> Result<TaskRunRecord, BrokerError> {
+/// The shape error of a row of `statement` that holds `reason`.
+fn row_shape(statement: &'static str, reason: String) -> BrokerError {
+    BrokerError::RowDecode(RowDecodeError::Shape { statement, reason })
+}
+
+/// The idempotency key text of a task run row, through the value codec. The key
+/// is encoded under the root of the run's value tree.
+fn decode_run_key_text(
+    row: &Row,
+    stmt: &'static str,
+    run_id: Uuid,
+    rerun_root: Option<Uuid>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Option<RunKeyText>, TaskReadError> {
+    let stored: Option<Vec<u8>> = decode_col(row, stmt, "key_text")?;
+    let Some(bytes) = stored else {
+        return Ok(None);
+    };
+    let root = value_tree_root(None, rerun_root, run_id);
+    match decode_value_with_codec(codec, &bytes, CodecRole::KeyText, root)? {
+        DecodedValue::Decoded(plain) => String::from_utf8(plain)
+            .map(|text| Some(RunKeyText::Decoded(text)))
+            .map_err(|_| {
+                row_shape(stmt, "the idempotency key text is not UTF-8".to_owned()).into()
+            }),
+        DecodedValue::Erased(erased) => Ok(Some(RunKeyText::Erased(erased))),
+    }
+}
+
+fn decode_task_run_row(
+    row: &Row,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<TaskRunRecord, TaskReadError> {
     const STMT: &str = "history_reads_task_run_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
-    let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
-        BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: STMT,
-            reason: format!("unknown task run origin {origin_raw}"),
-        })
-    })?;
+    let origin = TaskRunOrigin::from_db_code(origin_raw)
+        .ok_or_else(|| row_shape(STMT, format!("unknown task run origin {origin_raw}")))?;
     let invocation_raw: i16 = decode_col(row, STMT, "invocation")?;
-    let invocation = InvocationKind::from_db_code(invocation_raw).ok_or_else(|| {
-        BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: STMT,
-            reason: format!("unknown invocation kind {invocation_raw}"),
-        })
-    })?;
+    let invocation = InvocationKind::from_db_code(invocation_raw)
+        .ok_or_else(|| row_shape(STMT, format!("unknown invocation kind {invocation_raw}")))?;
     let deadline_scope_raw: Option<i16> = decode_col(row, STMT, "deadline_scope")?;
     let deadline_scope = match deadline_scope_raw {
         None => None,
-        Some(raw) => Some(DeadlineScope::from_db_code(raw).ok_or_else(|| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: STMT,
-                reason: format!("unknown deadline_scope {raw}"),
-            })
+        Some(raw) => Some(
+            DeadlineScope::from_db_code(raw)
+                .ok_or_else(|| row_shape(STMT, format!("unknown deadline_scope {raw}")))?,
+        ),
+    };
+    let fired_by_raw: Option<i16> = decode_col(row, STMT, "fired_by")?;
+    let fired_by = match fired_by_raw {
+        None => None,
+        Some(raw) => Some(
+            ScheduleFiredBy::from_db_code(raw)
+                .ok_or_else(|| row_shape(STMT, format!("unknown fired_by {raw}")))?,
+        ),
+    };
+    let task_run_id: Uuid = decode_col(row, STMT, "id")?;
+    let rerun_root_task_run_id: Option<Uuid> = decode_col(row, STMT, "rerun_root_task_run_id")?;
+    let queue_name: Option<String> = decode_col(row, STMT, "queue_name")?;
+    let queue =
+        RunQueue::of(invocation, queue_name).map_err(|error| row_shape(STMT, error.to_string()))?;
+    let fire_time = match origin {
+        TaskRunOrigin::ScheduleFire => Some(uuid_time_birth_at(task_run_id).ok_or_else(|| {
+            row_shape(STMT, "a schedule fire run id holds no fire time".to_owned())
         })?),
+        TaskRunOrigin::Send
+        | TaskRunOrigin::Rerun
+        | TaskRunOrigin::WorkflowStep
+        | TaskRunOrigin::StepHook
+        | TaskRunOrigin::RunHook
+        | TaskRunOrigin::SentByDurableFunction => None,
     };
 
     Ok(TaskRunRecord {
-        task_run_id: decode_col(row, STMT, "id")?,
+        task_run_id,
         retention_class_id: decode_col(row, STMT, "retention_class_id")?,
         task_name_id: decode_col(row, STMT, "task_name_id")?,
         task_name: decode_col(row, STMT, "task_name")?,
         route_id: decode_col(row, STMT, "route_id")?,
         queue_id: decode_col(row, STMT, "queue_id")?,
-        queue_name: decode_col(row, STMT, "queue_name")?,
+        queue,
         options_id: decode_col(row, STMT, "options_id")?,
         run_limit_id: decode_col(row, STMT, "run_limit_id")?,
         limit_key_digest: decode_col(row, STMT, "limit_key_digest")?,
@@ -703,13 +772,22 @@ fn decode_task_run_row(row: &Row) -> Result<TaskRunRecord, BrokerError> {
         sent_by_workflow_run_id: decode_col(row, STMT, "sent_by_workflow_run_id")?,
         sent_by_step_seq: decode_col(row, STMT, "sent_by_step_seq")?,
         schedule_name_id: decode_col(row, STMT, "schedule_name_id")?,
-        fired_by: decode_col(row, STMT, "fired_by")?,
+        schedule_name: decode_col(row, STMT, "schedule_name")?,
+        fire_time,
+        fired_by,
         fire_command_id: decode_col(row, STMT, "fire_command_id")?,
         skipped_before: decode_col(row, STMT, "skipped_before")?,
         rerun_of_task_run_id: decode_col(row, STMT, "rerun_of_task_run_id")?,
-        rerun_root_task_run_id: decode_col(row, STMT, "rerun_root_task_run_id")?,
+        rerun_root_task_run_id,
         request_digest: decode_col(row, STMT, "request_digest")?,
         key_digest: decode_col(row, STMT, "key_digest")?,
+        idempotency_key: decode_run_key_text(
+            row,
+            STMT,
+            task_run_id,
+            rerun_root_task_run_id,
+            codec,
+        )?,
         trace_id: decode_col(row, STMT, "trace_id")?,
         trace_carrier: decode_col(row, STMT, "trace_carrier")?,
         sent_at: decode_col(row, STMT, "sent_at")?,
@@ -717,6 +795,49 @@ fn decode_task_run_row(row: &Row) -> Result<TaskRunRecord, BrokerError> {
         deadline: decode_col(row, STMT, "deadline")?,
         deadline_scope,
     })
+}
+
+/// The seat end code of the nullable column `ended_how`.
+fn decode_seat_end(row: &Row, stmt: &'static str) -> Result<Option<SeatEndCode>, BrokerError> {
+    let raw: Option<i16> = decode_col(row, stmt, "ended_how")?;
+    raw.map(|code| {
+        SeatEndCode::from_db_code(code)
+            .ok_or_else(|| row_shape(stmt, format!("unknown ended_how {code}")))
+    })
+    .transpose()
+}
+
+/// The child process exit kind of the nullable column `exit_kind`.
+fn decode_exit_kind(
+    row: &Row,
+    stmt: &'static str,
+) -> Result<Option<ChildProcessExitKind>, BrokerError> {
+    let raw: Option<i16> = decode_col(row, stmt, "exit_kind")?;
+    raw.map(|code| {
+        ChildProcessExitKind::from_db_code(code)
+            .ok_or_else(|| row_shape(stmt, format!("unknown exit_kind {code}")))
+    })
+    .transpose()
+}
+
+/// The typed cause of an end of kind `end` with the stored error code
+/// `error_code`. A run that completed has no cause; every other end stores a
+/// code.
+fn decode_end_cause(
+    stmt: &'static str,
+    end: RunEndKind,
+    error_code: Option<&str>,
+) -> Result<TaskRunEndCause, BrokerError> {
+    match (end, error_code) {
+        (RunEndKind::Completed, _) => Ok(TaskRunEndCause::NoCause),
+        (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, Some(text)) => {
+            end_cause_of(end, text.to_owned())
+                .map_err(|refusal| row_shape(stmt, format!("the end cause is refused: {refusal}")))
+        }
+        (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, None) => Err(
+            row_shape(stmt, format!("an end of kind {end:?} stores no error code")),
+        ),
+    }
 }
 
 fn decode_task_run_end_row(
@@ -769,6 +890,7 @@ fn decode_task_run_end_row(
         None => None,
     };
 
+    let error_code: Option<String> = decode_col(row, STMT, "error_code")?;
     Ok(TaskRunEndRecord {
         task_run_id: decode_col(row, STMT, "task_run_id")?,
         retention_class_id: decode_col(row, STMT, "retention_class_id")?,
@@ -783,11 +905,12 @@ fn decode_task_run_end_row(
         claim_generation: decode_col(row, STMT, "claim_generation")?,
         claimed_at: decode_col(row, STMT, "claimed_at")?,
         began_at: decode_col(row, STMT, "began_at")?,
-        ended_how: decode_col(row, STMT, "ended_how")?,
-        exit_kind: decode_col(row, STMT, "exit_kind")?,
+        ended_how: decode_seat_end(row, STMT)?,
+        exit_kind: decode_exit_kind(row, STMT)?,
         exit_value: decode_col(row, STMT, "exit_value")?,
         error_code_id: decode_col(row, STMT, "error_code_id")?,
-        error_code: decode_col(row, STMT, "error_code")?,
+        cause: decode_end_cause(STMT, outcome, error_code.as_deref())?,
+        error_code,
         error_message: decode_col(row, STMT, "error_message")?,
         result,
         error_data,
@@ -818,6 +941,7 @@ fn decode_superseded_attempt_row(
         None => None,
     };
 
+    let error_code: Option<String> = decode_col(row, STMT, "error_code")?;
     Ok(TaskRunAttemptEntry {
         attempt: decode_col(row, STMT, "attempt")?,
         status: TaskAttemptEntryStatus::Superseded,
@@ -829,11 +953,12 @@ fn decode_superseded_attempt_row(
         ended_at: Some(decode_col(row, STMT, "ended_at")?),
         retry_due_at: Some(decode_col(row, STMT, "retry_due_at")?),
         ended_by: Some(ended_by),
-        ended_how: Some(decode_col(row, STMT, "ended_how")?),
-        exit_kind: decode_col(row, STMT, "exit_kind")?,
+        ended_how: decode_seat_end(row, STMT)?,
+        exit_kind: decode_exit_kind(row, STMT)?,
         exit_value: decode_col(row, STMT, "exit_value")?,
         error_code_id: Some(decode_col(row, STMT, "error_code_id")?),
-        error_code: decode_col(row, STMT, "error_code")?,
+        cause: decode_end_cause(STMT, RunEndKind::Failed, error_code.as_deref())?,
+        error_code,
         error_message: decode_col(row, STMT, "error_message")?,
         error_data,
     })
@@ -948,7 +1073,7 @@ pub async fn read_task_run_detail(
                 {
                     LeafQueryOutcome::Rows(rows) => {
                         if let Some(run_row) = rows.first() {
-                            let run = decode_task_run_row(run_row)?;
+                            let run = decode_task_run_row(run_row, codec)?;
                             roll_back(tx, deadline).await?;
                             return Ok(TaskReadOutcome::Found(TaskRunDetail {
                                 run,
@@ -990,7 +1115,7 @@ pub async fn read_task_run_detail(
                 let Some(run_row) = rows.first() else {
                     continue;
                 };
-                decode_task_run_row(run_row)?
+                decode_task_run_row(run_row, codec)?
             }
         };
 
@@ -1437,6 +1562,7 @@ pub async fn read_task_run_attempts(
             error_code_id: None,
             error_code: None,
             error_message: None,
+            cause: TaskRunEndCause::NoCause,
             error_data: None,
         });
     } else {
@@ -1492,6 +1618,7 @@ pub async fn read_task_run_attempts(
                             error_code_id: end.error_code_id,
                             error_code: end.error_code,
                             error_message: end.error_message,
+                            cause: end.cause,
                             error_data: end.error_data,
                         });
                     }
