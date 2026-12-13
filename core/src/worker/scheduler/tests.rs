@@ -290,7 +290,9 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
 async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_stops() {
     let fx = TaskSendFixture::new().await;
 
-    // Schedule with interval = 1s and catch_up = 50_000.
+    // Schedule with interval = 60s and catch_up = 50_000. The interval is
+    // longer than any wall time of the test, so only the clock moves of the
+    // test make slots due.
     let cmd = fx.mint_id_at_db_now().await;
     create_data_schedule(
         &fx.core,
@@ -299,7 +301,7 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
             name: "drain.50k".to_owned(),
             command_id: cmd,
             operator_reason: "large catch_up drain".to_owned(),
-            pattern: interval_pattern(1),
+            pattern: interval_pattern(60),
             timezone: "UTC".to_owned(),
             target: task_target("plain_task"),
             plain_input: br#"{"drain":true}"#.to_vec(),
@@ -311,8 +313,8 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
     .await
     .unwrap();
 
-    // Advance 12s -> 12 due slots. Configure fire_batch_size = 5 so 3 ticks drain 5 + 5 + 2 = 12.
-    fx.advance_clock(Duration::from_secs(12)).await;
+    // Advance 12 intervals -> 12 due slots. Configure fire_batch_size = 5 so 3 ticks drain 5 + 5 + 2 = 12.
+    fx.advance_clock(Duration::from_secs(12 * 60)).await;
 
     let cfg = SchedulerConfig {
         check_interval_seconds: 1,
@@ -349,7 +351,7 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
     assert_eq!(rec.skipped_since_fire, 0);
 
     // Verify SchedulerService::run executes a tick and exits cleanly when stopped.
-    fx.advance_clock(Duration::from_secs(2)).await;
+    fx.advance_clock(Duration::from_secs(2 * 60)).await;
     let svc = Arc::new(svc);
     let svc_bg = Arc::clone(&svc);
     let handle = tokio::spawn(async move {
