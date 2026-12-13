@@ -181,6 +181,37 @@ impl CodecContext {
     }
 }
 
+/// The codec root of a value that belongs to a run tree: the only rule for
+/// it, for every write and every read.
+///
+/// The root is the first of these that exists:
+/// 1. `root_workflow_run_id`: the root workflow run of the tree that owns the
+///    run (a task run of a step or a hook, a workflow run of any depth);
+/// 2. `rerun_root_task_run_id`: the first task run of the rerun chain of the
+///    run;
+/// 3. `own_run_id`: the run itself, which is then the root of its own tree.
+///
+/// The erasure of a run tree destroys the key of this one root. So all values
+/// of the tree (inputs, outputs, errors, chunks, published values) become
+/// [`ValueErased`] together only when every writer and every reader takes the
+/// root from this function. A reader that takes the owning workflow run (a
+/// child workflow is not the root) or the run itself cannot decode a value
+/// that the tree root encoded, and a writer that does so leaves a value that
+/// survives the erasure.
+///
+/// Pure. It does not check that the arguments belong to one run.
+pub const fn value_tree_root(
+    root_workflow_run_id: Option<Uuid>,
+    rerun_root_task_run_id: Option<Uuid>,
+    own_run_id: Uuid,
+) -> Uuid {
+    match (root_workflow_run_id, rerun_root_task_run_id) {
+        (Some(root), _) => root,
+        (None, Some(chain_root)) => chain_root,
+        (None, None) => own_run_id,
+    }
+}
+
 /// A value codec (for example encryption or compression).
 ///
 /// `decode` returns `None` when the key for the run tree was destroyed
