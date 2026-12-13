@@ -18,6 +18,7 @@ pub mod exit;
 mod exit_watch;
 pub mod notice_route;
 pub mod reception;
+pub mod relay;
 pub mod socket;
 pub mod source;
 pub mod spawner;
@@ -26,6 +27,10 @@ pub mod spawner;
 mod child_io_tests;
 #[cfg(test)]
 mod inbox_tests;
+#[cfg(test)]
+mod relay_load_tests;
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +56,10 @@ pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]
 pub use exit_watch::POLLED_EXIT_INTERVAL;
 pub use reception::{Reception, ReceptionState};
+pub use relay::{
+    admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,
+    AttemptRoute, RunFenceFacts, WorkerAttemptCalls,
+};
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;
 pub use source::{ChildSource, SpawnFuture};
