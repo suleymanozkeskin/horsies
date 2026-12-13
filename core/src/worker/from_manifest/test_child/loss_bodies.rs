@@ -21,10 +21,10 @@ use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::worker::executor::child_host::{ChildWorkflows, DurableBody, DurableBodyFuture};
+use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
+use crate::worker::executor::child_host::ChildWorkflows;
 use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableContext, DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
-    StepRetry,
+    DurableBodyResult, DurableStepOutcome, DurableTaskRequest, InlineStepConfig, StepRetry,
 };
 
 use super::{input_value, pause_of, succeeded, ABORT_ONCE_TASK, FLOW_OUTPUT};
@@ -130,12 +130,12 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut ChildWorkflo
 /// A durable function that runs `task` as a queued step of
 /// [`STEP_ATTEMPTS`] attempts with the run's input and returns
 /// [`FLOW_OUTPUT`] when the step succeeded.
-fn retried_step_flow(task: &'static str) -> DurableBody {
-    Arc::new(move |ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn retried_step_flow(task: &'static str) -> Arc<dyn DurableBody> {
+    Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let mut request = DurableTaskRequest::new(task, ctx.input().to_vec());
+            let mut request = DurableTaskRequest::new(task, ctx.facts().input.clone());
             request.max_attempts = STEP_ATTEMPTS;
-            let step = ctx.run_task(request).await?;
+            let step = ctx.run_step(request).await?;
             let _output = succeeded("the retried step", step)?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })
@@ -169,23 +169,29 @@ impl AsyncTaskFn for TimeoutOnce {
 }
 
 /// The durable function of [`INLINE_ABORT_ONCE_FLOW`].
-fn inline_abort_once_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn inline_abort_once_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let input = ctx.input().to_vec();
+            let input = ctx.facts().input.clone();
             let config = InlineStepConfig {
                 retry: StepRetry::from_stored_options(INLINE_STEP_OPTIONS),
                 ..InlineStepConfig::default()
             };
             let step = ctx
-                .inline_step(INLINE_TASK, input, config, &[], |input| async move {
-                    if let Some(flag) = flag_of(&input, "abort_flag") {
-                        if std::fs::remove_file(&flag).is_ok() {
-                            std::process::abort();
+                .inline_step(
+                    INLINE_TASK.to_owned(),
+                    input,
+                    config,
+                    Vec::new(),
+                    |input| async move {
+                        if let Some(flag) = flag_of(&input, "abort_flag") {
+                            if std::fs::remove_file(&flag).is_ok() {
+                                std::process::abort();
+                            }
                         }
-                    }
-                    Ok(input)
-                })
+                        Ok(input)
+                    },
+                )
                 .await?;
             let ended = match step {
                 DurableStepOutcome::Succeeded(_) => "succeeded".to_owned(),
@@ -202,10 +208,10 @@ fn inline_abort_once_flow() -> DurableBody {
 }
 
 /// The durable function of [`STUCK_ONCE_FLOW`].
-fn stuck_once_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn stuck_once_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let input = ctx.input().to_vec();
+            let input = ctx.facts().input.clone();
             if let Some(flag) = flag_of(&input, "stuck_flag") {
                 if std::fs::remove_file(&flag).is_ok() {
                     std::thread::sleep(pause_of(&input));
@@ -217,12 +223,12 @@ fn stuck_once_flow() -> DurableBody {
 }
 
 /// The durable function of [`BLOCKING_STEP_FLOW`].
-fn blocking_step_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn blocking_step_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let input = ctx.input().to_vec();
+            let input = ctx.facts().input.clone();
             let step = ctx
-                .run_task(DurableTaskRequest::new(BLOCKING_TASK, input))
+                .run_step(DurableTaskRequest::new(BLOCKING_TASK, input))
                 .await?;
             let _output = succeeded("the blocking step", step)?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))

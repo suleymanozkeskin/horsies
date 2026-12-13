@@ -242,7 +242,7 @@ fn sleeps_then_records(
         Box::pin(async move {
             ctx.sleep(DurableSleepRequest::after(HOUR)).await?;
             let _recorded = ctx
-                .record("after-the-sleep", || {
+                .record(|| {
                     runs.fetch_add(1, Ordering::SeqCst);
                     b"1".to_vec()
                 })

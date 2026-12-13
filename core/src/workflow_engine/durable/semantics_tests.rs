@@ -105,7 +105,7 @@ async fn run_with_history(fx: &DurableFixture) -> Uuid {
     let run = fx.start_parent(b"{}").await;
     let first = wake_up!(fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
-            let _ = ctx.record("seed", || b"1".to_vec()).await?;
+            let _ = ctx.record(|| b"1".to_vec()).await?;
             let _ = ctx
                 .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
                 .await?;
@@ -132,7 +132,7 @@ async fn a_patch_added_after_a_runs_history_answers_false_on_its_replay() {
         &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
-                let _ = ctx.record("seed", || b"never runs".to_vec()).await?;
+                let _ = ctx.record(|| b"never runs".to_vec()).await?;
                 let applies = ctx.patch("faster_algorithm").await?;
                 seen.lock().expect("answers").push(applies);
                 let _ = ctx
@@ -388,7 +388,7 @@ async fn the_steps_of_a_sealed_segment_stay_unchanged_and_readable_after_the_sea
     assert_eq!(sealed.len(), 1);
     let next = wake_up!(&fx, &DurableRunOptions::for_test_url(fx.db.url()), |ctx| {
         Box::pin(async move {
-            let _ = ctx.record("second_segment", || b"2".to_vec()).await?;
+            let _ = ctx.record(|| b"2".to_vec()).await?;
             Ok(DurableBodyResult::Completed(b"2".to_vec()))
         })
     });
@@ -483,7 +483,7 @@ async fn a_record_over_the_recorded_value_maximum_ends_its_step_value_too_large_
                 let too_large = usize::try_from(crate::core::defaults::RECORDED_VALUE_MAXIMUM)
                     .expect("a size")
                     + 1;
-                let result = ctx.record("big", || vec![b'x'; too_large]).await?;
+                let result = ctx.record(|| vec![b'x'; too_large]).await?;
                 *seen.lock().expect("outcome") = Some(result);
                 Ok(DurableBodyResult::Completed(b"1".to_vec()))
             })
@@ -605,8 +605,8 @@ async fn segment_full_run(fx: &DurableFixture, records: usize) -> Uuid {
     };
     let report = wake_up!(fx, &options, move |ctx| {
         Box::pin(async move {
-            for n in 0..records {
-                let _ = ctx.record(&format!("r{n}"), || b"1".to_vec()).await?;
+            for _record in 0..records {
+                let _ = ctx.record(|| b"1".to_vec()).await?;
             }
             Ok(DurableBodyResult::Completed(b"1".to_vec()))
         })

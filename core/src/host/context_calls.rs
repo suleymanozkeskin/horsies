@@ -1,0 +1,607 @@
+//! The context calls of a durable body: the closed set [`ContextCall`], its
+//! answers, the typed methods of [`DurableContextHandle`] and the wire entry
+//! [`DurableContextHandle::dispatch_wire`].
+//!
+//! Every method runs one call through the latch and to its end
+//! ([`DurableContextHandle::run_call`]). The typed methods give the Rust client
+//! its calls; `dispatch_wire` gives the same calls to Python and TypeScript.
+//! Both reach one function, [`execute`], so the journal of a call does not
+//! depend on the way that it came.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::future::Future;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::broker::registries::HookTargetSpec;
+use crate::broker::task_run_cancel::CancelScope;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::history::enqueue::TaskSendItem;
+use crate::host::context_handle::{CallError, CallFuture, DurableContextHandle};
+use crate::refusal::HorsiesDefect;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
+use crate::workflow_engine::durable::recorded_calls::{
+    DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
+    RecordedReadWhat, RecordedReply, RecordedSend, RecordedSignal, RecordedSignalOrStart,
+    RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
+};
+use crate::workflow_engine::durable::waits::{
+    ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember, WaitUntil,
+};
+use crate::workflow_engine::durable::{
+    DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurablePublishOutcome,
+    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, InlineStepBodyError,
+    InlineStepConfig, RecordBegun, RecordComputed, RecordSlot,
+};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::signals::SignalSendRequest;
+use crate::workflow_engine::start::WorkflowStartItem;
+
+/// The asynchronous calls of a durable body: a closed set. A synchronous read
+/// (`segment_steps_left`, `new_segment`) is not in it.
+#[derive(Debug)]
+pub enum ContextCall {
+    RunStep(DurableTaskRequest),
+    StartStep(DurableTaskRequest),
+    AwaitStep(DurableHandle),
+    RunChild(DurableChildRequest),
+    StartChild(DurableChildRequest),
+    Sleep(DurableSleepRequest),
+    StopSteps(Vec<DurableHandle>),
+    RecordBegin,
+    RecordFinish {
+        slot: RecordSlot,
+        computed: RecordComputed,
+    },
+    PatchApplies(String),
+    Now,
+    NewId,
+    Publish {
+        name: String,
+        plain_value: Vec<u8>,
+    },
+    Send(TaskSendItem),
+    Start(WorkflowStartItem),
+    Signal(SignalSendRequest),
+    SignalOrStart(DurableSignalOrStartRequest),
+    Reply {
+        received: ReceivedSignal,
+        plain_value: Vec<u8>,
+    },
+    RequestEnd {
+        target: WorkflowRunLocation,
+        window: Duration,
+        reason: String,
+    },
+    CommandWorkflowRun {
+        target: WorkflowRunLocation,
+        action: WorkflowRunCommandAction,
+        reason: String,
+    },
+    CancelTaskRun {
+        target: TaskRunLocation,
+        scope: CancelScope,
+        reason: String,
+    },
+    ReadOtherRun {
+        target: RecordedReadTarget,
+        what: RecordedReadWhat,
+    },
+    WaitFirst {
+        members: Vec<WaitMember>,
+        until: WaitUntil,
+    },
+    WaitAll {
+        members: Vec<WaitMember>,
+        early: Vec<SignalArrival>,
+        until: WaitUntil,
+    },
+}
+
+/// What a call answers when it succeeds: one variant for each answer type.
+#[derive(Debug)]
+pub enum ContextAnswer {
+    /// The call has no value.
+    Done,
+    StepOutcome(DurableStepOutcome),
+    Handle(DurableHandle),
+    Bool(bool),
+    Time(DateTime<Utc>),
+    Id(Uuid),
+    RecordBegun(RecordBegun),
+    Publish(DurablePublishOutcome),
+    Sent(RecordedSend),
+    Started(RecordedStart),
+    Signalled(RecordedSignal),
+    SignalOrStarted(RecordedSignalOrStart),
+    Replied(RecordedReply),
+    EndRequested(RecordedEndRequest),
+    Commanded(RecordedWorkflowCommand),
+    TaskCancelled(RecordedTaskRunCancel),
+    Read(RecordedRead),
+    WaitFirst(WaitFirstAnswer),
+    WaitAll(WaitAllAnswer),
+}
+
+/// The reply of the wire entry: what a host does with it is its own rule.
+#[derive(Debug)]
+pub enum ContextReply {
+    /// The call ran and answered.
+    Answer(ContextAnswer),
+    /// The call ended in a suspend. The host unwinds its body.
+    Suspended,
+    /// The context is sealed by a stop, or the body called after its suspend.
+    /// The host unwinds its body.
+    Stopped,
+    /// The call failed for a cause that the body may handle or that quarantines
+    /// the run.
+    Failed(DurableBodyError),
+    /// Another call was in flight: the host raises the defect in the body.
+    Defect(HorsiesDefect),
+}
+
+/// Runs `call` over the context behind its lock.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each call of the closed set; a split would hide a missing call"
+)]
+fn execute(context: &mut DurableContext, call: ContextCall) -> CallFuture<'_, ContextAnswer> {
+    Box::pin(async move {
+        match call {
+            ContextCall::RunStep(r) => context.run_task(r).await.map(ContextAnswer::StepOutcome),
+            ContextCall::StartStep(r) => context.start_task(r).await.map(ContextAnswer::Handle),
+            ContextCall::AwaitStep(h) => context.await_step(h).map(ContextAnswer::StepOutcome),
+            ContextCall::RunChild(r) => context.run_child(r).await.map(ContextAnswer::StepOutcome),
+            ContextCall::StartChild(r) => context.start_child(r).await.map(ContextAnswer::Handle),
+            ContextCall::Sleep(r) => context.sleep(r).await.map(|()| ContextAnswer::Done),
+            ContextCall::StopSteps(handles) => context
+                .stop_steps(&handles)
+                .await
+                .map(|()| ContextAnswer::Done),
+            ContextCall::RecordBegin => {
+                context.record_begin().await.map(ContextAnswer::RecordBegun)
+            }
+            ContextCall::RecordFinish { slot, computed } => context
+                .record_finish(slot, computed)
+                .await
+                .map(ContextAnswer::StepOutcome),
+            ContextCall::PatchApplies(id) => context.patch(&id).await.map(ContextAnswer::Bool),
+            ContextCall::Now => context.now().await.map(ContextAnswer::Time),
+            ContextCall::NewId => context.new_id().await.map(ContextAnswer::Id),
+            ContextCall::Publish { name, plain_value } => context
+                .publish(&name, &plain_value)
+                .await
+                .map(ContextAnswer::Publish),
+            ContextCall::Send(item) => context.send(item).await.map(ContextAnswer::Sent),
+            ContextCall::Start(item) => context.start(item).await.map(ContextAnswer::Started),
+            ContextCall::Signal(r) => context.signal(r).await.map(ContextAnswer::Signalled),
+            ContextCall::SignalOrStart(r) => context
+                .signal_or_start(r)
+                .await
+                .map(ContextAnswer::SignalOrStarted),
+            ContextCall::Reply {
+                received,
+                plain_value,
+            } => context
+                .reply(&received, &plain_value)
+                .await
+                .map(ContextAnswer::Replied),
+            ContextCall::RequestEnd {
+                target,
+                window,
+                reason,
+            } => context
+                .request_end(target, window, &reason)
+                .await
+                .map(ContextAnswer::EndRequested),
+            ContextCall::CommandWorkflowRun {
+                target,
+                action,
+                reason,
+            } => context
+                .command_workflow_run(target, action, &reason)
+                .await
+                .map(ContextAnswer::Commanded),
+            ContextCall::CancelTaskRun {
+                target,
+                scope,
+                reason,
+            } => context
+                .cancel_task_run(target, scope, &reason)
+                .await
+                .map(ContextAnswer::TaskCancelled),
+            ContextCall::ReadOtherRun { target, what } => context
+                .read_other_run(target, what)
+                .await
+                .map(ContextAnswer::Read),
+            ContextCall::WaitFirst { members, until } => context
+                .wait_first(&members, until)
+                .await
+                .map(ContextAnswer::WaitFirst),
+            ContextCall::WaitAll {
+                members,
+                early,
+                until,
+            } => context
+                .wait_all(&members, &early, until)
+                .await
+                .map(ContextAnswer::WaitAll),
+        }
+    })
+}
+
+/// The reply of a finished call. Pure.
+fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
+    match result {
+        Ok(answer) => ContextReply::Answer(answer),
+        Err(CallError::AnotherCallRuns) => {
+            ContextReply::Defect(crate::host::CallWhileAnotherRuns.defect())
+        }
+        Err(CallError::Body(DurableBodyError::Suspend(_))) => ContextReply::Suspended,
+        Err(CallError::Body(
+            DurableBodyError::WakeUpTimeLimit { .. }
+            | DurableBodyError::Quarantine(
+                crate::workflow_engine::quarantine::QuarantineDetail::DurableSuspendSwallowed {
+                    ..
+                },
+            ),
+        )) => ContextReply::Stopped,
+        Err(CallError::Body(error)) => ContextReply::Failed(error),
+    }
+}
+
+/// The answer of a call that answered another type than its own: a defect of
+/// the core.
+fn answer_of_another_call(call: &str, answer: &ContextAnswer) -> ! {
+    panic!("the context call {call} answered {answer:?}, which is the answer of another call")
+}
+
+macro_rules! typed_call {
+    ($handle:expr, $call:expr, $name:literal, $variant:ident) => {
+        match $handle
+            .run_call(move |context| execute(context, $call))
+            .await
+            .map_err(CallError::into_body_error)?
+        {
+            ContextAnswer::$variant(value) => Ok(value),
+            other => answer_of_another_call($name, &other),
+        }
+    };
+    ($handle:expr, $call:expr, $name:literal) => {
+        match $handle
+            .run_call(move |context| execute(context, $call))
+            .await
+            .map_err(CallError::into_body_error)?
+        {
+            ContextAnswer::Done => Ok(()),
+            other => answer_of_another_call($name, &other),
+        }
+    };
+}
+
+impl DurableContextHandle {
+    /// Runs one `call` of the wire and gives its reply.
+    pub async fn dispatch_wire(&self, call: ContextCall) -> ContextReply {
+        reply_of(self.run_call(move |context| execute(context, call)).await)
+    }
+
+    /// Runs a task as a step and waits for its end.
+    pub async fn run_step(
+        &self,
+        request: DurableTaskRequest,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        typed_call!(self, ContextCall::RunStep(request), "run_step", StepOutcome)
+    }
+
+    /// Starts a task as a step and answers its handle.
+    pub async fn start_step(
+        &self,
+        request: DurableTaskRequest,
+    ) -> Result<DurableHandle, DurableBodyError> {
+        typed_call!(self, ContextCall::StartStep(request), "start_step", Handle)
+    }
+
+    /// Waits for the end of a started step.
+    pub async fn await_step(
+        &self,
+        handle: DurableHandle,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::AwaitStep(handle),
+            "await_step",
+            StepOutcome
+        )
+    }
+
+    /// Runs a child workflow and waits for its end.
+    pub async fn run_child(
+        &self,
+        request: DurableChildRequest,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::RunChild(request),
+            "run_child",
+            StepOutcome
+        )
+    }
+
+    /// Starts a child workflow and answers its handle.
+    pub async fn start_child(
+        &self,
+        request: DurableChildRequest,
+    ) -> Result<DurableHandle, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::StartChild(request),
+            "start_child",
+            Handle
+        )
+    }
+
+    /// Sleeps until the request's instant.
+    pub async fn sleep(&self, request: DurableSleepRequest) -> Result<(), DurableBodyError> {
+        typed_call!(self, ContextCall::Sleep(request), "sleep")
+    }
+
+    /// Stops the steps of `handles` (1 to 1,000 members).
+    pub async fn stop_steps(&self, handles: Vec<DurableHandle>) -> Result<(), DurableBodyError> {
+        typed_call!(self, ContextCall::StopSteps(handles), "stop_steps")
+    }
+
+    /// Records the value that `compute` gives, once: a replay answers the
+    /// stored value and does not call `compute`. It is `record_begin` and
+    /// `record_finish` for a compute function that runs in this process.
+    pub async fn record(
+        &self,
+        compute: impl FnOnce() -> Vec<u8>,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        match self.record_begin().await? {
+            RecordBegun::Recorded(outcome) => Ok(outcome),
+            RecordBegun::ComputeNow(slot) => {
+                self.record_finish(slot, RecordComputed::Value(compute()))
+                    .await
+            }
+        }
+    }
+
+    /// Runs an inline step: `body` runs in this process, inside the call.
+    pub async fn inline_step<F, Fut>(
+        &self,
+        task_name: String,
+        plain_input: Vec<u8>,
+        config: InlineStepConfig,
+        end_hooks: Vec<HookTargetSpec>,
+        body: F,
+    ) -> Result<DurableStepOutcome, DurableBodyError>
+    where
+        F: FnMut(Vec<u8>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send + 'static,
+    {
+        self.run_call(move |context| -> CallFuture<'_, DurableStepOutcome> {
+            Box::pin(async move {
+                context
+                    .inline_step(&task_name, plain_input, config, &end_hooks, body)
+                    .await
+            })
+        })
+        .await
+        .map_err(CallError::into_body_error)
+    }
+
+    /// Begins a recorded value: the stored value, or the slot to compute for.
+    pub async fn record_begin(&self) -> Result<RecordBegun, DurableBodyError> {
+        typed_call!(self, ContextCall::RecordBegin, "record_begin", RecordBegun)
+    }
+
+    /// Ends a recorded value with what the host computed.
+    pub async fn record_finish(
+        &self,
+        slot: RecordSlot,
+        computed: RecordComputed,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::RecordFinish { slot, computed },
+            "record_finish",
+            StepOutcome
+        )
+    }
+
+    /// Whether the patch `patch_id` applies to this run.
+    pub async fn patch_applies(&self, patch_id: String) -> Result<bool, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::PatchApplies(patch_id),
+            "patch_applies",
+            Bool
+        )
+    }
+
+    /// The recorded time of the run.
+    pub async fn now(&self) -> Result<DateTime<Utc>, DurableBodyError> {
+        typed_call!(self, ContextCall::Now, "now", Time)
+    }
+
+    /// A recorded new id.
+    pub async fn new_id(&self) -> Result<Uuid, DurableBodyError> {
+        typed_call!(self, ContextCall::NewId, "new_id", Id)
+    }
+
+    /// Publishes a value of the run.
+    pub async fn publish(
+        &self,
+        name: String,
+        plain_value: Vec<u8>,
+    ) -> Result<DurablePublishOutcome, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::Publish { name, plain_value },
+            "publish",
+            Publish
+        )
+    }
+
+    /// Sends a task run.
+    pub async fn send(&self, item: TaskSendItem) -> Result<RecordedSend, DurableBodyError> {
+        typed_call!(self, ContextCall::Send(item), "send", Sent)
+    }
+
+    /// Starts a workflow run.
+    pub async fn start(&self, item: WorkflowStartItem) -> Result<RecordedStart, DurableBodyError> {
+        typed_call!(self, ContextCall::Start(item), "start", Started)
+    }
+
+    /// Sends a signal.
+    pub async fn signal(
+        &self,
+        request: SignalSendRequest,
+    ) -> Result<RecordedSignal, DurableBodyError> {
+        typed_call!(self, ContextCall::Signal(request), "signal", Signalled)
+    }
+
+    /// Sends a signal to the run of a key, or starts it.
+    pub async fn signal_or_start(
+        &self,
+        request: DurableSignalOrStartRequest,
+    ) -> Result<RecordedSignalOrStart, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::SignalOrStart(request),
+            "signal_or_start",
+            SignalOrStarted
+        )
+    }
+
+    /// Replies to a received signal.
+    pub async fn reply(
+        &self,
+        received: ReceivedSignal,
+        plain_value: Vec<u8>,
+    ) -> Result<RecordedReply, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::Reply {
+                received,
+                plain_value
+            },
+            "reply",
+            Replied
+        )
+    }
+
+    /// Requests the end of another run.
+    pub async fn request_end(
+        &self,
+        target: WorkflowRunLocation,
+        window: Duration,
+        reason: String,
+    ) -> Result<RecordedEndRequest, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::RequestEnd {
+                target,
+                window,
+                reason
+            },
+            "request_end",
+            EndRequested
+        )
+    }
+
+    /// Commands another workflow run.
+    pub async fn command_workflow_run(
+        &self,
+        target: WorkflowRunLocation,
+        action: WorkflowRunCommandAction,
+        reason: String,
+    ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::CommandWorkflowRun {
+                target,
+                action,
+                reason
+            },
+            "command_workflow_run",
+            Commanded
+        )
+    }
+
+    /// Cancels a task run.
+    pub async fn cancel_task_run(
+        &self,
+        target: TaskRunLocation,
+        scope: CancelScope,
+        reason: String,
+    ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::CancelTaskRun {
+                target,
+                scope,
+                reason
+            },
+            "cancel_task_run",
+            TaskCancelled
+        )
+    }
+
+    /// Reads state or published values of another run.
+    pub async fn read_other_run(
+        &self,
+        target: RecordedReadTarget,
+        what: RecordedReadWhat,
+    ) -> Result<RecordedRead, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::ReadOtherRun { target, what },
+            "read_other_run",
+            Read
+        )
+    }
+
+    /// Waits for the first of up to 8 members.
+    pub async fn wait_first(
+        &self,
+        members: Vec<WaitMember>,
+        until: WaitUntil,
+    ) -> Result<WaitFirstAnswer, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::WaitFirst { members, until },
+            "wait_first",
+            WaitFirst
+        )
+    }
+
+    /// Waits for all members.
+    pub async fn wait_all(
+        &self,
+        members: Vec<WaitMember>,
+        early: Vec<SignalArrival>,
+        until: WaitUntil,
+    ) -> Result<WaitAllAnswer, DurableBodyError> {
+        typed_call!(
+            self,
+            ContextCall::WaitAll {
+                members,
+                early,
+                until
+            },
+            "wait_all",
+            WaitAll
+        )
+    }
+}

@@ -28,6 +28,8 @@ mod end_cause_tests;
 #[cfg(test)]
 mod exactly_once_tests;
 pub mod frontier;
+#[cfg(test)]
+mod host_contract_tests;
 pub mod inline_step;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
@@ -80,9 +82,12 @@ pub(crate) use database_step::{execute_database_step, DatabaseStepTarget, Databa
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
-pub(crate) use frontier::{run_durable_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd};
+pub(crate) use frontier::{
+    run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
+};
 pub use frontier::{
-    DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport,
+    DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
+    RecordComputed, RecordSlot,
 };
 pub(crate) use inline_step::{execute_inline_step, reconcile_lost_inline_steps_in_tx};
 pub use inline_step::{
@@ -95,7 +100,7 @@ pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
     DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision,
-    ReplayMismatch,
+    ReplayMismatch, USER_RECORD_NAME,
 };
 pub(crate) use segments::commit_new_segment;
 pub use segments::{

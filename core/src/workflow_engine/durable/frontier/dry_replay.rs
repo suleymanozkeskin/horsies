@@ -40,7 +40,7 @@ use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
-use crate::workflow_engine::durable::body_panic::CaughtBody;
+use crate::workflow_engine::durable::body_panic::{legacy_result, CaughtBody};
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::hooks::HookTargetCache;
@@ -210,6 +210,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         hook_targets: Arc::new(HookTargetCache::new()),
         version_move: super::MoveReplay::OwnVersion,
         dry_replay: true,
+        pending_record: None,
         origin,
         root_origin,
     }
@@ -344,7 +345,7 @@ where
         Ok(loaded) => loaded,
         Err(cause) => return Ok(DryReplayEnd::NotReplayable { cause }),
     };
-    let result = CaughtBody::new(body(&mut loaded.context)).await;
+    let result = legacy_result(CaughtBody::new(body(&mut loaded.context)).await);
     Ok(end_of(result, &loaded.context))
 }
 

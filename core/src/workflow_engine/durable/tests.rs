@@ -715,7 +715,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
             Box::pin(async move {
                 assert_eq!(ctx.input(), b"{\"job\":\"alpha\"}");
                 let rec = ctx
-                    .record("seed", || {
+                    .record(|| {
                         rc1.fetch_add(1, Ordering::SeqCst);
                         b"\"seed-42\"".to_vec()
                     })
@@ -796,7 +796,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         move |ctx| {
             Box::pin(async move {
                 let rec = ctx
-                    .record("seed", || {
+                    .record(|| {
                         rc2.fetch_add(1, Ordering::SeqCst);
                         b"\"SHOULD_NOT_RUN\"".to_vec()
                     })
@@ -846,7 +846,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
         move |ctx| {
             Box::pin(async move {
                 let _ = ctx
-                    .record("seed", || {
+                    .record(|| {
                         rc3.fetch_add(1, Ordering::SeqCst);
                         Vec::new()
                     })
@@ -1055,7 +1055,7 @@ async fn durable_suspend_swallowed_quarantines_reason_12() {
                 let _swallowed = ctx
                     .run_task(DurableTaskRequest::new("work.echo", b"2".to_vec()))
                     .await;
-                let _ = ctx.record("after_swallow", || b"123".to_vec()).await?;
+                let _ = ctx.record(|| b"123".to_vec()).await?;
                 Ok(DurableBodyResult::Completed(b"ok".to_vec()))
             })
         },
@@ -1169,9 +1169,7 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
                 assert_eq!(ctx.segment_first_seq(), 1);
                 assert_eq!(ctx.loaded_step_count(), 0);
                 assert_eq!(ctx.input(), b"{\"round\":2}");
-                let r = ctx
-                    .record("seg2_val", || b"\"carried-ok\"".to_vec())
-                    .await?;
+                let r = ctx.record(|| b"\"carried-ok\"".to_vec()).await?;
                 match r {
                     DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
                     other => panic!("unexpected {other:?}"),
@@ -1193,9 +1191,9 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
     };
     let rf = run_durable_wake_up(Arc::clone(&fx.pool), StatementLog::Off, &bf, &opts, |ctx| {
         Box::pin(async move {
-            let _ = ctx.record("s1", || b"1".to_vec()).await?;
-            let _ = ctx.record("s2", || b"2".to_vec()).await?;
-            let _ = ctx.record("s3_overflow", || b"3".to_vec()).await?;
+            let _ = ctx.record(|| b"1".to_vec()).await?;
+            let _ = ctx.record(|| b"2".to_vec()).await?;
+            let _ = ctx.record(|| b"3".to_vec()).await?;
             Ok(DurableBodyResult::Completed(b"ok".to_vec()))
         })
     })

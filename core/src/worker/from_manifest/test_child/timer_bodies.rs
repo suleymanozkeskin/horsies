@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::core::registry::task::TaskRegistry;
-use crate::worker::executor::child_host::{ChildWorkflows, DurableBody, DurableBodyFuture};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
+use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
+use crate::worker::executor::child_host::ChildWorkflows;
+use crate::workflow_engine::durable::{DurableBodyResult, DurableSleepRequest};
 
 use super::FLOW_OUTPUT;
 
@@ -42,8 +43,8 @@ pub(super) fn register(_registry: &mut TaskRegistry, workflows: &mut ChildWorkfl
         .expect("the sleeping durable function registers");
 }
 
-fn sleep_flow() -> DurableBody {
-    Arc::new(|ctx: &mut DurableContext| -> DurableBodyFuture<'_> {
+fn sleep_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
             ctx.sleep(DurableSleepRequest::after(SLEEP_LENGTH)).await?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))

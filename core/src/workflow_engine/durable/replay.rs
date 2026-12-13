@@ -98,6 +98,10 @@ pub fn compute_sleep_input_digest(target: &GraphTimerTarget) -> Uuid {
 // Canonical value codecs for `patch`, `now`, and `new_id`
 // ---------------------------------------------------------------------------
 
+/// The identity of a recorded value of `record`: the call has no name, so every
+/// one has this target name in its metadata.
+pub const USER_RECORD_NAME: &str = "record";
+
 /// The plain payload of a recorded patch marker: the patch applies to the
 /// run that recorded it.
 pub const PATCH_MARKER_PAYLOAD: &[u8] = b"true";
@@ -196,9 +200,8 @@ pub enum DurableReplayOp {
         task_name: String,
         input_digest: Uuid,
     },
-    Record {
-        name: String,
-    },
+    /// A recorded value of `record`: it has no name.
+    Record,
     Patch {
         patch_id: String,
     },
@@ -234,7 +237,7 @@ impl DurableReplayOp {
             Self::Sleep { .. } => DurableStepKind::Sleep,
             Self::InlineStep { .. } => DurableStepKind::InlineTask,
             Self::DatabaseStep { .. } => DurableStepKind::DatabaseTask,
-            Self::Record { .. } | Self::Patch { .. } | Self::Now | Self::NewId => {
+            Self::Record | Self::Patch { .. } | Self::Now | Self::NewId => {
                 DurableStepKind::RecordedValue
             }
             Self::Publish { .. } => DurableStepKind::PublishedValue,
@@ -758,9 +761,12 @@ fn verify_replay_match(
         DurableReplayOp::Sleep { input_digest } => {
             check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
         }
-        DurableReplayOp::Record { name } => {
-            check_record_identity(seq, DurableRecordSubtype::UserRecord, name, recorded)
-        }
+        DurableReplayOp::Record => check_record_identity(
+            seq,
+            DurableRecordSubtype::UserRecord,
+            USER_RECORD_NAME,
+            recorded,
+        ),
         DurableReplayOp::Patch { patch_id } => {
             check_record_identity(seq, DurableRecordSubtype::Patch, patch_id, recorded)
         }
