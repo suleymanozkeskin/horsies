@@ -306,7 +306,7 @@ pub fn named(kind: NameKind, name: &RegisteredName) -> SubjectTarget {
     })
 }
 
-wire_choice!(CancelScope {
+crate::wire_choice!(CancelScope {
     CancelScope::StopIfRunning => "STOP_IF_RUNNING",
     CancelScope::OnlyIfNotRunning => "ONLY_IF_NOT_RUNNING",
 });
@@ -321,7 +321,7 @@ pub enum RunningSteps {
     LetRunningStepsFinish,
 }
 
-wire_choice!(RunningSteps {
+crate::wire_choice!(RunningSteps {
     RunningSteps::StopRunningSteps => "STOP_RUNNING_STEPS",
     RunningSteps::LetRunningStepsFinish => "LET_RUNNING_STEPS_FINISH",
 });

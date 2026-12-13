@@ -14,7 +14,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::shared::{cursor_text, INT2_MAXIMUM, INT4_MAXIMUM};
+use crate::operations::wire::shared::{cursor_text, INT2_MAXIMUM, INT4_MAXIMUM};
 use super::values::{refused_as, PageSize};
 use crate::broker::schedules::{
     FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
@@ -30,7 +30,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::refusal::{CallField, RegisteredName, TaskRunId, WorkflowRunId};
-use crate::{wire_answer, wire_request, wire_union};
+use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
 /// The cursor of the next page of a fire list: its text form.
 pub struct FiresAfter(ScheduleFiresCursor);

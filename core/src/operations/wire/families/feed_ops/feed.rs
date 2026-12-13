@@ -56,31 +56,6 @@ impl ReadWire for FeedReaderName {
     }
 }
 
-impl WireShape for FeedPositionText {
-    const SHAPE: WireType = WireType::Text {
-        max_bytes: TEXT_FORM_MAX_FEED_POSITION,
-    };
-}
-
-impl ReadWire for FeedPositionText {
-    /// The text form of a feed position. Errors: the code of the text form
-    /// refusal (malformed, another kind, a newer format, too large).
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_FEED_POSITION>::read(from)?;
-        FeedPositionText::parse(&text.0)
-            .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))
-    }
-}
-
-impl WriteWire for FeedPositionText {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        match self.to_text() {
-            Ok(text) => Value::String(text),
-            Err(_) => raise_unwritable(),
-        }
-    }
-}
-
 /// The tag of a start after a position.
 const START_AFTER: &str = "after";
 

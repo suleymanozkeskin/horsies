@@ -139,11 +139,6 @@ closed_choice!(
     }
 );
 
-wire_answer!(CommandApplied {
-    applied_at: DateTime<Utc> = |answer| answer.applied_at,
-    effect: EffectWire = |answer| EffectWire(answer.effect),
-});
-
 /// The largest workflow version on the wire, as a number.
 const VERSION_NUMBER_MAXIMUM: i64 = VersionNumber::MAXIMUM as i64;
 

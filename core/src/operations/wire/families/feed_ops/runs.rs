@@ -260,33 +260,6 @@ impl ListRunsRequest {
     }
 }
 
-wire_union!(RunState, "kind", {
-    RunState::Task(code) => "task" { code: TaskStateWire = TaskStateWire(*code) },
-    RunState::Workflow(code) => "workflow" { code: WorkflowStateWire = WorkflowStateWire(*code) },
-});
-
-wire_answer!(ListedQuarantine {
-    id: Decimal<0, { i64::MAX }> = |quarantine| Decimal(quarantine.id.event_seq()),
-    reason: QuarantineReasonWire = |quarantine| QuarantineReasonWire(quarantine.detail.reason()),
-    detail: Text<QUARANTINE_TEXT_WIRE_MAXIMUM> = |quarantine| {
-        cut_text(&render_quarantine_detail(&quarantine.detail))
-    },
-    since: DateTime<Utc> = |quarantine| quarantine.since,
-});
-
-wire_answer!(RunSummary {
-    run: RunId = |summary| run_of(summary.subject),
-    retention_class_id: Int<1, RETENTION_CLASS_MAXIMUM> = |summary| {
-        Int(i64::from(summary.retention_class_id))
-    },
-    name: Text<DEFINITION_NAME_MAX_BYTES> = |summary| bounded_text(&summary.name),
-    workflow_version: Option<StoredVersion> = |summary| summary.workflow_version.map(StoredVersion),
-    state: RunState = |summary| summary.state,
-    sent_at: DateTime<Utc> = |summary| summary.sent_at,
-    end: Option<EndWire> = |summary| summary.end.map(EndWire),
-    quarantine: Option<ListedQuarantine> = |summary| summary.quarantine.clone(),
-});
-
 wire_answer!(RunPage {
     items: Items<RunSummary, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next_page: Option<RunListCursor> = |page| page.next_after,

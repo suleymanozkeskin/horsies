@@ -115,13 +115,6 @@ pub(crate) fn stored_end(code: Option<i16>) -> Option<RunEndKind> {
     })
 }
 
-unit_union!(RunEndKind, {
-    RunEndKind::Completed => "completed",
-    RunEndKind::Failed => "failed",
-    RunEndKind::Cancelled => "cancelled",
-    RunEndKind::DeadlinePassed => "deadline_passed",
-});
-
 wire_union!(SendLimitDisposition, "kind", {
     SendLimitDisposition::Unlimited => "unlimited" {},
     SendLimitDisposition::HoldsPlace { run_limit_id, may_run_from } => "holds_place" {

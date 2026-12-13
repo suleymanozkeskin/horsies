@@ -51,7 +51,7 @@ use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RefusalOf, Regis
 use crate::worker::scheduler::calculator::{
     canonical_pattern_text, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
-use crate::{wire_answer, wire_request};
+use crate::{wire_answer, wire_choice, wire_request};
 
 /// The largest count of missed fire times that a fire skipped.
 const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;

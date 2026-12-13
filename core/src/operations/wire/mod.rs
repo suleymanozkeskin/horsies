@@ -27,6 +27,7 @@ pub mod refusal_record;
 pub mod run;
 pub mod scalars;
 pub mod schema;
+pub(crate) mod shared;
 pub mod shape;
 pub mod write;
 #[cfg(test)]

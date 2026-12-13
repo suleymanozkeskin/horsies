@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::shared::{count_text, cursor_text, INT8_MAXIMUM};
+use crate::operations::wire::shared::{count_text, cursor_text, INT8_MAXIMUM};
 use super::values::{
     build_refused, named, new_command_id, refused_as, tag_of, NameArgs, NamedCommandArgs, PageSize,
     TAG,
@@ -42,7 +42,7 @@ use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, 
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId};
-use crate::{wire_answer, wire_request, wire_union};
+use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
 impl WireOperation for ReadQueueState {
     const NAME: &'static str = "read_queue_state";

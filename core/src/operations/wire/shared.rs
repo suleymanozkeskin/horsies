@@ -20,13 +20,13 @@ use serde_json::Value;
 
 use crate::broker::ops::list_runs::{RunState, RunSubject, RunSummary};
 use crate::broker::repeat::{FeedPositionText, TextFormError};
-use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION,
     TEXT_FORM_MAX_PAGE_CURSOR,
 };
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
+use crate::operations::wire::families::feed_ops::kit::cut_text;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
@@ -37,7 +37,7 @@ use crate::refusal::{
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
-use crate::{wire_answer, wire_union};
+use crate::{wire_answer, wire_choice, wire_union};
 
 /// The largest value of a stored `smallint` column (a registry id of a
 /// retention class, a workflow version).
@@ -133,6 +133,16 @@ impl WireShape for FeedPositionText {
     };
 }
 
+impl ReadWire for FeedPositionText {
+    /// The text form of a feed position. Errors: the code of the text form
+    /// refusal (malformed, another kind, a newer format, too large).
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = Text::<TEXT_FORM_MAX_FEED_POSITION>::read(from)?;
+        FeedPositionText::parse(&text.0)
+            .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))
+    }
+}
+
 impl WriteWire for FeedPositionText {
     fn write(&self, _out: &mut WireOut) -> Value {
         match self.to_text() {
@@ -163,11 +173,11 @@ impl WriteWire for QuarantineId {
     }
 }
 
-/// The text of a quarantine detail (v9 `Quarantine.detail`), cut at
-/// [`QUARANTINE_DETAIL_MAXIMUM`] bytes.
+/// The text of a quarantine detail (v9 `Quarantine.detail`): a text above
+/// [`QUARANTINE_DETAIL_MAXIMUM`] bytes is cut and ends with the truncation
+/// mark.
 fn detail_text(quarantine: &ListedQuarantine) -> Text<QUARANTINE_DETAIL_MAXIMUM> {
-    let rendered = render_quarantine_detail(&quarantine.detail);
-    Text(truncate_utf8_to_bytes(&rendered, QUARANTINE_DETAIL_MAXIMUM))
+    cut_text(&render_quarantine_detail(&quarantine.detail))
 }
 
 wire_answer!(ListedQuarantine {
@@ -177,7 +187,7 @@ wire_answer!(ListedQuarantine {
     since: DateTime<Utc> = |quarantine| quarantine.since,
 });
 
-wire_union!(RunState, "run_kind", {
+wire_union!(RunState, "kind", {
     RunState::Task(code) => "task" { state: TaskRunStateCode = *code },
     RunState::Workflow(code) => "workflow" { state: WorkflowRunStateCode = *code },
 });
