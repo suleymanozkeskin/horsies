@@ -14,13 +14,15 @@ use std::sync::Arc;
 
 use super::queues::*;
 use super::test_kit::{
-    app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
+    app_on, refusal_of, repeat_failure, run_first, run_repeat, run_under, seam_of,
+    sweep_operator_commands, LostReplyHooks,
 };
 use super::types::{CommandEffect, CommandId, OperatorReason};
 use crate::catalog::DeployCode;
 use crate::operations::{CallName, CoreOperation};
 use crate::refusal::{
-    NameKind, NamedTarget, RefusalCode, RefusalKind, RegisteredName, SubjectTarget,
+    Failure, NameKind, NamedTarget, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,
+    SubjectTarget,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -219,4 +221,22 @@ fn the_refusals_of_the_queue_operations_are_the_three_kinds_and_a_lost_reply_for
     assert!(PauseQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
     assert!(ResumeQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
     assert!(ReadQueueState::REFUSALS.contains(&RefusalCode::QueueNotRegistered));
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_queue_command_whose_record_retention_swept_is_unknowable_with_no_run() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    sweep_operator_commands(fx.pool.url()).await;
+    let failure = repeat_failure(&on, pause("default")).await;
+    let Failure::Refused { kind, .. } = failure else {
+        panic!("a swept record is a refusal, not a defect");
+    };
+    assert_eq!(
+        kind,
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::NoRunExists
+        }
+    );
+    assert!(RunsToReconcile::NoRunExists.ids().is_empty());
 }

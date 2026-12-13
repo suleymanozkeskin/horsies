@@ -25,7 +25,7 @@ use crate::operations::{CallName, CallSite, LostReplyRepair};
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, WorkflowRunId,
+    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile, WorkflowRunId,
 };
 use crate::workflow_engine::start::WorkflowStartValidationError;
 use crate::workflow_engine::start_statement::StartWorkflowError;
@@ -319,7 +319,12 @@ fn rerun_refusal(refusal: WorkflowRerunRefusal, site: &CallSite, detail: &str) -
             detail,
         ),
         WorkflowRerunRefusal::RequestRecordLostToRetention { .. } => match lost_run_ids(site) {
-            Ok(run_ids) => Failure::refused(RefusalKind::OutcomeUnknowable { run_ids }, detail),
+            Ok(run_ids) => Failure::refused(
+                RefusalKind::OutcomeUnknowable {
+                    run_ids: RunsToReconcile::Runs(run_ids),
+                },
+                detail,
+            ),
             Err(failure) => failure,
         },
     }

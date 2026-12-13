@@ -26,7 +26,7 @@ use crate::operations::{
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
     BoundedRunIds, CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    HorsiesDefect, NonEmptyRunIds, RefusalKind, RefusalOf, RunId,
+    HorsiesDefect, NonEmptyRunIds, RefusalKind, RefusalOf, RunId, RunsToReconcile,
 };
 use crate::workflow_engine::lifecycle::CommandIssuer;
 
@@ -155,18 +155,17 @@ fn constant_outside_bound() -> ! {
 }
 
 /// The failure of a command whose record the sweep may have deleted: the
-/// runs to reconcile by, or a defect when the command names no run.
+/// run to reconcile by, or no run when the command names none (a queue, limit,
+/// schedule or worker command; the subject names its target).
 pub(crate) fn record_lost_to_retention(run: Option<RunId>, detail: &str) -> Failure {
-    let ids = run.map(|id| NonEmptyRunIds::new(vec![id]));
-    match ids {
-        Some(Ok(run_ids)) => Failure::refused(RefusalKind::OutcomeUnknowable { run_ids }, detail),
-        Some(Err(_)) | None => defect(
-            DefectCause::ContractBroken {
-                what: ContractDefect::CommandRecordLostWithNoRun,
-            },
-            CoreComponent::Conversion,
-        ),
-    }
+    let run_ids = match run {
+        Some(id) => match NonEmptyRunIds::new(vec![id]) {
+            Ok(ids) => RunsToReconcile::Runs(ids),
+            Err(_) => constant_outside_bound(),
+        },
+        None => RunsToReconcile::NoRunExists,
+    };
+    Failure::refused(RefusalKind::OutcomeUnknowable { run_ids }, detail)
 }
 
 /// The time of an answer of "already in the target state" that has no stored
@@ -246,6 +245,14 @@ mod tests {
     #[test]
     fn a_record_that_retention_swept_names_no_run_for_a_command_that_has_none() {
         let failure = record_lost_to_retention(None, "swept");
-        assert!(matches!(failure, Failure::Defect(_)));
+        let Failure::Refused { kind, .. } = failure else {
+            panic!("a swept record without a run is a refusal");
+        };
+        assert_eq!(
+            kind,
+            RefusalKind::OutcomeUnknowable {
+                run_ids: RunsToReconcile::NoRunExists
+            }
+        );
     }
 }

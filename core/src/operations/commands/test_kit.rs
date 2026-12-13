@@ -19,7 +19,7 @@ use crate::client::{
 use crate::operations::{
     dispatch, sealed, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
 };
-use crate::refusal::{HorsiesDefect, Refusal};
+use crate::refusal::{Failure, HorsiesDefect, Refusal};
 use crate::test_runtime::CrashPoint;
 
 /// A client scope on the migrated test database at `url`.
@@ -45,6 +45,32 @@ pub(crate) async fn run_repeat<O: CoreOperation>(
         copy: CallCopy::Repeat,
     };
     dispatch(on, op, mode, &FaultSeam::Production).await
+}
+
+/// Marks the operator commands swept up to one day from now.
+pub(crate) async fn sweep_operator_commands(url: &str) {
+    let client = crate::test_support::connect(url).await;
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
+             VALUES (horsies.horsies_now() + interval '1 day', 2) \
+             ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
+            &[],
+        )
+        .await
+        .expect("mark the sweep");
+}
+
+/// The failure that `op` gives as a repeat: its apply, with no shared step.
+pub(crate) async fn repeat_failure<O: CoreOperation>(on: &Connected, op: O) -> Failure {
+    let mode = CallMode {
+        origin: CallOrigin::App,
+        copy: CallCopy::Repeat,
+    };
+    match op.apply(on, mode).await {
+        Err(failure) => failure,
+        Ok(_) => panic!("the repeat should meet the lost record"),
+    }
 }
 
 /// `op` with `origin` as its caller.

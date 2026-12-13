@@ -25,7 +25,7 @@ use crate::catalog::{
 use crate::operations::LostCallRecord;
 use crate::refusal::call_field::CallField;
 use crate::refusal::code::RefusalCode;
-use crate::refusal::ids::{BatchIndex, KeyText, NonEmptyRunIds, RunId, WorkflowRunId};
+use crate::refusal::ids::{BatchIndex, KeyText, RunId, RunsToReconcile, WorkflowRunId};
 use crate::refusal::subject::{NamedTarget, RegisteredName};
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -147,8 +147,9 @@ pub enum RefusalKind {
     OutcomeUnknown { lost_call: LostCallRecord },
     /// The reply was lost; the same call again repairs it.
     OutcomeUnknownCallAgain,
-    /// The repeat record is gone; reconcile with `run_ids`.
-    OutcomeUnknowable { run_ids: NonEmptyRunIds },
+    /// The record of the call is gone; reconcile with `run_ids`, or with the
+    /// state of the subject when `run_ids` names no run.
+    OutcomeUnknowable { run_ids: RunsToReconcile },
     /// A statement failed on the caller connection; `cause` is its code.
     CallerTransactionFailed { cause: CallerStatementCause },
     /// The rerun source is a child workflow run; its `root` is the run to rerun.
@@ -210,6 +211,9 @@ pub enum RefusalKind {
         ended_run: WorkflowRunId,
         window_ends_at: DateTime<Utc>,
     },
+    /// The run `ended_run` of the key ended and the key is kept forever: only
+    /// another key can start a run.
+    KeyRunEndedKeyKeptForever { ended_run: WorkflowRunId },
     /// The step is not recorded yet.
     StepNotRecordedYet,
     /// The graph of the run is not built yet.
@@ -283,6 +287,7 @@ impl RefusalKind {
             Self::RerunRefusedSourceNotEnded => RefusalCode::RerunRefusedSourceNotEnded,
             Self::KeyRunEnding { .. } => RefusalCode::KeyRunEnding,
             Self::KeyRunEndedInsideWindow { .. } => RefusalCode::KeyRunEndedInsideWindow,
+            Self::KeyRunEndedKeyKeptForever { .. } => RefusalCode::KeyRunEndedKeyKeptForever,
             Self::StepNotRecordedYet => RefusalCode::StepNotRecordedYet,
             Self::GraphNotBuiltYet => RefusalCode::GraphNotBuiltYet,
             Self::FeedReaderNotRegistered => RefusalCode::FeedReaderNotRegistered,
@@ -314,6 +319,7 @@ impl RefusalKind {
             | Self::FireTimeTakenByAnotherRun { .. }
             | Self::FeedPositionAheadOfReader
             | Self::ScheduleOwnedByCode
+            | Self::KeyRunEndedKeyKeptForever { .. }
             | Self::BatchItemRefused { .. } => RetryCondition::AfterCallChange,
             Self::RunNotFound
             | Self::RunDroppedByRetention

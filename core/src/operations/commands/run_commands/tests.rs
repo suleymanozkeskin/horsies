@@ -30,7 +30,8 @@ use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::core::lifecycle::{AttemptFence, AttemptQueueState};
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use crate::operations::commands::test_kit::{
-    app_on, refusal_of, run_first, run_from, run_repeat, run_under, seam_of, LostReplyHooks,
+    app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
+    sweep_operator_commands, LostReplyHooks,
 };
 use crate::operations::commands::types::{EndWindow, VersionNumber};
 use crate::operations::{CallName, CallOrigin};
@@ -751,32 +752,6 @@ fn a_cancel_error_of_a_typed_value_is_a_defect_and_a_broker_error_keeps_its_clas
 }
 
 // ---- a record that retention may have swept ----
-
-/// Marks the operator commands swept up to one day from now.
-async fn sweep_operator_commands(url: &str) {
-    let client = crate::test_support::connect(url).await;
-    client
-        .execute(
-            "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
-             VALUES (horsies.horsies_now() + interval '1 day', 2) \
-             ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
-            &[],
-        )
-        .await
-        .expect("mark the sweep");
-}
-
-/// The failure that `op` gives as a repeat: its apply, with no shared step.
-async fn repeat_failure<O: CoreOperation>(on: &crate::client::Connected, op: O) -> Failure {
-    let mode = crate::operations::CallMode {
-        origin: CallOrigin::App,
-        copy: crate::operations::CallCopy::Repeat,
-    };
-    match op.apply(on, mode).await {
-        Err(failure) => failure,
-        Ok(_) => panic!("the repeat should meet the lost record"),
-    }
-}
 
 #[tokio::test]
 async fn a_repeat_of_a_task_cancel_whose_record_retention_swept_names_the_run_to_reconcile_by() {

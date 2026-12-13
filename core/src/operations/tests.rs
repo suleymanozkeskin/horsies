@@ -31,8 +31,8 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::NoValueCodec;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    Failure, HorsiesDefect, RefusalCode, RefusalDetail, RefusalKind, RunId, SubjectTarget,
-    TaskRunId,
+    Failure, HorsiesDefect, OutsideContract, RefusalCode, RefusalDetail, RefusalKind, RunId,
+    SubjectTarget, TaskRunId,
 };
 use crate::test_runtime::CrashPoint;
 
@@ -266,7 +266,7 @@ async fn a_refusal_outside_the_allowed_list_is_raised_as_a_defect() {
     assert_eq!(
         defect.cause,
         DefectCause::RefusalOutsideCallContract {
-            code: RefusalCode::TaskNotRegistered
+            refusal: OutsideContract::Coded(RefusalCode::TaskNotRegistered)
         }
     );
 }
