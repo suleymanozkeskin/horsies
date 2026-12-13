@@ -162,9 +162,7 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
 /// command always answered. One arm per code of the closed set.
 fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
     match code {
-        DeployCode::DatabaseSchemaObjectMissing => {
-            (CONFLICT, ApiCode::DatabaseSchemaObjectMissing)
-        }
+        DeployCode::DatabaseSchemaObjectMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
         DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
         DeployCode::DatabaseSchemaNewerThanClient => {
             (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)

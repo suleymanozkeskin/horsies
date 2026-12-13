@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::common::ApiCode;
-use super::db_tests::{post, BOTH};
+use super::db_tests::{post, ACTION_ROUTES, BOTH};
 use super::refusal_answer::{answer_of_panic, api_error_of_kind, DefectSite};
 use super::schema::{SchemaState, SchemaStatus};
 use super::{
@@ -118,7 +118,11 @@ fn a_database_that_does_not_answer_is_503_and_a_failure_that_stays_is_500() {
             StatusCode::SERVICE_UNAVAILABLE,
             "DATABASE_UNAVAILABLE",
         ),
-        (lost, StatusCode::SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE"),
+        (
+            lost,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DATABASE_UNAVAILABLE",
+        ),
         (refused, StatusCode::INTERNAL_SERVER_ERROR, "READ_FAILED"),
     ] {
         assert_eq!(error.status(), status);
@@ -192,9 +196,18 @@ fn a_refusal_that_no_web_operation_produces_is_500_unexpected_refusal() {
 fn only_the_four_schema_states_of_the_page_come_from_a_refusal() {
     for (code, state) in [
         (DeployCode::DatabaseSchemaObjectMissing, SchemaState::Absent),
-        (DeployCode::DatabaseSchemaNotOwnChain, SchemaState::LedgerEmpty),
-        (DeployCode::DatabaseSchemaNewerThanClient, SchemaState::Newer),
-        (DeployCode::DatabaseSchemaOlderThanClient, SchemaState::Older),
+        (
+            DeployCode::DatabaseSchemaNotOwnChain,
+            SchemaState::LedgerEmpty,
+        ),
+        (
+            DeployCode::DatabaseSchemaNewerThanClient,
+            SchemaState::Newer,
+        ),
+        (
+            DeployCode::DatabaseSchemaOlderThanClient,
+            SchemaState::Older,
+        ),
     ] {
         let status = SchemaStatus::of_refusal(&RefusalKind::Deploy(code)).expect("a state");
         assert_eq!(status.state, state, "{code:?}");
@@ -252,9 +265,8 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
             DefectSite::Call,
         )
     });
-    let plain_panic = std::panic::catch_unwind(|| {
-        answer_of_panic(Box::new("a plain panic"), DefectSite::Gate)
-    });
+    let plain_panic =
+        std::panic::catch_unwind(|| answer_of_panic(Box::new("a plain panic"), DefectSite::Gate));
 
     let payload = other_defect.expect_err("a defect of another cause unwinds");
     let defect = payload
@@ -312,10 +324,9 @@ async fn a_ledger_with_no_row_answers_409_not_own_chain() {
 
 #[tokio::test]
 async fn a_ledger_row_with_the_text_of_another_build_answers_409_version_differs() {
-    let (status, body) = code_after_ledger_edit(
-        "UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea",
-    )
-    .await;
+    let (status, body) =
+        code_after_ledger_edit("UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea")
+            .await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT");
@@ -376,21 +387,6 @@ async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT");
 }
-
-/// The five action routes, each with a body that the route takes.
-const ACTION_ROUTES: [(&str, &str); 5] = [
-    (
-        "/api/tasks/0190a3c0-0000-7000-8000-000000000001/cancel",
-        r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#,
-    ),
-    (
-        "/api/workflows/0190a3c0-0000-7000-8000-000000000001/commands/pause",
-        r#"{"reason":"stop"}"#,
-    ),
-    ("/api/queues/default/pause", r#"{"reason":"stop"}"#),
-    ("/api/schedules/nightly/pause", r#"{"reason":"stop"}"#),
-    ("/api/workers/1/drain", r#"{"reason":"stop"}"#),
-];
 
 #[tokio::test]
 async fn every_action_route_inherits_the_schema_gate() {

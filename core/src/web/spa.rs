@@ -230,7 +230,7 @@ pub(crate) fn safe_asset_path(request_path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::inject;
+    use super::{ascii_json_text, inject, runtime_config_json, safe_asset_path};
 
     const EMPTY_PAGE: &str = "<html><head></head><body></body></html>";
 
@@ -265,5 +265,70 @@ mod tests {
         assert!(
             page.contains("<link rel=\"stylesheet\" href=\"https://cdn.example.com/a-b.css?v=1\">")
         );
+    }
+
+    #[test]
+    fn no_custom_css_means_no_extra_stylesheet() {
+        let page = inject(EMPTY_PAGE, "/", None);
+
+        assert!(!page.contains("<link"), "{page}");
+        assert!(!page.contains("stylesheet"), "{page}");
+        assert!(page.contains("<base href=\"/\">"), "{page}");
+        assert!(page.contains("window.__HORSIES_UI__"), "{page}");
+        let with_css = inject(EMPTY_PAGE, "/", Some("/a.css"));
+        assert!(with_css.contains("<link rel=\"stylesheet\" href=\"/a.css\">"));
+    }
+
+    #[test]
+    fn the_runtime_config_is_the_text_that_json_dumps_gives() {
+        assert_eq!(
+            runtime_config_json("/ops", "/ops/api"),
+            r#"{"basePath": "/ops", "apiBase": "/ops/api"}"#
+        );
+        assert_eq!(
+            runtime_config_json("/", "/api"),
+            r#"{"basePath": "/", "apiBase": "/api"}"#
+        );
+    }
+
+    #[test]
+    fn a_text_is_written_in_ascii_so_that_it_is_safe_inside_a_script_element() {
+        assert_eq!(ascii_json_text("a\"b\\c"), r#""a\"b\\c""#);
+        assert_eq!(ascii_json_text("\n\r\t\u{8}\u{c}"), r#""\n\r\t\b\f""#);
+        assert_eq!(ascii_json_text("</script>"), r#""\u003c/script\u003e""#);
+        assert_eq!(ascii_json_text("\u{e9}"), r#""\u00e9""#);
+        assert_eq!(ascii_json_text("\u{1f600}"), r#""\ud83d\ude00""#);
+        assert_eq!(ascii_json_text("\u{1}"), r#""\u0001""#);
+    }
+
+    #[test]
+    fn an_asset_resolves_only_to_a_built_file_inside_the_tree() {
+        assert_eq!(
+            safe_asset_path("/assets/app.js").as_deref(),
+            Some("assets/app.js")
+        );
+        assert_eq!(
+            safe_asset_path("/assets/a%20b.js").as_deref(),
+            Some("assets/a b.js")
+        );
+        for refused in [
+            "",
+            "/",
+            "/index.html",
+            "/assets/../x",
+            "/../x",
+            "/assets/./x",
+            "/assets//x",
+            "/assets/",
+            "/assets/%2e%2e/x",
+            "/assets/%2E%2E%2Fx",
+            "/assets/..%2fx",
+            "/assets/%5Cx",
+            "/assets\\x",
+            "/assets/x%00",
+            "/assets/%ff",
+        ] {
+            assert_eq!(safe_asset_path(refused), None, "{refused:?}");
+        }
     }
 }

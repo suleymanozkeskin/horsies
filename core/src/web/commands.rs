@@ -305,8 +305,8 @@ fn workflow_action(name: &str, body: &WorkflowCommandBody) -> Result<WorkflowAct
         "move_to_version" => {
             refuse_extra(name, body, &["version"])?;
             let number = require(body.version, name, "version")?;
-            let version = VersionNumber::new(number)
-                .map_err(|error| ApiError::invalid(error.to_string()))?;
+            let version =
+                VersionNumber::new(number).map_err(|error| ApiError::invalid(error.to_string()))?;
             Ok(WorkflowAction::MoveToVersion { version })
         }
         other => Err(ApiError::not_found(
@@ -486,4 +486,200 @@ async fn worker_drain(
         })
         .await?;
     Ok(Json(CommandView::applied(command_id, answer)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workflow_body(json: &str) -> Result<WorkflowCommandBody, ApiError> {
+        parse_body(&Bytes::from(json.to_owned()))
+    }
+
+    /// The fields that a workflow command body may hold besides its reason.
+    const OPTIONAL_FIELDS: [(&str, &str); 3] = [
+        ("running_steps", r#""running_steps":"INCLUDE_RUNNING""#),
+        ("quarantine_id", r#""quarantine_id":3"#),
+        ("version", r#""version":2"#),
+    ];
+
+    /// Whether the command `name` takes the field `field` (and so needs it).
+    fn takes(name: &str, field: &str) -> bool {
+        matches!(
+            (name, field),
+            ("cancel" | "fail", "running_steps")
+                | ("unblock", "quarantine_id")
+                | ("move_to_version", "version")
+        )
+    }
+
+    #[test]
+    fn the_task_cancel_body_refuses_an_unknown_key_and_accepts_the_known_body() {
+        let known = r#"{"reason":"stop","scope":"STOP_IF_RUNNING","command_id":"0190a3c0-0000-7000-8000-000000000001"}"#;
+        let accepted: TaskCancelBody =
+            parse_body(&Bytes::from(known.to_owned())).expect("the known body");
+        assert_eq!(accepted.reason, "stop");
+        assert!(accepted.command_id.is_some());
+
+        for refused in [
+            r#"{"reason":"stop","scope":"STOP_IF_RUNNING","bogus":1}"#,
+            r#"{"reason":"stop"}"#,
+            r#"{"scope":"STOP_IF_RUNNING"}"#,
+            r#"{"reason":"stop","scope":"stop_if_running"}"#,
+            "",
+            "{",
+        ] {
+            let error =
+                parse_body::<TaskCancelBody>(&Bytes::from(refused.to_owned())).expect_err(refused);
+            assert_eq!(error.code(), ApiCode::InvalidInput, "{refused}");
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_workflow_body_type_refuses_every_key_that_no_command_takes() {
+        assert!(workflow_body(r#"{"reason":"stop","bogus":1}"#).is_err());
+        assert!(workflow_body(r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#).is_err());
+        assert!(workflow_body(r#"{"reason":"stop","running_steps":"MAYBE"}"#).is_err());
+        assert!(workflow_body(r#"{"reason":"stop","version":-1}"#).is_err());
+        assert!(workflow_body(r#"{"reason":"stop","version":70000}"#).is_err());
+        assert!(workflow_body(r#"{"command_id":"0190a3c0-0000-7000-8000-000000000001"}"#).is_err());
+    }
+
+    #[test]
+    fn a_version_above_the_stored_column_is_refused_by_the_command() {
+        let body = workflow_body(r#"{"reason":"stop","version":40000}"#).expect("parses");
+
+        let refused = workflow_action("move_to_version", &body)
+            .err()
+            .expect("the version is outside 1 to 32767");
+
+        assert_eq!(refused.code(), ApiCode::InvalidInput);
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn the_pause_body_refuses_every_field_that_is_not_its_own() {
+        for (field, text) in OPTIONAL_FIELDS {
+            let body = workflow_body(&format!(r#"{{"reason":"stop",{text}}}"#)).expect("parses");
+
+            let refused = workflow_action("pause", &body)
+                .err()
+                .unwrap_or_else(|| panic!("pause takes no {field}"));
+
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{field}");
+            assert!(refused.detail().contains(field), "{}", refused.detail());
+        }
+        let plain = workflow_body(r#"{"reason":"stop"}"#).expect("parses");
+        assert!(matches!(
+            workflow_action("pause", &plain),
+            Ok(WorkflowAction::Pause)
+        ));
+    }
+
+    #[test]
+    fn the_resume_body_refuses_every_field_that_is_not_its_own() {
+        for (field, text) in OPTIONAL_FIELDS {
+            let body = workflow_body(&format!(r#"{{"reason":"stop",{text}}}"#)).expect("parses");
+
+            let refused = workflow_action("resume", &body)
+                .err()
+                .unwrap_or_else(|| panic!("resume takes no {field}"));
+
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{field}");
+        }
+        let plain = workflow_body(r#"{"reason":"stop"}"#).expect("parses");
+        assert!(matches!(
+            workflow_action("resume", &plain),
+            Ok(WorkflowAction::Resume)
+        ));
+    }
+
+    #[test]
+    fn the_cancel_body_needs_its_running_steps_and_refuses_every_other_field() {
+        let own = workflow_body(r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#)
+            .expect("parses");
+        assert!(matches!(
+            workflow_action("cancel", &own),
+            Ok(WorkflowAction::Cancel {
+                running_steps: EndingTaskPolicy::WaitingOrClaimedOnly
+            })
+        ));
+        let missing = workflow_body(r#"{"reason":"stop"}"#).expect("parses");
+        let refused = workflow_action("cancel", &missing)
+            .err()
+            .expect("running_steps is needed");
+        assert!(refused.detail().contains("running_steps"));
+        for (field, text) in OPTIONAL_FIELDS {
+            if takes("cancel", field) {
+                continue;
+            }
+            let body = workflow_body(&format!(
+                r#"{{"reason":"stop","running_steps":"INCLUDE_RUNNING",{text}}}"#
+            ))
+            .expect("parses");
+
+            let refused = workflow_action("cancel", &body)
+                .err()
+                .unwrap_or_else(|| panic!("cancel takes no {field}"));
+
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{field}");
+            assert!(refused.detail().contains(field), "{}", refused.detail());
+        }
+    }
+
+    #[test]
+    fn each_command_takes_exactly_its_own_fields() {
+        for name in [
+            "pause",
+            "resume",
+            "cancel",
+            "fail",
+            "unblock",
+            "move_to_version",
+        ] {
+            for (field, text) in OPTIONAL_FIELDS {
+                let own = OPTIONAL_FIELDS
+                    .iter()
+                    .filter(|(candidate, _)| takes(name, candidate))
+                    .map(|(_, own_text)| format!(",{own_text}"))
+                    .collect::<String>();
+                let extra = match takes(name, field) {
+                    true => String::new(),
+                    false => format!(",{text}"),
+                };
+                let body =
+                    workflow_body(&format!(r#"{{"reason":"stop"{own}{extra}}}"#)).expect("parses");
+
+                let answer = workflow_action(name, &body);
+
+                assert_eq!(answer.is_ok(), extra.is_empty(), "{name} with {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_that_is_not_a_workflow_command_answers_route_not_found() {
+        let body = workflow_body(r#"{"reason":"stop"}"#).expect("parses");
+
+        let refused = workflow_action("explode", &body)
+            .err()
+            .expect("an unknown command");
+
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        assert_eq!(refused.code(), ApiCode::RouteNotFound);
+    }
+
+    #[test]
+    fn what_a_command_did_is_one_of_three_texts() {
+        assert_eq!(effect_text(CommandEffect::Applied), "APPLIED");
+        assert_eq!(
+            effect_text(CommandEffect::AlreadyApplied),
+            "ALREADY_APPLIED"
+        );
+        assert_eq!(
+            effect_text(CommandEffect::AlreadyInTargetState),
+            "ALREADY_IN_TARGET_STATE"
+        );
+    }
 }

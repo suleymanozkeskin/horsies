@@ -432,4 +432,105 @@ mod tests {
             ApiCode::InvalidInput
         );
     }
+
+    // ---- the window with its listener down ----
+
+    use crate::broker::process_listener::ProcessListener;
+    use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
+    use crate::feed::support::{event_of, write_group};
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    const POLL_LIMITS: StreamLimits = StreamLimits {
+        window_wait: Duration::from_secs(8),
+        poll_interval: Duration::from_millis(100),
+        windows_maximum: 1,
+    };
+
+    /// Writes one group after `delay` and moves it into the feed.
+    async fn move_one_group_after(fx: &TaskSendFixture, delay: Duration) {
+        tokio::time::sleep(delay).await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        write_group(
+            &client,
+            &[event_of(
+                FeedEventKind::TaskRunSent,
+                Uuid::new_v4(),
+                Utc::now(),
+            )],
+        )
+        .await;
+        let moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+            .await
+            .expect("the sequencer");
+        assert_eq!(moved.groups_moved, 1);
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_cannot_start_leaves_the_window_to_its_poll() {
+        let fx = TaskSendFixture::new().await;
+        let after = current_position(&fx.core, StatementLog::Off)
+            .await
+            .expect("the position");
+        let listener = ProcessListener::without_session_url();
+        let doorbell = Doorbell::ProcessListener(&listener);
+        let started = Instant::now();
+
+        let (window, ()) = tokio::join!(
+            wait_for_groups(&fx.core, &doorbell, after, POLL_LIMITS),
+            move_one_group_after(&fx, Duration::from_millis(300))
+        );
+
+        let Window::Events(events) = window.expect("the window reads") else {
+            panic!("the poll found the group");
+        };
+        assert_eq!(events.len(), 1);
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        assert!(waited < POLL_LIMITS.window_wait, "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_cannot_start_gives_no_doorbell_and_the_window_polls_only() {
+        let listener = ProcessListener::without_session_url();
+
+        let watch = DoorbellWatch::subscribe(
+            &Doorbell::ProcessListener(&listener),
+            POLL_LIMITS.window_wait,
+        )
+        .await;
+        let no_listener =
+            DoorbellWatch::subscribe(&Doorbell::PollOnly, POLL_LIMITS.window_wait).await;
+
+        assert!(matches!(watch, DoorbellWatch::PollingOnly));
+        assert!(matches!(no_listener, DoorbellWatch::PollingOnly));
+    }
+
+    #[tokio::test]
+    async fn a_window_with_its_listener_down_and_no_group_ends_at_its_wait_with_nothing() {
+        let fx = TaskSendFixture::new().await;
+        let after = current_position(&fx.core, StatementLog::Off)
+            .await
+            .expect("the position");
+        let listener = ProcessListener::without_session_url();
+        let limits = StreamLimits {
+            window_wait: Duration::from_millis(400),
+            poll_interval: Duration::from_millis(100),
+            windows_maximum: 1,
+        };
+        let started = Instant::now();
+
+        let window = wait_for_groups(
+            &fx.core,
+            &Doorbell::ProcessListener(&listener),
+            after,
+            limits,
+        )
+        .await
+        .expect("the window reads");
+
+        assert!(matches!(window, Window::Nothing));
+        let waited = started.elapsed();
+        assert!(waited >= limits.window_wait, "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
 }

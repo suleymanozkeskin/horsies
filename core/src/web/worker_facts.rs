@@ -342,4 +342,135 @@ mod tests {
         let ids: Vec<i32> = included.workers.iter().map(|w| w.worker_id).collect();
         assert_eq!(ids, vec![1, 2]);
     }
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000 + seconds, 0).expect("a time")
+    }
+
+    fn snapshot() -> ops::SnapshotFacts {
+        ops::SnapshotFacts {
+            snapshot_at: at(5),
+            hostname: "host-a".to_owned(),
+            pid: 4_242,
+            profile: Some("profile_a".to_owned()),
+            memory_bytes: Some(1_000),
+            children_memory_bytes: Some(2_000),
+            cpu_millicores: Some(750),
+            attempts_running: 3,
+            attempts_claimed: 5,
+            wake_ups_running: 1,
+            seats: ops::SeatFacts {
+                isolated: 4,
+                shared_async: 2,
+                shared_thread: 1,
+                down: 3,
+            },
+            telemetry: stored::TelemetryState::Serving,
+            handler_child: stored::HandlerChildSnapshotState::Off,
+            queues: vec!["default".to_owned(), "capped".to_owned()],
+            tasks_without_body: vec!["lost_task".to_owned()],
+            tasks_without_body_count: 9,
+            child_processes: vec![ops::ChildProcessFacts {
+                pid: 77,
+                mode: stored::ChildMode::SharedAsync,
+                state: stored::ChildState::Draining,
+                occupants: 2,
+                stuck_occupants: 1,
+            }],
+            child_process_count: 4,
+        }
+    }
+
+    fn reported_read() -> ops::WorkerFactsRead {
+        ops::WorkerFactsRead {
+            reported: vec![ops::WorkerFacts {
+                worker_id: 6,
+                state: ops::WorkerStateOfRow::Live,
+                started_at: at(0),
+                last_beat_at: at(8),
+                snapshot: snapshot(),
+            }],
+            not_yet_reported: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn worker_list_ages_are_measured_to_the_read_time() {
+        let read_at = at(20);
+
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, read_at);
+
+        let json = serde_json::to_value(&view).expect("json");
+        assert_eq!(view.database_time, read_at);
+        let worker = &json["workers"][0];
+        let parse = |value: &serde_json::Value| {
+            DateTime::parse_from_rfc3339(value.as_str().expect("a time text"))
+                .expect("a time")
+                .with_timezone(&Utc)
+        };
+        let beat_age = parse(&json["database_time"]) - parse(&worker["last_beat_at"]);
+        let snapshot_age =
+            parse(&json["database_time"]) - parse(&worker["snapshot"]["snapshot_at"]);
+        assert_eq!(beat_age.num_seconds(), 12);
+        assert_eq!(snapshot_age.num_seconds(), 15);
+    }
+
+    #[test]
+    fn worker_list_carries_the_profile_of_each_worker() {
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20));
+
+        let json = serde_json::to_value(&view).expect("json");
+        let snapshot = &json["workers"][0]["snapshot"];
+        assert_eq!(snapshot["profile_name"], "profile_a");
+        assert_eq!(snapshot["hostname"], "host-a");
+        assert_eq!(snapshot["pid"], 4_242);
+        assert_eq!(snapshot["queues"], serde_json::json!(["default", "capped"]));
+        assert_eq!(snapshot["memory_bytes"], 1_000);
+        assert_eq!(snapshot["cpu_millicores"], 750);
+    }
+
+    #[test]
+    fn a_worker_without_a_profile_lists_a_null_profile() {
+        let mut read = reported_read();
+        read.reported[0].snapshot.profile = None;
+
+        let json = serde_json::to_value(worker_facts_view(&read, DeadWorkers::Left, at(20)))
+            .expect("json");
+
+        assert_eq!(
+            json["workers"][0]["snapshot"]["profile_name"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn worker_list_carries_the_slot_health() {
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20));
+
+        let json = serde_json::to_value(&view).expect("json");
+        let snapshot = &json["workers"][0]["snapshot"];
+        assert_eq!(
+            snapshot["seats"],
+            serde_json::json!({
+                "isolated": 4, "shared_async": 2, "shared_thread": 1, "down": 3
+            })
+        );
+        assert_eq!(snapshot["attempts_running"], 3);
+        assert_eq!(snapshot["attempts_claimed"], 5);
+        assert_eq!(snapshot["wake_ups_running"], 1);
+        assert_eq!(snapshot["telemetry"], "SERVING");
+        assert_eq!(snapshot["child_process_count"], 4);
+        assert_eq!(
+            snapshot["tasks_without_body"],
+            serde_json::json!(["lost_task"])
+        );
+        assert_eq!(snapshot["tasks_without_body_count"], 9);
+        assert_eq!(
+            snapshot["children"],
+            serde_json::json!([{
+                "pid": 77, "mode": "SHARED_ASYNC", "state": "DRAINING",
+                "occupants": 2, "stuck": 1
+            }])
+        );
+    }
 }

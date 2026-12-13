@@ -13,10 +13,10 @@ use super::feed_stream::StreamLimits;
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
 use super::{Actions, WebHandlerConfig, WebUiConfig};
 use crate::broker::core_rows::StatementLog;
-use crate::operations::wire::families::sends::test_support::client_on;
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
+use crate::operations::wire::families::sends::test_support::client_on;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

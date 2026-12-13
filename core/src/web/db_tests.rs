@@ -13,8 +13,8 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::operations::wire::families::sends::test_support::client_on;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::operations::wire::families::sends::test_support::client_on;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -80,6 +80,21 @@ pub(super) const BOTH: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
     act: Verdict::Allowed,
 };
+
+/// The five action routes, each with a body that the route takes.
+pub(super) const ACTION_ROUTES: [(&str, &str); 5] = [
+    (
+        "/api/tasks/0190a3c0-0000-7000-8000-000000000001/cancel",
+        r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#,
+    ),
+    (
+        "/api/workflows/0190a3c0-0000-7000-8000-000000000001/commands/pause",
+        r#"{"reason":"stop"}"#,
+    ),
+    ("/api/queues/default/pause", r#"{"reason":"stop"}"#),
+    ("/api/schedules/nightly/pause", r#"{"reason":"stop"}"#),
+    ("/api/workers/1/drain", r#"{"reason":"stop"}"#),
+];
 
 /// A POST of `body` to `path` with the intent header, as a caller who may
 /// view and act.

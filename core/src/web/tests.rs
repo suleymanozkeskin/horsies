@@ -3,11 +3,17 @@
 
 use std::sync::Arc;
 
+use super::app::WebState;
+use super::db_tests::{ACTION_ROUTES, BOTH};
+use super::handler::GrantedAccess;
+use super::spa::{AssetStore, MemoryAssets};
 use super::{
     refusal_by_policy, route_access, AccessGrant, AccessNeed, Actions, Bytes, Method, RequestParts,
-    StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig,
+    StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
+    MAX_REQUEST_BODY_BYTES,
 };
 use crate::operations::wire::families::sends::test_support::client_on;
+use crate::test_support::TestDatabase;
 
 /// A URL whose server never answers: nothing listens on port 1.
 const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
@@ -278,4 +284,167 @@ async fn an_action_is_refused_while_actions_are_disabled() {
         (status, body["code"].as_str()),
         (StatusCode::FORBIDDEN, Some("NOT_AUTHORIZED"))
     );
+}
+
+// ---- the grant of the host ----
+
+#[tokio::test]
+#[should_panic(expected = "does not answer the need")]
+async fn a_grant_that_skips_a_needed_verdict_is_a_defect() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let skipped = AccessGrant {
+        view: Verdict::NotAsked,
+        act: Verdict::NotAsked,
+    };
+
+    let _answer = handler.handle(get_request("/api/tasks"), skipped).await;
+}
+
+#[tokio::test]
+async fn a_refused_act_on_the_meta_route_is_not_a_refusal() {
+    let refused_act = AccessGrant {
+        view: Verdict::Allowed,
+        act: Verdict::Refused,
+    };
+    let database = TestDatabase::create().await;
+    let handler = handler_on(database.url(), Actions::Enabled);
+
+    let refusal = refusal_by_policy(AccessNeed::ViewReportAct, refused_act).await;
+    let (status, meta) = answer(&handler, get_request("/api/meta"), refused_act).await;
+
+    assert!(
+        refusal.is_none(),
+        "the act verdict is reported, not enforced"
+    );
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(meta["can_act"], false);
+    assert_eq!(meta["schema"]["state"], "MATCH");
+}
+
+// ---- the bound of the request body ----
+
+fn body_of_length(length: usize) -> String {
+    let head = r#"{"reason":"stop","bogus":""#;
+    let tail = r#""}"#;
+    format!(
+        "{head}{}{tail}",
+        "x".repeat(length - head.len() - tail.len())
+    )
+}
+
+#[tokio::test]
+async fn a_body_over_the_bound_is_refused_after_the_verdicts() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let (path, _body) = ACTION_ROUTES[2];
+    let over = body_of_length(MAX_REQUEST_BODY_BYTES + 1);
+    let no_act = AccessGrant {
+        view: Verdict::Allowed,
+        act: Verdict::Refused,
+    };
+    let no_view = AccessGrant {
+        view: Verdict::Refused,
+        act: Verdict::NotAsked,
+    };
+
+    let (allowed_status, allowed_body) =
+        answer(&handler, post_request(path, true, &over), BOTH).await;
+    let (act_status, act_body) = answer(&handler, post_request(path, true, &over), no_act).await;
+    let (view_status, view_body) = answer(&handler, post_request(path, true, &over), no_view).await;
+
+    assert_eq!(
+        allowed_status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "{allowed_body}"
+    );
+    assert_eq!(allowed_body["code"], "REQUEST_BODY_TOO_LARGE");
+    assert_eq!(act_status, StatusCode::FORBIDDEN, "{act_body}");
+    assert_eq!(act_body["code"], "NOT_AUTHORIZED");
+    assert_eq!(view_status, StatusCode::FORBIDDEN, "{view_body}");
+    assert_eq!(view_body["code"], "NOT_AUTHORIZED");
+}
+
+#[tokio::test]
+async fn a_body_over_the_bound_with_an_unknown_key_is_413_on_every_action_route() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let over = body_of_length(MAX_REQUEST_BODY_BYTES + 1);
+
+    for (path, _body) in ACTION_ROUTES {
+        let (status, body) = answer(&handler, post_request(path, true, &over), BOTH).await;
+
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}: {body}");
+        assert_eq!(body["code"], "REQUEST_BODY_TOO_LARGE", "{path}");
+    }
+}
+
+// ---- the page and its assets ----
+
+fn handler_with_assets(url: &str, assets: Arc<dyn AssetStore>) -> WebHandler {
+    WebHandler::from_state(WebState {
+        client: Arc::new(client_on(url)),
+        authorization_policy: Arc::new(GrantedAccess),
+        actions: Actions::Enabled,
+        ui_config: WebUiConfig::default(),
+        assets,
+        client_version: "test".to_owned(),
+        stream_windows: Arc::new(tokio::sync::Semaphore::new(1)),
+        stream_limits: super::feed_stream::StreamLimits::DESIGN,
+        sequencer_watch: Arc::default(),
+        fleet: Arc::default(),
+    })
+}
+
+const PUBLIC: AccessGrant = AccessGrant {
+    view: Verdict::NotAsked,
+    act: Verdict::NotAsked,
+};
+
+#[tokio::test]
+async fn a_built_asset_is_served_with_its_bytes() {
+    let handler = handler_with_assets(UNREACHABLE_URL, MemoryAssets::standard());
+
+    let parts = handler.handle(get_request("/assets/app.js"), PUBLIC).await;
+
+    assert_eq!(parts.status, StatusCode::OK);
+    assert_eq!(parts.body.as_ref(), b"console.log('horsies')");
+    let content_type = parts
+        .headers
+        .iter()
+        .find(|(name, _)| name == http::header::CONTENT_TYPE)
+        .map(|(_, value)| value.to_str().expect("text").to_owned());
+    assert_eq!(content_type.as_deref(), Some("text/javascript"));
+}
+
+#[tokio::test]
+async fn a_path_that_leaves_the_asset_folder_gets_the_page_and_never_a_file() {
+    let handler = handler_with_assets(UNREACHABLE_URL, MemoryAssets::standard());
+
+    for path in [
+        "/assets/../index.html",
+        "/assets/%2e%2e/app.js",
+        "/assets/..%2fapp.js",
+        "/assets/%5capp.js",
+        "/assets//app.js",
+        "/assets/missing.js",
+    ] {
+        let parts = handler.handle(get_request(path), PUBLIC).await;
+
+        let page = String::from_utf8(parts.body.to_vec()).expect("text");
+        assert_eq!(parts.status, StatusCode::OK, "{path}");
+        assert!(page.contains("__HORSIES_UI__"), "{path} gave {page}");
+        assert!(!page.contains("console.log"), "{path} gave a file: {page}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_embedded_index_is_a_factual_503_while_the_api_still_answers() {
+    let database = TestDatabase::create().await;
+    let handler = handler_with_assets(database.url(), MemoryAssets::empty());
+
+    let (page_status, page_body) = answer(&handler, get_request("/"), PUBLIC).await;
+    let (api_status, api_body) = answer(&handler, get_request("/api/queues"), ALLOWED).await;
+
+    assert_eq!(page_status, StatusCode::SERVICE_UNAVAILABLE, "{page_body}");
+    assert_eq!(page_body["code"], "ASSETS_MISSING");
+    assert_eq!(page_body["detail"], ASSETS_MISSING_DETAIL);
+    assert_eq!(api_status, StatusCode::OK, "{api_body}");
 }

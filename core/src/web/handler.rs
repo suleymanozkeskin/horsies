@@ -265,7 +265,12 @@ impl WebHandler {
     /// action writes, and runs to its end when the host leaves.
     ///
     /// Panics on a defect of the host: a grant that does not answer the
-    /// verdicts of [`route_access`](Self::route_access).
+    /// verdicts of [`route_access`](Self::route_access). A defect that a
+    /// call of the client meets unwinds to the host with its
+    /// `HorsiesDefect` payload, as it does from any call of the client; two
+    /// causes that a request can make are answers instead: a stored row that
+    /// does not read back (500) and a command id used for another command
+    /// (409).
     pub async fn handle(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
         let access = self.route_access(&request.method, &request.path);
         assert!(

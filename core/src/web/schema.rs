@@ -39,9 +39,18 @@ pub(crate) enum SchemaState {
 /// The deploy code of the connect for each schema state that the page shows.
 const SCHEMA_STATE_OF_CODE: [(DeployCode, SchemaState); 4] = [
     (DeployCode::DatabaseSchemaObjectMissing, SchemaState::Absent),
-    (DeployCode::DatabaseSchemaNotOwnChain, SchemaState::LedgerEmpty),
-    (DeployCode::DatabaseSchemaNewerThanClient, SchemaState::Newer),
-    (DeployCode::DatabaseSchemaOlderThanClient, SchemaState::Older),
+    (
+        DeployCode::DatabaseSchemaNotOwnChain,
+        SchemaState::LedgerEmpty,
+    ),
+    (
+        DeployCode::DatabaseSchemaNewerThanClient,
+        SchemaState::Newer,
+    ),
+    (
+        DeployCode::DatabaseSchemaOlderThanClient,
+        SchemaState::Older,
+    ),
 ];
 
 /// The verdict that `/api/meta` reports.
