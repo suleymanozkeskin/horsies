@@ -64,11 +64,15 @@ fn refusal_of_call(refusal: SignalOrStartRefusal, detail: &str) -> Failure {
             },
             detail,
         ),
-        // A key kept forever has no end of its window to name.
         SignalOrStartRefusal::KeyRunEndedInsideWindow {
+            workflow_run_id,
             window_ends_at: None,
-            ..
-        } => stored_corrupt(),
+        } => Failure::refused(
+            RefusalKind::KeyRunEndedKeyKeptForever {
+                ended_run: WorkflowRunId::new(workflow_run_id),
+            },
+            detail,
+        ),
         SignalOrStartRefusal::Signal { refusal, .. } => refusal_failure(refusal, detail),
     }
 }
