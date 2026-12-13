@@ -31,6 +31,8 @@
 
 mod values;
 
+pub(crate) mod app;
+
 pub(crate) mod relayed;
 
 #[cfg(test)]

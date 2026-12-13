@@ -366,3 +366,16 @@ pub fn read_member<W: ReadWire>(
     };
     read.map_err(|failure| failure.in_field(field))
 }
+
+/// Reads the member `name` of the answer record at `from` as `W`. An answer
+/// is written by the core, so a member that is missing, or outside its type,
+/// is a shape failure of the relay, never a refusal of a call.
+///
+/// Errors: the failure of `W::read`; a shape failure when a required member
+/// is missing.
+pub fn read_answer_member<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W, ReadFailure> {
+    match from.optional_member(name)? {
+        Some(member) => W::read(&member),
+        None => W::read_absent().ok_or_else(|| from.member_missing(name)),
+    }
+}

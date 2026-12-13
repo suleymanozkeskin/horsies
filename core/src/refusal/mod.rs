@@ -27,7 +27,7 @@ pub mod subject;
 pub mod text;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod v9_lists;
 

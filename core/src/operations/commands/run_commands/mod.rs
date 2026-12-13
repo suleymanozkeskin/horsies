@@ -88,11 +88,7 @@ impl<O: RunCommand> CoreOperation for NoWait<O> {
     }
 }
 
-impl<O: RunCommand> NoWaitOperation for NoWait<O> {
-    fn relay_form(&self) -> crate::operations::RelayForm<Self::Answer> {
-        crate::operations::RelayForm::BuiltFromRequest
-    }
-}
+impl<O: RunCommand> NoWaitOperation for NoWait<O> {}
 
 /// Cancels a task run (v9 `cancel` of a task run).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5155,6 +5155,32 @@ where
                 segment_first_seq: active_segment_first_seq,
             })
         }
+        // The reply of a database failure that a body saw is returned with an
+        // open seal only by a body that made it up: the seal of a real failure
+        // ends the wake-up with the original error before this match.
+        Err(DurableBodyError::DatabaseFailureOfCall { detail: seen }) => {
+            let detail =
+                QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, seen.as_str());
+            let reason = detail.reason();
+            quarantine_durable_run(
+                &pool,
+                log,
+                begun,
+                &detail,
+                total_steps_recorded,
+                Some(&options.notice_pump),
+            )
+            .await?;
+            Ok(DurableWakeUpReport {
+                outcome: DurableTurnOutcome::Quarantined {
+                    reason,
+                    steps_recorded: total_steps_recorded,
+                },
+                loaded_segment_steps,
+                segment: active_segment,
+                segment_first_seq: active_segment_first_seq,
+            })
+        }
         Err(DurableBodyError::WorkflowFailed {
             error_code,
             error_message,

@@ -22,8 +22,8 @@ use crate::operations::attempts::facts::{
 use crate::operations::attempts::refusals::READ_PUBLISHED_REFUSALS;
 use crate::operations::attempts::scope::{carried_tree_root, own_run};
 use crate::operations::{
-    sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, NoWaitOperation,
-    OperationFuture, StatementAccess,
+    sealed, AttemptOwnOperation, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair,
+    NoWaitOperation, OperationFuture, RelayedCall, StatementAccess,
 };
 use crate::refusal::{
     ContractDefect, Failure, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget,
@@ -74,9 +74,11 @@ impl CoreOperation for ReadPublishedFromAttempt {
     }
 }
 
-impl NoWaitOperation for ReadPublishedFromAttempt {
-    fn relay_form(&self) -> crate::operations::RelayForm<PublishedRead> {
-        crate::operations::wire::families::attempts::relayed::own_request_form(
+impl NoWaitOperation for ReadPublishedFromAttempt {}
+
+impl AttemptOwnOperation for ReadPublishedFromAttempt {
+    fn relayed_call(&self) -> RelayedCall<PublishedRead> {
+        crate::operations::wire::families::attempts::relayed::relayed_call_of(
             self,
             crate::operations::wire::families::attempts::relayed::read_published_value,
         )

@@ -16,6 +16,7 @@ use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use futures::FutureExt;
+
 use uuid::Uuid;
 
 use super::link::{FrameWriter, QueuedFrames};
@@ -427,28 +428,87 @@ async fn a_typed_attempt_operation_on_a_relayed_attempt_reads_the_refusal_of_the
     );
 }
 
-/// An operation value that was built from a request holds no request: it
-/// cannot cross the relay as a value.
+/// An operation of `attempt.app` enters with its typed request: the request
+/// leaves in the wire form that the app reads, and the typed answer is read
+/// from the reply that names the call.
 #[tokio::test]
-async fn a_built_operation_value_on_a_relayed_attempt_raises_the_built_operation_defect() {
-    use crate::operations::reads::{ExpectedDefinition, ReadTaskState};
-    let (relay, _queued) = relay();
+async fn a_typed_app_operation_on_a_relayed_attempt_leaves_as_its_request_and_reads_its_answer() {
+    use crate::operations::reads::{ExpectedDefinition, ReadTaskPublished};
+    use crate::refusal::RegisteredName;
+    let (relay, mut queued) = relay();
     let handle = relay.attempt_of(occupant());
-    let op = ReadTaskState {
+    let request = ReadTaskPublished {
         run: TaskRunId::new(Uuid::from_u128(1)),
         expected: ExpectedDefinition::Any,
+        value: RegisteredName::new("progress".to_owned()).unwrap(),
     };
-    let outcome = AssertUnwindSafe(handle.run(op)).catch_unwind().await;
-    let Err(payload) = outcome else {
-        panic!("the call should have raised a defect");
+    let call = {
+        let request = request.clone();
+        tokio::spawn(async move { handle.run_app::<ReadTaskPublished>(request).await })
     };
-    let defect = payload
-        .downcast::<HorsiesDefect>()
-        .expect("a horsies defect");
+    let taken = tokio::time::timeout(WAIT, queued.take())
+        .await
+        .expect("a call frame is queued");
+    let ChildFrame::AttemptCall(frame) = taken else {
+        panic!("the lanes hold a call frame");
+    };
     assert_eq!(
-        defect.cause,
-        DefectCause::ContractBroken {
-            what: ContractDefect::BuiltOperationOverRelay
-        }
+        frame.into_call(),
+        crate::operations::wire::run::wire_call_of::<ReadTaskPublished>(&request),
+        "the call is the request, written by the writer of its request"
+    );
+    relay.deliver(reply_to(
+        AttemptCallId::new(1).unwrap(),
+        answer_reply(
+            &serde_json::json!({"kind": "not_published_yet"}),
+            Vec::new(),
+        ),
+    ));
+    assert_eq!(
+        tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
+        Ok(crate::operations::reads::PublishedRead::NotPublishedYet)
+    );
+}
+
+/// A refusal of a class that no attempt operation of the attempt itself
+/// answers (`RunNotFound`) is read back as the refusal that the parent made.
+#[tokio::test]
+async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_parent() {
+    use crate::operations::reads::{ExpectedDefinition, ReadTaskPublished};
+    use crate::operations::CallName;
+    use crate::refusal::{
+        Refusal, RefusalDetail, RefusalKind, RefusalSubject, RegisteredName, RunId, SubjectTarget,
+    };
+    let (relay, _queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let run = TaskRunId::new(Uuid::from_u128(1));
+    let request = ReadTaskPublished {
+        run,
+        expected: ExpectedDefinition::Any,
+        value: RegisteredName::new("progress".to_owned()).unwrap(),
+    };
+    let refusal = Refusal::new(
+        RefusalKind::RunNotFound,
+        RefusalSubject {
+            call: CallName::ReadPublished,
+            target: SubjectTarget::Run(RunId::Task(run)),
+        },
+        RefusalDetail::new("no such run"),
+    );
+    let call = tokio::spawn(async move { handle.run_app::<ReadTaskPublished>(request).await });
+    while relay.waiting() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let record =
+        crate::operations::wire::refusal_record::refusal_record(&refusal, ClientFamily::Rust);
+    relay.deliver(reply_to(
+        AttemptCallId::new(1).unwrap(),
+        WireReply::Refused {
+            meta: serde_json::to_vec(&record).expect("writes"),
+        },
+    ));
+    assert_eq!(
+        tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
+        Err(refusal)
     );
 }

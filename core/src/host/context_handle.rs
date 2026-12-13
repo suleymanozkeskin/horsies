@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError
 
 use tokio::sync::Mutex;
 
-use crate::host::body_end::{settle_by_seal, BodySeal, EndingFailure, HostBodyEnd};
+use crate::host::body_end::{settle_by_seal, BodySeal, EndingFailure, HostBodyEnd, Keeping};
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
@@ -130,7 +130,19 @@ struct SealRecord {
     /// The detail of the first call after the suspend, when the body made one.
     swallowed: Option<QuarantineDetail>,
     /// The first failure of a call that ends the wake-up.
-    failed: Option<EndingFailure>,
+    failed: FailureSlot,
+}
+
+/// The place of the first failure that ends the wake-up.
+#[derive(Debug, Default)]
+enum FailureSlot {
+    /// No call failed in a way that ends the wake-up.
+    #[default]
+    Clear,
+    /// The first failure, owned: the body end takes it once.
+    Kept(EndingFailure),
+    /// The body end took the failure.
+    Settled,
 }
 
 /// The record slot that a host holds by number between `record_begin` and its
@@ -173,15 +185,47 @@ impl ContextCell {
         self.seal.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Notes what a finished call says of the seal of the context. A suspend,
-    /// a call after the suspend and a stop arm the flag that the engine reads
-    /// after a pending poll of the body.
-    fn observe<R>(&self, result: &Result<R, DurableBodyError>) {
+    /// Notes what a finished call says of the seal of the context, and gives
+    /// the result that the body sees. A suspend, a call after the suspend, a
+    /// stop and a failure that ends the wake-up arm the flag that the engine
+    /// reads after a pending poll of the body.
+    ///
+    /// A failure that ends the wake-up moves into the seal when it is the
+    /// first one; the body sees [`EndingFailure::reply_for_body`], written
+    /// from a reference before the move.
+    fn observe<R>(&self, result: Result<R, DurableBodyError>) -> Result<R, DurableBodyError> {
         match result {
-            Err(DurableBodyError::Suspend(_)) => self.suspend.arm(),
-            Err(DurableBodyError::Quarantine(
+            Ok(answer) => Ok(answer),
+            Err(error) => Err(self.observe_failure(error)),
+        }
+    }
+
+    fn observe_failure(&self, error: DurableBodyError) -> DurableBodyError {
+        match EndingFailure::keep(error) {
+            Keeping::Kept(failure) => {
+                let seen = failure.reply_for_body();
+                let mut record = self.seal_record();
+                if matches!(record.failed, FailureSlot::Clear) {
+                    record.failed = FailureSlot::Kept(failure);
+                }
+                drop(record);
+                self.suspend.arm();
+                seen
+            }
+            Keeping::NotKept(error) => {
+                self.observe_suspending(&error);
+                error
+            }
+        }
+    }
+
+    /// Notes a suspend, a call after the suspend, and a stop.
+    fn observe_suspending(&self, error: &DurableBodyError) {
+        match error {
+            DurableBodyError::Suspend(_) => self.suspend.arm(),
+            DurableBodyError::Quarantine(
                 detail @ QuarantineDetail::DurableSuspendSwallowed { .. },
-            )) => {
+            ) => {
                 let mut record = self.seal_record();
                 if record.swallowed.is_none() {
                     record.swallowed = Some(detail.clone());
@@ -189,21 +233,21 @@ impl ContextCell {
                 drop(record);
                 self.suspend.arm();
             }
-            Err(DurableBodyError::WakeUpTimeLimit { step_seq }) => {
+            DurableBodyError::WakeUpTimeLimit { step_seq } => {
                 self.seal_record().stopped_at = Some(*step_seq);
                 self.suspend.arm();
             }
-            Err(error) => {
-                if let Some(failure) = EndingFailure::of_error(error) {
-                    let mut record = self.seal_record();
-                    if record.failed.is_none() {
-                        record.failed = Some(failure);
-                    }
-                    drop(record);
-                    self.suspend.arm();
-                }
-            }
-            Ok(_) => {}
+            DurableBodyError::Quarantine(_)
+            | DurableBodyError::NewSegment(_)
+            | DurableBodyError::WorkflowFailed { .. }
+            | DurableBodyError::InvalidCall(_)
+            | DurableBodyError::LostClaim
+            | DurableBodyError::RunAbsent
+            | DurableBodyError::CallDeferred { .. }
+            | DurableBodyError::VersionMoveRefused(_)
+            | DurableBodyError::VersionMoveSuperseded
+            | DurableBodyError::Broker(_)
+            | DurableBodyError::DatabaseFailureOfCall { .. } => {}
         }
     }
 }
@@ -327,14 +371,27 @@ impl DurableContextHandle {
 
     /// The seal of the context, read under its lock. Waits for a call that
     /// still runs after its awaitable was dropped.
+    ///
+    /// A failure that ends the wake-up moves out of the context here: the
+    /// body end settles once.
+    ///
+    /// # Panics
+    ///
+    /// When the failure was taken by an earlier body end of the same context.
     async fn seal(&self) -> BodySeal {
         let context = self.inner.context.lock().await;
-        let record = self.inner.seal_record();
-        match (
-            record.stopped_at,
-            record.failed.clone(),
-            context.cursor().armed_suspend(),
-        ) {
+        let mut record = self.inner.seal_record();
+        let failed = match std::mem::take(&mut record.failed) {
+            FailureSlot::Clear => None,
+            FailureSlot::Kept(failure) => {
+                record.failed = FailureSlot::Settled;
+                Some(failure)
+            }
+            FailureSlot::Settled => panic!(
+                "the context of a durable wake-up settled its body end twice after a failure that ends the wake-up"
+            ),
+        };
+        match (record.stopped_at, failed, context.cursor().armed_suspend()) {
             (Some(step_seq), _, _) => BodySeal::Stopped { step_seq },
             (None, Some(failure), _) => BodySeal::Failed(failure),
             (None, None, Some(signal)) => BodySeal::Suspended {
@@ -394,8 +451,7 @@ impl DurableContextHandle {
             .try_lock()
             .map_err(|_| CallWhileAnotherRuns.body_error())?;
         let outcome = context.new_segment(carry, target_version);
-        self.inner.observe(&outcome);
-        outcome
+        self.inner.observe(outcome)
     }
 
     /// Runs one context call to its end on a task of the wake-up, not on the
@@ -419,8 +475,7 @@ impl DurableContextHandle {
                 let _in_flight = in_flight;
                 let mut context = cell.context.lock().await;
                 let result = call(&mut context).await;
-                cell.observe(&result);
-                result
+                cell.observe(result)
             },
         ));
         match task.await {

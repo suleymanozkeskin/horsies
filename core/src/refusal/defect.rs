@@ -246,10 +246,9 @@ pub enum ContractDefect {
     /// A command id that the database holds for another command was used
     /// again: ids are minted for one command each.
     CommandIdReused,
-    /// An operation value that was built from a request (a send, a start, a
-    /// command) ran as the attempt of a task child: the value holds no
-    /// request, so only the request in its wire form crosses the relay.
-    BuiltOperationOverRelay,
+    /// A call of `attempt.app` was made on an attempt that no client serves (a
+    /// worker that tests start without a client).
+    AttemptServesNoApp,
     /// A call that runs an operation value in this process was made on an
     /// attempt whose calls travel to the worker parent.
     RelayedAttemptRanHere,

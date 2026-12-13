@@ -22,21 +22,23 @@ use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMU
 use crate::core::history::reads::detail::TaskRunEndRecord;
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::{
-    EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedRead, ReplyAnswer,
+    EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedFact, PublishedRead, ReplyAnswer,
     StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
     WorkflowWaitAnswer,
 };
 use crate::operations::wire::families::feed_ops::feed::NoticeDocument;
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
-use crate::{wire_answer, wire_union};
+use crate::{wire_answer, wire_union, wire_union_rw};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
 use super::codes::{integer, unsigned, Code, StoredInteger, UnsignedCount};
+use crate::operations::wire::families::sends::answers::int4_of;
 
 impl WireShape for PlainValue {
     const SHAPE: WireType = WireType::Slot {
@@ -51,16 +53,27 @@ impl WriteWire for PlainValue {
     }
 }
 
+impl ReadWire for PlainValue {
+    /// The bytes of the slot, at most the stored value maximum.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.slot(crate::values::STORED_VALUE_MAXIMUM)
+            .map(|bytes| PlainValue::new(bytes.to_vec()))
+    }
+}
+
 /// The publishes of one published value name: 1 at the first publish, at most
 /// the largest stored `integer`.
 type PublishCount = Int<1, { i32::MAX as i64 }>;
 
-wire_union!(PublishedRead, "kind", {
+wire_union_rw!(PublishedRead, "kind", {
     PublishedRead::Published(fact) => "published" {
         value: PlainValue = PlainValue::clone(&fact.value),
         publish_count: PublishCount = Int(i64::from(fact.publish_count)),
-    },
-    PublishedRead::NotPublishedYet => "not_published_yet" {},
+    } => PublishedRead::Published(PublishedFact {
+        value,
+        publish_count: int4_of(publish_count),
+    }),
+    PublishedRead::NotPublishedYet => "not_published_yet" {} => PublishedRead::NotPublishedYet,
 });
 
 wire_union!(TaskWaitAnswer, "kind", {

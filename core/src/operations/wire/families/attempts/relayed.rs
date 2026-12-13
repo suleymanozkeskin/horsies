@@ -20,25 +20,25 @@ use serde_json::Value;
 
 use crate::operations::attempts::PublishedRead;
 use crate::operations::wire::operation::WireOperation;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
-use crate::operations::wire::refusal_read::read_attempt_refusal;
+use crate::operations::wire::read::{ReadWire, Reader, ValueArea};
+use crate::operations::wire::refusal_read::read_refusal;
 use crate::operations::wire::run::wire_call_of;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::{NoWaitOperation, RelayAnswerReader, RelayForm};
+use crate::operations::{NoWaitOperation, RelayAnswerReader, RelayedCall};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
 };
 
-/// The relay form of the operation `operation`, which is its own request: its
-/// wire call, and `read` for the reply.
-pub(crate) fn own_request_form<O>(
+/// The relayed call of the operation `operation`, which is its own request:
+/// its wire call, and `read` for the reply.
+pub(crate) fn relayed_call_of<O>(
     operation: &O,
     read: RelayAnswerReader<O::Answer>,
-) -> RelayForm<O::Answer>
+) -> RelayedCall<O::Answer>
 where
     O: WireOperation<Request = O> + NoWaitOperation,
 {
-    RelayForm::OwnRequest {
+    RelayedCall {
         call: wire_call_of::<O>(operation),
         read,
     }
@@ -46,13 +46,11 @@ where
 
 /// The answer that an attempt call gave, or the refusal that it met.
 ///
-/// `read` reads the answer from the member `answer` of the reply and its
-/// value bytes. A reply that is not the reply of an attempt call is the
-/// defect `RelayedReplyUnreadable`, raised.
-fn answer_of<A>(
-    reply: WireReply,
-    read: fn(&Reader<'_>) -> Result<A, ReadFailure>,
-) -> Result<A, Refusal> {
+/// The answer `A` reads from the member `answer` of the reply and its value
+/// bytes, with the reader of its own type: the type that the answer writer of
+/// the operation writes. A reply that is not the reply of an attempt call is
+/// the defect `RelayedReplyUnreadable`, raised.
+pub(crate) fn read_reply<A: ReadWire>(reply: WireReply) -> Result<A, Refusal> {
     match reply {
         WireReply::Answered { meta, values } => {
             let document: Value = serde_json::from_slice(&meta).unwrap_or_else(|_| unreadable());
@@ -60,11 +58,11 @@ fn answer_of<A>(
                 unreadable()
             };
             let reader = Reader::root(answer, ValueArea::new(&values));
-            read(&reader).map_err(|_| unreadable())
+            A::read(&reader).map_err(|_| unreadable())
         }
         WireReply::Refused { meta } => {
             let record: Value = serde_json::from_slice(&meta).unwrap_or_else(|_| unreadable());
-            match read_attempt_refusal(&record) {
+            match read_refusal(&record) {
                 Ok(refusal) => Err(refusal),
                 Err(_) => unreadable(),
             }
@@ -85,10 +83,10 @@ fn unreadable() -> ! {
 
 /// The answer of a call that answers nothing but its success.
 pub(crate) fn read_nothing(reply: WireReply) -> Result<(), Refusal> {
-    answer_of(reply, <() as ReadWire>::read)
+    read_reply::<()>(reply)
 }
 
 /// The answer of `attempt.read_published`.
 pub(crate) fn read_published_value(reply: WireReply) -> Result<PublishedRead, Refusal> {
-    answer_of(reply, PublishedRead::read)
+    read_reply::<PublishedRead>(reply)
 }

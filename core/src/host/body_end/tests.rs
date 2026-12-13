@@ -3,10 +3,11 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
-use crate::broker::error::BrokerError;
+use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::catalog::QuarantineReason;
 use crate::refusal::DefectCause;
 use crate::workflow_engine::durable::{DeferredCallCause, DurableSuspendReason};
+use crate::workflow_engine::wake_up::is_transient_wake_up_db_error;
 
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {
@@ -169,12 +170,8 @@ fn every_end() -> Vec<HostBodyEnd> {
     ]
 }
 
-/// A failure that ends the wake-up gives that failure for each end of the
-/// body: a lost claim is never read as a completed run, a suspend or a
-/// raised error.
-#[test]
-fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() {
-    let failures = [
+fn ending_failures() -> Vec<EndingFailure> {
+    vec![
         EndingFailure::LostClaim,
         EndingFailure::RunAbsent,
         EndingFailure::CallDeferred {
@@ -186,72 +183,134 @@ fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() 
             "the body raised",
         )),
         EndingFailure::VersionMoveSuperseded,
-    ];
-    for failure in failures {
+        EndingFailure::Broker(BrokerError::ListenerClosed),
+    ]
+}
+
+/// A failure that ends the wake-up gives that failure for each end of the
+/// body: a lost claim is never read as a completed run, a suspend or a
+/// raised error.
+#[test]
+fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() {
+    for index in 0..ending_failures().len() {
         for end in every_end() {
-            let settled = settle_by_seal(end.clone(), BodySeal::Failed(failure.clone()));
+            let failure = ending_failures().remove(index);
+            let expected = format!("{:?}", failure.reply_for_body());
+            let settled = settle_by_seal(end.clone(), BodySeal::Failed(failure));
             let Err(error) = settled else {
-                panic!("{failure:?} over {end:?} must fail");
+                panic!("failure {index} over {end:?} must fail");
             };
-            assert_eq!(EndingFailure::of_error(&error), Some(failure.clone()));
+            let Keeping::Kept(kept) = EndingFailure::keep(error) else {
+                panic!(
+                    "the error of failure {index} over {end:?} is a failure that ends the wake-up"
+                );
+            };
+            assert_eq!(format!("{:?}", kept.reply_for_body()), expected);
         }
     }
 }
 
 #[test]
 fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
-    assert_eq!(
-        EndingFailure::of_error(&DurableBodyError::LostClaim),
-        Some(EndingFailure::LostClaim)
-    );
-    assert_eq!(
-        EndingFailure::of_error(&DurableBodyError::RunAbsent),
-        Some(EndingFailure::RunAbsent)
-    );
-    assert_eq!(
-        EndingFailure::of_error(&DurableBodyError::Quarantine(swallowed_by_return_detail())),
-        None,
+    assert!(matches!(
+        EndingFailure::keep(DurableBodyError::LostClaim),
+        Keeping::Kept(EndingFailure::LostClaim)
+    ));
+    assert!(matches!(
+        EndingFailure::keep(DurableBodyError::RunAbsent),
+        Keeping::Kept(EndingFailure::RunAbsent)
+    ));
+    assert!(
+        matches!(
+            EndingFailure::keep(DurableBodyError::Quarantine(swallowed_by_return_detail())),
+            Keeping::NotKept(DurableBodyError::Quarantine(_))
+        ),
         "a swallowed suspend is kept as a swallow, not as a failure"
     );
-    assert_eq!(
-        EndingFailure::of_error(&DurableBodyError::InvalidCall("x".to_owned())),
-        None
-    );
-    assert_eq!(
-        EndingFailure::of_error(&DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
-        None
+    assert!(matches!(
+        EndingFailure::keep(DurableBodyError::InvalidCall("x".to_owned())),
+        Keeping::NotKept(DurableBodyError::InvalidCall(_))
+    ));
+    assert!(matches!(
+        EndingFailure::keep(DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
+        Keeping::NotKept(DurableBodyError::WakeUpTimeLimit { step_seq: 1 })
+    ));
+    assert!(
+        matches!(
+            EndingFailure::keep(DurableBodyError::DatabaseFailureOfCall {
+                detail: BoundedText::new("the database failed")
+            }),
+            Keeping::NotKept(DurableBodyError::DatabaseFailureOfCall { .. })
+        ),
+        "the reply that the body saw is not kept a second time"
     );
 }
 
-/// The seal keeps the fact that the engine branches on: a failure that can
-/// clear stays one that the engine retries, and one that cannot clear stays
-/// one that it ends in a defect, each with the text of the failure.
-#[test]
-fn a_broker_failure_keeps_its_retry_fact_and_its_text_in_the_seal() {
-    let retryable = BrokerError::ConnectionFailed("the connection ended".to_owned());
-    let kept = EndingFailure::of_error(&DurableBodyError::Broker(retryable))
-        .expect("a broker failure ends the wake-up");
-    let Err(DurableBodyError::Broker(rebuilt)) =
-        settle_by_seal(HostBodyEnd::Suspended, BodySeal::Failed(kept))
-    else {
-        panic!("the wake-up ends with the broker failure");
+/// The wake-up ends with the broker error that failed the call, in its own
+/// variant and with its own text, whatever the end of the body. The engine
+/// reads its retry fact from that error.
+fn broker_error_of_settled(failure: BrokerError, end: HostBodyEnd) -> BrokerError {
+    let Keeping::Kept(kept) = EndingFailure::keep(DurableBodyError::Broker(failure)) else {
+        panic!("a broker failure ends the wake-up");
     };
-    assert!(rebuilt.is_retryable());
-    assert!(
-        rebuilt.to_string().contains("the connection ended"),
-        "{rebuilt}"
-    );
+    match settle_by_seal(end, BodySeal::Failed(kept)) {
+        Err(DurableBodyError::Broker(error)) => error,
+        other => panic!("the wake-up ends with the broker failure: {other:?}"),
+    }
+}
 
-    let repeating = BrokerError::HistoryReadContract("a row broke its contract".to_owned());
-    let kept = EndingFailure::of_error(&DurableBodyError::Broker(repeating))
-        .expect("a broker failure ends the wake-up");
-    let Err(DurableBodyError::Broker(rebuilt)) = settle_by_seal(raised(), BodySeal::Failed(kept))
-    else {
-        panic!("the wake-up ends with the broker failure");
-    };
-    assert!(!rebuilt.is_retryable());
-    assert!(
-        rebuilt.to_string().contains("a row broke its contract"),
-        "{rebuilt}"
+/// A failure that can clear, and is not a lost connection, ends the wake-up as
+/// itself, and the engine retries the wake-up.
+#[test]
+fn a_retryable_broker_failure_that_is_not_a_lost_connection_ends_the_wake_up_as_itself() {
+    let ended = broker_error_of_settled(
+        BrokerError::InstallLock(InstallLockFailure::OwnershipLost),
+        HostBodyEnd::Suspended,
     );
+    assert!(
+        matches!(
+            ended,
+            BrokerError::InstallLock(InstallLockFailure::OwnershipLost)
+        ),
+        "{ended:?}"
+    );
+    assert!(ended.to_string().contains("ownership was lost"), "{ended}");
+    assert!(is_transient_wake_up_db_error(&ended));
+}
+
+/// A failure that the same call meets again ends the wake-up as itself, not as
+/// a history read contract break, and the engine does not retry the wake-up.
+#[test]
+fn a_broker_failure_that_is_not_retryable_ends_the_wake_up_as_itself() {
+    let ended = broker_error_of_settled(
+        BrokerError::InvalidStatus("a status outside the closed set".to_owned()),
+        raised(),
+    );
+    assert!(matches!(ended, BrokerError::InvalidStatus(_)), "{ended:?}");
+    assert!(
+        ended
+            .to_string()
+            .contains("a status outside the closed set"),
+        "{ended}"
+    );
+    assert!(!is_transient_wake_up_db_error(&ended));
+}
+
+/// The body sees the text of the database failure, written from the error
+/// before the seal takes the error.
+#[test]
+fn the_body_sees_the_text_of_a_broker_failure_and_the_seal_keeps_the_error() {
+    let failure = EndingFailure::Broker(BrokerError::ConnectionFailed("the line ended".to_owned()));
+    let DurableBodyError::DatabaseFailureOfCall { detail } = failure.reply_for_body() else {
+        panic!("the body sees the database failure of its call");
+    };
+    assert!(
+        detail.as_str().contains("the line ended"),
+        "{}",
+        detail.as_str()
+    );
+    assert!(matches!(
+        failure.into_error(),
+        DurableBodyError::Broker(BrokerError::ConnectionFailed(_))
+    ));
 }

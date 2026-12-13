@@ -260,13 +260,13 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
         crate::client::FaultSeam::Production,
     );
     let cancelled = attempt
-        .run(NoWait(cancel_task(other, CancelScope::StopIfRunning)))
+        .run_here(NoWait(cancel_task(other, CancelScope::StopIfRunning)))
         .await
         .expect("another run is cancelled");
     assert_eq!(cancelled.effect, CommandEffect::Applied);
     let refusal = refusal_of(
         attempt
-            .run(NoWait(cancel_task(own, CancelScope::StopIfRunning)))
+            .run_here(NoWait(cancel_task(own, CancelScope::StopIfRunning)))
             .await,
     );
     assert_eq!(refusal.kind, RefusalKind::CommandOnOwnRun);
