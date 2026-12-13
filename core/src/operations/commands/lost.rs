@@ -50,6 +50,7 @@ use crate::operations::commands::{
     VersionNumber, WorkflowCommandFacts,
 };
 use crate::operations::ops::DrainWorker;
+use crate::operations::CallName;
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -124,6 +125,30 @@ impl LostCommandName {
             Self::ResumeQueue => "resume_queue",
             Self::SetMaxOpen => "set_max_open",
             Self::DrainWorker => "drain_worker",
+        }
+    }
+
+    /// The v9 call that the command of this name serves. Pure.
+    pub const fn call_name(self) -> CallName {
+        match self {
+            Self::CancelTaskRun => CallName::CancelRun,
+            Self::CancelWorkflowRun => CallName::CancelRun,
+            Self::PauseWorkflowRun => CallName::PauseWorkflowRun,
+            Self::ResumeWorkflowRun => CallName::ResumeWorkflowRun,
+            Self::UnblockWorkflowRun => CallName::UnblockWorkflowRun,
+            Self::FailWorkflowRun => CallName::FailWorkflowRun,
+            Self::RequestWorkflowEnd => CallName::RequestWorkflowEnd,
+            Self::MoveWorkflowToVersion => CallName::MoveWorkflowToVersion,
+            Self::CreateSchedule => CallName::CreateSchedule,
+            Self::ChangeSchedule => CallName::ChangeSchedule,
+            Self::RemoveSchedule => CallName::RemoveSchedule,
+            Self::PauseSchedule => CallName::PauseSchedule,
+            Self::ResumeSchedule => CallName::ResumeSchedule,
+            Self::FireSchedule => CallName::FireSchedule,
+            Self::PauseQueue => CallName::PauseQueue,
+            Self::ResumeQueue => CallName::ResumeQueue,
+            Self::SetMaxOpen => CallName::SetMaxOpen,
+            Self::DrainWorker => CallName::DrainWorker,
         }
     }
 

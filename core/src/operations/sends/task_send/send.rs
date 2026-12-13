@@ -27,7 +27,7 @@ use crate::core::history::enqueue::{
     PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
 };
 use crate::operations::prepare::refusal_at_prepare;
-use crate::operations::sends::task_send::convert::repeat_failure;
+use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
@@ -161,28 +161,46 @@ impl CoreOperation for SendTask {
     /// checks the sends and starts rule: the client does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SendTaskAnswer> {
         Box::pin(async move {
-            let site = self.site();
-            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let drain = NoticeDrain::Pump(&pools);
             match mode.copy {
-                CallCopy::First => send_task(
-                    pools.main(),
-                    on.statement_log(),
-                    drain,
-                    &self.prepared,
-                    SendMode::Fresh,
-                )
-                .await
-                .map_err(|error| error.failure(&site)),
-                CallCopy::Repeat => {
-                    let outcome =
-                        repeat_task_send(pools.main(), on.statement_log(), drain, &self.prepared)
-                            .await
-                            .map_err(|error| error.failure(&site))?;
-                    repeat_failure(outcome, &[RunId::Task(self.task_run_id())])
-                }
+                CallCopy::First => self.apply_first(on).await,
+                CallCopy::Repeat => self.apply_repeat(on).await.map(|(answer, _)| answer),
             }
         })
+    }
+}
+
+impl SendTask {
+    async fn apply_first(&self, on: &Connected) -> Result<SendTaskAnswer, Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let drain = NoticeDrain::Pump(&pools);
+        send_task(
+            pools.main(),
+            on.statement_log(),
+            drain,
+            &self.prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .map_err(|error| error.failure(&site))
+    }
+
+    /// Finds the first copy by the pre-assigned run id. Answers the stored
+    /// answer and whether the first call had committed.
+    ///
+    /// Errors: the failure of the repeat (`RepeatRefusedFirstCallNotCommitted`,
+    /// `OutcomeUnknowable`, or the failure of the statements).
+    pub(crate) async fn apply_repeat(
+        &self,
+        on: &Connected,
+    ) -> Result<(SendTaskAnswer, bool), Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let drain = NoticeDrain::Pump(&pools);
+        let outcome = repeat_task_send(pools.main(), on.statement_log(), drain, &self.prepared)
+            .await
+            .map_err(|error| error.failure(&site))?;
+        repeated_answer(outcome, &[RunId::Task(self.task_run_id())])
     }
 }
 
@@ -288,31 +306,45 @@ impl CoreOperation for SendTaskBatch {
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskBatchAnswer> {
         Box::pin(async move {
-            let site = self.site();
-            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let drain = NoticeDrain::Pump(&pools);
             match mode.copy {
-                CallCopy::First => send_task_batch(
-                    pools.main(),
-                    on.statement_log(),
-                    drain,
-                    &self.prepared,
-                    SendMode::Fresh,
-                )
-                .await
-                .map_err(|error| error.failure(&site)),
-                CallCopy::Repeat => {
-                    let outcome = repeat_task_send_batch(
-                        pools.main(),
-                        on.statement_log(),
-                        drain,
-                        &self.prepared,
-                    )
-                    .await
-                    .map_err(|error| error.failure(&site))?;
-                    repeat_failure(outcome, &self.run_ids())
-                }
+                CallCopy::First => self.apply_first(on).await,
+                CallCopy::Repeat => self.apply_repeat(on).await.map(|(answer, _)| answer),
             }
         })
+    }
+}
+
+impl SendTaskBatch {
+    async fn apply_first(&self, on: &Connected) -> Result<SendTaskBatchAnswer, Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let drain = NoticeDrain::Pump(&pools);
+        send_task_batch(
+            pools.main(),
+            on.statement_log(),
+            drain,
+            &self.prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .map_err(|error| error.failure(&site))
+    }
+
+    /// Finds the first copy by the run ids. Answers the stored answer and
+    /// whether the first call had committed.
+    ///
+    /// Errors: as [`SendTask::apply_repeat`].
+    pub(crate) async fn apply_repeat(
+        &self,
+        on: &Connected,
+    ) -> Result<(SendTaskBatchAnswer, bool), Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let drain = NoticeDrain::Pump(&pools);
+        let outcome =
+            repeat_task_send_batch(pools.main(), on.statement_log(), drain, &self.prepared)
+                .await
+                .map_err(|error| error.failure(&site))?;
+        repeated_answer(outcome, &self.run_ids())
     }
 }

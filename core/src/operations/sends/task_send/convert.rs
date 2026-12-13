@@ -427,14 +427,18 @@ pub(crate) fn rerun_refusal_failure(
     }
 }
 
-/// The failure that a repeat answers when it found no first copy: the first
+/// The answer of a repeat and whether the first call had committed, or the
+/// failure that the repeat answers when it found no first copy: the first
 /// call did not commit and its id window is closed, or the record is gone.
-pub(crate) fn repeat_failure<T>(
+pub(crate) fn repeated_answer<T>(
     outcome: RepeatOutcome<T>,
     run_ids: &[RunId],
-) -> Result<T, Failure> {
+) -> Result<(T, bool), Failure> {
     match outcome {
-        RepeatOutcome::Repaired { answer, .. } => Ok(answer),
+        RepeatOutcome::Repaired {
+            answer,
+            first_call_committed,
+        } => Ok((answer, first_call_committed)),
         RepeatOutcome::RefusedFirstCallNotCommitted { .. } => Err(Failure::refused(
             RefusalKind::RepeatRefusedFirstCallNotCommitted,
             "the first call did not commit and the id window of its runs is closed",

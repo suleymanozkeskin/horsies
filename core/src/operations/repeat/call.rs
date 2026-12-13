@@ -1,4 +1,8 @@
 //! The call that a repeat runs again, and the answer that it gives.
+//!
+//! One variant for each repeatable call: the 8 creating calls and the 18
+//! commands. [`RepeatedCall`] and [`RepeatedAnswer`] are generated from one
+//! list, so a call cannot have a variant in one and not in the other.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,32 +17,263 @@ use crate::broker::repeat::{
     decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
 };
-use crate::catalog::InvalidCallCode;
+use crate::broker::repeat_signal::signal_or_start_first_call_committed;
 use crate::client::Connected;
+use crate::core::history::rerun::TaskRerunAnswer;
+use crate::operations::commands::lost::{LostCommand, LostCommandName, LostCommandRefused};
+use crate::operations::commands::{
+    CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CommandEffect, CreateSchedule,
+    FailWorkflowRun, FireSchedule, MoveWorkflowToVersion, PauseQueue, PauseSchedule,
+    PauseWorkflowRun, RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule,
+    ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
+};
+use crate::operations::ops::DrainWorker;
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::{
-    RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
+    CopyOutcome, RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
 use crate::operations::{
-    CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostReplyRepair,
-    OperationFuture, StatementAccess,
+    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
+    LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
 };
+use crate::operations::refusal_sets::{DEPLOY_CODES, TRANSIENT_CODES};
 use crate::refusal::convert::RefusalOf;
-use crate::refusal::{CallField, Failure, Refusal, RefusalCode, RefusalKind, SubjectTarget};
+use crate::refusal::{
+    BoundedRunIds, Failure, RefusalCode, RefusalKind, RunsToReconcile, SubjectTarget,
+};
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::text_forms::{subtag_of_text, LostCallSubtag};
-use crate::workflow_engine::signals::prepare_held_signal_or_start;
+use crate::workflow_engine::signals::{prepare_held_signal_or_start, SignalSendAnswer};
 
-/// The refusals that a repeat may answer.
-pub(super) const REPEAT_REFUSALS: &[RefusalCode] = &[];
+/// Whether the first call of a repeated call had committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstCall {
+    /// The first call committed: the repeat found its stored answer.
+    Committed,
+    /// The first call had not committed: the repeat applied the call now.
+    AppliedByRepeat,
+}
 
-/// The call that a repeat runs again: one variant for each repeatable call.
-#[derive(Debug, Clone)]
-pub enum RepeatedCall {
+impl FirstCall {
+    /// The state of the first call for the flag that the broker gives. Pure.
+    const fn of_committed(committed: bool) -> Self {
+        match committed {
+            true => Self::Committed,
+            false => Self::AppliedByRepeat,
+        }
+    }
+
+    /// The state for the effect of a repeated command: a repeat that found
+    /// the stored row of its first copy answers `AlreadyApplied`. Pure.
+    const fn of_effect(effect: CommandEffect) -> Self {
+        match effect {
+            CommandEffect::AlreadyApplied => Self::Committed,
+            CommandEffect::Applied | CommandEffect::AlreadyInTargetState => Self::AppliedByRepeat,
+        }
+    }
+
+    /// The state for the copy of a repeated start. A repeat never answers the
+    /// first copy; if it did, this call applied the request now. Pure.
+    const fn of_copy(copy: CopyOutcome) -> Self {
+        match copy {
+            CopyOutcome::FirstCallHadCommitted => Self::Committed,
+            CopyOutcome::FirstCopy | CopyOutcome::RepeatCommittedIt => Self::AppliedByRepeat,
+        }
+    }
+}
+
+/// A call that a repeat runs again as the repeat copy.
+trait Repeatable: CoreOperation + Sized {
+    /// Runs the call as a repeat from `origin`. Answers the stored first
+    /// answer or the answer of the call applied now, with the state of the
+    /// first call.
+    fn repeat<'a>(
+        self,
+        on: &'a Connected,
+        origin: CallOrigin,
+    ) -> OperationFuture<'a, (Self::Answer, FirstCall)>;
+}
+
+/// The mode of a repeat from `origin`.
+const fn repeat_mode(origin: CallOrigin) -> CallMode {
+    CallMode {
+        origin,
+        copy: CallCopy::Repeat,
+    }
+}
+
+/// Implements [`Repeatable`] for a call that runs by `apply` and states the
+/// state of its first call in its answer: `$state` maps the answer (`$answer`)
+/// to a [`FirstCall`].
+macro_rules! repeatable_by_answer {
+    ($( $op:ty => |$answer:ident| $state:expr ),+ $(,)?) => {
+        $(
+            impl Repeatable for $op {
+                fn repeat<'a>(
+                    self,
+                    on: &'a Connected,
+                    origin: CallOrigin,
+                ) -> OperationFuture<'a, (<$op as CoreOperation>::Answer, FirstCall)> {
+                    Box::pin(async move {
+                        let answer = self.apply(on, repeat_mode(origin)).await?;
+                        let state = {
+                            let $answer = &answer;
+                            $state
+                        };
+                        Ok((answer, state))
+                    })
+                }
+            }
+        )+
+    };
+}
+
+repeatable_by_answer! {
+    StartWorkflow => |answered| FirstCall::of_copy(answered.copy),
+    StartWorkflowBatch => |answered| FirstCall::of_copy(answered.copy),
+    RerunWorkflowRun => |answered| FirstCall::of_copy(answered.copy),
+    SignalWorkflow => |answer| FirstCall::of_committed(
+        matches!(answer, SignalSendAnswer::AlreadyApplied { .. })
+    ),
+    RerunTaskRun => |answer| FirstCall::of_committed(match answer {
+        TaskRerunAnswer::AlreadyApplied { .. } | TaskRerunAnswer::KeyReplayed { .. } => true,
+        TaskRerunAnswer::Enqueued { .. } | TaskRerunAnswer::Refused(_) => false,
+    }),
+    CancelTaskRun => |answer| FirstCall::of_effect(answer.effect),
+    CancelWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
+    PauseWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
+    ResumeWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
+    UnblockWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
+    FailWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
+    RequestWorkflowEnd => |answer| FirstCall::of_effect(answer.effect),
+    MoveWorkflowToVersion => |answer| FirstCall::of_effect(answer.effect),
+    CreateSchedule => |answer| FirstCall::of_effect(answer.effect),
+    ChangeSchedule => |answer| FirstCall::of_effect(answer.effect),
+    RemoveSchedule => |answer| FirstCall::of_effect(answer.effect),
+    PauseSchedule => |answer| FirstCall::of_effect(answer.effect),
+    ResumeSchedule => |answer| FirstCall::of_effect(answer.effect),
+    FireSchedule => |answer| FirstCall::of_effect(answer.effect),
+    PauseQueue => |answer| FirstCall::of_effect(answer.effect),
+    ResumeQueue => |answer| FirstCall::of_effect(answer.effect),
+    SetMaxOpen => |answer| FirstCall::of_effect(answer.effect),
+    DrainWorker => |answer| FirstCall::of_effect(answer.effect),
+}
+
+impl Repeatable for SendTask {
+    fn repeat<'a>(
+        self,
+        on: &'a Connected,
+        _origin: CallOrigin,
+    ) -> OperationFuture<'a, (<SendTask as CoreOperation>::Answer, FirstCall)> {
+        Box::pin(async move {
+            let (answer, committed) = self.apply_repeat(on).await?;
+            Ok((answer, FirstCall::of_committed(committed)))
+        })
+    }
+}
+
+impl Repeatable for SendTaskBatch {
+    fn repeat<'a>(
+        self,
+        on: &'a Connected,
+        _origin: CallOrigin,
+    ) -> OperationFuture<'a, (<SendTaskBatch as CoreOperation>::Answer, FirstCall)> {
+        Box::pin(async move {
+            let (answer, committed) = self.apply_repeat(on).await?;
+            Ok((answer, FirstCall::of_committed(committed)))
+        })
+    }
+}
+
+impl Repeatable for SignalOrStartWorkflow {
+    fn repeat<'a>(
+        self,
+        on: &'a Connected,
+        origin: CallOrigin,
+    ) -> OperationFuture<'a, (<SignalOrStartWorkflow as CoreOperation>::Answer, FirstCall)> {
+        Box::pin(async move {
+            let new_run_id = self.prepared().new_run_id();
+            let answer = self.apply(on, repeat_mode(origin)).await?;
+            let committed = signal_or_start_first_call_committed(&answer, new_run_id);
+            Ok((answer, FirstCall::of_committed(committed)))
+        })
+    }
+}
+
+/// Declares [`RepeatedCall`], [`RepeatedAnswer`] and their members from the
+/// list of repeatable calls.
+macro_rules! repeatable_calls {
+    ($( $variant:ident($op:ty) ),+ $(,)?) => {
+        /// The call that a repeat runs again: one variant for each repeatable
+        /// call. A command record that names its operation only holds no
+        /// request: see [`Self::CommandWithoutRequest`].
+        #[derive(Debug, Clone)]
+        pub enum RepeatedCall {
+            $( $variant(Box<$op>), )+
+            /// A command record that the writer cut down to the name of its
+            /// operation (the request was above the bound of the text form).
+            /// It holds no request and no command id: the call cannot be
+            /// applied again, and its first copy cannot be found.
+            CommandWithoutRequest {
+                record: LostCallRecord,
+            },
+        }
+
+        /// The first answer of the call that a repeat ran again: one variant
+        /// for each repeatable call.
+        #[derive(Debug, Clone)]
+        pub enum RepeatedAnswer {
+            $( $variant(<$op as CoreOperation>::Answer), )+
+        }
+
+        impl RepeatedCall {
+            /// The target that a refusal of the repeat names.
+            pub(super) fn target(&self) -> SubjectTarget {
+                match self {
+                    $( Self::$variant(call) => call.target(), )+
+                    Self::CommandWithoutRequest { .. } => SubjectTarget::NoTarget,
+                }
+            }
+
+            /// The record of the first call: it repairs a lost reply of the
+            /// repeat.
+            pub(super) fn lost_call(&self) -> LostCallRecord {
+                match self {
+                    $( Self::$variant(call) => lost_call_of(call.lost_reply()), )+
+                    Self::CommandWithoutRequest { record } => record.clone(),
+                }
+            }
+
+            /// Runs the first call again as a repeat from `origin`.
+            pub(super) fn apply<'a>(
+                self,
+                on: &'a Connected,
+                origin: CallOrigin,
+            ) -> OperationFuture<'a, RepeatAnswer> {
+                Box::pin(async move {
+                    match self {
+                        $( Self::$variant(call) => {
+                            let (answer, first_call) = (*call).repeat(on, origin).await?;
+                            Ok(RepeatAnswer {
+                                answer: RepeatedAnswer::$variant(answer),
+                                first_call,
+                            })
+                        } )+
+                        Self::CommandWithoutRequest { record } => {
+                            Err(command_without_request(&record))
+                        }
+                    }
+                })
+            }
+        }
+    };
+}
+
+repeatable_calls! {
     TaskSend(SendTask),
     TaskSendBatch(SendTaskBatch),
     WorkflowStart(StartWorkflow),
@@ -47,20 +282,73 @@ pub enum RepeatedCall {
     SignalOrStart(SignalOrStartWorkflow),
     TaskRerun(RerunTaskRun),
     WorkflowRerun(RerunWorkflowRun),
+    CancelTaskRun(CancelTaskRun),
+    CancelWorkflowRun(CancelWorkflowRun),
+    PauseWorkflowRun(PauseWorkflowRun),
+    ResumeWorkflowRun(ResumeWorkflowRun),
+    UnblockWorkflowRun(UnblockWorkflowRun),
+    FailWorkflowRun(FailWorkflowRun),
+    RequestWorkflowEnd(RequestWorkflowEnd),
+    MoveWorkflowToVersion(MoveWorkflowToVersion),
+    CreateSchedule(CreateSchedule),
+    ChangeSchedule(ChangeSchedule),
+    RemoveSchedule(RemoveSchedule),
+    PauseSchedule(PauseSchedule),
+    ResumeSchedule(ResumeSchedule),
+    FireSchedule(FireSchedule),
+    PauseQueue(PauseQueue),
+    ResumeQueue(ResumeQueue),
+    SetMaxOpen(SetMaxOpen),
+    DrainWorker(DrainWorker),
 }
 
-/// What a repeat answers when the first copy committed: the stored first
-/// answer of the call, one variant for each repeatable call.
+/// What a repeat answers when the call ran: the first answer of the call and
+/// the state of the first call (v9 `Repaired`).
 #[derive(Debug, Clone)]
-pub enum RepeatAnswer {
-    TaskSend(<SendTask as CoreOperation>::Answer),
-    TaskSendBatch(<SendTaskBatch as CoreOperation>::Answer),
-    WorkflowStart(<StartWorkflow as CoreOperation>::Answer),
-    WorkflowStartBatch(<StartWorkflowBatch as CoreOperation>::Answer),
-    Signal(<SignalWorkflow as CoreOperation>::Answer),
-    SignalOrStart(<SignalOrStartWorkflow as CoreOperation>::Answer),
-    TaskRerun(<RerunTaskRun as CoreOperation>::Answer),
-    WorkflowRerun(<RerunWorkflowRun as CoreOperation>::Answer),
+pub struct RepeatAnswer {
+    pub answer: RepeatedAnswer,
+    pub first_call: FirstCall,
+}
+
+/// The record of a repeatable call. Every repeatable call is repaired by its
+/// record, so the other repairs are an invariant of the list.
+fn lost_call_of(repair: LostReplyRepair) -> LostCallRecord {
+    match repair {
+        LostReplyRepair::Repeat(record) => record,
+        LostReplyRepair::ReadOnly | LostReplyRepair::CallAgain => {
+            unreachable!("a repeatable call is repaired by its record")
+        }
+    }
+}
+
+/// The failure of a repeat of a command record that names its operation only:
+/// the record holds no command id, so the repeat can neither find the first
+/// copy nor apply the call again.
+fn command_without_request(record: &LostCallRecord) -> Failure {
+    Failure::refused(
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::NoRunExists,
+        },
+        &format!(
+            "the record of the lost {:?} names its operation only, so its first copy cannot be found",
+            record.call()
+        ),
+    )
+}
+
+/// Why the text of a lost call is no call that a repeat can run.
+#[derive(Debug, thiserror::Error)]
+pub enum LostCallUnreadable {
+    /// The text is no `OutcomeUnknown` text form, or the text form of another
+    /// kind of call.
+    #[error("the text is not a readable lost call text form: {0}")]
+    TextForm(#[from] TextFormError),
+    /// The text holds a command record that no command writer wrote.
+    #[error("the command record is not readable: {0}")]
+    CommandRecord(#[from] LostCommandRefused),
+    /// The request of the lost call cannot be built again.
+    #[error("the request of the lost call cannot be built again: {detail}")]
+    RequestNotBuilt { detail: String },
 }
 
 /// The site of the decode of a lost call text: it reads and writes nothing.
@@ -72,160 +360,182 @@ fn decode_site() -> CallSite {
     }
 }
 
+/// The failure of a request that cannot be built again. A defect is raised.
+fn not_built(failure: Failure) -> LostCallUnreadable {
+    match failure {
+        Failure::Defect(defect) => defect.raise(),
+        Failure::Refused { detail, .. } => LostCallUnreadable::RequestNotBuilt {
+            detail: detail.as_str().to_owned(),
+        },
+    }
+}
+
+fn not_built_by(refusal: crate::refusal::Refusal) -> LostCallUnreadable {
+    LostCallUnreadable::RequestNotBuilt {
+        detail: refusal.detail.as_str().to_owned(),
+    }
+}
+
 impl RepeatedCall {
     /// Reads the text of a lost call.
     ///
-    /// Errors: the failure of the text form (an `InvalidCall` for the field
-    /// `lost`), or of the build of the request again.
-    pub(super) fn of_text(text: &str) -> Result<Self, Failure> {
-        let site = decode_site();
-        let refused = |error: TextFormError| error.failure(&site);
-        let payload = decode_text_form(TextFormKind::OutcomeUnknown, text).map_err(refused)?;
+    /// Errors: [`LostCallUnreadable`], one variant for each cause.
+    pub(super) fn of_text(text: &str) -> Result<Self, LostCallUnreadable> {
+        let payload = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
         match payload.first() {
-            Some(b'{') => Self::of_command(&payload),
-            Some(_) | None => {
-                let subtag = subtag_of_text(text).map_err(refused)?;
-                Self::of_subtag(subtag, text, &site)
-            }
+            Some(b'{') => Self::of_command(text, &payload),
+            Some(_) | None => Self::of_subtag(subtag_of_text(text)?, text),
         }
     }
 
-    fn of_subtag(
-        subtag: LostCallSubtag,
-        text: &str,
-        site: &CallSite,
-    ) -> Result<Self, Failure> {
-        let refused = |error: TextFormError| error.failure(site);
-        let built = |refusal: Refusal| Failure::Refused {
-            kind: refusal.kind,
-            detail: refusal.detail,
-        };
+    fn of_subtag(subtag: LostCallSubtag, text: &str) -> Result<Self, LostCallUnreadable> {
         match subtag {
             LostCallSubtag::TaskSend => {
-                let lost = OutcomeUnknownTaskSend::parse(text).map_err(refused)?;
-                SendTask::of_prepared(lost.send)
-                    .map(Self::TaskSend)
-                    .map_err(built)
+                let lost = OutcomeUnknownTaskSend::parse(text)?;
+                let call = SendTask::of_prepared(lost.send).map_err(not_built_by)?;
+                Ok(Self::TaskSend(Box::new(call)))
             }
             LostCallSubtag::TaskSendBatch => {
-                let lost = OutcomeUnknownTaskSendBatch::parse(text).map_err(refused)?;
-                SendTaskBatch::of_prepared(lost.batch)
-                    .map(Self::TaskSendBatch)
-                    .map_err(built)
+                let lost = OutcomeUnknownTaskSendBatch::parse(text)?;
+                let call = SendTaskBatch::of_prepared(lost.batch).map_err(not_built_by)?;
+                Ok(Self::TaskSendBatch(Box::new(call)))
             }
             LostCallSubtag::WorkflowStart => {
-                let lost = OutcomeUnknownWorkflowStart::parse(text).map_err(refused)?;
-                StartWorkflow::of_prepared(lost.start)
-                    .map(Self::WorkflowStart)
-                    .map_err(built)
+                let lost = OutcomeUnknownWorkflowStart::parse(text)?;
+                let call = StartWorkflow::of_prepared(lost.start).map_err(not_built_by)?;
+                Ok(Self::WorkflowStart(Box::new(call)))
             }
             LostCallSubtag::WorkflowStartBatch => {
-                let lost = OutcomeUnknownWorkflowStartBatch::parse(text).map_err(refused)?;
-                StartWorkflowBatch::of_prepared(lost.batch)
-                    .map(Self::WorkflowStartBatch)
-                    .map_err(built)
+                let lost = OutcomeUnknownWorkflowStartBatch::parse(text)?;
+                let call = StartWorkflowBatch::of_prepared(lost.batch).map_err(not_built_by)?;
+                Ok(Self::WorkflowStartBatch(Box::new(call)))
             }
             LostCallSubtag::Signal => {
-                let lost = OutcomeUnknownSignal::parse(text).map_err(refused)?;
-                SignalWorkflow::of_prepared(lost.signal)
-                    .map(Self::Signal)
-                    .map_err(built)
+                let lost = OutcomeUnknownSignal::parse(text)?;
+                let call = SignalWorkflow::of_prepared(lost.signal).map_err(not_built_by)?;
+                Ok(Self::Signal(Box::new(call)))
             }
             LostCallSubtag::SignalOrStart => {
-                let lost = OutcomeUnknownSignalOrStart::parse(text).map_err(refused)?;
+                let lost = OutcomeUnknownSignalOrStart::parse(text)?;
                 let prepared = prepare_held_signal_or_start(lost.start, lost.signal)
-                    .map_err(|error| error.failure(site))?;
-                SignalOrStartWorkflow::of_prepared(prepared)
-                    .map(Self::SignalOrStart)
-                    .map_err(built)
+                    .map_err(|error| not_built(error.failure(&decode_site())))?;
+                let call = SignalOrStartWorkflow::of_prepared(prepared).map_err(not_built_by)?;
+                Ok(Self::SignalOrStart(Box::new(call)))
             }
             LostCallSubtag::TaskRerun => {
-                let lost = OutcomeUnknownTaskRerun::parse(text).map_err(refused)?;
-                RerunTaskRun::prepare(lost.request)
-                    .map(Self::TaskRerun)
-                    .map_err(built)
+                let lost = OutcomeUnknownTaskRerun::parse(text)?;
+                let call = RerunTaskRun::prepare(lost.request).map_err(not_built_by)?;
+                Ok(Self::TaskRerun(Box::new(call)))
             }
             LostCallSubtag::WorkflowRerun => {
-                let lost = LostWorkflowRerun::parse(text).map_err(refused)?;
-                RerunWorkflowRun::new(lost.request)
-                    .map(Self::WorkflowRerun)
-                    .map_err(built)
+                let lost = LostWorkflowRerun::parse(text)?;
+                let call = RerunWorkflowRun::new(lost.request).map_err(not_built_by)?;
+                Ok(Self::WorkflowRerun(Box::new(call)))
             }
         }
     }
 
-    fn of_command(_payload: &[u8]) -> Result<Self, Failure> {
-        Err(Failure::refused(
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::TextFormMalformed,
-                field: CallField::Lost,
-            },
-            "a command record is not read yet",
-        ))
-    }
-
-    /// The target that a refusal of the repeat names.
-    pub(super) fn target(&self) -> SubjectTarget {
-        match self {
-            Self::TaskSend(call) => call.target(),
-            Self::TaskSendBatch(call) => call.target(),
-            Self::WorkflowStart(call) => call.target(),
-            Self::WorkflowStartBatch(call) => call.target(),
-            Self::Signal(call) => call.target(),
-            Self::SignalOrStart(call) => call.target(),
-            Self::TaskRerun(call) => call.target(),
-            Self::WorkflowRerun(call) => call.target(),
+    /// Reads a command record. A record that names its operation only is the
+    /// call [`Self::CommandWithoutRequest`]; every other unreadable record is
+    /// a [`LostCallUnreadable`].
+    fn of_command(text: &str, payload: &[u8]) -> Result<Self, LostCallUnreadable> {
+        match LostCommand::parse(payload) {
+            Ok(command) => Ok(Self::of_lost_command(command)),
+            Err(LostCommandRefused::NamesTheOperationOnly { op }) => {
+                Ok(Self::of_named_only(op, text)?)
+            }
+            Err(other) => Err(LostCallUnreadable::CommandRecord(other)),
         }
     }
 
-    /// The record of the first call: it repairs a lost reply of the repeat.
-    pub(super) fn lost_call(&self) -> LostCallRecord {
-        let repair = match self {
-            Self::TaskSend(call) => call.lost_reply(),
-            Self::TaskSendBatch(call) => call.lost_reply(),
-            Self::WorkflowStart(call) => call.lost_reply(),
-            Self::WorkflowStartBatch(call) => call.lost_reply(),
-            Self::Signal(call) => call.lost_reply(),
-            Self::SignalOrStart(call) => call.lost_reply(),
-            Self::TaskRerun(call) => call.lost_reply(),
-            Self::WorkflowRerun(call) => call.lost_reply(),
-        };
-        match repair {
-            LostReplyRepair::Repeat(record) => record,
-            LostReplyRepair::ReadOnly | LostReplyRepair::CallAgain => {
-                unreachable!("a repeatable call is repaired by its record")
+    fn of_named_only(op: LostCommandName, text: &str) -> Result<Self, LostCallUnreadable> {
+        let kept = LostCallText::new(text.to_owned()).map_err(|error| {
+            LostCallUnreadable::RequestNotBuilt {
+                detail: error.to_string(),
             }
-        }
-    }
-
-    /// Runs the first call again under `mode`.
-    pub(super) fn apply<'a>(
-        self,
-        on: &'a Connected,
-        mode: CallMode,
-    ) -> OperationFuture<'a, RepeatAnswer> {
-        Box::pin(async move {
-            match self {
-                Self::TaskSend(call) => call.apply(on, mode).await.map(RepeatAnswer::TaskSend),
-                Self::TaskSendBatch(call) => {
-                    call.apply(on, mode).await.map(RepeatAnswer::TaskSendBatch)
-                }
-                Self::WorkflowStart(call) => {
-                    call.apply(on, mode).await.map(RepeatAnswer::WorkflowStart)
-                }
-                Self::WorkflowStartBatch(call) => call
-                    .apply(on, mode)
-                    .await
-                    .map(RepeatAnswer::WorkflowStartBatch),
-                Self::Signal(call) => call.apply(on, mode).await.map(RepeatAnswer::Signal),
-                Self::SignalOrStart(call) => {
-                    call.apply(on, mode).await.map(RepeatAnswer::SignalOrStart)
-                }
-                Self::TaskRerun(call) => call.apply(on, mode).await.map(RepeatAnswer::TaskRerun),
-                Self::WorkflowRerun(call) => {
-                    call.apply(on, mode).await.map(RepeatAnswer::WorkflowRerun)
-                }
+        })?;
+        let no_runs = BoundedRunIds::new(Vec::new()).map_err(|error| {
+            LostCallUnreadable::RequestNotBuilt {
+                detail: error.to_string(),
             }
+        })?;
+        Ok(Self::CommandWithoutRequest {
+            record: LostCallRecord::new(op.call_name(), no_runs, kept),
         })
     }
+
+    fn of_lost_command(command: LostCommand) -> Self {
+        match command {
+            LostCommand::CancelTaskRun(call) => Self::CancelTaskRun(Box::new(call)),
+            LostCommand::CancelWorkflowRun(call) => Self::CancelWorkflowRun(Box::new(call)),
+            LostCommand::PauseWorkflowRun(call) => Self::PauseWorkflowRun(Box::new(call)),
+            LostCommand::ResumeWorkflowRun(call) => Self::ResumeWorkflowRun(Box::new(call)),
+            LostCommand::UnblockWorkflowRun(call) => Self::UnblockWorkflowRun(Box::new(call)),
+            LostCommand::FailWorkflowRun(call) => Self::FailWorkflowRun(Box::new(call)),
+            LostCommand::RequestWorkflowEnd(call) => Self::RequestWorkflowEnd(Box::new(call)),
+            LostCommand::MoveWorkflowToVersion(call) => {
+                Self::MoveWorkflowToVersion(Box::new(call))
+            }
+            LostCommand::CreateSchedule(call) => Self::CreateSchedule(call),
+            LostCommand::ChangeSchedule(call) => Self::ChangeSchedule(call),
+            LostCommand::RemoveSchedule(call) => Self::RemoveSchedule(Box::new(call)),
+            LostCommand::PauseSchedule(call) => Self::PauseSchedule(Box::new(call)),
+            LostCommand::ResumeSchedule(call) => Self::ResumeSchedule(Box::new(call)),
+            LostCommand::FireSchedule(call) => Self::FireSchedule(Box::new(call)),
+            LostCommand::PauseQueue(call) => Self::PauseQueue(Box::new(call)),
+            LostCommand::ResumeQueue(call) => Self::ResumeQueue(Box::new(call)),
+            LostCommand::SetMaxOpen(call) => Self::SetMaxOpen(Box::new(call)),
+            LostCommand::DrainWorker(call) => Self::DrainWorker(Box::new(call)),
+        }
+    }
 }
+
+/// The refusals that a repeat may answer: the v9 union of `repeat`. The fixed
+/// part is `RepeatRefusedFirstCallNotCommitted`, `OutcomeUnknowable` (its
+/// `RunsToReconcile` is `NoRunExists` for a call that names no run),
+/// `OutcomeUnknown`, `DeployError` and `TransientError`. The refusal `R` of
+/// the lost call is the union of the domain refusals of every repeatable call.
+pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
+    &[
+        RefusalCode::RepeatRefusedFirstCallNotCommitted,
+        RefusalCode::OutcomeUnknowable,
+        RefusalCode::OutcomeUnknown,
+        RefusalCode::KeyConflict,
+        RefusalCode::RunLimitFull,
+        RefusalCode::BatchItemRefused,
+        RefusalCode::BatchItemRunLimitFull,
+        RefusalCode::RunNotFound,
+        RefusalCode::RunDroppedByRetention,
+        RefusalCode::RunNotFoundMayStillCommit,
+        RefusalCode::RunOfAnotherDefinition,
+        RefusalCode::SignalRefusedWorkflowRunEnding,
+        RefusalCode::SignalRefusedWorkflowRunEnded,
+        RefusalCode::SignalBufferFull,
+        RefusalCode::SignalDedupKeyConflict,
+        RefusalCode::KeyRunEnding,
+        RefusalCode::KeyRunEndedInsideWindow,
+        RefusalCode::KeyRunEndedKeyKeptForever,
+        RefusalCode::RerunRefusedSourceCompleted,
+        RefusalCode::RerunRefusedSourceNotEnded,
+        RefusalCode::RerunSourceIsChild,
+        RefusalCode::RunAlreadyEnded,
+        RefusalCode::CancelRefusedTaskRunning,
+        RefusalCode::TaskRunIsStepOfWorkflowRun,
+        RefusalCode::CommandNotAllowedInState,
+        RefusalCode::NotQuarantined,
+        RefusalCode::QuarantineNotCurrent,
+        RefusalCode::GraphRunRefusesEndRequest,
+        RefusalCode::VersionMoveOfGraphRun,
+        RefusalCode::VersionMoveChangesRunLimit,
+        RefusalCode::VersionMoveDropsBufferedSignal,
+        RefusalCode::ScheduleNameTaken,
+        RefusalCode::ScheduleOwnedByCode,
+        RefusalCode::ScheduleWasRemoved,
+        RefusalCode::FireTimeTakenByAnotherRun,
+        RefusalCode::IdRangeClosed,
+        RefusalCode::WorkerNotFound,
+        RefusalCode::WorkerAlreadyDeclaredDead,
+    ],
+    DEPLOY_CODES,
+    TRANSIENT_CODES,
+];

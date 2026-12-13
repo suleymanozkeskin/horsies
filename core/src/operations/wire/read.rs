@@ -51,6 +51,8 @@ pub enum ShapeCause {
     SlotNotUtf8,
     /// More members than the shape lists (a list or map above its count).
     CountAboveShape,
+    /// The text of a lost call that no repeatable call wrote.
+    LostCallUnreadable,
 }
 
 impl ShapeCause {
@@ -72,6 +74,7 @@ impl ShapeCause {
             Self::SlotOutsideValueArea => "the slot lies outside the value area",
             Self::SlotNotUtf8 => "the slot is not UTF-8 text",
             Self::CountAboveShape => "more items than the shape allows",
+            Self::LostCallUnreadable => "the text is no lost call that a repeat can run",
         }
     }
 }

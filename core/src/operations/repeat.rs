@@ -25,15 +25,13 @@
 
 pub mod call;
 
-pub use call::{RepeatAnswer, RepeatedCall};
+pub use call::{FirstCall, LostCallUnreadable, RepeatAnswer, RepeatedAnswer, RepeatedCall};
 
 use crate::client::Connected;
-use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair,
-    OperationFuture,
+    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, OperationFuture,
 };
-use crate::refusal::{Refusal, RefusalCode, SubjectTarget};
+use crate::refusal::{RefusalCode, SubjectTarget};
 
 /// The repair of a lost call (v9 `repeat`).
 #[derive(Debug, Clone)]
@@ -47,19 +45,13 @@ impl Repeat {
     /// The text is the `OutcomeUnknown` text form. A payload that starts with
     /// `{` is a command; any other payload starts with the subtag of its call.
     ///
-    /// Errors: `InvalidCall` (`TEXT_FORM_MALFORMED` and its siblings, field
-    /// `lost`) for a text that is no `OutcomeUnknown` text form of a repeatable
-    /// call, or whose request cannot be built again.
-    pub fn of_text(text: &str) -> Result<Self, Refusal> {
-        let call = RepeatedCall::of_text(text).map_err(|failure| {
-            refusal_at_prepare(
-                CallName::Repeat,
-                SubjectTarget::NoTarget,
-                failure,
-                Self::REFUSALS,
-            )
-        })?;
-        Ok(Self { call })
+    /// Errors: [`LostCallUnreadable`] for a text that is no `OutcomeUnknown`
+    /// text form of a repeatable call, or whose request cannot be built again.
+    /// The client library takes the text from the refusal `OutcomeUnknown`, so
+    /// an unreadable text is a defect of the client library, not a refusal of
+    /// the call.
+    pub fn of_text(text: &str) -> Result<Self, LostCallUnreadable> {
+        RepeatedCall::of_text(text).map(|call| Self { call })
     }
 
     /// The call that this repeat runs again.
@@ -87,11 +79,7 @@ impl CoreOperation for Repeat {
     /// Runs the first call again as a repeat. The copy of `mode` is ignored:
     /// a repeat is always the repeat copy.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, RepeatAnswer> {
-        let repeat_mode = CallMode {
-            origin: mode.origin,
-            copy: CallCopy::Repeat,
-        };
-        Box::pin(async move { self.call.apply(on, repeat_mode).await })
+        Box::pin(async move { self.call.apply(on, mode.origin).await })
     }
 }
 
