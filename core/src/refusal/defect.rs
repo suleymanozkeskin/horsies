@@ -165,6 +165,20 @@ pub enum ContractDefect {
     ReadAnsweredOutcomeUnknown,
     /// The fault seam of a test runtime changed the type of the answer of an operation.
     FaultSeamChangedAnswer,
+    /// An attempt call ran with the app as its origin: no attempt makes it.
+    AttemptCallOutsideAttempt,
+    /// An attempt call names a task run other than the run of its attempt.
+    AttemptCallOfAnotherRun,
+    /// An output chunk was numbered with a gap: the chunk before it is missing.
+    OutputSequenceGap,
+    /// An output append answered a row that its call did not ask for, or met
+    /// an argument that its types make impossible.
+    OutputAppendContract,
+    /// A publish or a read of a task run value met an argument that its types
+    /// make impossible, or a codec failure that its role cannot make.
+    PublishedValueContract,
+    /// The task run row of a live attempt is missing.
+    AttemptRunRowMissing,
 }
 
 /// A programmer defect or a failure that no catalog names. Never returned:

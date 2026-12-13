@@ -14,7 +14,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
-use crate::broker::core_rows::StatementLog;
+use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::output_chunks::{
@@ -32,7 +32,7 @@ use crate::broker::terminalization::{
 use crate::catalog::SeatEndCode;
 use crate::core::lifecycle::{AttemptFence, ExitFacts};
 use crate::core::value_codec::ValueCodec;
-use crate::db::CorePool;
+use crate::db::{CorePool, ParameterType, TypedStatement};
 
 /// Where a retried task attempt executes next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -172,6 +172,89 @@ pub async fn write_attempt_published_value(
     codec: Option<&dyn ValueCodec>,
 ) -> Result<PublishTaskValueOutcome, PublishedValueError> {
     publish_task_value(pool, log, drain, request, codec).await
+}
+
+/// What the name of a published value means for one task run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishedValueSlot {
+    /// No task run row has the id and the retention class.
+    RunMissing,
+    /// The task of the run declares no value of this name.
+    NameNotDeclared,
+    /// The task declares the value.
+    Declared {
+        value_name_id: i32,
+        /// The registered `stored_value_limit` of the cluster; `None` when
+        /// the cluster has no settings row (the schema ceiling then holds).
+        stored_value_limit: Option<usize>,
+    },
+}
+
+static CHECKOUT_TAG: TypedStatement =
+    TypedStatement::new("attempt_writes_checkout", "SELECT 1", &[]);
+
+static RESOLVE_PUBLISHED_VALUE_SLOT: TypedStatement = TypedStatement::new(
+    "attempt_writes_resolve_published_value_slot",
+    "SELECT vn.value_name_id AS value_name_id, \
+            (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) \
+                AS stored_value_limit \
+     FROM horsies.horsies_task_runs tr \
+     LEFT JOIN horsies.horsies_value_names vn \
+            ON vn.owner_kind = 1 \
+           AND vn.workflow_id IS NULL \
+           AND vn.task_name_id = tr.task_name_id \
+           AND vn.name = $3 \
+     WHERE tr.id = $1 AND tr.retention_class_id = $2",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Text,
+    ],
+);
+
+/// Resolves the value `name` of the task of the task run `task_run_id` to its
+/// registered id, with the registered stored value limit of the cluster.
+/// Reads only; the one statement sees both facts in one snapshot.
+///
+/// Errors: [`BrokerError`] for a failed checkout or statement, or a limit
+/// that is not a size.
+pub async fn resolve_published_value_slot(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    name: &str,
+) -> Result<PublishedValueSlot, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &CHECKOUT_TAG, deadline).await?;
+    let statement = RESOLVE_PUBLISHED_VALUE_SLOT
+        .bind()
+        .value(&task_run_id)
+        .value(&retention_class_id)
+        .value(&name)
+        .finish();
+    let rows = query_on(&mut conn, log, &statement, deadline).await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(PublishedValueSlot::RunMissing);
+    };
+    let value_name_id: Option<i32> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "value_name_id")?;
+    let limit: Option<i64> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "stored_value_limit")?;
+    let stored_value_limit = match limit.map(usize::try_from) {
+        None => None,
+        Some(Ok(bytes)) => Some(bytes),
+        Some(Err(_)) => {
+            return Err(BrokerError::HistoryReadContract(
+                "the stored value limit of the cluster is not a size".to_owned(),
+            ));
+        }
+    };
+    Ok(match value_name_id {
+        Some(value_name_id) => PublishedValueSlot::Declared {
+            value_name_id,
+            stored_value_limit,
+        },
+        None => PublishedValueSlot::NameNotDeclared,
+    })
 }
 
 #[cfg(test)]

@@ -121,13 +121,13 @@ fn erased_codec_surfaces_value_erased_and_size_caps_are_enforced() {
     ));
 
     let chunk_ctx = CodecContext::new(CodecRole::OutputChunk, root);
-    let over_chunk = vec![b'c'; OUTPUT_CHUNK_BYTES_MAXIMUM];
+    let over_chunk = vec![b'c'; OUTPUT_CHUNK_BYTES_MAXIMUM + 1];
     assert!(matches!(
         encode_stored_bytes(
             None,
             &over_chunk,
             &chunk_ctx,
-            Some(OUTPUT_CHUNK_BYTES_MAXIMUM)
+            Some(CodecRole::OutputChunk.max_stored_bytes())
         ),
         Err(ValueCodecError::StoredSizeExceeded { .. })
     ));

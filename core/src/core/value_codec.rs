@@ -134,7 +134,7 @@ impl CodecRole {
             | Self::StoredScheduleInput => STORED_VALUE_MAXIMUM,
             Self::ErrorData | Self::Reply => STORED_WRAPPER_MAXIMUM,
             Self::RecordedValue => RECORDED_VALUE_MAXIMUM,
-            Self::OutputChunk => OUTPUT_CHUNK_BYTES_MAXIMUM,
+            Self::OutputChunk => OUTPUT_CHUNK_BYTES_MAXIMUM + VALUE_CODEC_HEADER_LENGTH,
             Self::KeyText => KEY_TEXT_STORED_MAXIMUM,
             Self::MatchKeyText => MATCH_KEY_STORED_MAXIMUM,
         }

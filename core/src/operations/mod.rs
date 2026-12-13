@@ -16,6 +16,7 @@
     clippy::unused_result_ok
 )]
 
+pub mod attempts;
 pub mod call_name;
 pub mod caller;
 pub mod dispatch;

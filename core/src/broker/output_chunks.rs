@@ -45,7 +45,7 @@ static OUTPUT_CHECKOUT_TAG: TypedStatement =
 /// Row kind in `horsies_task_run_output.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputChunkKind {
-    /// Kind 1: a data chunk carrying 1..=65,536 stored bytes.
+    /// Kind 1: a data chunk carrying 1..=65,537 stored bytes (65,536 chunk bytes and the codec header).
     Chunk,
     /// Kind 2: an explicit end-of-output marker (`data IS NULL`).
     EndMarker,
@@ -109,8 +109,10 @@ pub enum AppendOutputOutcome {
     },
     /// Attempt fence did not match an active (`state IN (3, 5)`) queue entry.
     AttemptNotRunning,
-    /// `seq > 1` with missing `seq - 1`, or previous sequence was already an end marker.
-    SequenceGapOrEnded,
+    /// `seq > 1` and the chunk `seq - 1` is missing: the numbering of the writer has a gap.
+    SequenceGap,
+    /// The chunk `seq - 1` is the end marker: the output of the attempt ended, and nothing more is kept.
+    OutputEnded,
     /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
 }
@@ -212,7 +214,7 @@ pub enum OutputChunkError {
 
 /// Appends one live output chunk synchronously under the running attempt's fence.
 ///
-/// Enforces the 64 KiB (`OUTPUT_CHUNK_BYTES_MAXIMUM`) per-chunk stored byte cap
+/// Enforces the per-chunk stored byte cap (`OUTPUT_CHUNK_BYTES_MAXIMUM` chunk bytes and the codec header)
 /// with no per-attempt chunk count or total byte ceiling (`bytes_through` is
 /// stored as `bigint` / `i64`).
 pub async fn append_output_chunk(
@@ -230,17 +232,22 @@ pub async fn append_output_chunk(
 
     let root = request.codec_root.unwrap_or(request.fence.task_run_id);
     let ctx = CodecContext::new(CodecRole::OutputChunk, root);
-    let stored = encode_stored_bytes(codec, &request.data, &ctx, Some(OUTPUT_CHUNK_BYTES_MAXIMUM))
-        .map_err(|err| match err {
-            ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
-                OutputChunkError::ChunkTooLarge { actual, limit }
-            }
-            other => OutputChunkError::Codec(other),
-        })?;
-    if stored.len() > OUTPUT_CHUNK_BYTES_MAXIMUM {
+    let stored = encode_stored_bytes(
+        codec,
+        &request.data,
+        &ctx,
+        Some(CodecRole::OutputChunk.max_stored_bytes()),
+    )
+    .map_err(|err| match err {
+        ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
+            OutputChunkError::ChunkTooLarge { actual, limit }
+        }
+        other => OutputChunkError::Codec(other),
+    })?;
+    if stored.len() > CodecRole::OutputChunk.max_stored_bytes() {
         return Err(OutputChunkError::ChunkTooLarge {
             actual: stored.len(),
-            limit: OUTPUT_CHUNK_BYTES_MAXIMUM,
+            limit: CodecRole::OutputChunk.max_stored_bytes(),
         });
     }
 
@@ -356,6 +363,7 @@ async fn append_output_row_inner(
          SELECT \
              EXISTS (SELECT 1 FROM fence) AS fence_held, \
              (SELECT continues FROM c) AS seq_continues, \
+             (SELECT kind FROM prev) AS prev_kind, \
              (SELECT written_at FROM ins) AS written_at, \
              (SELECT bytes_through FROM ins) AS bytes_through, \
              (SELECT kind FROM ins) AS kind"
@@ -418,8 +426,12 @@ async fn append_output_row_inner(
     let seq_continues: Option<bool> =
         decode_col(row, "output_chunks_append_leaf", "seq_continues")?;
     if seq_continues != Some(true) {
+        let prev_kind: Option<i16> = decode_col(row, "output_chunks_append_leaf", "prev_kind")?;
         roll_back(tx, deadline).await?;
-        return Ok(AppendOutputOutcome::SequenceGapOrEnded);
+        return Ok(match prev_kind.and_then(OutputChunkKind::from_db_code) {
+            Some(OutputChunkKind::EndMarker) => AppendOutputOutcome::OutputEnded,
+            Some(OutputChunkKind::Chunk) | None => AppendOutputOutcome::SequenceGap,
+        });
     }
 
     let written_at: Option<DateTime<Utc>> =
@@ -784,7 +796,6 @@ mod tests {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::core::history::identity::uuid7::mint_task_id_at;
-    use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -959,7 +970,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(gap, AppendOutputOutcome::SequenceGapOrEnded);
+        assert_eq!(gap, AppendOutputOutcome::SequenceGap);
 
         // Seq 2 succeeds with cumulative bytes_through.
         let r2 = append_output_chunk(
@@ -1167,8 +1178,8 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         let (task_run_id, fence) = send_and_begin(&fx, "out-bigint").await;
 
-        let max_plain_len = OUTPUT_CHUNK_BYTES_MAXIMUM - VALUE_CODEC_HEADER_LENGTH;
-        // 65,536 plain bytes + 1 codec header byte = 65,537 > 65,536 -> refused!
+        let max_plain_len = OUTPUT_CHUNK_BYTES_MAXIMUM;
+        // 65,537 plain bytes + 1 codec header byte = 65,538 > 65,537 -> refused!
         let oversized = append_output_chunk(
             &fx.core,
             StatementLog::Off,
@@ -1185,13 +1196,15 @@ mod tests {
         assert!(matches!(
             oversized,
             Err(OutputChunkError::ChunkTooLarge {
-                actual: 65_537,
-                limit: 65_536,
+                actual: 65_538,
+                limit: 65_537,
             })
         ));
 
         // Stream 260 full 64 KiB chunks (260 * 65,536 = 17,039,360 bytes > 16 MiB = 16,777,216).
         // Proves zero per-attempt 16 MiB cap and bigint `bytes_through` support!
+        // `bytes_through` counts stored bytes: the chunk and its codec header byte.
+        const STORED_FULL_CHUNK: i64 = 65_537;
         let full_chunk = vec![b'A'; max_plain_len];
         let mut last_bytes_through: i64 = 0;
         for seq in 1..=260_i32 {
@@ -1218,10 +1231,7 @@ mod tests {
                 } => {
                     assert_eq!(got_seq, seq);
                     assert_eq!(kind, OutputChunkKind::Chunk);
-                    assert_eq!(
-                        bytes_through,
-                        i64::from(seq) * (OUTPUT_CHUNK_BYTES_MAXIMUM as i64)
-                    );
+                    assert_eq!(bytes_through, i64::from(seq) * STORED_FULL_CHUNK);
                     last_bytes_through = bytes_through;
                 }
                 other => panic!("expected Appended at seq {seq}, got {other:?}"),
@@ -1232,7 +1242,7 @@ mod tests {
             last_bytes_through > 16_777_216,
             "expected bytes_through > 16 MiB, got {last_bytes_through}"
         );
-        assert_eq!(last_bytes_through, 260 * 65_536);
+        assert_eq!(last_bytes_through, 260 * STORED_FULL_CHUNK);
 
         // Read back the tail chunks past 16 MiB using default 4 MiB read window.
         let tail = read_output_chunks(
@@ -1253,9 +1263,9 @@ mod tests {
                 assert!(!attempt_ended);
                 assert_eq!(chunks.len(), 5);
                 assert_eq!(chunks[0].seq, 256);
-                assert_eq!(chunks[0].bytes_through, 256 * 65_536);
+                assert_eq!(chunks[0].bytes_through, 256 * STORED_FULL_CHUNK);
                 assert_eq!(chunks[4].seq, 260);
-                assert_eq!(chunks[4].bytes_through, 260 * 65_536);
+                assert_eq!(chunks[4].bytes_through, 260 * STORED_FULL_CHUNK);
             }
             other => panic!("expected Chunks, got {other:?}"),
         }
@@ -1276,7 +1286,7 @@ mod tests {
             end_res,
             AppendOutputOutcome::Appended {
                 seq: 261,
-                bytes_through: 17_039_360,
+                bytes_through: 17_039_620,
                 kind: OutputChunkKind::EndMarker,
                 ..
             }
@@ -1296,7 +1306,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(after_marker, AppendOutputOutcome::SequenceGapOrEnded);
+        assert_eq!(after_marker, AppendOutputOutcome::OutputEnded);
     }
 
     #[tokio::test]
