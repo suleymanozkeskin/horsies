@@ -736,13 +736,8 @@ fn decode_task_run_row(
     let task_run_id: Uuid = decode_col(row, STMT, "id")?;
     let rerun_root_task_run_id: Option<Uuid> = decode_col(row, STMT, "rerun_root_task_run_id")?;
     let queue_name: Option<String> = decode_col(row, STMT, "queue_name")?;
-    let queue = match (invocation, queue_name) {
-        (_, Some(name)) => RunQueue::Named(name),
-        (InvocationKind::Inline | InvocationKind::DatabaseStep, None) => RunQueue::NotQueued,
-        (InvocationKind::Queued, None) => {
-            return Err(row_shape(STMT, "a queued task run has no queue name".to_owned()).into())
-        }
-    };
+    let queue = RunQueue::of(invocation, queue_name)
+        .map_err(|error| row_shape(STMT, error.to_string()))?;
     let fire_time = match origin {
         TaskRunOrigin::ScheduleFire => Some(uuid_time_birth_at(task_run_id).ok_or_else(|| {
             row_shape(STMT, "a schedule fire run id holds no fire time".to_owned())

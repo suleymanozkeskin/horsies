@@ -126,7 +126,27 @@ pub enum RunQueue {
     NotQueued,
 }
 
+/// A queued task run whose route names no queue: the stored rows do not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a queued task run has no queue name")]
+pub struct QueuedRunWithoutQueue;
+
 impl RunQueue {
+    /// The queue of a run from its invocation and the queue name of its
+    /// route. An inline or database step task run has no route and no queue.
+    ///
+    /// Errors: [`QueuedRunWithoutQueue`] for a queued run with no queue name.
+    pub fn of(
+        invocation: InvocationKind,
+        queue_name: Option<String>,
+    ) -> Result<Self, QueuedRunWithoutQueue> {
+        match (invocation, queue_name) {
+            (_, Some(name)) => Ok(Self::Named(name)),
+            (InvocationKind::Inline | InvocationKind::DatabaseStep, None) => Ok(Self::NotQueued),
+            (InvocationKind::Queued, None) => Err(QueuedRunWithoutQueue),
+        }
+    }
+
     /// The queue name, or `None` for a task run with no queue.
     pub fn name(&self) -> Option<&str> {
         match self {
