@@ -31,6 +31,7 @@ use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use crate::worker::liveness::SchemaStop;
 
 /// The stage of one client.
 pub(crate) enum ClientStage {
@@ -101,6 +102,10 @@ pub(crate) enum NotConnected {
     Closed,
     /// The task of the attempt ended with no result: it panicked.
     AttemptLost,
+    /// The client connected earlier, and a migration since raised the
+    /// minimum of the schema chain above the version of this build. Every
+    /// later call meets it.
+    SchemaStopped(SchemaStop),
 }
 
 /// The stage cell and the facts that an attempt needs.
@@ -278,8 +283,27 @@ fn settle_failed(shared: &ClientShared, failure: Failure) -> (ConnectResult, Att
 /// The connected client for `call`: the one that exists, or the result of the
 /// one connect that runs, or of a new one.
 ///
+/// After the stage gave a connected client, a client that was connected
+/// checks its schema chain ([`Connected::check_schema`]).
+///
 /// Errors: [`NotConnected`].
 pub(crate) async fn connected_for(
+    shared: &Arc<ClientShared>,
+    call: CallName,
+    wait: ConnectWait,
+) -> Result<Arc<Connected>, NotConnected> {
+    let connected = connected_stage_for(shared, call, wait).await?;
+    connected
+        .check_schema()
+        .await
+        .map_err(NotConnected::SchemaStopped)?;
+    Ok(connected)
+}
+
+/// The connected client of the stage for `call`, with no schema check.
+///
+/// Errors: [`NotConnected`] but [`NotConnected::SchemaStopped`].
+async fn connected_stage_for(
     shared: &Arc<ClientShared>,
     call: CallName,
     wait: ConnectWait,
