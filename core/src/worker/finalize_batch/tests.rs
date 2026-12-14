@@ -658,16 +658,26 @@ async fn a_batch_holds_at_most_the_max_rows_and_spills_the_rest() {
 
 #[tokio::test]
 async fn a_bound_of_one_writes_on_one_connection_at_a_time() {
-    let (batcher, record) = gated_batcher(1, ScriptGate::opened());
-    let span = Instant::now() + Duration::from_secs(30);
-    for name in ["a", "b", "c"] {
-        let out = batcher
-            .submit(named_item(name), span, RowBatching::Batchable)
-            .await;
-        assert!(matches!(out, SubmitOutcome::Written(_)));
-    }
-    assert_eq!(record.batches().len(), 3);
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+        submit_alone(&batcher, "c").await,
+    ];
+    assert_eq!(record.out(), 1);
+    assert_eq!(batcher.running_flushers(), (1, 0));
+
+    gate.open();
+    join_all_written(handles).await;
     assert_eq!(record.most_out(), 1);
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("a")],
+            vec![named_task("b"), named_task("c")],
+        ]
+    );
 }
 
 #[tokio::test]
