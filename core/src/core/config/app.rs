@@ -1820,7 +1820,7 @@ kind = \"isolated_children\"
 count = 1
 [worker_profiles.default.isolated.recycle.above]
 kind = \"memory_limit\"
-mb = 512
+bytes = 536870912
 EXTRA
 ",
         ),

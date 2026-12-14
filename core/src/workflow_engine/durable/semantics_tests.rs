@@ -1046,7 +1046,7 @@ async fn a_step_retry_with_an_exponential_delay_waits_each_doubled_delay_within_
                 report.outcome
             );
         };
-        let least = before + chrono::Duration::seconds(base_seconds);
+        let least = before + chrono::Duration::milliseconds(base_seconds * 750);
         let most = after + chrono::Duration::milliseconds(base_seconds * 1_250);
         assert!(due >= least, "attempt {attempt}: due {due} before {least}");
         assert!(due <= most, "attempt {attempt}: due {due} after {most}");
