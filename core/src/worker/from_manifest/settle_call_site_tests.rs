@@ -56,7 +56,8 @@ async fn a_task_killed_at_its_deadline_has_its_span_offered_by_the_settlement_of
     let pid_directory = TestDir::new();
     let command = super::test_child::core_test_child_command(pid_directory.path());
     let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
-    document["worker_ended_spans"] = json!("MAKE_SPANS");
+    document["worker_ended_spans"] =
+        json!({"kind": "MAKE_SPANS", "endpoint": "http://127.0.0.1:4318/v1/traces"});
     let worker = RunningWorker::start(parsed(&document), definitions);
     let class = registered_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);

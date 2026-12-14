@@ -858,9 +858,11 @@ impl WorkerManifest {
                 "key horizon",
             ),
             handlers: EventHandlers::NoHandlers,
-            worker_ended_spans: match parts.telemetry.otlp_trace {
+            worker_ended_spans: match &parts.telemetry.otlp_trace {
                 OtlpEndpoint::Off => WorkerEndedSpans::NoSpans,
-                OtlpEndpoint::Endpoint(_) => WorkerEndedSpans::MakeSpans,
+                OtlpEndpoint::Endpoint(endpoint) => WorkerEndedSpans::MakeSpans {
+                    endpoint: endpoint.clone(),
+                },
             },
             child_launch: launch_of(&worker.launch, worker.child_process_start)?,
             app_databases: parts.app_databases.clone(),

@@ -105,7 +105,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
         },
         "idempotency_key_horizon": 86_400_000_000_u64,
         "handlers": {"kind": "NO_HANDLERS"},
-        "worker_ended_spans": "NO_SPANS",
+        "worker_ended_spans": {"kind": "NO_SPANS"},
         "child_launch": {
             "command": {
                 "program": "/usr/bin/python3",
@@ -402,7 +402,8 @@ fn the_handlers_and_the_span_switch_parse() {
             {"name": "app.hooks.on_claim", "event_type": "FeedNotice"}
         ]
     });
-    document["worker_ended_spans"] = json!("MAKE_SPANS");
+    document["worker_ended_spans"] =
+        json!({"kind": "MAKE_SPANS", "endpoint": "http://collector:4318/v1/traces"});
 
     let manifest = parsed(&document);
 
@@ -421,7 +422,15 @@ fn the_handlers_and_the_span_switch_parse() {
             ("app.hooks.on_claim", EventTypeName::FeedNotice),
         ]
     );
-    assert_eq!(manifest.worker_ended_spans, WorkerEndedSpans::MakeSpans);
+    assert_eq!(
+        manifest.worker_ended_spans,
+        WorkerEndedSpans::MakeSpans {
+            endpoint: crate::client::OtlpEndpointText::new(
+                "http://collector:4318/v1/traces".to_owned()
+            )
+            .expect("valid endpoint"),
+        }
+    );
     let complete = parsed(&manifest_with_no_handler());
     assert_eq!(complete.handlers, EventHandlers::NoHandlers);
     assert_eq!(complete.worker_ended_spans, WorkerEndedSpans::NoSpans);
@@ -475,7 +484,13 @@ fn a_bad_handler_list_is_refused_at_the_handlers_field() {
 #[test]
 fn the_handler_fields_are_required_and_closed() {
     let mut document = manifest_with_no_handler();
-    document["worker_ended_spans"] = json!("SPANS");
+    document["worker_ended_spans"] = json!({"kind": "SPANS"});
+    assert!(refused_path(&document).starts_with("worker_ended_spans"));
+    let mut document = manifest_with_no_handler();
+    document["worker_ended_spans"] = json!({"kind": "MAKE_SPANS", "endpoint": ""});
+    assert!(refused_path(&document).starts_with("worker_ended_spans"));
+    let mut document = manifest_with_no_handler();
+    document["worker_ended_spans"] = json!({"kind": "NO_SPANS", "endpoint": "http://x"});
     assert!(refused_path(&document).starts_with("worker_ended_spans"));
     let mut document = manifest_with_no_handler();
     document["handlers"] = json!({"kind": "NO_HANDLERS", "handlers": []});

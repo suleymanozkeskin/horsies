@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::client::config::OtlpEndpointText;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::no_member_after_the_tag;
@@ -485,15 +486,19 @@ pub enum EventHandlers {
 /// ended (a timeout kill, a crash, a blocked loop, a lost child). The child
 /// of such an attempt is gone, so the span that it opened never ends.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum WorkerEndedSpans {
-    /// The handler child makes these spans: the worker starts it also when
-    /// the app has no handler, and sends it a `worker_ended_span` frame for each
-    /// such attempt.
-    MakeSpans,
+    /// The handler child makes these spans and exports them over OTLP to
+    /// `endpoint`. The worker starts it also when the app has no handler, and
+    /// sends it a `worker_ended_span` frame for each such attempt.
+    MakeSpans {
+        /// The OTLP trace endpoint URL.
+        endpoint: OtlpEndpointText,
+    },
     /// No span of an attempt that the worker ended.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoSpans,
 }
 

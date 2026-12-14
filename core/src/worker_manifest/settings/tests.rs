@@ -190,7 +190,13 @@ fn the_worker_settings_give_the_sections_of_their_values() {
     };
     let names: Vec<&str> = queues.iter().map(|queue| queue.name.as_str()).collect();
     assert_eq!(names, ["high", "low"]);
-    assert_eq!(manifest.worker_ended_spans, WorkerEndedSpans::MakeSpans);
+    assert_eq!(
+        manifest.worker_ended_spans,
+        WorkerEndedSpans::MakeSpans {
+            endpoint: OtlpEndpointText::new("http://collector:4317".to_owned())
+                .expect("an endpoint"),
+        }
+    );
     assert!(matches!(
         manifest.metrics_endpoint,
         MetricsEndpoint::ListenAddress { .. }

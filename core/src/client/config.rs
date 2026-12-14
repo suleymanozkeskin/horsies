@@ -90,7 +90,8 @@ pub enum OtlpEndpointRefused {
 }
 
 /// The OTLP trace endpoint: 1 to [`OTLP_ENDPOINT_MAXIMUM_BYTES`] bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct OtlpEndpointText(String);
 
 impl OtlpEndpointText {
@@ -112,6 +113,24 @@ impl OtlpEndpointText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl TryFrom<String> for OtlpEndpointText {
+    type Error = OtlpEndpointRefused;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(text)
+    }
+}
+
+impl From<OtlpEndpointText> for String {
+    fn from(endpoint: OtlpEndpointText) -> Self {
+        endpoint.0
+    }
+}
+
+impl crate::manifest_schema::ManifestValue for OtlpEndpointText {
+    const VALUE_TYPE: crate::manifest_schema::ValueType = crate::manifest_schema::ValueType::Str;
 }
 
 /// Where traces go.

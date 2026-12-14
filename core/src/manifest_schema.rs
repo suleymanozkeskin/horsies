@@ -749,7 +749,10 @@ mod tests {
                     };
                     let outside = [
                         bound.min.checked_sub(1),
-                        Some(bound.max + 1).filter(|_| bound.max < u64::from(u32::MAX)),
+                        bound
+                            .max
+                            .checked_add(1)
+                            .filter(|_| bound.max < u64::from(u32::MAX)),
                     ];
                     for value in outside.into_iter().flatten() {
                         let mut document = sample_text.clone();
