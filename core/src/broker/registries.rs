@@ -690,6 +690,22 @@ impl TaskOptionsSpec {
         Self { digest, encoded }
     }
 
+    /// The stored options of the task options that a client declares: the
+    /// boundary parser of a task's options. The text is the stored form that
+    /// the worker reads (the retry policy, the timeout, the execution class,
+    /// the cancel grace).
+    ///
+    /// Errors: every refusal of the declaration, in the order of
+    /// [`crate::core::task::declared_options::check_declared_options`]. Pure.
+    pub fn of_declared(
+        declared: crate::core::task::declared_options::DeclaredTaskOptions,
+    ) -> Result<Self, Vec<crate::core::task::declared_options::DeclaredOptionRefusal>> {
+        let options = crate::core::task::declared_options::check_declared_options(declared)?;
+        Ok(Self::from_encoded(
+            options.stored_options_text().into_bytes(),
+        ))
+    }
+
     /// Derives a deterministic 128-bit digest from the encoded option bytes.
     pub fn from_encoded(encoded: Vec<u8>) -> Self {
         let hash = Sha256::digest(&encoded);

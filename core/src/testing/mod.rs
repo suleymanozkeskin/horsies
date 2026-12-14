@@ -27,3 +27,4 @@ pub use crate::test_runtime::{
     StepError, StepFailure, TestClock, TestRuntime, TestRuntimeError, TestRuntimeInputs,
     DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM,
 };
+pub use crate::test_runtime::{ConnectionRefused, GuardRefusal, WorkerBootRefused};

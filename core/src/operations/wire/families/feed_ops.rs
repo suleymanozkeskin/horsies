@@ -18,16 +18,20 @@ pub(crate) mod kit;
 mod ops;
 mod runs;
 
+// The requests of the feed and ops calls.
+pub use feed::ReadWait;
+pub use kit::NoArguments;
+pub use ops::{
+    DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
+};
+pub use runs::ListRunsRequest;
+
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
 
-use self::kit::NoArguments;
-use self::ops::{
-    mint_command_id, DrainWorkerRequest, RegisteredWorkflowRequest, ReplayTestRequest,
-};
-use self::runs::ListRunsRequest;
+use self::ops::mint_command_id;
 use crate::client::ConnectWait;
 use crate::operations::feed::{
     ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,

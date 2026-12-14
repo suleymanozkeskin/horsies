@@ -73,6 +73,10 @@ pub use reply::WaitReply;
 pub use state::{ReadTaskState, ReadWorkflowState};
 pub use steps::{ReadStep, ReadSteps};
 pub use target::ExpectedDefinition;
+// The value of an end, and the origin and the stop cause of a task run, as
+// the answers of the reads hold them.
+pub use crate::core::history::reads::detail::DecodedValue;
+pub use crate::core::task::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 pub(crate) use target::{check_task_run_target, check_workflow_run_target};
 pub use task_wait::{WaitOutput, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun};
 pub use workflow_wait::{

@@ -21,7 +21,15 @@ pub mod signal_or_start;
 pub mod task_rerun;
 pub mod workflow_rerun;
 
-use crate::broker::repeat::{decode_text_form, TextFormError, TextFormKind};
+// The text forms of the ids, positions, tokens and cursors of v9 (`to_text`,
+// `parse`), and the error of a text form.
+pub use crate::broker::repeat::{
+    ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin, PageCursorText,
+    QuarantineIdText, TaskRunIdText, TextFormError, TextFormKind, WorkerIdText, WorkflowRunIdText,
+    TEXT_FORM_FORMAT_VERSION,
+};
+
+use crate::broker::repeat::decode_text_form;
 
 /// The operation that a lost call text holds: the first byte of its payload.
 /// Closed: a new repeatable operation is a new subtag.
