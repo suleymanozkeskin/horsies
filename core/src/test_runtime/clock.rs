@@ -125,7 +125,7 @@ impl TestClock {
         if by.is_zero() {
             return Err(ClockError::NoAdvance);
         }
-        if by.subsec_nanos() % 1_000 != 0 {
+        if !by.subsec_nanos().is_multiple_of(1_000) {
             return Err(ClockError::AdvanceHasPartBelowMicrosecond { requested: by });
         }
         let micros = by.as_micros();

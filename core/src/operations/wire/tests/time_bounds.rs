@@ -16,8 +16,8 @@ use crate::operations::wire::write::{WireOut, WriteWire};
 
 type Length = Span<{ JSON_INTEGER_MAXIMUM }>;
 
-fn read<T: ReadWire>(value: serde_json::Value) -> Result<T, ReadFailure> {
-    T::read(&Reader::root(&value, ValueArea::new(&[])))
+fn read<T: ReadWire>(value: &serde_json::Value) -> Result<T, ReadFailure> {
+    T::read(&Reader::root(value, ValueArea::new(&[])))
 }
 
 fn refused_code<T>(read: Result<T, ReadFailure>) -> InvalidCallCode {
@@ -32,18 +32,18 @@ fn refused_code<T>(read: Result<T, ReadFailure>) -> InvalidCallCode {
 fn a_length_above_the_wire_range_is_a_refusal_and_not_a_shape_failure() {
     let above = JSON_INTEGER_MAXIMUM + 1;
     assert_eq!(
-        refused_code(read::<Length>(json!(above))),
+        refused_code(read::<Length>(&json!(above))),
         InvalidCallCode::DurationOutOfRange
     );
     assert_eq!(
-        refused_code(read::<Length>(json!(i64::MAX))),
+        refused_code(read::<Length>(&json!(i64::MAX))),
         InvalidCallCode::DurationOutOfRange
     );
 }
 
 #[test]
 fn a_length_at_the_wire_maximum_is_read() {
-    let read = read::<Length>(json!(JSON_INTEGER_MAXIMUM)).expect("inside the bound");
+    let read = read::<Length>(&json!(JSON_INTEGER_MAXIMUM)).expect("inside the bound");
     assert_eq!(read.0.as_micros(), JSON_INTEGER_MAXIMUM as u128);
 }
 
@@ -55,7 +55,7 @@ fn an_instant_outside_the_wire_range_is_a_refusal_and_not_a_shape_failure() {
         i64::MAX,
     ] {
         assert_eq!(
-            refused_code(read::<chrono::DateTime<Utc>>(json!(micros))),
+            refused_code(read::<chrono::DateTime<Utc>>(&json!(micros))),
             InvalidCallCode::DueTimeOverMaximum,
             "{micros}"
         );
@@ -64,7 +64,7 @@ fn an_instant_outside_the_wire_range_is_a_refusal_and_not_a_shape_failure() {
 
 #[test]
 fn an_instant_at_the_wire_edge_is_read() {
-    let edge = read::<chrono::DateTime<Utc>>(json!(JSON_INTEGER_MAXIMUM)).expect("inside");
+    let edge = read::<chrono::DateTime<Utc>>(&json!(JSON_INTEGER_MAXIMUM)).expect("inside");
     assert_eq!(edge.timestamp_micros(), JSON_INTEGER_MAXIMUM);
 }
 
@@ -92,7 +92,7 @@ fn a_length_above_i64_microseconds_does_not_write_as_a_length_inside_its_bound()
     let written = huge.write(&mut WireOut::new());
     assert_eq!(written, json!(i64::MAX));
     assert_eq!(
-        refused_code(read::<Length>(written)),
+        refused_code(read::<Length>(&written)),
         InvalidCallCode::DurationOutOfRange
     );
 }
