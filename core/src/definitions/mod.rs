@@ -38,3 +38,8 @@ pub use crate::core::config::schedule::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
     IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
 };
+// The fire times of a schedule pattern, from the start of a call or from the
+// anchor of a stored schedule.
+pub use crate::worker::scheduler::calculator::{
+    fire_times_after_anchor, fire_times_between, FireTimesError,
+};
