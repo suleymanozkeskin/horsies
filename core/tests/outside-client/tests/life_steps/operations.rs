@@ -86,7 +86,7 @@ where
 pub(super) async fn send_echo(client: &ClientCore) -> Result<TaskRunId, LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "the send",
-        refusal,
+        refusal: Box::new(refusal),
     };
     let request = SendTaskRequest {
         task: TaskTarget {
@@ -127,7 +127,7 @@ pub(super) async fn start(
 ) -> Result<WorkflowRunId, LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "a start",
-        refusal,
+        refusal: Box::new(refusal),
     };
     let request = StartWorkflowRequest {
         workflow: WorkflowTarget {
@@ -177,7 +177,7 @@ fn decoded(step: &'static str, value: Option<DecodedValue>) -> Result<Vec<u8>, L
 pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(), LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "the task wait",
-        refusal,
+        refusal: Box::new(refusal),
     };
     let request = WaitTaskRun {
         run,
@@ -196,7 +196,9 @@ pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(),
                 false => Err(LifeFailure::unexpected("the task output", &output)),
             }
         }
-        other => Err(LifeFailure::unexpected("the task wait", &other)),
+        other @ (TaskWaitAnswer::Ended(_) | TaskWaitAnswer::TimedOut { .. }) => {
+            Err(LifeFailure::unexpected("the task wait", &other))
+        }
     }
 }
 
@@ -208,7 +210,7 @@ pub(super) async fn wait_completed(
 ) -> Result<Vec<u8>, LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "a workflow wait",
-        refusal,
+        refusal: Box::new(refusal),
     };
     let request = WaitWorkflowRun {
         run,
@@ -223,7 +225,9 @@ pub(super) async fn wait_completed(
         WorkflowWaitAnswer::Ended(state) if state.run.end_kind == Some(RunEndKind::Completed) => {
             decoded("a workflow wait", state.result_or_error)
         }
-        other => Err(LifeFailure::unexpected("a workflow wait", &other)),
+        other @ (WorkflowWaitAnswer::Ended(_) | WorkflowWaitAnswer::TimedOut { .. }) => {
+            Err(LifeFailure::unexpected("a workflow wait", &other))
+        }
     }
 }
 
@@ -231,7 +235,7 @@ pub(super) async fn wait_completed(
 async fn queue_commands(client: &ClientCore) -> Result<(), LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "a queue command",
-        refusal,
+        refusal: Box::new(refusal),
     };
     let reason = |text: &str| {
         OperatorReason::new(text.to_owned())
@@ -285,14 +289,14 @@ pub async fn served_operations(client: &ClientCore) -> Result<(), LifeFailure> {
         .run(
             state.map_err(|refusal| LifeFailure::Refused {
                 step: "the state read",
-                refusal,
+                refusal: Box::new(refusal),
             })?,
             ASYNC,
         )
         .await
         .map_err(|refusal| LifeFailure::Refused {
             step: "the state read",
-            refusal,
+            refusal: Box::new(refusal),
         })?;
     println!("the sent task run is {:?}", state.state);
     wait_echo(client, task_run).await?;

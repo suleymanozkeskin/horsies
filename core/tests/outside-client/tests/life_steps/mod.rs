@@ -32,7 +32,7 @@ pub enum LifeFailure {
     #[error("{step} was refused: {:?} ({})", .refusal.code(), .refusal.detail.as_str())]
     Refused {
         step: &'static str,
-        refusal: Refusal,
+        refusal: Box<Refusal>,
     },
     #[error("{step} answered {found}")]
     Unexpected { step: &'static str, found: String },
@@ -153,7 +153,7 @@ async fn serve_life(url: &str) -> Result<(), LifeFailure> {
         }
         Ok(Err(refusal)) => Err(LifeFailure::Refused {
             step: "serve",
-            refusal,
+            refusal: Box::new(refusal),
         }),
         Err(join) => Err(LifeFailure::ServeTask(join.to_string())),
     }
