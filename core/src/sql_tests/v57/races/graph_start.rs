@@ -163,12 +163,12 @@ async fn a_cancel_that_commits_before_the_first_wake_up_begins_leaves_the_graph_
         seen.store(true, Ordering::SeqCst);
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "a",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run = h.start_graph(GRAPH, 1, b"{}").await;
@@ -301,15 +301,15 @@ fn operator_cancel(h: &GraphTestHarness, run: Uuid) -> WorkflowRunCommand {
 fn two_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![
-            GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+            GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
             GraphNodeSpec::task(
-                1,
+                2,
                 "b",
                 GraphTaskNodeSpec::new("t.b"),
-                vec![GraphEdge::succeeded(0)],
+                vec![GraphEdge::succeeded(1)],
             ),
         ],
-        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
     }
 }
 

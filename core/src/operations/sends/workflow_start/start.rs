@@ -16,15 +16,17 @@
 )]
 
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::repeat::{repeat_workflow_start, repeat_workflow_start_batch};
+use crate::broker::repeat::{
+    repeat_workflow_start_batch_with_lineage, repeat_workflow_start_with_lineage,
+};
 use crate::client::Connected;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::workflow_start::answered::Answered;
 use crate::operations::sends::workflow_start::lost::{batch_record, repeat_answer, start_record};
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostReplyRepair,
-    NoWaitOperation, OperationFuture, StatementAccess,
+    sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
+    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
@@ -33,8 +35,23 @@ use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{
-    start_workflow, start_workflow_batch, StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer,
+    start_workflow_batch_with_lineage, start_workflow_with_lineage, StartLineage, StartMode,
+    StartWorkflowAnswer, StartWorkflowBatchAnswer,
 };
+
+/// The start lineage of `origin`: a caller starts with origin 1; a queued
+/// attempt or an inline step starts with origin 7 and its task run id.
+fn start_lineage_of(origin: CallOrigin) -> StartLineage {
+    match origin {
+        CallOrigin::App => StartLineage::Caller,
+        CallOrigin::Attempt(attempt) => StartLineage::StartedByTaskRun {
+            task_run_id: attempt.fence.task_run_id,
+        },
+        CallOrigin::InlineStep(fence) => StartLineage::StartedByTaskRun {
+            task_run_id: fence.step_task_run.uuid(),
+        },
+    }
+}
 
 /// A start of one root workflow run (v9: Python `app.start`, TypeScript
 /// `app.start`, Rust `Client::start` and `Client::start_keyed`).
@@ -134,17 +151,29 @@ impl CoreOperation for StartWorkflow {
             let pools = on.open_pools().map_err(|error| error.failure(&site))?;
             let log = on.statement_log();
             let drain = NoticeDrain::Pump(&pools);
+            let lineage = start_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => {
-                    start_workflow(pools.main(), log, drain, &self.prepared, StartMode::Fresh)
-                        .await
-                        .map(Answered::first_copy)
-                        .map_err(|error| error.failure(&site))
-                }
+                CallCopy::First => start_workflow_with_lineage(
+                    pools.main(),
+                    log,
+                    drain,
+                    &self.prepared,
+                    lineage,
+                    StartMode::Fresh,
+                )
+                .await
+                .map(Answered::first_copy)
+                .map_err(|error| error.failure(&site)),
                 CallCopy::Repeat => {
-                    let outcome = repeat_workflow_start(pools.main(), log, drain, &self.prepared)
-                        .await
-                        .map_err(|error| error.failure(&site))?;
+                    let outcome = repeat_workflow_start_with_lineage(
+                        pools.main(),
+                        log,
+                        drain,
+                        &self.prepared,
+                        lineage,
+                    )
+                    .await
+                    .map_err(|error| error.failure(&site))?;
                     let (answer, committed) = repeat_answer(outcome, &self.record)?;
                     Ok(Answered::repeated(answer, committed))
                 }
@@ -244,18 +273,29 @@ impl CoreOperation for StartWorkflowBatch {
             let pools = on.open_pools().map_err(|error| error.failure(&site))?;
             let log = on.statement_log();
             let drain = NoticeDrain::Pump(&pools);
+            let lineage = start_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => {
-                    start_workflow_batch(pools.main(), log, drain, &self.prepared, StartMode::Fresh)
-                        .await
-                        .map(Answered::first_copy)
-                        .map_err(|error| error.failure(&site))
-                }
+                CallCopy::First => start_workflow_batch_with_lineage(
+                    pools.main(),
+                    log,
+                    drain,
+                    &self.prepared,
+                    lineage,
+                    StartMode::Fresh,
+                )
+                .await
+                .map(Answered::first_copy)
+                .map_err(|error| error.failure(&site)),
                 CallCopy::Repeat => {
-                    let outcome =
-                        repeat_workflow_start_batch(pools.main(), log, drain, &self.prepared)
-                            .await
-                            .map_err(|error| error.failure(&site))?;
+                    let outcome = repeat_workflow_start_batch_with_lineage(
+                        pools.main(),
+                        log,
+                        drain,
+                        &self.prepared,
+                        lineage,
+                    )
+                    .await
+                    .map_err(|error| error.failure(&site))?;
                     let (answer, committed) = repeat_answer(outcome, &self.record)?;
                     Ok(Answered::repeated(answer, committed))
                 }

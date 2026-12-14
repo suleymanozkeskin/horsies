@@ -358,7 +358,7 @@ async fn a_task_step_that_fails_after_a_retry_gives_both_hook_targets_its_stored
         text["outcome"],
         json!({"kind": "ERROR", "code": "BOOM", "message": "again"})
     );
-    assert_eq!(text["ended_at"], step_ended_at(&h, run, 0).await);
+    assert_eq!(text["ended_at"], step_ended_at(&h, run, 1).await);
     h.teardown().await;
 }
 
@@ -382,7 +382,7 @@ async fn a_task_step_that_the_runs_ending_cancels_gives_both_hook_targets_the_en
     );
     assert_eq!(text["work"]["superseded_attempts"], 0);
     assert_eq!(text["outcome"], json!({"kind": "NONE"}));
-    assert_eq!(text["ended_at"], step_ended_at(&h, run, 0).await);
+    assert_eq!(text["ended_at"], step_ended_at(&h, run, 1).await);
     h.teardown().await;
 }
 
@@ -472,8 +472,8 @@ fn hooked_child_graph() -> GraphBlueprint {
     let mut child = GraphChildNodeSpec::new("wf.timed");
     child.end_hooks = both_targets();
     GraphBlueprint {
-        nodes: vec![GraphNodeSpec::child(0, "kid", child, vec![])],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        nodes: vec![GraphNodeSpec::child(1, "kid", child, vec![])],
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 

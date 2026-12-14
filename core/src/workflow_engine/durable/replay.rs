@@ -30,7 +30,9 @@ use uuid::Uuid;
 
 use crate::catalog::QuarantineReason;
 use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::durable::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
@@ -615,7 +617,7 @@ impl ReplayCursor {
                     Some(codec),
                     envelope,
                     &CodecContext {
-                        root: root_workflow_run_id,
+                        root: CodecRoot::workflow_run(root_workflow_run_id),
                         role: success_role,
                     },
                 )
@@ -646,7 +648,7 @@ impl ReplayCursor {
                             Some(codec),
                             &stored_data,
                             &CodecContext {
-                                root: root_workflow_run_id,
+                                root: CodecRoot::workflow_run(root_workflow_run_id),
                                 role: CodecRole::ErrorData,
                             },
                         )

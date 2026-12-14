@@ -100,7 +100,10 @@ fn prepare_task_send_preserves_each_python_text_byte_for_byte() {
         let decoded = decode_stored_bytes(
             None,
             &prep_a.encoded_input,
-            &CodecContext::new(CodecRole::Input, prep_a.task_run_id),
+            &CodecContext::new(
+                CodecRole::Input,
+                crate::core::value_codec::CodecRoot::task_run(prep_a.task_run_id),
+            ),
         )
         .expect("decode plain input");
         assert_eq!(decoded, vector.text.as_bytes(), "{}", vector.name);

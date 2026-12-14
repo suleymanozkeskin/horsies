@@ -50,8 +50,8 @@ fn child_body() -> Value {
         "priority_override": null,
         "static_input_json": null,
         "input_bindings": [
-            {"NODE_VALUE": {"field": "rows", "source_step_seq": 0}},
-            {"VALUES_OF": {"field": "all", "source_step_seqs": [0]}},
+            {"NODE_VALUE": {"field": "rows", "source_step_seq": 1}},
+            {"VALUES_OF": {"field": "all", "source_step_seqs": [1]}},
         ],
         "publish_as": null,
         "end_hooks": [],
@@ -75,47 +75,47 @@ fn every_kind() -> Value {
     json!({
         "data_version": 1,
         "nodes": [
-            node(0, "fetch", json!([]), json!("ALL_OF"), task_body()),
+            node(1, "fetch", json!([]), json!("ALL_OF"), task_body()),
             node(
-                1,
+                2,
                 "nap",
-                json!([{"from_step_seq": 0, "allow_failure": false}]),
+                json!([{"from_step_seq": 1, "allow_failure": false}]),
                 json!("ALL_OF"),
                 json!({"SLEEP": {"target": {"AFTER_DURATION": {"duration_micros": 1500000}}}}),
             ),
             node(
-                2,
+                3,
                 "wait",
-                json!([{"from_step_seq": 1, "allow_failure": true}]),
+                json!([{"from_step_seq": 2, "allow_failure": true}]),
                 json!("ANY_OF"),
                 signal_wait_body(),
             ),
             node(
-                3,
+                4,
                 "report",
                 json!([
-                    {"from_step_seq": 0, "allow_failure": false},
-                    {"from_step_seq": 2, "allow_failure": true},
+                    {"from_step_seq": 1, "allow_failure": false},
+                    {"from_step_seq": 3, "allow_failure": true},
                 ]),
                 json!("ALL_OF"),
                 child_body(),
             ),
             node(
-                4,
+                5,
                 "done",
                 json!([
+                    {"from_step_seq": 4, "allow_failure": false},
                     {"from_step_seq": 3, "allow_failure": false},
-                    {"from_step_seq": 2, "allow_failure": false},
                 ]),
                 json!({"QUORUM_OF": {"min_met": 1}}),
                 json!("JOIN"),
             ),
         ],
         "end": {
-            "output_step_seq": 3,
+            "output_step_seq": 4,
             "completes_when_members": [
-                {"from_step_seq": 3, "allow_failure": false},
                 {"from_step_seq": 4, "allow_failure": false},
+                {"from_step_seq": 5, "allow_failure": false},
             ],
             "completes_when_rule": "ALL_OF",
         },
@@ -188,7 +188,7 @@ fn every_node_kind_parses_to_its_blueprint() {
     );
     assert_eq!(
         blueprint.nodes[1].dependencies,
-        vec![GraphEdge::succeeded(0)]
+        vec![GraphEdge::succeeded(1)]
     );
 
     let GraphNodeKind::SignalWait(wait) = &blueprint.nodes[2].kind else {
@@ -206,7 +206,7 @@ fn every_node_kind_parses_to_its_blueprint() {
         GraphTimerTarget::Until(Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap())
     );
     assert_eq!(blueprint.nodes[2].join_rule, GraphJoinRule::AnyOf);
-    assert_eq!(blueprint.nodes[2].dependencies, vec![GraphEdge::ended(1)]);
+    assert_eq!(blueprint.nodes[2].dependencies, vec![GraphEdge::ended(2)]);
 
     let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
         panic!("node 3 is a child workflow");
@@ -219,11 +219,11 @@ fn every_node_kind_parses_to_its_blueprint() {
         vec![
             NodeInputBinding::NodeValue {
                 field: "rows".to_owned(),
-                source_step_seq: 0
+                source_step_seq: 1
             },
             NodeInputBinding::ValuesOf {
                 field: "all".to_owned(),
-                source_step_seqs: vec![0]
+                source_step_seqs: vec![1]
             },
         ]
     );
@@ -236,8 +236,8 @@ fn every_node_kind_parses_to_its_blueprint() {
     assert_eq!(
         blueprint.end,
         GraphEndRule::all_of(
-            Some(3),
-            vec![GraphEdge::succeeded(3), GraphEdge::succeeded(4)]
+            Some(4),
+            vec![GraphEdge::succeeded(4), GraphEdge::succeeded(5)]
         )
     );
     assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
@@ -248,9 +248,9 @@ fn every_node_kind_parses_to_its_blueprint() {
 fn the_outcome_bindings_parse() {
     let mut text = every_kind();
     text["nodes"][3]["body"]["CHILD_WORKFLOW"]["input_bindings"] = json!([
-        {"NODE_OUTCOME": {"field": "a", "source_step_seq": 0}},
-        {"OUTCOMES_OF": {"field": "b", "source_step_seqs": [0]}},
-        {"JOIN_OUTCOMES_OF": {"field": "c", "source_step_seqs": [2]}},
+        {"NODE_OUTCOME": {"field": "a", "source_step_seq": 1}},
+        {"OUTCOMES_OF": {"field": "b", "source_step_seqs": [1]}},
+        {"JOIN_OUTCOMES_OF": {"field": "c", "source_step_seqs": [3]}},
     ]);
     let blueprint = parse(&text).expect("the text parses");
     let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
@@ -261,15 +261,15 @@ fn the_outcome_bindings_parse() {
         vec![
             NodeInputBinding::NodeOutcome {
                 field: "a".to_owned(),
-                source_step_seq: 0
+                source_step_seq: 1
             },
             NodeInputBinding::OutcomesOf {
                 field: "b".to_owned(),
-                source_step_seqs: vec![0]
+                source_step_seqs: vec![1]
             },
             NodeInputBinding::JoinOutcomesOf {
                 field: "c".to_owned(),
-                source_step_seqs: vec![2]
+                source_step_seqs: vec![3]
             },
         ]
     );
@@ -439,7 +439,7 @@ fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_fiel
     let refused = parse_graph_blueprint_data(
         &json!({
             "data_version": 1,
-            "nodes": [node(0, "a", json!([]), json!("ALL_OF"), json!({"UNNAMED": {}}))],
+            "nodes": [node(1, "a", json!([]), json!("ALL_OF"), json!({"UNNAMED": {}}))],
         })
         .to_string(),
     )
@@ -500,7 +500,7 @@ fn task_and_child_node_deadlines_parse_and_validate() {
     let problems = validate_graph_blueprint(&parsed_zero).expect_err("zero deadline refused");
     assert!(problems.contains(
         &crate::workflow_engine::graph_runtime::GraphValidationProblem::InvalidDeadline {
-            step_seq: 3,
+            step_seq: 4,
         }
     ));
 

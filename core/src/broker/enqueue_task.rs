@@ -462,6 +462,7 @@ pub enum SendTaskLineage {
     Rerun(RerunLineage),
     ScheduleFire(ScheduleFireLineage),
     SentByDurableRun(DurableSendLineage),
+    SentByTaskRun { task_run_id: Uuid },
 }
 
 /// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
@@ -737,7 +738,29 @@ pub async fn send_task(
     item: &PreparedTaskSend,
     mode: SendMode,
 ) -> Result<SendTaskAnswer, SendTaskError> {
-    let answer = send_items_in_tx(pool, log, drain, std::slice::from_ref(item), mode).await?;
+    send_task_with_lineage(pool, log, drain, item, None, mode).await
+}
+
+/// Sends a single prepared task run with explicit lineage in one synchronous
+/// transaction.
+pub async fn send_task_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+    mode: SendMode,
+) -> Result<SendTaskAnswer, SendTaskError> {
+    let lineages = [lineage];
+    let answer = send_items_in_tx_with_lineage(
+        pool,
+        log,
+        drain,
+        std::slice::from_ref(item),
+        Some(&lineages),
+        mode,
+    )
+    .await?;
     let outcome = answer.items.into_iter().next().ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: "send_task",
@@ -757,7 +780,21 @@ pub async fn send_task_batch(
     batch: &PreparedTaskSendBatch,
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
-    send_items_in_tx(pool, log, drain, &batch.items, mode).await
+    send_task_batch_with_lineage(pool, log, drain, batch, None, mode).await
+}
+
+/// Atomically sends a prepared batch of `1..=1,000` task runs with a shared
+/// lineage in one synchronous transaction.
+pub async fn send_task_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedTaskSendBatch,
+    lineage: Option<SendTaskLineage>,
+    mode: SendMode,
+) -> Result<SendTaskBatchAnswer, SendTaskError> {
+    let lineages = lineage.map(|value| vec![Some(value); batch.items.len()]);
+    send_items_in_tx_with_lineage(pool, log, drain, &batch.items, lineages.as_deref(), mode).await
 }
 
 struct PreparedInsertRow {
@@ -980,11 +1017,12 @@ pub(crate) async fn ensure_route_priorities_for_items(
     Ok(pairs.into_iter().collect())
 }
 
-async fn send_items_in_tx(
+async fn send_items_in_tx_with_lineage(
     pool: &CorePool,
     log: StatementLog,
     drain: NoticeDrain<'_>,
     items: &[PreparedTaskSend],
+    lineages: Option<&[Option<SendTaskLineage>]>,
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
     if items.is_empty() {
@@ -1005,17 +1043,20 @@ async fn send_items_in_tx(
         .await
         .map_err(BrokerError::from)?;
 
-    let applied = match apply_send_items_on_tx(&mut tx, log, items, mode, deadline).await {
-        Ok(applied) => applied,
-        Err(err) => {
-            let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
-            let _ = roll_back(tx, deadline).await;
-            if needs_replication_wait {
-                wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+    let applied =
+        match apply_send_items_with_lineage_on_tx(&mut tx, log, items, lineages, mode, deadline)
+            .await
+        {
+            Ok(applied) => applied,
+            Err(err) => {
+                let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
+                let _ = roll_back(tx, deadline).await;
+                if needs_replication_wait {
+                    wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
-    };
+        };
 
     commit_send_tx(tx, deadline).await?;
 
@@ -1771,12 +1812,16 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             Some(SendTaskLineage::SentByDurableRun(_)) => {
                 (7_i16, None, None, None, None, None, None)
             }
+            Some(SendTaskLineage::SentByTaskRun { .. }) => {
+                (8_i16, None, None, None, None, None, None)
+            }
         };
         let (sent_by_run, sent_by_step) = match lineage {
             Some(SendTaskLineage::SentByDurableRun(sent_by)) => (
                 Some(sent_by.sent_by_workflow_run_id),
                 Some(sent_by.sent_by_step_seq),
             ),
+            Some(SendTaskLineage::SentByTaskRun { task_run_id }) => (Some(task_run_id), None),
             Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
                 (None, None)
             }
@@ -1787,12 +1832,15 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         tr_ids.push(item.task_run_id);
         tr_limit_keys.push(meta.limit_key_digest);
         // Origin 7 (a durable run's recorded send) keeps its request digest on
-        // its key row only: the run row holds it for origins 1 to 3.
+        // its key row only: the run row holds it for origins 1, 2, 3 and 8.
         tr_req_digests.push(match lineage {
             Some(SendTaskLineage::SentByDurableRun(_)) => None,
-            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
-                Some(item.request_digest)
-            }
+            Some(
+                SendTaskLineage::Rerun(_)
+                | SendTaskLineage::ScheduleFire(_)
+                | SendTaskLineage::SentByTaskRun { .. },
+            )
+            | None => Some(item.request_digest),
         });
         tr_key_digests.push(item.once.as_ref().map(|k| k.key_digest));
         tr_trace_ids.push(item.trace.as_ref().map(|t| t.trace_id));
@@ -1819,7 +1867,12 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         tr_skipped_befores.push(skipped_before);
         tr_fire_times.push(match lineage {
             Some(SendTaskLineage::ScheduleFire(sf)) => Some(sf.fire_time),
-            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::SentByDurableRun(_)) | None => None,
+            Some(
+                SendTaskLineage::Rerun(_)
+                | SendTaskLineage::SentByDurableRun(_)
+                | SendTaskLineage::SentByTaskRun { .. },
+            )
+            | None => None,
         });
 
         aq_ids.push(item.task_run_id);

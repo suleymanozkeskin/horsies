@@ -123,7 +123,7 @@ impl ReplyLine for RecordedLine {
 fn attempt(task: u128) -> QueuedAttempt {
     QueuedAttempt {
         fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
-        tree_root: Uuid::from_u128(task + 1000),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
     }
 }
 

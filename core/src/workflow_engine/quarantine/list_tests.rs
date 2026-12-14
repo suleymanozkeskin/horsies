@@ -311,12 +311,12 @@ async fn a_repair_loop_unblocks_each_quarantine_before_the_database_time_once_an
 fn one_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 

@@ -363,7 +363,11 @@ context_union! {
             delivery: SignalDeliveryWire,
             buffered: Unsigned32,
         },
-        AlreadyApplied = "already_applied" { signal_seq: LongText, delivery: SignalDeliveryWire },
+        AlreadyApplied = "already_applied" {
+            signal_seq: LongText,
+            delivery: SignalDeliveryWire,
+            buffered: Option<Unsigned32>,
+        },
         Duplicate = "duplicate" { signal_seq: LongText },
     }
 }
@@ -384,10 +388,12 @@ impl From<SignalSendAnswer> for SignalAnswerWire {
             SignalSendAnswer::AlreadyApplied {
                 signal_seq,
                 delivery,
+                buffered,
                 ..
             } => Self::AlreadyApplied {
                 signal_seq: Decimal(signal_seq),
                 delivery: delivery.into(),
+                buffered: buffered.map(Unsigned32),
             },
             SignalSendAnswer::Duplicate { signal_seq, .. } => Self::Duplicate {
                 signal_seq: Decimal(signal_seq),

@@ -85,7 +85,7 @@ async fn a_steps_page_crosses_its_steps_and_a_cursor_text_that_reads_the_next_pa
     let (first, _values) = answered(world.call("read_steps", page_of(id, 2, &json!(null))).await);
     let items = first["items"].as_array().expect("a list");
     assert_eq!(items.len(), 2, "{first}");
-    assert_eq!(items[0]["step_seq"], 0);
+    assert_eq!(items[0]["step_seq"], 1);
     assert_eq!(items[0]["node_id"], "a");
     assert_eq!(items[0]["kind"], "TASK");
     assert_eq!(items[0]["state"], "SUCCEEDED");

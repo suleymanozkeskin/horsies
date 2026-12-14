@@ -23,7 +23,9 @@ pub use error::{
     UNDECLARED_LABEL,
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
-pub use execution::{ExecutionMode, GraceUse, InvalidExecution, ReportedExecution, TimeoutUse};
+pub use execution::{
+    ExecutionMode, GraceUse, InvalidExecution, OnStopRequest, ReportedExecution, TimeoutUse,
+};
 pub use fencing::{
     AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
@@ -134,13 +136,15 @@ mod model_tests {
         );
         assert_eq!(DeadlineScope::from_db_code(3), None);
 
-        for code in 1..=7_i16 {
+        for code in 1..=8_i16 {
             let origin = TaskRunOrigin::from_db_code(code).unwrap();
             assert_eq!(origin.to_db_code(), code);
         }
         assert!(TaskRunOrigin::WorkflowStep.has_workflow_owner());
         assert!(!TaskRunOrigin::SentByDurableFunction.has_workflow_owner());
+        assert!(!TaskRunOrigin::SentByTaskRun.has_workflow_owner());
         assert!(TaskRunOrigin::SentByDurableFunction.allows_idempotency_key());
+        assert!(TaskRunOrigin::SentByTaskRun.allows_idempotency_key());
         assert!(!TaskRunOrigin::WorkflowStep.allows_idempotency_key());
 
         for code in 1..=3_i16 {

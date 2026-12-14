@@ -100,7 +100,7 @@ pub(super) async fn make_claimed_task(
     let now = Utc::now();
     ClaimedTask {
         task_id,
-        tree_root: task_id,
+        tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
         operation_chain_root: task_id,
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "plain_task".to_owned(),
@@ -521,7 +521,7 @@ async fn seed_plain_begun_tasks(
         tasks.push(ClaimedTask {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_id,
-            tree_root: task_id,
+            tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
             operation_chain_root: task_id,
             task_name: "t.echo".to_owned(),
             queue_name: "default".to_owned(),
@@ -556,7 +556,7 @@ fn step_claimed_tasks(
             ClaimedTask {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 task_id: c.task_run_id,
-                tree_root: wf_run_id,
+                tree_root: crate::core::value_codec::CodecRoot::workflow_run(wf_run_id),
                 operation_chain_root: c.task_run_id,
                 task_name: "t.slow".to_owned(),
                 queue_name: "default".to_owned(),
@@ -589,7 +589,7 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
     h.register_builder("wf.main", 1, |_| {
-        let nodes = (0..4)
+        let nodes = (1..=4)
             .map(|idx| {
                 GraphNodeSpec::task(
                     idx,
@@ -599,10 +599,10 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
                 )
             })
             .collect();
-        let edges = (0..4).map(GraphEdge::succeeded).collect();
+        let edges = (1..=4).map(GraphEdge::succeeded).collect();
         Ok(GraphBlueprint {
             nodes,
-            end: GraphEndRule::all_of(Some(0), edges),
+            end: GraphEndRule::all_of(Some(1), edges),
         })
     });
     let wf_run_id = h.start_graph("wf.main", 1, br#"{}"#).await;

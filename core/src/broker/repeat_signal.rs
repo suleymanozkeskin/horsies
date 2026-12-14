@@ -142,6 +142,7 @@ mod tests {
         SignalSendAnswer::AlreadyApplied {
             signal_seq: 1,
             delivery: SignalDelivery::Buffered,
+            buffered: Some(1),
             sent: sent(run),
         }
     }

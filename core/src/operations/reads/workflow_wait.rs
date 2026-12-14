@@ -17,12 +17,12 @@
 
 use std::time::Duration;
 
-use crate::broker::workflow_reads::{WorkflowReadOutcome, WorkflowRunDetail};
+use crate::broker::workflow_reads::WorkflowReadOutcome;
 use crate::broker::workflow_waits::{
     wait_workflow_run_change, wait_workflow_run_end, ChangeAfter, ChangeToken, ChangeWaitOutcome,
     ChangeWaitRequest, ChangeWaitedFact, WorkflowWaitOptions, WorkflowWaitOutcome,
 };
-use crate::catalog::{InvalidCallCode, RunEndKind};
+use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::history::reads::DecodedValue;
 use crate::operations::reads::answers::{
@@ -33,7 +33,7 @@ use crate::operations::reads::context::{
     ReadContext,
 };
 use crate::operations::reads::convert::{plain_of_published, workflow_absent_failure};
-use crate::operations::reads::public_state::PublicWorkflowRunState;
+use crate::operations::reads::public_state::{PublicWorkflowRunEnd, PublicWorkflowRunState};
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{workflow_detail, ExpectedDefinition};
 use crate::operations::wire::families::reads::MaxWait;
@@ -169,23 +169,33 @@ const WAIT_PUBLISHED_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
 ];
 
 /// Refuses an ended run whose value the key of the run erased: the result of a
-/// completed run, the error data of a failed one.
-fn end_value_present(detail: &WorkflowRunDetail) -> Result<(), Failure> {
-    let value = match detail.run.end_kind {
-        Some(RunEndKind::Completed) => detail.result_or_error.as_ref(),
-        Some(RunEndKind::Failed) => detail
-            .failure
-            .as_ref()
-            .and_then(|failure| failure.data.as_ref()),
-        Some(RunEndKind::Cancelled | RunEndKind::DeadlinePassed) => None,
-        None => return Err(read_contract_broken()),
-    };
-    match value {
-        Some(DecodedValue::Erased(erased)) => Err(Failure::refused(
+/// completed run, the error data of a failed one, or an unmet end-join detail.
+fn end_value_present(end: &PublicWorkflowRunEnd) -> Result<(), Failure> {
+    match end {
+        PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Erased(erased)),
+            ..
+        }
+        | PublicWorkflowRunEnd::Failed {
+            data: Some(DecodedValue::Erased(erased)),
+            ..
+        }
+        | PublicWorkflowRunEnd::EndJoinNotMetErased { erased, .. } => Err(Failure::refused(
             RefusalKind::ValueErased,
             &erased.to_string(),
         )),
-        Some(DecodedValue::Decoded(_)) | None => Ok(()),
+        PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Decoded(_)) | None,
+            ..
+        }
+        | PublicWorkflowRunEnd::Failed {
+            data: Some(DecodedValue::Decoded(_)) | None,
+            ..
+        }
+        | PublicWorkflowRunEnd::SystemFailure { .. }
+        | PublicWorkflowRunEnd::Cancelled { .. }
+        | PublicWorkflowRunEnd::DeadlinePassed { .. }
+        | PublicWorkflowRunEnd::EndJoinNotMet { .. } => Ok(()),
     }
 }
 
@@ -215,10 +225,13 @@ async fn wait_workflow_run(
     .map_err(|error| read_failure(call, error))?;
     match waited {
         WorkflowWaitOutcome::Ended(detail) => {
-            end_value_present(&detail)?;
-            Ok(WorkflowWaitAnswer::Ended(Box::new(
-                PublicWorkflowRunState::from(detail.as_ref()),
-            )))
+            let state = PublicWorkflowRunState::try_from(detail.as_ref())
+                .map_err(|_| read_contract_broken())?;
+            let Some(end) = &state.end else {
+                return Err(read_contract_broken());
+            };
+            end_value_present(end)?;
+            Ok(WorkflowWaitAnswer::Ended(Box::new(state)))
         }
         WorkflowWaitOutcome::TimedOut { state, .. } => Ok(WorkflowWaitAnswer::TimedOut { state }),
         WorkflowWaitOutcome::Absent { reason, .. } => {
@@ -303,8 +316,10 @@ async fn state_answer(
     match waited {
         ChangeWaitOutcome::StateChanged { token, skipped, .. } => {
             let detail = workflow_detail(on, ctx, call, run, &ExpectedDefinition::Any).await?;
+            let state =
+                PublicWorkflowRunState::try_from(&detail).map_err(|_| read_contract_broken())?;
             Ok(StateChangeAnswer::Changed(Seen {
-                value: Box::new(PublicWorkflowRunState::from(&detail)),
+                value: Box::new(state),
                 token,
                 skipped,
             }))

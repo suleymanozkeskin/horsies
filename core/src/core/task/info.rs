@@ -7,7 +7,7 @@ use crate::core::task::execution::ReportedExecution;
 use crate::core::types::status::TaskAttemptOutcome;
 use crate::core::types::TaskStatus;
 
-/// How a task run was created (`horsies_task_runs.origin`, `1..=7`).
+/// How a task run was created (`horsies_task_runs.origin`, `1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TaskRunOrigin {
@@ -18,10 +18,11 @@ pub enum TaskRunOrigin {
     StepHook,
     RunHook,
     SentByDurableFunction,
+    SentByTaskRun,
 }
 
 impl TaskRunOrigin {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Send,
         Self::ScheduleFire,
         Self::Rerun,
@@ -29,6 +30,7 @@ impl TaskRunOrigin {
         Self::StepHook,
         Self::RunHook,
         Self::SentByDurableFunction,
+        Self::SentByTaskRun,
     ];
 
     pub const fn to_db_code(self) -> i16 {
@@ -40,6 +42,7 @@ impl TaskRunOrigin {
             Self::StepHook => 5,
             Self::RunHook => 6,
             Self::SentByDurableFunction => 7,
+            Self::SentByTaskRun => 8,
         }
     }
 
@@ -52,6 +55,7 @@ impl TaskRunOrigin {
             5 => Some(Self::StepHook),
             6 => Some(Self::RunHook),
             7 => Some(Self::SentByDurableFunction),
+            8 => Some(Self::SentByTaskRun),
             _ => None,
         }
     }
@@ -65,18 +69,23 @@ impl TaskRunOrigin {
             Self::StepHook => "STEP_HOOK",
             Self::RunHook => "RUN_HOOK",
             Self::SentByDurableFunction => "SENT_BY_DURABLE_FUNCTION",
+            Self::SentByTaskRun => "SENT_BY_TASK_RUN",
         }
     }
 
     /// Origins owned by a workflow run (`workflow_run_id IS NOT NULL`: 4, 5, 6).
-    /// Origin 7 (`SentByDurableFunction`) has lineage only and no workflow owner.
+    /// Origins 7 (`SentByDurableFunction`) and 8 (`SentByTaskRun`) have lineage
+    /// only and no workflow owner.
     pub const fn has_workflow_owner(self) -> bool {
         matches!(self, Self::WorkflowStep | Self::StepHook | Self::RunHook)
     }
 
-    /// Origins permitted to carry an idempotency key (`1, 3, 7`).
+    /// Origins permitted to carry an idempotency key (`1, 3, 7, 8`).
     pub const fn allows_idempotency_key(self) -> bool {
-        matches!(self, Self::Send | Self::Rerun | Self::SentByDurableFunction)
+        matches!(
+            self,
+            Self::Send | Self::Rerun | Self::SentByDurableFunction | Self::SentByTaskRun
+        )
     }
 }
 

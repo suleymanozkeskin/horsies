@@ -55,7 +55,7 @@ async fn write(fx: &TaskSendFixture, fence: AttemptFence, seq: i32) -> AppendOut
         retention_class_id: fx.period_14d_class,
         seq,
         data: seq.to_string().into_bytes(),
-        codec_root: fence.task_run_id,
+        codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
     };
     append_output_chunk(&fx.core, StatementLog::Off, &request, None)
         .await

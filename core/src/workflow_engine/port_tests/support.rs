@@ -40,7 +40,9 @@ use crate::broker::workflow_start::{
 use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, SeatEndCode};
 use crate::core::history::commands::CoverageOptions;
 use crate::core::lifecycle::attempt::AttemptFence;
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec, CODEC_HEADER_PLAIN};
+use crate::core::value_codec::{
+    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
+};
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::args_merge::{decode_opaque_input_bag, is_opaque_input_bag};
@@ -113,7 +115,7 @@ pub(crate) struct TaskExecContext {
     pub(crate) workflow_run_id: Option<Uuid>,
     /// The codec root of the task run's tree, as the claim read gives it
     /// ([`crate::core::value_codec::value_tree_root`]).
-    pub(crate) tree_root: Uuid,
+    pub(crate) tree_root: CodecRoot,
     pub(crate) attempt: i16,
     /// Raw stored `horsies_task_runs.input` bytes exactly as written by the engine.
     pub(crate) raw_input: Vec<u8>,

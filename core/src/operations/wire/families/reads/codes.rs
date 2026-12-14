@@ -23,7 +23,7 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, EndedBy,
     EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
     TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause,
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
@@ -114,6 +114,7 @@ wire_code!(
 );
 wire_code!(LimitPlace, LimitPlace::ALL, LimitPlace::as_str);
 wire_code!(AttemptEndedBy, AttemptEndedBy::ALL, AttemptEndedBy::as_str);
+wire_code!(EndedBy, EndedBy::ALL, EndedBy::as_str);
 wire_code!(
     WorkflowCommand,
     WorkflowCommand::ALL,

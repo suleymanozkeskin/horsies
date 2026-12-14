@@ -35,8 +35,8 @@ async fn three_level_child_graph_builds_lazily_and_preserves_lineage_and_dataflo
         let mut t = GraphTaskNodeSpec::new("t.a");
         t.static_input = Some(plain_stored(ctx.plain_input.as_deref().unwrap()));
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "gc_task", t, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "gc_task", t, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -45,8 +45,8 @@ async fn three_level_child_graph_builds_lazily_and_preserves_lineage_and_dataflo
         let mut gc = GraphChildNodeSpec::new("wf.grandchild");
         gc.static_input = Some(plain_stored(ctx.plain_input.as_deref().unwrap()));
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::child(0, "gc_call", gc, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::child(1, "gc_call", gc, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -55,8 +55,8 @@ async fn three_level_child_graph_builds_lazily_and_preserves_lineage_and_dataflo
         let mut ch = GraphChildNodeSpec::new("wf.child");
         ch.static_input = Some(plain_stored(ctx.plain_input.as_deref().unwrap()));
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::child(0, "child_call", ch, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::child(1, "child_call", ch, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -128,24 +128,24 @@ async fn child_failure_propagates_direct_error_without_wrapper_and_fails_require
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "bad_leaf",
                 GraphTaskNodeSpec::new("t.fail"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "sub",
                 GraphChildNodeSpec::new("wf.child"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -203,49 +203,49 @@ async fn a_quorum_of_join_over_child_workflow_nodes_runs_at_its_second_success()
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "ok_t",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.child_fail", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "bad_t",
                 GraphTaskNodeSpec::new("t.fail"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         let mut after = GraphTaskNodeSpec::new("t.b");
         after.input_bindings.push(NodeInputBinding::JoinOutcomesOf {
             field: "children".to_owned(),
-            source_step_seqs: vec![0, 1, 2],
+            source_step_seqs: vec![1, 2, 3],
         });
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::child(0, "c1", GraphChildNodeSpec::new("wf.child"), vec![]),
-                GraphNodeSpec::child(1, "c2", GraphChildNodeSpec::new("wf.child"), vec![]),
-                GraphNodeSpec::child(2, "c3", GraphChildNodeSpec::new("wf.child_fail"), vec![]),
+                GraphNodeSpec::child(1, "c1", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::child(2, "c2", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::child(3, "c3", GraphChildNodeSpec::new("wf.child_fail"), vec![]),
                 GraphNodeSpec::task(
-                    3,
+                    4,
                     "after_quorum",
                     after,
                     vec![
-                        GraphEdge::succeeded(0),
                         GraphEdge::succeeded(1),
                         GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
                     ],
                 )
                 .with_join_rule(GraphJoinRule::QuorumOf { min_met: 2 }),
             ],
-            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+            end: GraphEndRule::all_of(Some(4), vec![GraphEdge::succeeded(4)]),
         })
     });
 
@@ -267,12 +267,12 @@ async fn child_depth_exceeding_32_fails_step_with_child_depth_limit_reached() {
     h.register_builder("wf.recurse", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "deeper",
                 GraphChildNodeSpec::new("wf.recurse"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -331,22 +331,22 @@ async fn an_any_of_child_node_with_every_dependency_failed_is_skipped_and_starts
         |seq: i32, id: &str| GraphNodeSpec::task(seq, id, GraphTaskNodeSpec::new("t.a"), vec![]);
     let mut graph = HeldGraph::start_with_children(
         vec![
-            task(0, "r0"),
-            task(1, "r1"),
+            task(1, "r0"),
+            task(2, "r1"),
             GraphNodeSpec::child(
-                2,
+                3,
                 "child",
                 GraphChildNodeSpec::new("wf.child_a"),
-                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
             )
             .with_join_rule(GraphJoinRule::AnyOf),
         ],
-        GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
         vec![(
             "wf.child_a",
             GraphBlueprint {
-                nodes: vec![task(0, "work")],
-                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                nodes: vec![task(1, "work")],
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             },
         )],
     )

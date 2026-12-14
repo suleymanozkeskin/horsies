@@ -87,27 +87,27 @@ pub(crate) struct PinnedLeaf {
 pub(crate) fn single_task(task: &'static str) -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new(task),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
 pub(crate) fn parent_with_child() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![
-            GraphNodeSpec::task(0, "first", GraphTaskNodeSpec::new("t.a"), vec![]),
+            GraphNodeSpec::task(1, "first", GraphTaskNodeSpec::new("t.a"), vec![]),
             GraphNodeSpec::child(
-                1,
+                2,
                 "kid",
                 GraphChildNodeSpec::new(CHILD),
-                vec![GraphEdge::succeeded(0)],
+                vec![GraphEdge::succeeded(1)],
             ),
         ],
-        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
     }
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn parent_with_child() -> GraphBlueprint {
 pub(crate) fn parent_releasing_child() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::child(
-            0,
+            1,
             "released",
             GraphChildNodeSpec {
                 when_parent_ends: ChildAtParentEnd::KeepRunning,
@@ -125,7 +125,7 @@ pub(crate) fn parent_releasing_child() -> GraphBlueprint {
             },
             vec![],
         )],
-        end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0)]),
+        end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1)]),
     }
 }
 

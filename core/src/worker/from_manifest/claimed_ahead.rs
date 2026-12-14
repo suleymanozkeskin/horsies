@@ -142,7 +142,7 @@ mod tests {
                 trace_carrier: None,
                 rerun_root_task_run_id: None,
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
-                tree_root: Uuid::nil(),
+                tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::nil()),
                 step_seq: None,
                 replaced_attempt: ReplacedAttempt::FirstAttempt,
             },

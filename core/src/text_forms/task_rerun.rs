@@ -48,6 +48,43 @@ fn write_option_uuid(buf: &mut Vec<u8>, value: Option<Uuid>) {
     }
 }
 
+fn write_option_codec_root(buf: &mut Vec<u8>, value: Option<crate::core::value_codec::CodecRoot>) {
+    match value {
+        None => buf.push(0),
+        Some(root) => {
+            let kind: u8 = match root {
+                crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
+                crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
+                crate::core::value_codec::CodecRoot::Schedule(_) => 3,
+                crate::core::value_codec::CodecRoot::HeldCall(_) => 4,
+            };
+            buf.push(kind);
+            buf.extend_from_slice(root.uuid().as_bytes());
+        }
+    }
+}
+
+fn read_option_codec_root(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<crate::core::value_codec::CodecRoot>, TextFormError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(crate::core::value_codec::CodecRoot::task_run(
+            reader.read_uuid()?,
+        ))),
+        2 => Ok(Some(crate::core::value_codec::CodecRoot::workflow_run(
+            reader.read_uuid()?,
+        ))),
+        3 => Ok(Some(crate::core::value_codec::CodecRoot::Schedule(
+            reader.read_uuid()?,
+        ))),
+        4 => Ok(Some(crate::core::value_codec::CodecRoot::HeldCall(
+            reader.read_uuid()?,
+        ))),
+        _ => Err(malformed("unknown codec root kind")),
+    }
+}
+
 fn write_option_i16(buf: &mut Vec<u8>, value: Option<i16>) {
     match value {
         None => buf.push(0),
@@ -159,7 +196,7 @@ impl OutcomeUnknownTaskRerun {
         write_option_uuid(&mut buf, request.new_task_run_id);
         buf.extend_from_slice(request.source_task_run_id.as_bytes());
         write_option_i16(&mut buf, request.source_retention_class_id);
-        write_option_uuid(&mut buf, request.source_codec_root_override);
+        write_option_codec_root(&mut buf, request.source_codec_root_override);
         buf.extend_from_slice(&request.retention_class_id.to_be_bytes());
         write_len_prefixed(&mut buf, request.operator_reason.as_bytes())?;
         write_option_bytes(&mut buf, request.input_override.as_deref())?;
@@ -198,7 +235,7 @@ impl OutcomeUnknownTaskRerun {
         let new_task_run_id = read_option_uuid(&mut reader)?;
         let source_task_run_id = reader.read_uuid()?;
         let source_retention_class_id = read_option_i16(&mut reader)?;
-        let source_codec_root_override = read_option_uuid(&mut reader)?;
+        let source_codec_root_override = read_option_codec_root(&mut reader)?;
         let retention_class_id = reader.read_i16()?;
         let operator_reason = reader.read_string()?;
         let input_override = read_option_bytes(&mut reader)?;

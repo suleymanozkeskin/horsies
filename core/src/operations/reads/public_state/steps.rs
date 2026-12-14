@@ -18,6 +18,7 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
 use crate::core::history::reads::detail::DecodedValue;
+use crate::core::value_codec::ValueErased;
 
 /// How a step ended. The stored outcome of a failed step also holds the
 /// registry id of its error code: it is not a fact of the public outcome.
@@ -50,6 +51,9 @@ pub enum PublicStepOutcome {
         not_completed: Vec<String>,
         total: u32,
     },
+    /// A child workflow step whose child run ended with an unmet end join whose
+    /// stored detail was erased.
+    EndJoinNotMetErased { erased: ValueErased },
     /// A graph node that never ran.
     NodeSkipped { node: String },
     /// The parent run ended and left the run of this child step running.
@@ -123,6 +127,9 @@ impl From<&WorkflowStepOutcomeRead> for PublicStepOutcome {
                 not_completed: not_completed.clone(),
                 total: *total,
             },
+            WorkflowStepOutcomeRead::EndJoinNotMetErased(erased) => {
+                Self::EndJoinNotMetErased { erased: *erased }
+            }
             WorkflowStepOutcomeRead::NodeSkipped { node } => {
                 Self::NodeSkipped { node: node.clone() }
             }

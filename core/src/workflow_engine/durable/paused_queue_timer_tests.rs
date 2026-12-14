@@ -25,7 +25,7 @@ use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueu
 use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
 };
-use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowStateChangeCause};
+use crate::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::feed::event::{FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
 use crate::workflow_engine::port_tests::run_end_support::{durable_spec, try_begin_wake_up_of};
@@ -210,36 +210,44 @@ async fn run_to_its_end(
 #[tokio::test]
 async fn an_end_window_that_passes_while_the_wake_up_queue_is_paused_ends_the_run_with_cause_2() {
     let (end, cause, stored) = run_to_its_end(Timer::EndWindow, WakeUpQueue::Paused).await;
-    let expected = WorkflowStateChangeCause::EndingByEndWindowWhileQueuePaused;
     assert_eq!(end, RunEndKind::Cancelled);
-    assert_eq!(cause, WorkflowRunEndCause::Stored(expected));
+    assert_eq!(
+        cause,
+        WorkflowRunEndCause::Cancel(CancelCause::EndWindowPassedWhileQueuePaused)
+    );
     assert_eq!(stored, 2);
 }
 
 #[tokio::test]
 async fn a_deadline_that_passes_while_the_wake_up_queue_is_paused_ends_the_run_with_cause_17() {
     let (end, cause, stored) = run_to_its_end(Timer::Deadline, WakeUpQueue::Paused).await;
-    let expected = WorkflowStateChangeCause::EndingByDeadlineWhileQueuePaused;
     assert_eq!(end, RunEndKind::DeadlinePassed);
-    assert_eq!(cause, WorkflowRunEndCause::Stored(expected));
+    assert_eq!(
+        cause,
+        WorkflowRunEndCause::Deadline(DeadlineCause::WorkflowRunDeadlinePassedWhileQueuePaused)
+    );
     assert_eq!(stored, 17);
 }
 
 #[tokio::test]
 async fn an_end_window_that_passes_on_a_queue_that_is_not_paused_ends_the_run_with_cause_19() {
     let (end, cause, stored) = run_to_its_end(Timer::EndWindow, WakeUpQueue::NotPaused).await;
-    let expected = WorkflowStateChangeCause::EndingByEndWindow;
     assert_eq!(end, RunEndKind::Cancelled);
-    assert_eq!(cause, WorkflowRunEndCause::Stored(expected));
+    assert_eq!(
+        cause,
+        WorkflowRunEndCause::Cancel(CancelCause::EndWindowPassed)
+    );
     assert_eq!(stored, 19);
 }
 
 #[tokio::test]
 async fn a_deadline_that_passes_on_a_queue_that_is_not_paused_ends_the_run_with_cause_13() {
     let (end, cause, stored) = run_to_its_end(Timer::Deadline, WakeUpQueue::NotPaused).await;
-    let expected = WorkflowStateChangeCause::EndingByDeadline;
     assert_eq!(end, RunEndKind::DeadlinePassed);
-    assert_eq!(cause, WorkflowRunEndCause::Stored(expected));
+    assert_eq!(
+        cause,
+        WorkflowRunEndCause::Deadline(DeadlineCause::WorkflowRunDeadlinePassed)
+    );
     assert_eq!(stored, 13);
 }
 

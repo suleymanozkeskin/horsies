@@ -354,7 +354,8 @@ fn eligible_source(source: SourceRead) -> Result<RerunSource, WorkflowRerunRefus
         | WorkflowOrigin::ScheduleFire
         | WorkflowOrigin::Rerun
         | WorkflowOrigin::DurableStart
-        | WorkflowOrigin::EndHook => {}
+        | WorkflowOrigin::EndHook
+        | WorkflowOrigin::StartedByTaskRun => {}
     }
     match source.state {
         WorkflowRunState::Failed | WorkflowRunState::Cancelled | WorkflowRunState::Expired => {
@@ -696,7 +697,8 @@ fn rerun_root(lineage: StartLineage) -> Uuid {
         } => rerun_root_workflow_run_id,
         StartLineage::Caller
         | StartLineage::ScheduleFire(_)
-        | StartLineage::StartedByDurableRun { .. } => {
+        | StartLineage::StartedByDurableRun { .. }
+        | StartLineage::StartedByTaskRun { .. } => {
             panic!("a workflow rerun committed with the lineage {lineage:?}")
         }
     }

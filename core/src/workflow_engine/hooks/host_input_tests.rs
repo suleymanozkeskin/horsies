@@ -176,7 +176,7 @@ async fn the_begin_of_a_step_hook_task_run_gives_its_host_the_step_end_as_the_en
     );
     assert_eq!(text["subject"], "STEP_END");
     assert_eq!(text["run_id"], run.to_string());
-    assert_eq!(text["step_seq"], 0);
+    assert_eq!(text["step_seq"], 1);
     assert_eq!(text["step_state"], "SUCCEEDED");
     assert_eq!(text["end_cause"], serde_json::json!({"kind": "NONE"}));
     assert_eq!(

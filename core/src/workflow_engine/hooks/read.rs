@@ -262,6 +262,9 @@ async fn step_hooks_in(
             StepSelector::ByNodeId(_) => {
                 StepLocated::Answer(EndHooksRead::NodeIdOnDurableFunctionRun)
             }
+            StepSelector::BySeq(seq) if *seq < 1 => {
+                StepLocated::Answer(EndHooksRead::StepNotRecordedYet)
+            }
             StepSelector::BySeq(seq) => StepLocated::Durable(*seq),
         }
     };

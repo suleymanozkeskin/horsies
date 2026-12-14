@@ -25,7 +25,8 @@ use crate::broker::workflow_reads::{
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    STORED_VALUE_MAXIMUM,
 };
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::signals::matching::{
@@ -79,6 +80,7 @@ pub(crate) struct StoredSignalRequest {
     pub request_id: Uuid,
     pub signal_seq: i64,
     pub delivery: SignalDelivery,
+    pub buffered: Option<u32>,
     pub signal_name_id: i32,
     pub match_key_digest: Option<Uuid>,
     pub payload_digest: Uuid,
@@ -172,10 +174,20 @@ pub(crate) async fn apply_signal_locked_in_tx(
             Ok(decided) => decided,
             Err(refusal) => return Ok(SignalApplyOutcome::Refused(refusal)),
         };
+    let buffered_count = match delivery {
+        SignalDelivery::Buffered => Some(i16::try_from(buffered).map_err(|_| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "signals_insert_signal_with_feed",
+                reason: format!("buffered signal count {buffered} does not fit smallint"),
+            })
+        })?),
+        SignalDelivery::Delivered => None,
+    };
     let row = NewSignalRow {
         prepared,
         signal_name_id: name.signal_name_id,
         delivery,
+        buffered_count,
         encoded: &encoded,
         end_window: target.facts.end_window,
     };
@@ -273,8 +285,8 @@ async fn probe_dedup_row(
     deadline: WorkDeadline,
 ) -> Result<Option<StoredSignalRequest>, SignalSendError> {
     let sql = format!(
-        "SELECT request_id, signal_seq, accept_answer, signal_name_id, match_key_digest, \
-                payload_digest, arrived_at \
+        "SELECT request_id, signal_seq, accept_answer, buffered_count, signal_name_id, \
+                match_key_digest, payload_digest, arrived_at \
          FROM horsies.{} WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
         leaves.signals
     );
@@ -308,10 +320,29 @@ fn decode_stored_signal(row: &crate::db::Row) -> Result<StoredSignalRequest, Row
         statement: "signals_probe_dedup_row",
         reason: format!("unknown accept_answer {accept_answer}"),
     })?;
+    let buffered_count: Option<i16> = stored_value(row, "buffered_count")?;
+    let buffered = match (delivery, buffered_count) {
+        (SignalDelivery::Delivered, None) => None,
+        (SignalDelivery::Buffered, Some(count)) if count >= 1 => {
+            Some(u32::try_from(count).map_err(|_| RowDecodeError::Shape {
+                statement: "signals_probe_dedup_row",
+                reason: format!("negative buffered_count {count}"),
+            })?)
+        }
+        (delivery, count) => {
+            return Err(RowDecodeError::Shape {
+                statement: "signals_probe_dedup_row",
+                reason: format!(
+                    "buffered_count {count:?} does not match accept_answer {delivery:?}"
+                ),
+            });
+        }
+    };
     Ok(StoredSignalRequest {
         request_id: stored_value(row, "request_id")?,
         signal_seq: stored_value(row, "signal_seq")?,
         delivery,
+        buffered,
         signal_name_id: stored_value(row, "signal_name_id")?,
         match_key_digest: stored_value(row, "match_key_digest")?,
         payload_digest: stored_value(row, "payload_digest")?,
@@ -360,7 +391,7 @@ async fn encode_signal(
     let limit_bytes = usize::try_from(limit)
         .unwrap_or(STORED_VALUE_MAXIMUM)
         .min(STORED_VALUE_MAXIMUM);
-    let root = facts.root_workflow_run_id;
+    let root = CodecRoot::workflow_run(facts.root_workflow_run_id);
     let payload = match encode_value(
         codec,
         &prepared.payload_plain,
@@ -400,7 +431,7 @@ async fn encode_signal(
 fn encode_value(
     codec: Option<&dyn ValueCodec>,
     plain: &[u8],
-    root: Uuid,
+    root: CodecRoot,
     role: CodecRole,
     limit_bytes: usize,
 ) -> Result<Vec<u8>, ValueCodecError> {
@@ -456,6 +487,7 @@ struct NewSignalRow<'a> {
     prepared: &'a PreparedSignal,
     signal_name_id: i32,
     delivery: SignalDelivery,
+    buffered_count: Option<i16>,
     encoded: &'a EncodedSignal,
     /// The end window of the target run, read under the run lock. The feed
     /// event of an end request carries it.
@@ -472,7 +504,7 @@ async fn insert_signal_row(
 ) -> Result<i64, SignalSendError> {
     let prepared = row.prepared;
     let (sent_by_run, sent_by_step) = match prepared.sender {
-        SignalSender::Caller => (None, None),
+        SignalSender::Caller | SignalSender::TaskRun { .. } => (None, None),
         SignalSender::DurableRun {
             workflow_run_id,
             step_seq,
@@ -504,6 +536,7 @@ async fn insert_signal_row(
             ParameterType::Int4,
             ParameterType::Int2,
             ParameterType::Int2,
+            ParameterType::Int2,
             ParameterType::Bytea,
             ParameterType::Bytea,
             ParameterType::Text,
@@ -521,6 +554,7 @@ async fn insert_signal_row(
             &sent_by_step,
             &prepared.target.retention_class_id,
             &row.delivery.to_db_code(),
+            &row.buffered_count,
             &row.encoded.payload,
             &row.encoded.match_key_text,
             &reason,
@@ -543,10 +577,10 @@ fn insert_signal_sql(signals_leaf: &str) -> String {
              INSERT INTO horsies.{signals_leaf} ( \
                  workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, \
                  match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, \
-                 sent_by_step_seq, retention_class_id, accept_answer, payload, match_key_text \
+                 sent_by_step_seq, retention_class_id, accept_answer, buffered_count, payload, match_key_text \
              ) VALUES ( \
                  $1, $2, $3, $4, $5, $6, nextval('horsies.horsies_workflow_run_signal_seq'), $7, $8, NULL, \
-                 $9, $10, $11, $12, $13 \
+                 $9, $10, $11, $12, $13, $14 \
              ) \
              RETURNING workflow_run_id, sent_by_workflow_run_id, accept_answer, signal_seq, \
                        arrived_at, signal_name_id \
@@ -556,9 +590,9 @@ fn insert_signal_sql(signals_leaf: &str) -> String {
                     1::smallint, \
                     horsies.horsies_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
                         ins.accept_answer, NULL::smallint, ins.signal_seq, ins.arrived_at, \
-                        int4send(ins.signal_name_id) || coalesce(CASE WHEN $14::text IS NOT NULL THEN \
-                            timestamptz_send($15::timestamptz) END, ''::bytea), \
-                        $14::text) \
+                        int4send(ins.signal_name_id) || coalesce(CASE WHEN $15::text IS NOT NULL THEN \
+                            timestamptz_send($16::timestamptz) END, ''::bytea), \
+                        $15::text) \
              FROM ins \
          ) \
          SELECT signal_seq FROM ins"

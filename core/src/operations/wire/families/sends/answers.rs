@@ -591,13 +591,15 @@ wire_union_rw!(SignalSendAnswer, "kind", {
         buffered: u32_of(buffered),
         sent,
     },
-    SignalSendAnswer::AlreadyApplied { signal_seq, delivery, sent } => "already_applied" {
+    SignalSendAnswer::AlreadyApplied { signal_seq, delivery, buffered, sent } => "already_applied" {
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
+        buffered: Option<Int<0, U32_HIGHEST>> = buffered.map(|count| Int(i64::from(count))),
         sent: SentSignalRef = *sent,
     } => SignalSendAnswer::AlreadyApplied {
         signal_seq: signal_seq.0,
         delivery,
+        buffered: buffered.map(u32_of),
         sent,
     },
     SignalSendAnswer::Duplicate { signal_seq, sent } => "duplicate" {

@@ -79,7 +79,7 @@ pub(super) fn started_at() -> DateTime<Utc> {
 pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::from_u128(number),
-        tree_root: Uuid::from_u128(number),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(number)),
         operation_chain_root: Uuid::from_u128(number),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scripted".to_owned(),
@@ -209,7 +209,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             claim_generation: task.claim_generation,
             begun_at: task.begun_at,
             retention_class_id: task.retention_class_id,
-            tree_root: task.tree_root,
+            tree_root: task.tree_root.uuid(),
             operation_chain_root: task.operation_chain_root,
             lineage: task.lineage.clone(),
             origin: task.origin,

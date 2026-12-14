@@ -23,6 +23,7 @@ use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::db::{ParameterType, PooledConnection, Row, WorkDeadline};
+use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 /// Who made a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,9 +35,10 @@ pub enum WorkflowRunOrigin {
         schedule: String,
         fire_time: DateTime<Utc>,
     },
-    /// The run `run` made it: as its child step `step` (origin 3), or by the
-    /// recorded start of its step `step` (origin 5).
-    SentByRun { run: Uuid, step: i32 },
+    /// The run `run` made it: a workflow run as its child step `step` (origin
+    /// 3) or recorded start of step `step` (origin 5), or a task run whose
+    /// attempt started it (origin 7, `step` is `None`).
+    SentByRun { run: RunId, step: Option<u32> },
     /// A rerun made it from `source` (origin 4).
     RerunOf { source: Uuid },
     /// An end hook of the run `run` started it: of the run's end
@@ -129,12 +131,18 @@ impl OriginFacts<'_> {
                     .unwrap_or_else(|| missing_column(run, origin, "fire time")),
             },
             WorkflowOrigin::ChildStart => WorkflowRunOrigin::SentByRun {
-                run: self
-                    .parent_workflow_run_id
-                    .unwrap_or_else(|| missing_column(run, origin, "parent_workflow_run_id")),
-                step: lineage
-                    .parent_step_seq
-                    .unwrap_or_else(|| missing_column(run, origin, "parent_step_seq")),
+                run: RunId::Workflow(WorkflowRunId::new(
+                    self.parent_workflow_run_id
+                        .unwrap_or_else(|| missing_column(run, origin, "parent_workflow_run_id")),
+                )),
+                step: Some(step_number(
+                    run,
+                    origin,
+                    "parent_step_seq",
+                    lineage
+                        .parent_step_seq
+                        .unwrap_or_else(|| missing_column(run, origin, "parent_step_seq")),
+                )),
             },
             WorkflowOrigin::Rerun => WorkflowRunOrigin::RerunOf {
                 source: lineage
@@ -142,12 +150,27 @@ impl OriginFacts<'_> {
                     .unwrap_or_else(|| missing_column(run, origin, "rerun_of_workflow_run_id")),
             },
             WorkflowOrigin::DurableStart => WorkflowRunOrigin::SentByRun {
-                run: lineage
-                    .started_by_workflow_run_id
-                    .unwrap_or_else(|| missing_column(run, origin, "started_by_workflow_run_id")),
-                step: lineage
-                    .started_by_step_seq
-                    .unwrap_or_else(|| missing_column(run, origin, "started_by_step_seq")),
+                run: RunId::Workflow(WorkflowRunId::new(
+                    lineage.started_by_workflow_run_id.unwrap_or_else(|| {
+                        missing_column(run, origin, "started_by_workflow_run_id")
+                    }),
+                )),
+                step: Some(step_number(
+                    run,
+                    origin,
+                    "started_by_step_seq",
+                    lineage
+                        .started_by_step_seq
+                        .unwrap_or_else(|| missing_column(run, origin, "started_by_step_seq")),
+                )),
+            },
+            WorkflowOrigin::StartedByTaskRun => WorkflowRunOrigin::SentByRun {
+                run: RunId::Task(TaskRunId::new(
+                    lineage.started_by_workflow_run_id.unwrap_or_else(|| {
+                        missing_column(run, origin, "started_by_workflow_run_id")
+                    }),
+                )),
+                step: None,
             },
             WorkflowOrigin::EndHook => WorkflowRunOrigin::EndHookOf {
                 run: lineage
@@ -171,6 +194,15 @@ fn missing_column(run: Uuid, origin: WorkflowOrigin, column: &str) -> ! {
         "workflow run {run} of origin {} has no {column}, outside its CHECK",
         origin.as_str()
     )
+}
+
+fn step_number(run: Uuid, origin: WorkflowOrigin, column: &str, step: i32) -> u32 {
+    u32::try_from(step).unwrap_or_else(|_| {
+        panic!(
+            "workflow run {run} of origin {} has negative {column} {step}, outside its CHECK",
+            origin.as_str()
+        )
+    })
 }
 
 const READ_ROOT_ORIGIN: &str = "durable_read_root_origin";
@@ -267,8 +299,8 @@ mod tests {
         assert_eq!(
             facts(run, WorkflowOrigin::ChildStart, child).origin(),
             WorkflowRunOrigin::SentByRun {
-                run: Uuid::from_u128(1),
-                step: 4
+                run: RunId::Workflow(WorkflowRunId::new(Uuid::from_u128(1))),
+                step: Some(4)
             }
         );
         let started = RunLineage {
@@ -279,8 +311,19 @@ mod tests {
         assert_eq!(
             facts(run, WorkflowOrigin::DurableStart, started).origin(),
             WorkflowRunOrigin::SentByRun {
-                run: Uuid::from_u128(5),
-                step: 2
+                run: RunId::Workflow(WorkflowRunId::new(Uuid::from_u128(5))),
+                step: Some(2)
+            }
+        );
+        let started_by_task = RunLineage {
+            started_by_workflow_run_id: Some(Uuid::from_u128(8)),
+            ..NO_LINEAGE
+        };
+        assert_eq!(
+            facts(run, WorkflowOrigin::StartedByTaskRun, started_by_task).origin(),
+            WorkflowRunOrigin::SentByRun {
+                run: RunId::Task(TaskRunId::new(Uuid::from_u128(8))),
+                step: None
             }
         );
         let rerun = RunLineage {

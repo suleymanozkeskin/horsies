@@ -250,10 +250,7 @@ async fn a_move_is_recorded_once_and_the_replay_that_matches_every_call_moves_th
         events.iter().any(|event| matches!(
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::VersionMoved {
-                    version: crate::feed::event::FeedField::Known(2),
-                    ..
-                }
+                crate::feed::event::WorkflowRunEvent::VersionMoved { version: 2, .. }
             )
         )),
         "the move names the version it moved to: {events:?}"

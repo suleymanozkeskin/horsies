@@ -16,7 +16,7 @@
     clippy::unused_result_ok
 )]
 
-use uuid::Uuid;
+use crate::core::value_codec::CodecRoot;
 
 use crate::operations::{CallName, CallOrigin, QueuedAttempt};
 use crate::refusal::{
@@ -103,7 +103,7 @@ pub(super) fn own_run(
 /// The codec root of the run tree that `origin` carries: a queued attempt
 /// carries it, so a call of the attempt needs no read of the root. An inline
 /// step carries none (`None`: the call reads it).
-pub(super) fn carried_tree_root(origin: CallOrigin) -> Option<Uuid> {
+pub(super) fn carried_tree_root(origin: CallOrigin) -> Option<CodecRoot> {
     match origin {
         CallOrigin::Attempt(attempt) => Some(attempt.tree_root),
         CallOrigin::InlineStep(_) | CallOrigin::App => None,

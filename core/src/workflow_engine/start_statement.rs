@@ -277,8 +277,8 @@ pub enum StartMode {
 
 /// Who started a root workflow run: a caller (origin 1), a schedule fire
 /// (origin 2), a durable function run by a recorded start or
-/// signal-or-start (origin 5), or a rerun of an ended root run that did not
-/// complete (origin 4).
+/// signal-or-start (origin 5), a task run whose attempt started it (origin 7),
+/// or a rerun of an ended root run that did not complete (origin 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartLineage {
     Caller,
@@ -288,6 +288,9 @@ pub enum StartLineage {
     StartedByDurableRun {
         started_by_workflow_run_id: Uuid,
         started_by_step_seq: i32,
+    },
+    StartedByTaskRun {
+        task_run_id: Uuid,
     },
     RerunOf {
         /// The rerun's source run.
@@ -311,6 +314,7 @@ impl StartLineage {
                 Some(started_by_workflow_run_id),
                 Some(started_by_step_seq),
             ),
+            Self::StartedByTaskRun { task_run_id } => (7, Some(task_run_id), None),
             Self::RerunOf { .. } => (4, None, None),
         }
     }
@@ -325,7 +329,10 @@ impl StartLineage {
                 Some(rerun_of_workflow_run_id),
                 Some(rerun_root_workflow_run_id),
             ),
-            Self::Caller | Self::ScheduleFire(_) | Self::StartedByDurableRun { .. } => (None, None),
+            Self::Caller
+            | Self::ScheduleFire(_)
+            | Self::StartedByDurableRun { .. }
+            | Self::StartedByTaskRun { .. } => (None, None),
         }
     }
 
@@ -339,9 +346,10 @@ impl StartLineage {
                 fire.fire_command_id,
                 Some(fire.skipped_before),
             ),
-            Self::Caller | Self::StartedByDurableRun { .. } | Self::RerunOf { .. } => {
-                (None, None, None, None)
-            }
+            Self::Caller
+            | Self::StartedByDurableRun { .. }
+            | Self::StartedByTaskRun { .. }
+            | Self::RerunOf { .. } => (None, None, None, None),
         }
     }
 
@@ -349,7 +357,10 @@ impl StartLineage {
     const fn fire_time(self) -> Option<DateTime<Utc>> {
         match self {
             Self::ScheduleFire(fire) => Some(fire.fire_time),
-            Self::Caller | Self::StartedByDurableRun { .. } | Self::RerunOf { .. } => None,
+            Self::Caller
+            | Self::StartedByDurableRun { .. }
+            | Self::StartedByTaskRun { .. }
+            | Self::RerunOf { .. } => None,
         }
     }
 }
@@ -533,7 +544,22 @@ pub async fn start_workflow(
     item: &PreparedWorkflowStart,
     mode: StartMode,
 ) -> Result<StartWorkflowAnswer, StartWorkflowError> {
-    let answer = start_items_in_tx(pool, log, drain, std::slice::from_ref(item), mode).await?;
+    start_workflow_with_lineage(pool, log, drain, item, StartLineage::Caller, mode).await
+}
+
+/// Starts a single prepared root workflow run with explicit lineage in one
+/// synchronous transaction.
+pub async fn start_workflow_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedWorkflowStart,
+    lineage: StartLineage,
+    mode: StartMode,
+) -> Result<StartWorkflowAnswer, StartWorkflowError> {
+    let answer =
+        start_items_in_tx_with_lineage(pool, log, drain, std::slice::from_ref(item), lineage, mode)
+            .await?;
     let outcome = answer.items.into_iter().next().ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: "start_workflow",
@@ -552,7 +578,20 @@ pub async fn start_workflow_batch(
     batch: &PreparedWorkflowStartBatch,
     mode: StartMode,
 ) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
-    start_items_in_tx(pool, log, drain, &batch.items, mode).await
+    start_workflow_batch_with_lineage(pool, log, drain, batch, StartLineage::Caller, mode).await
+}
+
+/// Atomically starts a prepared batch of `1..=1,000` root workflow runs with
+/// explicit lineage in one synchronous transaction.
+pub async fn start_workflow_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedWorkflowStartBatch,
+    lineage: StartLineage,
+    mode: StartMode,
+) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
+    start_items_in_tx_with_lineage(pool, log, drain, &batch.items, lineage, mode).await
 }
 
 pub(crate) struct AppliedStartBatch {
@@ -633,11 +672,12 @@ fn is_unique_violation(failure: &StatementFailure) -> bool {
     )
 }
 
-async fn start_items_in_tx(
+async fn start_items_in_tx_with_lineage(
     pool: &CorePool,
     log: StatementLog,
     drain: NoticeDrain<'_>,
     items: &[PreparedWorkflowStart],
+    lineage: StartLineage,
     mode: StartMode,
 ) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
     if items.is_empty() {
@@ -658,17 +698,20 @@ async fn start_items_in_tx(
         .await
         .map_err(BrokerError::from)?;
 
-    let applied = match apply_start_items_on_tx(&mut tx, log, items, mode, deadline).await {
-        Ok(applied) => applied,
-        Err(err) => {
-            let needs_replication_wait = matches!(err, StartWorkflowError::KeyConflict { .. });
-            let _ = roll_back(tx, deadline).await;
-            if needs_replication_wait {
-                wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+    let applied =
+        match apply_start_items_with_lineage_on_tx(&mut tx, log, items, lineage, mode, deadline)
+            .await
+        {
+            Ok(applied) => applied,
+            Err(err) => {
+                let needs_replication_wait = matches!(err, StartWorkflowError::KeyConflict { .. });
+                let _ = roll_back(tx, deadline).await;
+                if needs_replication_wait {
+                    wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
-    };
+        };
 
     commit_start_tx(tx, deadline).await?;
 
