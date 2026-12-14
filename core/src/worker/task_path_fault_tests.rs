@@ -105,6 +105,18 @@ pub(crate) enum WireFaultRule {
     /// never comes until its own deadline closes its socket; then the proxy
     /// closes the server side and PostgreSQL rolls the transaction back.
     SilentFromNextCommitSend,
+    /// For a statement in autocommit, which commits when it completes: drop
+    /// the TCP socket before forwarding the first server reply that holds
+    /// these bytes. PostgreSQL sends the reply of an autocommit statement
+    /// after its commit, so the statement is committed and the reply is lost.
+    ResetOnNextReplyContaining(&'static [u8]),
+    /// For a statement in autocommit: drop the TCP socket when the client
+    /// sends its next message, before forwarding it, so nothing of the
+    /// statement reaches PostgreSQL.
+    ResetBeforeNextMessage,
+    /// For a statement in autocommit: forward nothing more in either direction
+    /// from the client's next message on, and send no FIN or RST.
+    SilentFromNextMessage,
 }
 
 struct ProxySharedState {
@@ -184,6 +196,13 @@ impl TaskFaultProxy {
         let pool = session_core_pool_for_test_url(&self.proxy_url_for(db_url), 1);
         warm_pool_connection(&pool).await;
         pool
+    }
+
+    /// Arms the loss of the reply that holds `needle`, for a statement in
+    /// autocommit ([`WireFaultRule::ResetOnNextReplyContaining`]).
+    fn arm_reset_next_reply_containing(&self, needle: &'static [u8]) {
+        let mut guard = self.shared.rule.lock().expect("proxy rule lock");
+        *guard = WireFaultRule::ResetOnNextReplyContaining(needle);
     }
 
     fn arm_reset_next_commit_reply(&self) {
@@ -274,17 +293,17 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
     if *guard == expected {
         *guard = WireFaultRule::PassThrough;
         match expected {
-            WireFaultRule::ResetOnNextCommitReply => {
+            WireFaultRule::ResetOnNextCommitReply | WireFaultRule::ResetOnNextReplyContaining(_) => {
                 shared
                     .intercepted_commit_replies
                     .fetch_add(1, Ordering::SeqCst);
             }
-            WireFaultRule::ResetBeforeNextCommitSend => {
+            WireFaultRule::ResetBeforeNextCommitSend | WireFaultRule::ResetBeforeNextMessage => {
                 shared
                     .intercepted_before_commits
                     .fetch_add(1, Ordering::SeqCst);
             }
-            WireFaultRule::SilentFromNextCommitSend => {
+            WireFaultRule::SilentFromNextCommitSend | WireFaultRule::SilentFromNextMessage => {
                 shared.silenced_commits.fetch_add(1, Ordering::SeqCst);
             }
             WireFaultRule::PassThrough => {}
@@ -334,6 +353,17 @@ async fn handle_connection(
                 let rule = *shared.rule.lock().expect("proxy rule lock");
                 if matches!(
                     rule,
+                    WireFaultRule::ResetBeforeNextMessage | WireFaultRule::SilentFromNextMessage
+                ) && try_trigger_rule(&shared, rule)
+                {
+                    if rule == WireFaultRule::SilentFromNextMessage {
+                        silent = true;
+                        continue;
+                    }
+                    return;
+                }
+                if matches!(
+                    rule,
                     WireFaultRule::ResetBeforeNextCommitSend
                         | WireFaultRule::SilentFromNextCommitSend
                 ) {
@@ -376,15 +406,24 @@ async fn handle_connection(
                     continue;
                 }
                 let rule = *shared.rule.lock().expect("proxy rule lock");
-                if rule == WireFaultRule::ResetOnNextCommitReply {
+                let reply_needle = match rule {
+                    WireFaultRule::ResetOnNextCommitReply => Some(PG_COMMIT_COMPLETE_FRAME),
+                    WireFaultRule::ResetOnNextReplyContaining(needle) => Some(needle),
+                    WireFaultRule::PassThrough
+                    | WireFaultRule::ResetBeforeNextCommitSend
+                    | WireFaultRule::SilentFromNextCommitSend
+                    | WireFaultRule::ResetBeforeNextMessage
+                    | WireFaultRule::SilentFromNextMessage => None,
+                };
+                if let Some(needle) = reply_needle {
                     u2c_pending.extend_from_slice(&u2c_buf[..n]);
-                    if find_subslice(&u2c_pending, PG_COMMIT_COMPLETE_FRAME).is_some()
-                        && try_trigger_rule(&shared, WireFaultRule::ResetOnNextCommitReply)
+                    if find_subslice(&u2c_pending, needle).is_some()
+                        && try_trigger_rule(&shared, rule)
                     {
                         // PostgreSQL has already committed; sever socket before delivering reply.
                         return;
                     }
-                    let hold = trailing_prefix_len(&u2c_pending, PG_COMMIT_COMPLETE_FRAME);
+                    let hold = trailing_prefix_len(&u2c_pending, needle);
                     let flush_len = u2c_pending.len() - hold;
                     if flush_len > 0 && client.write_all(&u2c_pending[..flush_len]).await.is_err() {
                         return;
@@ -683,7 +722,9 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
     // Route parent batch begin through TCP fault proxy and sever right after PG commits.
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
-    proxy.arm_reset_next_commit_reply();
+    // The begin of a plain batch is one statement in autocommit: it commits when it
+    // completes, so the lost reply is the reply of the update.
+    proxy.arm_reset_next_reply_containing(b"UPDATE 2\0");
 
     let first_err = begin_attempt_batch(
         &proxy_pool,
