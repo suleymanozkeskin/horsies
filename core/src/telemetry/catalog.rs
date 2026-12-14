@@ -23,7 +23,7 @@ use crate::telemetry::labels::{
     CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
-use crate::{Execution, TaskAttemptOutcome};
+use crate::{ExecutionMode, TaskAttemptOutcome};
 
 /// The upper bounds of the buckets of the histograms of the durations that
 /// run for a task or a wake-up (`horsies.task.run.duration`,
@@ -453,11 +453,11 @@ const SCHEDULE: LabelSpec = LabelSpec {
 };
 const EXECUTION: LabelSpec = LabelSpec {
     name: LabelName::Execution,
-    values: <Execution as LabelValue>::VALUES,
+    values: <ExecutionMode as LabelValue>::VALUES,
 };
 const CHILD_EXECUTION: LabelSpec = LabelSpec {
     name: LabelName::ChildExecution,
-    values: <Execution as LabelValue>::VALUES,
+    values: <ExecutionMode as LabelValue>::VALUES,
 };
 const OUTCOME: LabelSpec = LabelSpec {
     name: LabelName::Outcome,

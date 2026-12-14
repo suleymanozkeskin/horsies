@@ -311,13 +311,39 @@ struct EndData {
     completes_when_rule: JoinData,
 }
 
-/// Parses the JSON text of a graph blueprint into the blueprint that the
-/// build validates.
+/// Parses the JSON text of a graph blueprint (the graph blueprint data that
+/// a builder in another language answers) into the [`GraphBlueprint`] that
+/// the build validates. A bridge registers such a builder with
+/// [`TextGraphBuilder`], and gives the check the blueprint of each check
+/// input through this parse.
 ///
-/// Pure: no I/O. Errors: [`GraphBlueprintDataRefused`] with the field path
-/// for a text above the bound, a text that is not JSON, an unknown or missing
-/// field, a value that its field cannot hold, and a kind that the form does
-/// not name.
+/// Input: at most [`GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM`] bytes of JSON, one
+/// object `{"data_version", "nodes", "end"}`:
+/// - `data_version` is [`GRAPH_BLUEPRINT_DATA_VERSION`];
+/// - no field has a default: a missing field, an unknown field, and a field
+///   that the form names with a value but the text leaves out are refused;
+///   a field that may hold no value is present with `null`;
+/// - each node kind, join rule, binding, hook target, hook deadline and timer
+///   target is its variant name in `SCREAMING_SNAKE_CASE`: a text for a
+///   variant with no fields (`"ALL_OF"`), a record with one member named by
+///   the variant for a variant with fields (`{"QUORUM_OF": {"min_met": 2}}`);
+/// - a static input is the plain JSON text of the node's input.
+///
+/// The parse checks the form and the bounds that each field type holds. The
+/// rules of the graph itself (dense step numbers, dependencies, joins,
+/// bindings, the end rule) are the rules of the build's validation, which
+/// runs after it.
+///
+/// Pure: no I/O.
+///
+/// Errors: [`GraphBlueprintDataRefused::TextTooLong`] for a text above the
+/// bound; [`GraphBlueprintDataRefused::FieldRefused`] with the field path for
+/// a text that is not JSON, an unknown or missing field, a value that its
+/// field cannot hold, and a kind that the form does not name. A refusal
+/// names the path and never a value. A builder's text that the parse refuses
+/// is a defect of the client: the run is quarantined with
+/// `GRAPH_BUILD_REFUSED`, and the check reports `GRAPH_TOO_LARGE` for a text
+/// above the bound.
 pub fn parse_graph_blueprint_data(text: &str) -> Result<GraphBlueprint, GraphBlueprintDataRefused> {
     if text.len() > GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM {
         return Err(GraphBlueprintDataRefused::TextTooLong {

@@ -366,7 +366,8 @@ fn typed_task_wait(run: TaskRunId, definition: &str) -> WaitTaskRun {
     WaitTaskRun {
         run,
         expected: ExpectedDefinition::Named(named(definition)),
-        max_wait: FIRST_READ_ONLY,
+        max_wait: crate::operations::wire::families::reads::MaxWait::new(FIRST_READ_ONLY)
+            .expect("the first read-only wait is inside the wait bound"),
     }
 }
 
@@ -495,7 +496,8 @@ fn typed_workflow_wait(run: Uuid) -> WaitWorkflowRun {
     WaitWorkflowRun {
         run: WorkflowRunId::new(run),
         expected: ExpectedDefinition::Named(named("wf.main")),
-        max_wait: FIRST_READ_ONLY,
+        max_wait: crate::operations::wire::families::reads::MaxWait::new(FIRST_READ_ONLY)
+            .expect("the first read-only wait is inside the wait bound"),
     }
 }
 

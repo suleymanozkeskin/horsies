@@ -83,7 +83,7 @@ mod tests {
     use crate::telemetry::labels::DeclaredSource;
     use crate::telemetry::registry::{Recorded, SampleValue};
     use crate::test_support::telemetry::series_of;
-    use crate::Execution;
+    use crate::ExecutionMode;
 
     fn facts() -> WorkerFacts {
         WorkerFacts {
@@ -174,7 +174,7 @@ mod tests {
             .counter::<(
                 crate::telemetry::declared::DeclaredValue<TaskName>,
                 crate::telemetry::declared::DeclaredValue<QueueName>,
-                Execution,
+                ExecutionMode,
             )>(MetricId::TaskAttemptsEndNotKnown)
             .expect("a worker registry holds the metric");
         let labels = registry.labels();
@@ -182,7 +182,7 @@ mod tests {
             (
                 labels.tasks.value_of(task),
                 labels.queues.value_of(queue),
-                Execution::Isolated,
+                ExecutionMode::Isolated,
             ),
             1,
         );

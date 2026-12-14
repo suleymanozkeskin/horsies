@@ -407,7 +407,7 @@ fn a_child_slot_that_used_its_boot_attempts_or_met_defects_again_has_its_own_dep
 fn a_child_baseline_over_its_memory_limit_has_its_own_deploy_code() {
     let over = ChildrenStartFailed::BaselineOverLimit(
         crate::worker::executor::slots::start::BaselineOverLimit {
-            class: crate::worker::executor::slots::dispatch::ExecutionClass::Isolated,
+            class: crate::worker::executor::slots::dispatch::ExecutionMode::Isolated,
             baseline_mb: 900.0,
             limit_mb: NonZeroU64::new(512).expect("a limit"),
         },

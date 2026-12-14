@@ -36,6 +36,7 @@ use crate::operations::reads::convert::{plain_of_published, workflow_absent_fail
 use crate::operations::reads::public_state::PublicWorkflowRunState;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{workflow_detail, ExpectedDefinition};
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -49,7 +50,7 @@ use crate::refusal::{
 pub struct WaitWorkflowRun {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// `wait_change` with no token: the state of a workflow run now.
@@ -57,7 +58,7 @@ pub struct WaitWorkflowRun {
 pub struct WaitChange {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// `wait_change` after a token: the next state of a workflow run.
@@ -66,7 +67,7 @@ pub struct WaitChangeAfter {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
     pub after: ChangeToken,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// `wait_published` of a workflow run with no token: the value `value` if it
@@ -76,7 +77,7 @@ pub struct WaitWorkflowPublished {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
     pub value: RegisteredName,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// `wait_published` of a workflow run after a token: a newer publish of the
@@ -87,7 +88,7 @@ pub struct WaitWorkflowPublishedAfter {
     pub expected: ExpectedDefinition,
     pub value: RegisteredName,
     pub after: ChangeToken,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// What one published-value wait of a workflow run asks, with or without a
@@ -107,7 +108,7 @@ impl From<WaitWorkflowPublished> for PublishedWorkflowWait {
             expected: op.expected,
             value: op.value,
             after: ChangeAfter::NotSeenYet,
-            max_wait: op.max_wait,
+            max_wait: op.max_wait.get(),
         }
     }
 }
@@ -119,7 +120,7 @@ impl From<WaitWorkflowPublishedAfter> for PublishedWorkflowWait {
             expected: op.expected,
             value: op.value,
             after: ChangeAfter::Token(op.after),
-            max_wait: op.max_wait,
+            max_wait: op.max_wait.get(),
         }
     }
 }
@@ -195,7 +196,7 @@ async fn wait_workflow_run(
     let call = CallName::Wait;
     let ctx = ReadContext::open(on, call)?;
     let options = WorkflowWaitOptions {
-        max_wait: Some(op.max_wait),
+        max_wait: Some(op.max_wait.get()),
         expected_workflow_name: match &op.expected {
             ExpectedDefinition::Any => None,
             ExpectedDefinition::Named(name) => Some(name.as_str().to_owned()),
@@ -326,7 +327,7 @@ async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer
         expected: &op.expected,
         fact: ChangeWaitedFact::State,
         after: ChangeAfter::NotSeenYet,
-        max_wait: op.max_wait,
+        max_wait: op.max_wait.get(),
     };
     let waited = change_wait(on, &ctx, &asked).await?;
     state_answer(on, &ctx, call, op.run, waited).await
@@ -344,7 +345,7 @@ async fn wait_change_after(
         expected: &op.expected,
         fact: ChangeWaitedFact::State,
         after: ChangeAfter::Token(op.after),
-        max_wait: op.max_wait,
+        max_wait: op.max_wait.get(),
     };
     let waited = change_wait(on, &ctx, &asked).await?;
     state_answer(on, &ctx, call, op.run, waited).await

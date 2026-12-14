@@ -80,7 +80,7 @@ use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
 
 async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMode) -> i32 {
     let queue_id = fx.ids.queues[queue_name];
-    let mode_code = mode.as_i16();
+    let mode_code = mode.to_db_code();
     sql::query_scalar(
         "SELECT route_id FROM horsies.horsies_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",

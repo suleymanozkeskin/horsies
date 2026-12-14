@@ -24,6 +24,7 @@ use crate::events::{FeedEventNotice, StateField, WorkflowRunNotice};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
+use crate::operations::wire::families::reads::PageSize;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
@@ -54,7 +55,10 @@ fn label(event: &HistoryEventRead) -> &'static str {
 }
 
 fn page(size: usize, after: Option<crate::broker::repeat::PageCursorText>) -> PageAsked {
-    PageAsked { size, after }
+    PageAsked {
+        size: PageSize(size),
+        after,
+    }
 }
 
 fn history_of(id: Uuid, page: PageAsked) -> ReadHistory {

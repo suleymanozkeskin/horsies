@@ -30,6 +30,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::check::{
     BuiltBlueprint, CheckProblem, DurableBodyScan, TaskCheckDeclaration, WakeUpTimeLimit,
 };
+use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs};
 use crate::host::AppCode;
 use crate::worker::from_manifest::AppDefinitions;
@@ -72,14 +73,22 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Vec<Chec
     found.into_problems()
 }
 
-/// The problems of the config, and the parsed database settings when they
-/// parse.
+/// What the check of the config built: the parsed database settings and
+/// the worker with its manifest, each when it has no problem.
+pub(crate) struct ConfigUnderCheck {
+    pub(crate) connect: Option<ConnectInputs>,
+    pub(crate) worker: Option<CheckedWorker>,
+}
+
+/// The problems of the config, and what the check built of it.
 pub(crate) fn config_problems(
     config: &ClientConfigData,
     defs: &AppDefinitions,
-) -> (Option<ConnectInputs>, Vec<CheckProblem>) {
+) -> (ConfigUnderCheck, Vec<CheckProblem>) {
     let mut found = Found::none();
     let connect = config::database_problems(config, &mut found);
-    config::worker_problems(config, defs, &mut found);
-    (connect, found.into_problems())
+    let worker = connect
+        .as_ref()
+        .and_then(|connect| config::worker_problems(config, connect, defs, &mut found));
+    (ConfigUnderCheck { connect, worker }, found.into_problems())
 }

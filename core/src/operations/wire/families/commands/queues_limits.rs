@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::values::{
     build_refused, named, new_command_id, refused_as, tag_of, tagged_object, NameArgs,
-    NamedCommandArgs, PageSize, TAG,
+    NamedCommandArgs, TAG,
 };
 use crate::broker::ops::limits::{
     LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsRequest,
@@ -36,6 +36,7 @@ use crate::operations::commands::{
 use crate::operations::ops::public_runs::{
     PublicLimitRunsPage, PublicLimitedRun, PublicRunSummary,
 };
+use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };

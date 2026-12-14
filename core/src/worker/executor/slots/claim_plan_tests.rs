@@ -12,14 +12,14 @@
 
 use super::*;
 
-const ISOLATED: ExecutionClass = ExecutionClass::Isolated;
-const SHARED_ASYNC: ExecutionClass = ExecutionClass::SharedAsync;
-const SHARED_THREAD: ExecutionClass = ExecutionClass::SharedThread;
+const ISOLATED: ExecutionMode = ExecutionMode::Isolated;
+const SHARED_ASYNC: ExecutionMode = ExecutionMode::SharedAsync;
+const SHARED_THREAD: ExecutionMode = ExecutionMode::SharedThread;
 
 const NOT_SERVED: ClaimRoute = ClaimRoute::NotServed;
-const BY_ISOLATED: ClaimRoute = ClaimRoute::ServedBy(ExecutionClass::Isolated);
-const BY_SHARED_ASYNC: ClaimRoute = ClaimRoute::ServedBy(ExecutionClass::SharedAsync);
-const BY_SHARED_THREAD: ClaimRoute = ClaimRoute::ServedBy(ExecutionClass::SharedThread);
+const BY_ISOLATED: ClaimRoute = ClaimRoute::ServedBy(ExecutionMode::Isolated);
+const BY_SHARED_ASYNC: ClaimRoute = ClaimRoute::ServedBy(ExecutionMode::SharedAsync);
+const BY_SHARED_THREAD: ClaimRoute = ClaimRoute::ServedBy(ExecutionMode::SharedThread);
 
 fn layout(isolated: usize, shared_async: usize, shared_thread: usize) -> ChildLayout {
     ChildLayout {
@@ -31,8 +31,8 @@ fn layout(isolated: usize, shared_async: usize, shared_thread: usize) -> ChildLa
 
 /// The classes of `plan` that no budget claims, in the order of the stored
 /// values.
-fn unserved(plan: ClaimPlan) -> Vec<ExecutionClass> {
-    ExecutionClass::ALL
+fn unserved(plan: ClaimPlan) -> Vec<ExecutionMode> {
+    ExecutionMode::ALL
         .into_iter()
         .filter(|class| plan.route(*class) == ClaimRoute::NotServed)
         .collect()
@@ -41,7 +41,7 @@ fn unserved(plan: ClaimPlan) -> Vec<ExecutionClass> {
 /// What the claim reads from the slots of `board`, with the seats of each
 /// shared child.
 fn service_of(board: &PoolBoard, async_seats: u32, thread_seats: u32) -> PoolService {
-    let shared = |class: ExecutionClass, seats: u32| -> Vec<SharedSlotService> {
+    let shared = |class: ExecutionMode, seats: u32| -> Vec<SharedSlotService> {
         board
             .shared_slots_of(class)
             .iter()
@@ -71,7 +71,7 @@ fn plan_of(layout: ChildLayout) -> ClaimPlan {
     service_of(&PoolBoard::new(layout), 1, 1).plan()
 }
 
-fn capacity(budget: ExecutionClass, in_service: u32) -> BudgetCapacity {
+fn capacity(budget: ExecutionMode, in_service: u32) -> BudgetCapacity {
     BudgetCapacity { budget, in_service }
 }
 
@@ -99,22 +99,22 @@ fn each_class_routes_by_the_rules_for_every_mix_of_children() {
     for (children, routes) in cases {
         let [isolated, shared_async, shared_thread] = children;
         let plan = ClaimPlan::for_children(isolated, shared_async, shared_thread);
-        for (class, route) in ExecutionClass::ALL.into_iter().zip(routes) {
+        for (class, route) in ExecutionMode::ALL.into_iter().zip(routes) {
             assert_eq!(
                 plan.route(class),
                 route,
                 "children {children:?}, a {class} row"
             );
         }
-        let with_children: Vec<ExecutionClass> = ExecutionClass::ALL
+        let with_children: Vec<ExecutionMode> = ExecutionMode::ALL
             .into_iter()
             .zip(children)
             .filter(|(_, count)| *count > 0)
             .map(|(class, _)| class)
             .collect();
         assert_eq!(plan.budgets(), with_children, "children {children:?}");
-        for budget in ExecutionClass::ALL {
-            let routed_here: Vec<ExecutionClass> = ExecutionClass::ALL
+        for budget in ExecutionMode::ALL {
+            let routed_here: Vec<ExecutionMode> = ExecutionMode::ALL
                 .into_iter()
                 .zip(routes)
                 .filter(|(_, route)| *route == ClaimRoute::ServedBy(budget))
@@ -153,9 +153,9 @@ fn a_worker_without_isolated_children_claims_no_isolated_rows() {
 #[test]
 fn a_worker_without_children_serves_nothing() {
     let plan = ClaimPlan::for_children(0, 0, 0);
-    assert_eq!(unserved(plan), ExecutionClass::ALL.to_vec());
+    assert_eq!(unserved(plan), ExecutionMode::ALL.to_vec());
     assert!(plan.budgets().is_empty());
-    for budget in ExecutionClass::ALL {
+    for budget in ExecutionMode::ALL {
         assert!(plan.served_by(budget).is_empty(), "the {budget} budget");
     }
 }
@@ -166,7 +166,7 @@ fn a_worker_without_children_serves_nothing() {
 fn the_served_classes_are_the_row_classes_that_some_budget_claims() {
     assert_eq!(
         ClaimPlan::for_children(1, 0, 0).served_classes(),
-        ExecutionClass::ALL.to_vec()
+        ExecutionMode::ALL.to_vec()
     );
     assert_eq!(
         ClaimPlan::for_children(0, 1, 0).served_classes(),
@@ -189,7 +189,7 @@ fn isolated_children_give_the_isolated_plan() {
     let plan = plan_of(layout(4, 0, 0));
     assert_eq!(plan, ClaimPlan::for_children(1, 0, 0));
     assert_eq!(plan.budgets(), vec![ISOLATED]);
-    assert_eq!(plan.served_by(ISOLATED), ExecutionClass::ALL.to_vec());
+    assert_eq!(plan.served_by(ISOLATED), ExecutionMode::ALL.to_vec());
 }
 
 /// Python `TestPlanFromChildren::test_no_children_give_no_budget`.

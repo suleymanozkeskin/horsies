@@ -105,6 +105,8 @@ use EventLoopWatch
 use ExceptionRecord
 use FencingToken
 use FencingTokenRefused
+use GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM
+use GRAPH_BLUEPRINT_DATA_VERSION
 use GraphBlueprint
 use GraphBlueprintDataRefused
 use GraphBuildContext
@@ -121,6 +123,8 @@ use GraphNodeSpec
 use GraphSignalWaitNodeSpec
 use GraphSleepNodeSpec
 use GraphTaskNodeSpec
+use GraphTextBuilder
+use GraphTextFuture
 use GraphTimerTarget
 use HOST_CALLBACK_BOUND
 use HandlerChildApp
@@ -239,6 +243,7 @@ use TaskRunFact
 use TaskRunLocation
 use TaskSendItem
 use TaskSendTrace
+use TextGraphBuilder
 use TypeMismatch
 use UnreadableRecord
 use WaitAllAnswer
@@ -264,6 +269,7 @@ use child_mode
 use current_attempt
 use current_run
 use in_host_callback
+use parse_graph_blueprint_data
 use run_bounded_host_callback
 use run_cancel_signal
 use run_cancel_state

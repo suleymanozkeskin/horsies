@@ -37,8 +37,7 @@ pub use crate::broker::ops::worker_facts::{
     WorkerStateOfRow,
 };
 pub use crate::worker::worker_state::{
-    ChildMode as ChildProcessMode, ChildState, HandlerChildSnapshotState, TelemetryState,
-    WorkerStateError,
+    ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
 
 #[cfg(test)]

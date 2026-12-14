@@ -71,7 +71,6 @@ use super::supervision::{
 };
 use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
 use super::worker_telemetry::WorkerTelemetryParts;
-use super::workflows::modes_of_budget;
 use super::{WorkerRunEnd, WorkerStopped};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
@@ -87,7 +86,7 @@ use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ClaimRead, ClaimedTask,
-    ExecutionClass, ExitDecision, FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement,
+    ExecutionMode, ExitDecision, FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement,
     Submitted, TimeoutSeen,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
@@ -664,7 +663,7 @@ impl SeatDemand {
 
 /// The free seats of `budget`: the pools count the wake-ups and the tasks
 /// that wait for a seat against them.
-fn open_seats(free: FreeCapacity, budget: ExecutionClass) -> usize {
+fn open_seats(free: FreeCapacity, budget: ExecutionMode) -> usize {
     usize::try_from(free.of(budget)).unwrap_or(usize::MAX)
 }
 
@@ -723,7 +722,7 @@ async fn claim_wake_ups(
 async fn claim_wake_ups_of(
     serving: &Serving<'_>,
     dispatch: &WakeUpDispatch,
-    budget: ExecutionClass,
+    budget: ExecutionMode,
     free: FreeCapacity,
     stop: &CancellationToken,
 ) -> usize {
@@ -731,7 +730,7 @@ async fn claim_wake_ups_of(
     if open == 0 {
         return 0;
     }
-    let modes = modes_of_budget(serving.claim_plan, budget);
+    let modes = serving.claim_plan.served_by(budget);
     let turn = match serving
         .coordinator
         .run_wake_up_claim_turn(&modes, open, stop)

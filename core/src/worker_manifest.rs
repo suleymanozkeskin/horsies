@@ -156,6 +156,7 @@ bounded_count!(
 
 mod config_sections;
 mod sections;
+mod settings;
 
 pub use config_sections::{
     config_sections, ConfigField, ConfigSections, CustomQueueField, FieldSegment,
@@ -169,6 +170,7 @@ pub use sections::{
     WakeUpCrashLimitChoice, WakeUpLingerMs, WakeUpTimeLimitMs, WakeUpTimeSliceMs,
     MAX_PAYLOAD_BYTES,
 };
+pub(crate) use settings::{WorkerManifestParts, WorkerSettingRefused};
 
 /// The manifest version. Only the parser constructs it, and it accepts only
 /// [`WORKER_MANIFEST_VERSION`].

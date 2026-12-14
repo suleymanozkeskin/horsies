@@ -19,6 +19,7 @@ use std::time::Duration;
 use crate::broker::pools::main_pool_plan;
 use crate::broker::PoolProfile;
 use crate::client::defaults::CLIENT_DEFAULTS;
+use crate::client::worker_settings::WorkerSettings;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
@@ -40,12 +41,22 @@ pub enum SendsAndStarts {
     TurnedOff,
 }
 
-/// Whether the client has a worker.
+/// Whether the client has a worker (v9 `Config.worker`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerChoice {
     /// `serve` answers `InvalidCall(WORKER_CONFIG_MISSING)`.
     NoWorker,
-    /// The worker profile that `serve` runs.
+    /// The worker that `serve` runs. The check builds its manifest.
+    Worker(Box<WorkerSettings>),
+}
+
+/// The worker of a checked client: the manifest that the check built of
+/// its settings, once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CheckedWorker {
+    /// `serve` answers `InvalidCall(WORKER_CONFIG_MISSING)`.
+    NoWorker,
+    /// The manifest of the worker that `serve` runs.
     Worker(Box<WorkerManifest>),
 }
 
@@ -354,7 +365,7 @@ impl ConnectInputs {
 pub struct ClientConfig {
     pub(crate) connect: ConnectInputs,
     pub(crate) app_databases: AppDatabasesManifest,
-    pub(crate) worker: WorkerChoice,
+    pub(crate) worker: CheckedWorker,
     pub(crate) scheduler: SchedulerChoice,
     pub(crate) telemetry: TelemetrySettings,
     pub(crate) codec: AppCodec,
@@ -363,12 +374,16 @@ pub struct ClientConfig {
 
 impl ClientConfig {
     /// The configuration of `data` with its database settings parsed as
-    /// `connect`.
-    pub(crate) fn of_checked(data: ClientConfigData, connect: ConnectInputs) -> ClientConfig {
+    /// `connect` and its worker built as `worker`.
+    pub(crate) fn of_checked(
+        data: ClientConfigData,
+        connect: ConnectInputs,
+        worker: CheckedWorker,
+    ) -> ClientConfig {
         ClientConfig {
             connect,
             app_databases: data.app_databases,
-            worker: data.worker,
+            worker,
             scheduler: data.scheduler,
             telemetry: data.telemetry,
             codec: data.codec,
@@ -386,8 +401,8 @@ impl ClientConfig {
         self.sends_and_starts
     }
 
-    /// Whether the client has a worker.
-    pub fn worker(&self) -> &WorkerChoice {
+    /// Whether the client has a worker, with the manifest of its worker.
+    pub(crate) fn worker(&self) -> &CheckedWorker {
         &self.worker
     }
 }

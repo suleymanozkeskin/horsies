@@ -250,7 +250,7 @@ pub enum LiveFinding {
     /// worker that serves the route starts.
     WaitingWorkOnUnservedRoute {
         queue: String,
-        execution: crate::core::task::Execution,
+        execution: crate::core::task::ExecutionMode,
     },
     /// A commit does not wait for a synchronous standby: it is not replicated
     /// before it is acknowledged.

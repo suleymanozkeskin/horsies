@@ -144,7 +144,7 @@ mod tests {
     use super::*;
     use crate::core::task::error::{BuiltInTaskCode, OperationalCode, OutcomeCode, TaskErrorCode};
     use crate::core::task::options::RetryPolicy;
-    use crate::core::task::Execution;
+    use crate::core::task::ExecutionMode;
 
     fn options(
         retry_policy: Option<RetryPolicy>,
@@ -157,7 +157,7 @@ mod tests {
             retry_for,
             retry_policy,
             timeout_ms: None,
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         }
     }

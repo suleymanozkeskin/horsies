@@ -107,31 +107,19 @@ pub const REGISTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 // Domain enums matching baseline schema codes
 // ---------------------------------------------------------------------------
 
-/// Execution isolation mode declared on tasks, workflow versions, and claim routes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(i16)]
-pub enum ExecutionMode {
-    Isolated = 1,
-    SharedAsync = 2,
-    SharedThread = 3,
-}
+/// The execution mode declared on tasks, workflow versions and claim routes
+/// (`execution_mode`): the one execution mode type of the core.
+pub use crate::core::task::ExecutionMode;
 
-impl ExecutionMode {
-    pub const fn as_i16(self) -> i16 {
-        self as i16
-    }
-
-    pub fn from_i16(code: i16) -> Result<Self, RegistrationError> {
-        match code {
-            1 => Ok(Self::Isolated),
-            2 => Ok(Self::SharedAsync),
-            3 => Ok(Self::SharedThread),
-            other => Err(RegistrationError::StoredCodeUnexpected {
-                column: "execution_mode",
-                code: other,
-            }),
-        }
-    }
+/// The execution mode of a stored `execution_mode` code of a registry row.
+///
+/// Errors: [`RegistrationError::StoredCodeUnexpected`] for a code outside
+/// the three modes. Pure.
+pub(crate) fn stored_execution_mode(code: i16) -> Result<ExecutionMode, RegistrationError> {
+    ExecutionMode::from_db_code(code).ok_or(RegistrationError::StoredCodeUnexpected {
+        column: "execution_mode",
+        code,
+    })
 }
 
 /// Kind of a registered task name (`horsies_task_names.kind`).
@@ -2067,7 +2055,7 @@ async fn ensure_attempt_route(
     if let Some(&id) = cache.get(&(queue_id, mode)) {
         return Ok(id);
     }
-    let mode_code = mode.as_i16();
+    let mode_code = mode.to_db_code();
     let existing = tx
         .query_opt(
             "SELECT route_id \
@@ -2106,7 +2094,7 @@ async fn ensure_wake_up_route(
     let route_id = if let Some(&id) = cache.get(&key) {
         id
     } else {
-        let mode_code = mode.as_i16();
+        let mode_code = mode.to_db_code();
         let existing = tx
             .query_opt(
                 "SELECT route_id \
@@ -2944,7 +2932,7 @@ async fn register_worker_in_tx(
             None => (None, None),
         };
         let kind_code = task.kind().as_i16();
-        let mode_code = task.execution_mode().map(ExecutionMode::as_i16);
+        let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
 
         let existing = tx
             .query_opt(
@@ -3141,7 +3129,7 @@ async fn register_worker_in_tx(
             }
             None => (None, None),
         };
-        let mode_code = wv.execution_mode.as_i16();
+        let mode_code = wv.execution_mode.to_db_code();
         let (run_deadline_kind, run_deadline_micros) = wv
             .run_deadline
             .stored()
@@ -3708,7 +3696,7 @@ async fn takeover_dead_task_registrations_in_tx(
         };
         let options_id = ensure_task_options(tx, &task.options, &mut options_cache).await?;
         let kind_code = task.kind().as_i16();
-        let mode_code = task.execution_mode().map(ExecutionMode::as_i16);
+        let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
 
         if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
             let _ = ensure_attempt_route(tx, qid, mode, &mut attempt_route_cache).await?;

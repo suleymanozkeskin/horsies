@@ -20,7 +20,7 @@ use super::board::SlotPhase;
 use super::board::{PoolBoard, PoolHealth};
 #[cfg(test)]
 use super::budgets::SlotService;
-use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
+use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
@@ -149,7 +149,7 @@ pub struct Placed {
     pub child_pid: ProcessId,
     /// The execution class of the child: the class of its slot. A task of a
     /// shared class can run on an isolated child (the route rule).
-    pub child_execution: ExecutionClass,
+    pub child_execution: ExecutionMode,
     /// When the child took the task (monotonic clock of the worker).
     pub at: Instant,
     /// The same time on the wall clock of the worker.
@@ -254,7 +254,7 @@ enum PlacementNotice {
     Unwatched,
     Watched {
         watch: PlacementWatch,
-        child_execution: ExecutionClass,
+        child_execution: ExecutionMode,
     },
     /// A child took the task and the placement went out with its hand-over.
     /// The answer keeps the slot guard of the hand-over: when the answer
@@ -278,7 +278,7 @@ impl Answer {
     #[cfg(test)]
     pub(super) fn new(sender: oneshot::Sender<AttemptEnd>) -> Self {
         let (watch, _receipt) = test_watched_placement();
-        Self::watched(sender, watch, ExecutionClass::Isolated)
+        Self::watched(sender, watch, ExecutionMode::Isolated)
     }
 
     /// The answer of a task of a pool whose children are of the class
@@ -286,7 +286,7 @@ impl Answer {
     pub(super) fn watched(
         sender: oneshot::Sender<AttemptEnd>,
         watch: PlacementWatch,
-        child_execution: ExecutionClass,
+        child_execution: ExecutionMode,
     ) -> Self {
         let placement = PlacementNotice::Watched {
             watch,
@@ -906,7 +906,7 @@ impl IsolatedPool {
         live: LiveDispatches,
         wake_ups: LiveWakeUps,
     ) -> Self {
-        let indices: Range<usize> = board.slots_of(ExecutionClass::Isolated);
+        let indices: Range<usize> = board.slots_of(ExecutionMode::Isolated);
         let shared = Arc::new(PoolShared {
             config,
             source,
@@ -1069,7 +1069,7 @@ impl IsolatedPool {
                 deadline,
                 cancel_stop,
                 child,
-                answer: Answer::watched(sender, watch, ExecutionClass::Isolated),
+                answer: Answer::watched(sender, watch, ExecutionMode::Isolated),
                 log,
             }));
         }
@@ -1107,7 +1107,7 @@ impl IsolatedPool {
     /// The state of each isolated slot, for the worker snapshot.
     #[cfg(test)]
     pub fn slot_states(&self) -> Vec<SlotPhase> {
-        self.shared.board.phases_of(ExecutionClass::Isolated)
+        self.shared.board.phases_of(ExecutionMode::Isolated)
     }
 
     #[cfg(test)]

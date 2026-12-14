@@ -28,13 +28,12 @@ pub use config::{
 pub use error::{HorsiesError, HorsiesErrorCategory, HorsiesErrorCode, ValidationReport};
 pub use registry::TaskRegistry;
 pub use task::{
-    check_cancel_grace_ms, check_explicit_execution_mode, check_max_attempts, error_code_label,
-    AsyncTaskFn, BackoffStrategy, BlockingTaskFn, BuiltInTaskCode, CancelGraceOutOfRange,
-    ContractCode, CustomCode, CustomCodeRefused, DeadlineScope, DeclaredCodeRefusal,
-    DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause,
-    ErrorCodeLabel, ExceptionRecord, Execution, ExecutionClass, ExplicitExecutionMode,
-    InvocationKind, MissingExecutionMode, OperationalCode, OutcomeCode, ProcessLossRetryCoverage,
-    RegisteredTask, ResultSlot, RetrievalCode, RetryConfig, RetryConfigError, RetryPolicy,
+    check_cancel_grace_ms, check_max_attempts, error_code_label, AsyncTaskFn, BackoffStrategy,
+    BlockingTaskFn, BuiltInTaskCode, CancelGraceOutOfRange, ContractCode, CustomCode,
+    CustomCodeRefused, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
+    DeclaredErrorCodes, EnqueueFailureCause, ErrorCodeLabel, ExceptionRecord, ExecutionMode,
+    InvocationKind, OperationalCode, OutcomeCode, ProcessLossRetryCoverage, RegisteredTask,
+    ReportedExecution, ResultSlot, RetrievalCode, RetryConfig, RetryConfigError, RetryPolicy,
     RetryPolicyError, SendOnce, SendOnceError, SentKey, StoredErrorRefused, SubWorkflowFailure,
     SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind,
     TaskInfo, TaskOptions, TaskResult, TaskRunOrigin, TaskSendError, TaskSendErrorCode,

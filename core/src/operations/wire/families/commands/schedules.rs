@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use super::values::{
     build_refused, named, new_command_id, tag_of, tagged_object, CatchUp, DeadlineAfter, NameArgs,
-    NamedCommandArgs, SmallInt, TAG,
+    NamedCommandArgs, TAG,
 };
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
 use crate::broker::error::BrokerError;
@@ -48,7 +48,7 @@ use crate::operations::wire::operation::{
 };
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::run::raise_unwritable;
-use crate::operations::wire::scalars::{Int, Text, UserJson};
+use crate::operations::wire::scalars::{Int, SmallInt, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;

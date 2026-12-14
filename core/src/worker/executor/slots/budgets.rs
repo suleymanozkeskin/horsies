@@ -8,7 +8,7 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
 
-use super::dispatch::ExecutionClass;
+use super::dispatch::ExecutionMode;
 use super::route::ClaimPlan;
 #[cfg(test)]
 use super::route::ClaimRoute;
@@ -18,24 +18,24 @@ use super::route::ClaimRoute;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("route for {class} targets unheld budget {budget}")]
 pub struct UnheldBudget {
-    pub class: ExecutionClass,
-    pub budget: ExecutionClass,
+    pub class: ExecutionMode,
+    pub budget: ExecutionMode,
 }
 
 #[cfg(test)]
 /// Active budgets and class routes advertised by a worker on a claim pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimClasses {
-    budgets: BTreeMap<ExecutionClass, u32>,
-    routes: BTreeMap<ExecutionClass, ExecutionClass>,
+    budgets: BTreeMap<ExecutionMode, u32>,
+    routes: BTreeMap<ExecutionMode, ExecutionMode>,
 }
 
 #[cfg(test)]
 impl ClaimClasses {
     /// Builds validated class budgets and routes: every route target must exist in `budgets`.
     pub fn new(
-        budgets: BTreeMap<ExecutionClass, u32>,
-        routes: BTreeMap<ExecutionClass, ExecutionClass>,
+        budgets: BTreeMap<ExecutionMode, u32>,
+        routes: BTreeMap<ExecutionMode, ExecutionMode>,
     ) -> Result<Self, UnheldBudget> {
         for (&class, &budget) in &routes {
             if !budgets.contains_key(&budget) {
@@ -45,11 +45,11 @@ impl ClaimClasses {
         Ok(Self { budgets, routes })
     }
 
-    pub fn budgets(&self) -> &BTreeMap<ExecutionClass, u32> {
+    pub fn budgets(&self) -> &BTreeMap<ExecutionMode, u32> {
         &self.budgets
     }
 
-    pub fn routes(&self) -> &BTreeMap<ExecutionClass, ExecutionClass> {
+    pub fn routes(&self) -> &BTreeMap<ExecutionMode, ExecutionMode> {
         &self.routes
     }
 }
@@ -94,7 +94,7 @@ pub struct SharedSlotService {
 /// The capacity of one budget in a claim pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetCapacity {
-    pub budget: ExecutionClass,
+    pub budget: ExecutionMode,
     pub in_service: u32,
 }
 
@@ -112,11 +112,11 @@ pub struct FreeCapacity {
 
 impl FreeCapacity {
     /// The free capacity of `budget`.
-    pub fn of(&self, budget: ExecutionClass) -> u32 {
+    pub fn of(&self, budget: ExecutionMode) -> u32 {
         match budget {
-            ExecutionClass::Isolated => self.isolated,
-            ExecutionClass::SharedAsync => self.shared_async,
-            ExecutionClass::SharedThread => self.shared_thread,
+            ExecutionMode::Isolated => self.isolated,
+            ExecutionMode::SharedAsync => self.shared_async,
+            ExecutionMode::SharedThread => self.shared_thread,
         }
     }
 }
@@ -191,9 +191,9 @@ impl PoolService {
             .map(|budget| BudgetCapacity {
                 budget,
                 in_service: match budget {
-                    ExecutionClass::Isolated => isolated_capacity(&self.isolated),
-                    ExecutionClass::SharedAsync => shared_capacity(&self.shared_async),
-                    ExecutionClass::SharedThread => shared_capacity(&self.shared_thread),
+                    ExecutionMode::Isolated => isolated_capacity(&self.isolated),
+                    ExecutionMode::SharedAsync => shared_capacity(&self.shared_async),
+                    ExecutionMode::SharedThread => shared_capacity(&self.shared_thread),
                 },
             })
             .collect()
@@ -213,7 +213,7 @@ impl PoolService {
             .into_iter()
             .map(|capacity| (capacity.budget, capacity.in_service))
             .collect();
-        let routes = ExecutionClass::ALL
+        let routes = ExecutionMode::ALL
             .into_iter()
             .filter_map(|class| match plan.route(class) {
                 ClaimRoute::ServedBy(budget) => Some((class, budget)),

@@ -23,7 +23,7 @@ use crate::catalog::{
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
-use crate::{Execution, TaskAttemptOutcome, UNDECLARED_LABEL};
+use crate::{ExecutionMode, TaskAttemptOutcome, UNDECLARED_LABEL};
 
 /// The name of a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -431,7 +431,7 @@ macro_rules! closed_label {
 
 /// The `execution` and the `kind` labels: the execution class of a task, and
 /// the kind of a child (one set of values).
-impl LabelValue for Execution {
+impl LabelValue for ExecutionMode {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
         "ISOLATED",
         "SHARED_ASYNC",
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn each_label_enum_has_one_value_per_variant_at_its_position() {
-        assert_positions(&Execution::ALL);
+        assert_positions(&ExecutionMode::ALL);
         assert_positions(&[
             TaskAttemptOutcome::Completed,
             TaskAttemptOutcome::Failed,
@@ -1164,7 +1164,7 @@ mod tests {
 
     #[test]
     fn label_texts_of_core_enums_are_their_own_text_forms() {
-        for execution in Execution::ALL {
+        for execution in ExecutionMode::ALL {
             assert_eq!(text_of(execution), execution.as_str());
         }
         for outcome in [

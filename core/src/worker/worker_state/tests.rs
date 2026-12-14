@@ -1,3 +1,4 @@
+use crate::core::task::ExecutionMode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,7 +149,7 @@ fn validation_rejects_invalid_snapshot_fields() {
     let mut bad_occupants = base_snapshot(1);
     bad_occupants.children.push(ChildProcessFact {
         pid: 10,
-        mode: ChildMode::SharedAsync,
+        mode: ExecutionMode::SharedAsync,
         state: ChildState::Serving,
         occupants: MAX_CHILD_OCCUPANTS + 1,
         stuck: 0,
@@ -161,7 +162,7 @@ fn validation_rejects_invalid_snapshot_fields() {
     let mut bad_stuck = base_snapshot(1);
     bad_stuck.children.push(ChildProcessFact {
         pid: 10,
-        mode: ChildMode::SharedAsync,
+        mode: ExecutionMode::SharedAsync,
         state: ChildState::Draining,
         occupants: 1,
         stuck: -1,
@@ -179,9 +180,9 @@ fn normalization_caps_lists_at_64_preserving_true_uncapped_totals() {
         .map(|i| ChildProcessFact {
             pid: 10_000 + i,
             mode: match i % 3 {
-                0 => ChildMode::Isolated,
-                1 => ChildMode::SharedAsync,
-                _ => ChildMode::SharedThread,
+                0 => ExecutionMode::Isolated,
+                1 => ExecutionMode::SharedAsync,
+                _ => ExecutionMode::SharedThread,
             },
             state: match i % 3 {
                 0 => ChildState::Serving,
@@ -238,9 +239,9 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
         .map(|i| ChildProcessFact {
             pid: 20_000 + i,
             mode: match i % 3 {
-                0 => ChildMode::Isolated,
-                1 => ChildMode::SharedAsync,
-                _ => ChildMode::SharedThread,
+                0 => ExecutionMode::Isolated,
+                1 => ExecutionMode::SharedAsync,
+                _ => ExecutionMode::SharedThread,
             },
             state: match i % 3 {
                 0 => ChildState::Serving,
@@ -311,11 +312,11 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
     assert_eq!(row1.seats_down, 1);
     assert_eq!(row1.child_process_count, 75);
     assert_eq!(row1.children.len(), 64);
-    assert_eq!(row1.children[0].mode, ChildMode::Isolated);
+    assert_eq!(row1.children[0].mode, ExecutionMode::Isolated);
     assert_eq!(row1.children[0].state, ChildState::Serving);
-    assert_eq!(row1.children[1].mode, ChildMode::SharedAsync);
+    assert_eq!(row1.children[1].mode, ExecutionMode::SharedAsync);
     assert_eq!(row1.children[1].state, ChildState::Draining);
-    assert_eq!(row1.children[2].mode, ChildMode::SharedThread);
+    assert_eq!(row1.children[2].mode, ExecutionMode::SharedThread);
     assert_eq!(row1.children[2].state, ChildState::Killed);
     assert_eq!(row1.tasks_without_body_count, 80);
     assert_eq!(row1.tasks_without_body.len(), 64);

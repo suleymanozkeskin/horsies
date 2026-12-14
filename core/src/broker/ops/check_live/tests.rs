@@ -36,7 +36,6 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::Execution;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -815,7 +814,7 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
     insert_serving_worker(&client, fx.ids.worker_id, queue_id).await;
     let served = route_findings_of(&fx, &inputs).await;
 
-    assert_eq!(unserved, [("default".to_owned(), Execution::Isolated)]);
+    assert_eq!(unserved, [("default".to_owned(), ExecutionMode::Isolated)]);
     assert!(served.is_empty(), "{served:?}");
 }
 
@@ -823,7 +822,7 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
 async fn route_findings_of(
     fx: &TaskSendFixture,
     inputs: &LiveCheckInputs<'_>,
-) -> Vec<(String, Execution)> {
+) -> Vec<(String, ExecutionMode)> {
     match check_live(&fx.core, StatementLog::Off, inputs)
         .await
         .expect("the live check runs")

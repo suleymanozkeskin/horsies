@@ -18,7 +18,7 @@ use crate::catalog::{
 };
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     FeedEvent, FeedField, FireRefusalCode, IncidentExecutionMode, IncidentSuspects, RunOrigin,

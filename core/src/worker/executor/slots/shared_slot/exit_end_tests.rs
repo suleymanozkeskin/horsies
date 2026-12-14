@@ -18,7 +18,7 @@ use crate::worker::executor::protocol::{BodyEnd, RunRef};
 use crate::worker::executor::slots::dispatch::{AttemptEnd, BodyReturn};
 use crate::worker::executor::slots::scripted::{ok_envelope, run_ref, started_at, task};
 use crate::worker::executor::slots::seat_runs::RunStopReport;
-use crate::worker::executor::slots::ExecutionClass;
+use crate::worker::executor::slots::ExecutionMode;
 
 fn returned() -> BodyReturn {
     BodyReturn {
@@ -28,7 +28,7 @@ fn returned() -> BodyReturn {
 }
 
 fn a_run() -> RunRef {
-    run_ref(&task(1, ExecutionClass::SharedAsync), 1)
+    run_ref(&task(1, ExecutionMode::SharedAsync), 1)
 }
 
 /// Every way the worker sees the exit of a shared child: no kill sent, and

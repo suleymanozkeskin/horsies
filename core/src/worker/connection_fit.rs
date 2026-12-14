@@ -48,6 +48,7 @@ use crate::core::config::worker_profile::{
 use crate::core::config::AppConfig;
 use crate::core::config::PostgresConfig;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
+use crate::core::task::ExecutionMode;
 use crate::db::{CheckoutClass, CorePool, TypedStatement};
 
 /// Connections of the process listener of a worker: one connection carries
@@ -172,37 +173,28 @@ pub async fn read_connection_limit_on(
     }
 }
 
-/// Execution mode with child processes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildMode {
-    Isolated,
-    SharedAsync,
-    SharedThread,
+/// The field name of the children of `mode` on `WorkerProfile`. Pure.
+pub const fn profile_field(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Isolated => "isolated",
+        ExecutionMode::SharedAsync => "shared_async",
+        ExecutionMode::SharedThread => "shared_thread",
+    }
 }
 
-impl ChildMode {
-    /// Field name of this mode on `WorkerProfile`.
-    pub const fn field(self) -> &'static str {
-        match self {
-            Self::Isolated => "isolated",
-            Self::SharedAsync => "shared_async",
-            Self::SharedThread => "shared_thread",
-        }
-    }
-
-    const fn words(self) -> &'static str {
-        match self {
-            Self::Isolated => "isolated",
-            Self::SharedAsync => "shared async",
-            Self::SharedThread => "shared thread",
-        }
+/// The words of the children of `mode` in a refusal text. Pure.
+const fn mode_words(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Isolated => "isolated",
+        ExecutionMode::SharedAsync => "shared async",
+        ExecutionMode::SharedThread => "shared thread",
     }
 }
 
 /// Connection pools of the child processes of one execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModePools {
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     /// The children that serve: one per slot.
     pub children: u32,
     /// The children that drain beside the served ones at the drain peak:
@@ -237,11 +229,11 @@ impl ModePools {
 
     fn label(&self) -> String {
         match self.draining_children {
-            0 => format!("{} {} children", self.children, self.mode.words()),
+            0 => format!("{} {} children", self.children, mode_words(self.mode)),
             draining => format!(
                 "{} {} children ({} serving + {draining} draining)",
                 self.peak_children(),
-                self.mode.words(),
+                mode_words(self.mode),
                 self.children,
             ),
         }
@@ -252,14 +244,14 @@ impl ModePools {
             format!(
                 "{} x {}.pool max_size {}",
                 self.label(),
-                self.mode.field(),
+                profile_field(self.mode),
                 self.per_child
             )
         } else {
             format!(
                 "{} x ({}.pool max_size {} + database_step_connections {})",
                 self.label(),
-                self.mode.field(),
+                profile_field(self.mode),
                 self.per_child,
                 self.database_step_connections
             )
@@ -348,7 +340,7 @@ impl WorkerConnectionNeed {
 fn isolated_pools(isolated: &IsolatedSetting) -> Option<ModePools> {
     match isolated {
         IsolatedSetting::IsolatedChildren(children) => Some(ModePools {
-            mode: ChildMode::Isolated,
+            mode: ExecutionMode::Isolated,
             children: children.count.get(),
             draining_children: 0,
             per_child: children.pool.max_size.connections.get(),
@@ -361,7 +353,7 @@ fn isolated_pools(isolated: &IsolatedSetting) -> Option<ModePools> {
 fn shared_async_pools(shared_async: &SharedAsyncSetting) -> Option<ModePools> {
     match shared_async {
         SharedAsyncSetting::SharedAsyncChildren(children) => Some(ModePools {
-            mode: ChildMode::SharedAsync,
+            mode: ExecutionMode::SharedAsync,
             children: children.count.get(),
             draining_children: children.count.get(),
             per_child: children.resolved_max_pool_size().get(),
@@ -374,7 +366,7 @@ fn shared_async_pools(shared_async: &SharedAsyncSetting) -> Option<ModePools> {
 fn shared_thread_pools(shared_thread: &SharedThreadSetting) -> Option<ModePools> {
     match shared_thread {
         SharedThreadSetting::SharedThreadChildren(children) => Some(ModePools {
-            mode: ChildMode::SharedThread,
+            mode: ExecutionMode::SharedThread,
             children: children.count.get(),
             draining_children: children.count.get(),
             per_child: children.resolved_max_pool_size().get(),
@@ -410,7 +402,7 @@ pub enum WorkerWorkloadKind {
 /// Wake-up seat count and child database pool sizing for one execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeUpSeatPoolSizing {
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub children: u32,
     /// The children that drain beside the served ones at the drain peak
     /// (see [`ModePools::draining_children`]).
@@ -441,7 +433,7 @@ pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing>
     let mut out = Vec::new();
     if let IsolatedSetting::IsolatedChildren(children) = &profile.isolated {
         out.push(WakeUpSeatPoolSizing {
-            mode: ChildMode::Isolated,
+            mode: ExecutionMode::Isolated,
             children: children.count.get(),
             draining_children: 0,
             wake_up_seats_per_child: 1,
@@ -451,7 +443,7 @@ pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing>
     }
     if let SharedAsyncSetting::SharedAsyncChildren(children) = &profile.shared_async {
         out.push(WakeUpSeatPoolSizing {
-            mode: ChildMode::SharedAsync,
+            mode: ExecutionMode::SharedAsync,
             children: children.count.get(),
             draining_children: children.count.get(),
             wake_up_seats_per_child: children.seats.get(),
@@ -461,7 +453,7 @@ pub fn wake_up_seat_sizing(profile: &WorkerProfile) -> Vec<WakeUpSeatPoolSizing>
     }
     if let SharedThreadSetting::SharedThreadChildren(children) = &profile.shared_thread {
         out.push(WakeUpSeatPoolSizing {
-            mode: ChildMode::SharedThread,
+            mode: ExecutionMode::SharedThread,
             children: children.count.get(),
             draining_children: children.count.get(),
             wake_up_seats_per_child: children.seats.get(),

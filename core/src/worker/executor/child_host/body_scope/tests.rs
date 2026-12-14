@@ -96,7 +96,7 @@ struct OpenedRun {
     queue_name: String,
     attempt: AttemptNumber,
     worker_id: String,
-    execution: Execution,
+    execution: ExecutionMode,
     workflow: RunWorkflow,
     carrier: BodyCarrier,
 }
@@ -381,7 +381,11 @@ fn the_end_of_a_body_is_what_it_returned() {
 #[test]
 fn no_scope_gives_the_body_no_span() {
     let trace = carrier_trace();
-    let open = BodyScope::NoScope.open(&facts(Uuid::new_v4()), Execution::Isolated, source(&trace));
+    let open = BodyScope::NoScope.open(
+        &facts(Uuid::new_v4()),
+        ExecutionMode::Isolated,
+        source(&trace),
+    );
     assert!(open.span().is_none());
     open.close(&BodyOutcome::Returned);
 }
@@ -395,7 +399,7 @@ fn a_client_scope_opens_with_the_run_facts_and_closes_with_the_end() {
     let scope = BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>);
     let task_id = Uuid::new_v4();
     let trace = carrier_trace();
-    let open = scope.open(&facts(task_id), Execution::SharedThread, source(&trace));
+    let open = scope.open(&facts(task_id), ExecutionMode::SharedThread, source(&trace));
     let span = span_number(&open.span());
     open.close(&BodyOutcome::TimedOut);
     assert_eq!(
@@ -408,7 +412,7 @@ fn a_client_scope_opens_with_the_run_facts_and_closes_with_the_end() {
                     queue_name: SCOPE_QUEUE.to_owned(),
                     attempt: third_attempt(),
                     worker_id: "7".to_owned(),
-                    execution: Execution::SharedThread,
+                    execution: ExecutionMode::SharedThread,
                     workflow: scope_workflow(),
                     carrier: BodyCarrier::Carrier(carrier_map()),
                 },
@@ -451,7 +455,7 @@ fn a_close_names_the_run_that_its_open_saw() {
     let recording = Arc::new(RecordingSpans::new());
     let scope = BodyScope::Spans(Arc::clone(&recording) as Arc<dyn BodySpans>);
     scope
-        .open(&facts(task_id), Execution::SharedThread, source(&trace))
+        .open(&facts(task_id), ExecutionMode::SharedThread, source(&trace))
         .close(&BodyOutcome::Returned);
     assert_eq!(
         recording.closed_runs(),
@@ -466,7 +470,7 @@ fn a_close_names_the_run_that_its_open_saw() {
     });
     let scope = BodyScope::Spans(Arc::clone(&no_span) as Arc<dyn BodySpans>);
     scope
-        .open(&facts(task_id), Execution::Isolated, source(&trace))
+        .open(&facts(task_id), ExecutionMode::Isolated, source(&trace))
         .close(&BodyOutcome::Cancelled);
     assert_eq!(
         *no_span
@@ -513,7 +517,11 @@ async fn isolated_run_with(
     let scope = BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>);
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let facts = facts(Uuid::new_v4());
-    let open = scope.open(&facts, Execution::Isolated, source(&RunTrace::NoCarrier));
+    let open = scope.open(
+        &facts,
+        ExecutionMode::Isolated,
+        source(&RunTrace::NoCarrier),
+    );
     let task = make_task(&seen_inside, result);
     let run_scope = RunScope::new(facts.task_attempt());
     match cancel {
@@ -682,7 +690,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         queue_name: SCOPE_QUEUE,
         attempt: AttemptNumber::SMALLEST,
         worker_id: "scope-worker",
-        execution: Execution::SharedThread,
+        execution: ExecutionMode::SharedThread,
         workflow: RunWorkflow::NotInWorkflow,
         carrier: &carrier,
     });
@@ -759,7 +767,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
                     queue_name: SCOPE_QUEUE.to_owned(),
                     attempt: third_attempt(),
                     worker_id: WORKER_ID.to_string(),
-                    execution: Execution::Isolated,
+                    execution: ExecutionMode::Isolated,
                     workflow: RunWorkflow::NotInWorkflow,
                     carrier: BodyCarrier::Carrier(carrier_map()),
                 },

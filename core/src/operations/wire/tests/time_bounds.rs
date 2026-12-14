@@ -71,17 +71,17 @@ fn an_instant_at_the_wire_edge_is_read() {
 #[test]
 fn a_length_with_a_part_below_one_microsecond_is_refused_by_the_checked_constructor() {
     assert_eq!(
-        Length::checked(Duration::from_nanos(1_500)),
+        Length::new(Duration::from_nanos(1_500)),
         Err(LengthRefused::PartBelowMicrosecond)
     );
-    assert!(Length::checked(Duration::from_micros(2)).is_ok());
+    assert!(Length::new(Duration::from_micros(2)).is_ok());
 }
 
 #[test]
 fn a_length_above_its_bound_is_refused_by_the_checked_constructor() {
     let above = Duration::from_micros(JSON_INTEGER_MAXIMUM.unsigned_abs() + 1);
     assert!(matches!(
-        Length::checked(above),
+        Length::new(above),
         Err(LengthRefused::AboveBound { .. })
     ));
 }

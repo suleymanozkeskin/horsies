@@ -33,7 +33,7 @@ use crate::core::defaults::{
     QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::task::execution::{
-    check_shared_timeout, stored_execution, Execution, InvalidExecution,
+    check_shared_timeout, stored_execution, ExecutionMode, InvalidExecution,
 };
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::core::value_codec::{
@@ -657,7 +657,7 @@ pub struct PreparedEnqueueFacts {
     pub retention_class_key: String,
     pub idempotency_key_digest: Option<[u8; 32]>,
     pub retain_rerun_input: bool,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// Facts of a task node that workflow start stores on the node row, and that the
@@ -668,7 +668,7 @@ pub struct PreparedEnqueueFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowTaskFacts {
     pub retention_class_key: String,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// The part of a send that a refusal names (Python's `INVALID_INPUT` and
@@ -1041,7 +1041,7 @@ mod tests {
         assert_eq!(keyed.command_fingerprint.len(), 32);
         assert!(keyed.idempotency_key_digest.is_some());
         assert!(keyed.retain_rerun_input);
-        assert_eq!(keyed.execution, Execution::Isolated);
+        assert_eq!(keyed.execution, ExecutionMode::Isolated);
 
         let forever = prepare_enqueue_facts(
             "task", "default", 50, "null", None, None, None, None, false, None,
@@ -1150,7 +1150,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(facts.retention_class_key, "standard_7d");
-        assert_eq!(facts.execution, Execution::SharedThread);
+        assert_eq!(facts.execution, ExecutionMode::SharedThread);
     }
 
     #[test]
@@ -1180,7 +1180,7 @@ mod tests {
     fn a_workflow_node_of_the_isolated_class_without_a_timeout_is_accepted() {
         for options in [None, Some("{}"), Some("{\"execution\":\"ISOLATED\"}")] {
             let facts = prepare_workflow_task_facts("[1]", options, None).unwrap();
-            assert_eq!(facts.execution, Execution::Isolated);
+            assert_eq!(facts.execution, ExecutionMode::Isolated);
         }
     }
 

@@ -36,7 +36,8 @@ use crate::broker::pools::app_outbox_relay_pool;
 use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
 use crate::catalog::DeployCode;
 use crate::check::{CheckPassed, CheckedClient, LiveCheckProblems};
-use crate::client::{Connected, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::Connected;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::core::{AppConfig, PostgresConfig};
@@ -88,7 +89,7 @@ pub enum LiveCheck {
 #[derive(Clone)]
 struct LiveCheckSettings {
     database: PostgresConfig,
-    worker: WorkerChoice,
+    worker: CheckedWorker,
     app_databases: AppDatabases,
 }
 
@@ -247,10 +248,10 @@ fn app_config_of(
             )
         })?;
     let (horizon, profiles) = match &settings.worker {
-        WorkerChoice::Worker(manifest) => {
+        CheckedWorker::Worker(manifest) => {
             (manifest.idempotency_key_horizon, manifest.config_profiles())
         }
-        WorkerChoice::NoWorker => (KEY_HORIZON_NOT_READ, BTreeMap::new()),
+        CheckedWorker::NoWorker => (KEY_HORIZON_NOT_READ, BTreeMap::new()),
     };
     let mut config = AppConfig::from_database_url(settings.database.database_url.clone(), horizon);
     config.database = settings.database.clone();
@@ -271,12 +272,12 @@ fn workload_of(definitions: &AppDefinitions) -> WorkerWorkloadKind {
 
 /// The wake-up time limit of the worker of the client, or none without a
 /// worker. Pure.
-fn wake_up_time_limit_of(worker: &WorkerChoice) -> WakeUpTimeLimit {
+fn wake_up_time_limit_of(worker: &CheckedWorker) -> WakeUpTimeLimit {
     match worker {
-        WorkerChoice::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
+        CheckedWorker::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
             u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
         )),
-        WorkerChoice::NoWorker => WakeUpTimeLimit::NoWorker,
+        CheckedWorker::NoWorker => WakeUpTimeLimit::NoWorker,
     }
 }
 
@@ -423,7 +424,7 @@ mod tests {
     fn the_app_config_of_the_live_check_keeps_the_lock_entries_that_the_definitions_declare() {
         let settings = LiveCheckSettings {
             database: PostgresConfig::from_database_url("postgresql://u@h/d"),
-            worker: WorkerChoice::NoWorker,
+            worker: CheckedWorker::NoWorker,
             app_databases: AppDatabases::default(),
         };
         for declared in [0, 250, 4_000] {

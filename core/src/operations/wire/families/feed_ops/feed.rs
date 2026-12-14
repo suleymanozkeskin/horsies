@@ -30,6 +30,7 @@ use crate::operations::feed::{
     FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, ReadFeed,
     ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Items, Text};
 use crate::operations::wire::shape::{
@@ -154,53 +155,6 @@ impl WriteWire for FeedMaxLag {
     }
 }
 
-/// The longest wait of a feed read: above zero, no maximum but the JSON
-/// integer range of its microseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReadWait(pub Duration);
-
-impl WireShape for ReadWait {
-    const SHAPE: WireType = WireType::Micros {
-        min: 1,
-        max: JSON_INTEGER_MAXIMUM,
-    };
-}
-
-impl ReadWire for ReadWait {
-    /// Errors: `DURATION_OUT_OF_RANGE` for a wait of zero or below.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match from.length_micros()? {
-            Ok(micros) if micros >= 1 => Ok(Self(Duration::from_micros(micros))),
-            Ok(micros) => Err(from.refuse(
-                InvalidCallCode::DurationOutOfRange,
-                format!("a read waits above zero microseconds, not {micros}"),
-            )),
-            Err(micros) => Err(from.refuse(
-                InvalidCallCode::DurationOutOfRange,
-                format!("a read waits above zero microseconds, not {micros}"),
-            )),
-        }
-    }
-}
-
-impl WriteWire for ReadWait {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::try_from(self.0.as_micros()).unwrap_or(i64::MAX))
-    }
-}
-
-impl From<Duration> for ReadWait {
-    fn from(wait: Duration) -> Self {
-        Self(wait)
-    }
-}
-
-impl From<ReadWait> for Duration {
-    fn from(wait: ReadWait) -> Self {
-        wait.0
-    }
-}
-
 wire_request!(RegisterFeedReader {
     name: FeedReaderName => CallField::Name,
     start: FeedStartAt => CallField::Start,
@@ -214,7 +168,7 @@ wire_request!(UnregisterFeedReader {
 wire_request!(ReadFeed {
     name: FeedReaderName => CallField::Name,
     after: FeedPositionText => CallField::After,
-    max_wait: ReadWait => CallField::MaxWait,
+    max_wait: MaxWait => CallField::MaxWait,
 });
 
 wire_request!(ReadFeedPosition {});

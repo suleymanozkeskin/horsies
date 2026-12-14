@@ -253,7 +253,7 @@ fn execution_mode_of(
     row: &Row,
 ) -> Result<ExecutionMode, BrokerError> {
     let code: i16 = column(row, statement, "execution_mode")?;
-    ExecutionMode::from_i16(code).map_err(|_| {
+    ExecutionMode::from_db_code(code).ok_or_else(|| {
         RowDecodeError::Shape {
             statement: statement.name(),
             reason: format!("unknown execution_mode code {code}"),

@@ -688,7 +688,7 @@ pub async fn record_child_process_incident(
     }
 
     let encoded = encode_incident_suspects(&draft.payload)?;
-    let mode_code = draft.execution_mode.as_i16();
+    let mode_code = draft.execution_mode.to_db_code();
     let exit_kind_code = draft.exit_facts.kind.to_db_code();
 
     let deadline = pool.worker_parent_work_deadline();

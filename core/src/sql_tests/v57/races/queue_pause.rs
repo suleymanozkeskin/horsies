@@ -63,7 +63,7 @@ async fn route(fx: &TaskSendFixture, observer: &Client) -> ClaimRouteInput {
         .query_one(
             "SELECT route_id FROM horsies.horsies_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
-            &[&queue_id, &ExecutionMode::Isolated.as_i16()],
+            &[&queue_id, &ExecutionMode::Isolated.to_db_code()],
         )
         .await
         .expect("the claim route")

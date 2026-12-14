@@ -18,7 +18,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts};
 use crate::db::IsolationLevel;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject};
@@ -46,7 +47,7 @@ pub(crate) fn client_on(url: &str, ids: IdClock) -> ClientCore {
     let checked = checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     );
     ClientCore::create_with(checked, FaultSeam::Production, ids)
 }
@@ -57,7 +58,7 @@ pub(crate) fn client_under(url: &str, faults: FaultSeam) -> ClientCore {
     let checked = checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     );
     ClientCore::create_with(checked, faults, IdClock::Wall)
 }

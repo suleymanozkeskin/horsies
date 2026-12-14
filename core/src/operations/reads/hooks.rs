@@ -13,7 +13,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_reads::{locate_workflow_run, StepSelector, WorkflowReadOutcome};
+use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::operations::reads::answers::EndHooksAnswer;
@@ -23,6 +23,7 @@ use crate::operations::reads::context::{
 use crate::operations::reads::convert::workflow_absent_failure;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{check_workflow_definition, ExpectedDefinition};
+use crate::operations::wire::families::reads::StepAddress;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -43,7 +44,7 @@ pub struct ReadRunEndHooks {
 pub struct ReadStepEndHooks {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
-    pub step: StepSelector,
+    pub step: StepAddress,
 }
 
 /// The refusals of the end hooks of a step.
@@ -171,7 +172,7 @@ impl CoreOperation for ReadStepEndHooks {
                 Self::CALL,
                 self.run,
                 self.expected,
-                EndHooksSubject::Step(self.step),
+                EndHooksSubject::Step(self.step.into()),
             ),
         ))
     }

@@ -22,9 +22,8 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::claimed::execution_of;
 use crate::worker::claim_pass::ClaimedAheadAttempt;
-use crate::worker::executor::slots::{ExecutionClass, FreeCapacity};
+use crate::worker::executor::slots::{ExecutionMode, FreeCapacity};
 
 /// The claim-ahead attempts of a worker, oldest claim first.
 #[derive(Debug, Default)]
@@ -48,11 +47,11 @@ impl ClaimedAhead {
     }
 
     /// The attempts of `budget` that wait.
-    pub(super) fn waiting_of(&self, budget: ExecutionClass) -> u32 {
+    pub(super) fn waiting_of(&self, budget: ExecutionMode) -> u32 {
         let waiting = self
             .held()
             .iter()
-            .filter(|attempt| execution_of(attempt.read.claimed.execution_mode) == budget)
+            .filter(|attempt| attempt.read.claimed.execution_mode == budget)
             .count();
         u32::try_from(waiting).unwrap_or(u32::MAX)
     }
@@ -65,11 +64,11 @@ impl ClaimedAhead {
         let mut kept = Vec::new();
         let mut held = self.held();
         for attempt in held.drain(..) {
-            let class = execution_of(attempt.read.claimed.execution_mode);
+            let class = attempt.read.claimed.execution_mode;
             let places = match class {
-                ExecutionClass::Isolated => &mut left.isolated,
-                ExecutionClass::SharedAsync => &mut left.shared_async,
-                ExecutionClass::SharedThread => &mut left.shared_thread,
+                ExecutionMode::Isolated => &mut left.isolated,
+                ExecutionMode::SharedAsync => &mut left.shared_async,
+                ExecutionMode::SharedThread => &mut left.shared_thread,
             };
             match places.checked_sub(1) {
                 Some(rest) => {
@@ -170,8 +169,8 @@ mod tests {
         ];
         let held_ids = ids(&held);
         ahead.keep(held.to_vec());
-        assert_eq!(ahead.waiting_of(ExecutionClass::Isolated), 3);
-        assert_eq!(ahead.waiting_of(ExecutionClass::SharedThread), 0);
+        assert_eq!(ahead.waiting_of(ExecutionMode::Isolated), 3);
+        assert_eq!(ahead.waiting_of(ExecutionMode::SharedThread), 0);
 
         let taken = ahead.take_for(FreeCapacity {
             isolated: 2,

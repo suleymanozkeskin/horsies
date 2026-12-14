@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::values::{refused_as, PageSize};
+use super::values::refused_as;
 use crate::broker::schedules::{
     FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
     ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleRefusalCause,
@@ -23,6 +23,7 @@ use crate::broker::schedules::{
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
 use crate::operations::commands::ListScheduleFires;
+use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };

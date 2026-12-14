@@ -172,10 +172,10 @@ async fn the_claim_plan_of_a_worker_of_one_isolated_child_routes_every_class_to_
     }));
     let children = start(&profile, idle_child_of_any_kind(), &spawner);
     let expected = ClaimClasses::new(
-        [(ExecutionClass::Isolated, 1)].into_iter().collect(),
-        ExecutionClass::ALL
+        [(ExecutionMode::Isolated, 1)].into_iter().collect(),
+        ExecutionMode::ALL
             .into_iter()
-            .map(|class| (class, ExecutionClass::Isolated))
+            .map(|class| (class, ExecutionMode::Isolated))
             .collect(),
     )
     .unwrap();
@@ -201,14 +201,14 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
         "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2},
         "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
     }));
-    let isolated = task(1, ExecutionClass::Isolated);
+    let isolated = task(1, ExecutionMode::Isolated);
     let shared_async = ClaimedTask {
         options: read_stored_options(Some(r#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#)),
-        ..task(2, ExecutionClass::SharedAsync)
+        ..task(2, ExecutionMode::SharedAsync)
     };
     let shared_thread = ClaimedTask {
         options: read_stored_options(Some(r#"{"timeout_ms": 5000}"#)),
-        ..task(3, ExecutionClass::SharedThread)
+        ..task(3, ExecutionMode::SharedThread)
     };
     let answers = [
         (&isolated, send(&[result_frame(&isolated, 1)])),
@@ -248,7 +248,7 @@ async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     }));
     let children = start(&profile, idle_child_of_any_kind(), &spawner);
 
-    let end = attempt_end(submit(&children, &task(4, ExecutionClass::Isolated))).await;
+    let end = attempt_end(submit(&children, &task(4, ExecutionMode::Isolated))).await;
 
     assert_eq!(
         end,
@@ -272,10 +272,10 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
         "isolated": {"kind": "isolated_children", "count": 1},
         "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
     }));
-    let isolated = task(1, ExecutionClass::Isolated);
+    let isolated = task(1, ExecutionMode::Isolated);
     let shared_async = ClaimedTask {
         options: read_stored_options(Some(r#"{"timeout_ms": 60000, "cancel_grace_ms": 500}"#)),
-        ..task(2, ExecutionClass::SharedAsync)
+        ..task(2, ExecutionMode::SharedAsync)
     };
     let script = format!(
         "{}{}",
@@ -349,8 +349,8 @@ async fn a_run_that_needs_a_fresh_child_starts_on_a_new_process_of_the_isolated_
     let spawner = Spawner::start().unwrap();
     let dir = TestDir::new();
     let pids = dir.file("pids");
-    let first = task(1, ExecutionClass::Isolated);
-    let fresh = task(2, ExecutionClass::SharedAsync);
+    let first = task(1, ExecutionMode::Isolated);
+    let fresh = task(2, ExecutionMode::SharedAsync);
     let answers = [
         (&first, send(&[result_frame(&first, 1)])),
         (&fresh, send(&[result_frame(&fresh, 2)])),
@@ -404,7 +404,7 @@ async fn a_run_that_needs_a_fresh_child_starts_on_a_child_that_ran_no_task() {
     let spawner = Spawner::start().unwrap();
     let dir = TestDir::new();
     let pids = dir.file("pids");
-    let fresh = task(3, ExecutionClass::Isolated);
+    let fresh = task(3, ExecutionMode::Isolated);
     let answers = [(&fresh, send(&[result_frame(&fresh, 3)]))];
     let script = format!(
         "echo $$ >> '{pids}'; {}{}",

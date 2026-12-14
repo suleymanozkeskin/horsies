@@ -17,7 +17,7 @@ use crate::broker::class_coverage::{
 use crate::broker::core_rows::{column, one_row, query_on, ReadUnit, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::db::{CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement};
 
 /// Maximum snapshot rows scanned within the live window before refusing.
@@ -119,11 +119,11 @@ struct StoredStream {
     execution_mode: i16,
 }
 
-fn execution_from_mode(mode: i16) -> Result<Execution, ClassReadRefused> {
+fn execution_from_mode(mode: i16) -> Result<ExecutionMode, ClassReadRefused> {
     match mode {
-        1 => Ok(Execution::Isolated),
-        2 => Ok(Execution::SharedAsync),
-        3 => Ok(Execution::SharedThread),
+        1 => Ok(ExecutionMode::Isolated),
+        2 => Ok(ExecutionMode::SharedAsync),
+        3 => Ok(ExecutionMode::SharedThread),
         other => Err(refused(format!("unknown execution_mode code {other}"))),
     }
 }

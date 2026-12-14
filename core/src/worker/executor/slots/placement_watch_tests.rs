@@ -22,7 +22,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 /// `ISOLATED`, once, before the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
-    let routed = task(1, ExecutionClass::SharedAsync);
+    let routed = task(1, ExecutionMode::SharedAsync);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -53,7 +53,7 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
     match placement {
         ChildPlacement::Placed(placed) => {
             assert_eq!(placed.child_pid, pid);
-            assert_eq!(placed.child_execution, ExecutionClass::Isolated);
+            assert_eq!(placed.child_execution, ExecutionMode::Isolated);
             assert!(placed.at >= before);
         }
         other => panic!("the child took the task, not {other:?}"),
@@ -66,7 +66,7 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
 /// placement is `NotPlaced`, at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_that_reaches_no_child_is_not_placed() {
-    let refused = task(1, ExecutionClass::Isolated);
+    let refused = task(1, ExecutionMode::Isolated);
     let spawner = Spawner::start().unwrap();
     let (pool, board) = start_isolated(
         &spawner,

@@ -2,11 +2,12 @@
 //!
 //! Every column is strictly typed (zero JSONB): scalar counts with explicit
 //! units (`memory_bytes`, `children_memory_bytes`, `cpu_millicores`), closed
-//! smallint codes (`ChildMode`, `ChildState`, `TelemetryState`), and bounded
+//! smallint codes (`ExecutionMode`, `ChildState`, `TelemetryState`), and bounded
 //! typed arrays (`queue_ids` <= 100, parallel `child_*` arrays <= 64,
 //! `tasks_without_body` <= 64) paired with true uncapped totals
 //! (`child_process_count`, `tasks_without_body_count`).
 
+use crate::core::task::ExecutionMode;
 use chrono::{DateTime, Utc};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -32,31 +33,15 @@ pub const MAX_HOSTNAME_BYTES: usize = 255;
 /// Maximum length of `horsies_worker_states.profile_name`.
 pub const MAX_PROFILE_NAME_BYTES: usize = 64;
 
-/// Child process execution mode (`horsies_worker_states.child_modes`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(i16)]
-pub enum ChildMode {
-    Isolated = 1,
-    SharedAsync = 2,
-    SharedThread = 3,
-}
-
-impl ChildMode {
-    pub const fn as_i16(self) -> i16 {
-        self as i16
-    }
-
-    pub fn from_i16(code: i16) -> Result<Self, WorkerStateError> {
-        match code {
-            1 => Ok(Self::Isolated),
-            2 => Ok(Self::SharedAsync),
-            3 => Ok(Self::SharedThread),
-            other => Err(WorkerStateError::InvalidCode {
-                field: "child_modes",
-                code: other,
-            }),
-        }
-    }
+/// The execution mode of a stored `child_modes` code.
+///
+/// Errors: [`WorkerStateError::InvalidCode`] for a code outside the three
+/// modes. Pure.
+pub(crate) fn stored_child_mode(code: i16) -> Result<ExecutionMode, WorkerStateError> {
+    ExecutionMode::from_db_code(code).ok_or(WorkerStateError::InvalidCode {
+        field: "child_modes",
+        code,
+    })
 }
 
 /// Child process lifecycle state (`horsies_worker_states.child_states`).
@@ -158,7 +143,7 @@ impl HandlerChildSnapshotState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildProcessFact {
     pub pid: i32,
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub state: ChildState,
     pub occupants: i16,
     pub stuck: i16,
@@ -432,7 +417,7 @@ pub async fn write_worker_state_snapshot(
     let mut child_stuck = Vec::with_capacity(normalized.children.len());
     for child in &normalized.children {
         child_pids.push(child.pid);
-        child_modes.push(child.mode.as_i16());
+        child_modes.push(child.mode.to_db_code());
         child_states.push(child.state.as_i16());
         child_occupants.push(child.occupants);
         child_stuck.push(child.stuck);
@@ -534,7 +519,7 @@ pub async fn read_latest_worker_states(
         for idx in 0..count {
             children.push(ChildProcessFact {
                 pid: child_pids[idx],
-                mode: ChildMode::from_i16(child_modes[idx])?,
+                mode: stored_child_mode(child_modes[idx])?,
                 state: ChildState::from_i16(child_states[idx])?,
                 occupants: child_occupants[idx],
                 stuck: child_stuck[idx],

@@ -151,7 +151,10 @@ pub use crate::workflow_engine::durable::{
     DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,
     InlineStepConfig,
 };
-pub use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+pub use crate::workflow_engine::graph_blueprint_data::{
+    parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFuture,
+    TextGraphBuilder, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION,
+};
 pub use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
 };

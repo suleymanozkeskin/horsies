@@ -121,7 +121,7 @@ fn a_count_that_is_not_larger_is_refused() {
 /// that comes after the deadline is the end of the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_after_the_latch_keeps_the_result() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}sleep 1.5; {}exit 0",
         after_run_frame(),
@@ -148,7 +148,7 @@ async fn a_deadline_after_the_latch_keeps_the_result() {
 /// never read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_with_no_latch_frame_ends_at_its_deadline() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}sleep 3; {}exit 0",
         after_run_frame(),
@@ -174,7 +174,7 @@ async fn a_run_with_no_latch_frame_ends_at_its_deadline() {
 /// its deadline: `TimedOut`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frozen_end_path_past_the_progress_bound_is_a_timeout() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}sleep 60",
         after_run_frame(),
@@ -208,7 +208,7 @@ async fn a_frozen_end_path_past_the_progress_bound_is_a_timeout() {
 /// margin after its latch, and its result is the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_moving_end_path_lives_past_one_margin_after_its_latch() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}sleep 6; {}sleep 6; {}exit 0",
         after_run_frame(),
@@ -236,7 +236,7 @@ async fn a_moving_end_path_lives_past_one_margin_after_its_latch() {
 /// discarded and the run takes the crash path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_count_that_does_not_grow_takes_the_crash_path() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}sleep 60",
         after_run_frame(),
@@ -305,7 +305,7 @@ async fn route_cancel_after_the_latch(
 /// turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_operator_cancel_during_the_end_path_ends_the_run_cancelled() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}case $meta in *cancel_run*) {}{};; *) exit 3;; esac; {}exit 3",
         after_run_frame(),

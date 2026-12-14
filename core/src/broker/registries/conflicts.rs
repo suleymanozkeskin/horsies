@@ -188,8 +188,8 @@ pub(crate) fn compare_version_definition(
             "execution_mode",
             format!(
                 "stored {:?}, declared {:?}",
-                ExecutionMode::from_i16(stored.execution_mode_code)?,
-                ExecutionMode::from_i16(declared.execution_mode_code)?
+                super::stored_execution_mode(stored.execution_mode_code)?,
+                super::stored_execution_mode(declared.execution_mode_code)?
             ),
         );
     }

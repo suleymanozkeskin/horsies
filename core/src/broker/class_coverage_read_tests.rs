@@ -14,7 +14,6 @@ use crate::broker::registries::ExecutionMode;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use crate::core::history::enqueue::TaskSendDue;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::Execution;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
 
@@ -97,7 +96,7 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
     assert_eq!(cov.live_workers, 1);
     assert_eq!(cov.streams.len(), 3);
 
-    let find = |q: &str, ex: Execution| {
+    let find = |q: &str, ex: ExecutionMode| {
         cov.streams
             .iter()
             .find(|s| s.queue == q && s.execution == ex)
@@ -105,18 +104,18 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
             .coverage
     };
     assert_eq!(
-        find("default", Execution::Isolated),
+        find("default", ExecutionMode::Isolated),
         StreamCoverageState::Served {
             workers: 1,
             capacity: 2,
         }
     );
     assert_eq!(
-        find("default", Execution::SharedAsync),
+        find("default", ExecutionMode::SharedAsync),
         StreamCoverageState::Unserved
     );
     assert_eq!(
-        find("capped", Execution::Isolated),
+        find("capped", ExecutionMode::Isolated),
         StreamCoverageState::Unserved
     );
 
@@ -230,12 +229,12 @@ async fn a_delayed_row_is_pending_and_a_claimed_row_is_not() {
         .await
         .expect("read class coverage");
 
-    let streams: Vec<(&str, Execution)> = cov
+    let streams: Vec<(&str, ExecutionMode)> = cov
         .streams
         .iter()
         .map(|stream| (stream.queue.as_str(), stream.execution))
         .collect();
-    assert_eq!(streams, [("default", Execution::Isolated)]);
+    assert_eq!(streams, [("default", ExecutionMode::Isolated)]);
 }
 
 /// Stores `count` snapshots of the fixture worker, one millisecond apart, the

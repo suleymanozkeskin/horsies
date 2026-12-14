@@ -74,7 +74,7 @@ pub(super) fn task_disagreements(
     declared: &TaskDeclaration,
 ) -> Vec<LiveFinding> {
     let mut findings = Vec::new();
-    let declared_mode = declared.execution_mode().map(ExecutionMode::as_i16);
+    let declared_mode = declared.execution_mode().map(ExecutionMode::to_db_code);
     if registered.execution_mode_code != declared_mode {
         findings.push(LiveFinding::WorkersDisagreeOnTaskMode {
             task: registered.name.clone(),

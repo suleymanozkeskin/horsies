@@ -21,13 +21,14 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::check::CheckedClient;
+use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
     connected_for, ClientShared, ClientStage, ConnectWait, NotConnected, StageCell,
 };
 use crate::client::connected::OwnPoolsClosed;
 use crate::client::creating::{run_creation_of, RunCreation};
 use crate::client::guards::{check_call_guards, GuardFacts};
-use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts, WorkerChoice};
+use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::{
@@ -294,13 +295,13 @@ impl ClientCore {
         let subject = DefectSubject::Component(CoreComponent::ClientHandle);
         let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
         match (&mut *notices, self.shared.checked.config().worker()) {
-            (_, WorkerChoice::NoWorker) => {
+            (_, CheckedWorker::NoWorker) => {
                 raise_defect(subject, DefectCause::NoticeHandlerWithoutWorker)
             }
-            (NoticeRegistration::Taken, WorkerChoice::Worker(_)) => {
+            (NoticeRegistration::Taken, CheckedWorker::Worker(_)) => {
                 raise_defect(subject, DefectCause::NoticeHandlerAfterServeStarted)
             }
-            (NoticeRegistration::Open(set), WorkerChoice::Worker(_)) => register(set),
+            (NoticeRegistration::Open(set), CheckedWorker::Worker(_)) => register(set),
         }
     }
 

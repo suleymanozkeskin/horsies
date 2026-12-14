@@ -30,7 +30,7 @@ use crate::core::lifecycle::SlotWait;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
 use crate::worker::executor::slots::{
-    ChildPlacement, ClaimRead, ClaimedTask, ExecutionClass, Placed,
+    ChildPlacement, ClaimRead, ClaimedTask, ExecutionMode, Placed,
 };
 
 /// The facts of one claimed row that give its queue wait: the time from the
@@ -38,7 +38,7 @@ use crate::worker::executor::slots::{
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct QueueWaitFacts<'a> {
     pub queue_name: &'a str,
-    pub execution: ExecutionClass,
+    pub execution: ExecutionMode,
     pub due_at: DateTime<Utc>,
     pub claimed_at: DateTime<Utc>,
 }
