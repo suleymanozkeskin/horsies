@@ -17,7 +17,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::ATTEMPT_APP_NAMES;
-use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition, SendTaskAnswer};
+use crate::broker::enqueue_task::{
+    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer,
+};
 use crate::catalog::RunEndKind;
 use crate::operations::commands::types::{CommandApplied, CommandEffect, VersionNumber};
 use crate::operations::list::OPERATION_SCHEMAS;
@@ -110,7 +112,10 @@ fn the_answer_of_a_send_reads_back_for_each_item_and_each_limit() {
             },
         });
     }
-    for end_kind in [None, Some(RunEndKind::Completed.to_db_code())] {
+    for end_kind in [
+        ReplayedRunEnd::NotEnded,
+        ReplayedRunEnd::Ended(RunEndKind::Completed),
+    ] {
         round_trip(&SendTaskAnswer {
             item: SendItemOutcome::Replayed {
                 task_run_id: Uuid::from_u128(2),
@@ -168,7 +173,7 @@ fn the_answer_of_a_start_reads_back_for_each_item_each_limit_and_each_copy() {
     round_trip(&Answered::first_copy(StartWorkflowAnswer {
         item: StartWorkflowItemOutcome::Replayed {
             workflow_run_id: Uuid::from_u128(4),
-            end_kind: None,
+            end_kind: ReplayedRunEnd::NotEnded,
             kept_until: None,
         },
     }));

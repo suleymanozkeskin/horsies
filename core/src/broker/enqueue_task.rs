@@ -45,7 +45,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::arrive_due_state7_for_key;
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
 };
@@ -505,9 +505,58 @@ pub enum SendItemOutcome {
     /// `request_digest`.
     Replayed {
         task_run_id: Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
+}
+
+/// The end of the run that a keyed item replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayedRunEnd {
+    /// The run has not ended: its key row is still open.
+    NotEnded,
+    /// The run ended in this way, and its key row is kept.
+    Ended(RunEndKind),
+}
+
+/// A stored `end_kind` code that is outside the closed `RunEndKind` set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownRunEndCode(pub i16);
+
+impl ReplayedRunEnd {
+    /// Reads the stored `horsies_idempotency_keys.end_kind` of a key row.
+    /// A code outside `RunEndKind` is refused; nothing is guessed.
+    pub fn from_stored_code(code: Option<i16>) -> Result<Self, UnknownRunEndCode> {
+        match code {
+            None => Ok(Self::NotEnded),
+            Some(code) => match RunEndKind::from_db_code(code) {
+                Some(kind) => Ok(Self::Ended(kind)),
+                None => Err(UnknownRunEndCode(code)),
+            },
+        }
+    }
+
+    /// The stored code of this end: `None` while the run has not ended.
+    pub const fn stored_code(self) -> Option<i16> {
+        match self {
+            Self::NotEnded => None,
+            Self::Ended(kind) => Some(kind.to_db_code()),
+        }
+    }
+
+    /// The decode of a stored code at the read of `statement`; an unknown
+    /// code is a refusal of the row, with subject and cause.
+    pub(crate) fn decode_row(
+        statement: &'static str,
+        code: Option<i16>,
+    ) -> Result<Self, BrokerError> {
+        Self::from_stored_code(code).map_err(|UnknownRunEndCode(raw)| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement,
+                reason: format!("unknown idempotency key end_kind {raw}"),
+            })
+        })
+    }
 }
 
 /// Answer returned by [`send_task`].
@@ -1430,11 +1479,15 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
                 if still_active {
                     if existing_request == item.request_digest {
+                        let replayed_end = ReplayedRunEnd::decode_row(
+                            LOCK_CONFLICTING_KEYS.name(),
+                            if key_state == 2 { end_kind } else { None },
+                        )?;
                         replayed_outcomes.insert(
                             idx,
                             SendItemOutcome::Replayed {
                                 task_run_id: existing_subject,
-                                end_kind: if key_state == 2 { end_kind } else { None },
+                                end_kind: replayed_end,
                                 kept_until: if key_state == 2 { expires_at } else { None },
                             },
                         );
@@ -2003,6 +2056,40 @@ mod tests {
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
+    #[test]
+    fn a_stored_end_code_reads_as_the_closed_run_end_kind() {
+        assert_eq!(
+            ReplayedRunEnd::from_stored_code(None),
+            Ok(ReplayedRunEnd::NotEnded)
+        );
+        for kind in RunEndKind::ALL {
+            let end = ReplayedRunEnd::from_stored_code(Some(kind.to_db_code()));
+            assert_eq!(end, Ok(ReplayedRunEnd::Ended(kind)));
+            assert_eq!(
+                end.map(ReplayedRunEnd::stored_code),
+                Ok(Some(kind.to_db_code()))
+            );
+        }
+        assert_eq!(ReplayedRunEnd::NotEnded.stored_code(), None);
+    }
+
+    #[test]
+    fn a_stored_end_code_outside_the_closed_set_refuses_the_row_with_statement_and_code() {
+        for code in [i16::MIN, -1, 0, 5, i16::MAX] {
+            assert_eq!(
+                ReplayedRunEnd::from_stored_code(Some(code)),
+                Err(UnknownRunEndCode(code))
+            );
+            match ReplayedRunEnd::decode_row("lock_conflicting_keys", Some(code)) {
+                Err(BrokerError::RowDecode(RowDecodeError::Shape { statement, reason })) => {
+                    assert_eq!(statement, "lock_conflicting_keys");
+                    assert!(reason.contains(&code.to_string()), "{reason}");
+                }
+                other => panic!("expected a refused row for code {code}, got {other:?}"),
+            }
+        }
+    }
+
     struct NonceXorCodec(AtomicU8);
 
     impl NonceXorCodec {
@@ -2231,7 +2318,7 @@ mod tests {
             ans0_replay.item,
             SendItemOutcome::Replayed {
                 task_run_id: first_id,
-                end_kind: None,
+                end_kind: ReplayedRunEnd::NotEnded,
                 kept_until: None,
             }
         );
@@ -2316,7 +2403,7 @@ mod tests {
             ans30_r1.item,
             SendItemOutcome::Replayed {
                 task_run_id,
-                end_kind: Some(1),
+                end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 kept_until: Some(_),
             } if task_run_id == kept_id
         ));
@@ -2387,7 +2474,7 @@ mod tests {
             ans30_after_drop.item,
             SendItemOutcome::Replayed {
                 task_run_id,
-                end_kind: Some(1),
+                end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 kept_until: Some(_),
             } if task_run_id == kept_id
         ));
@@ -2667,7 +2754,7 @@ mod tests {
             mixed_ans.items[0],
             SendItemOutcome::Replayed {
                 task_run_id: existing_id,
-                end_kind: None,
+                end_kind: ReplayedRunEnd::NotEnded,
                 kept_until: None,
             }
         );
@@ -2839,7 +2926,7 @@ mod tests {
             a2.item,
             SendItemOutcome::Replayed {
                 task_run_id: id1,
-                end_kind: None,
+                end_kind: ReplayedRunEnd::NotEnded,
                 kept_until: None,
             }
         );
@@ -2968,7 +3055,7 @@ mod tests {
             ans90_day60.item,
             SendItemOutcome::Replayed {
                 task_run_id,
-                end_kind: Some(1),
+                end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 kept_until: Some(_),
             } if task_run_id == id90
         ));
@@ -3016,7 +3103,7 @@ mod tests {
             ans_forever_replay.item,
             SendItemOutcome::Replayed {
                 task_run_id: forever_id,
-                end_kind: Some(1),
+                end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 kept_until: None,
             }
         );

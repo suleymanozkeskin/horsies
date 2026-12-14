@@ -25,7 +25,7 @@ mod tests {
 
     use super::*;
     use crate::broker::core_rows::StatementLog;
-    use crate::broker::enqueue_task::NoticeDrain;
+    use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
     use crate::broker::partition_maintenance::ensure_partition_coverage;
     use crate::broker::pools::core_pool_for_test_url;
     use crate::broker::registries::{
@@ -43,7 +43,7 @@ mod tests {
     use crate::broker::workflow_reads::{
         read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
     };
-    use crate::catalog::{GraphBuildStage, WorkflowEventKind, WorkflowRunState};
+    use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
     use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
     use crate::core::history::commands::CoverageOptions;
     use crate::core::history::enqueue::DeclaredRunLimit;
@@ -700,7 +700,7 @@ mod tests {
             a1_replay.item,
             StartWorkflowItemOutcome::Replayed {
                 workflow_run_id: run1,
-                end_kind: None,
+                end_kind: ReplayedRunEnd::NotEnded,
                 kept_until: None,
             }
         );
@@ -809,7 +809,7 @@ mod tests {
                 kept_until,
             } => {
                 assert_eq!(workflow_run_id, pos_id);
-                assert_eq!(end_kind, Some(1));
+                assert_eq!(end_kind, ReplayedRunEnd::Ended(RunEndKind::Completed));
                 assert!(kept_until.is_some());
             }
             other => panic!("expected Replayed with finite kept_until, got {other:?}"),
@@ -878,7 +878,7 @@ mod tests {
             .item,
             StartWorkflowItemOutcome::Replayed {
                 workflow_run_id: for_id,
-                end_kind: Some(1),
+                end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 kept_until: None,
             }
         );

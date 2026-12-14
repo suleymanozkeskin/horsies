@@ -19,7 +19,8 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
-    send_task, send_task_batch, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
+    send_task, send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
+    SendTaskError,
 };
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_lease_expiry_pass,
@@ -259,7 +260,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
         replay_out,
         SendItemOutcome::Replayed {
             task_run_id: first_id,
-            end_kind: None,
+            end_kind: ReplayedRunEnd::NotEnded,
             kept_until: None,
         }
     );
@@ -2200,7 +2201,7 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
             kept_until,
         } => {
             assert_eq!(task_run_id, run1_1h);
-            assert_eq!(end_kind, Some(RunEndKind::Completed.to_db_code()));
+            assert_eq!(end_kind, ReplayedRunEnd::Ended(RunEndKind::Completed));
             assert!(kept_until.is_some());
         }
         other => panic!("expected Replayed(Completed), got {other:?}"),

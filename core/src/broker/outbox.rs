@@ -48,9 +48,10 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
     StatementLog,
 };
+use crate::broker::enqueue_task::UnknownRunEndCode;
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, apply_send_items_on_tx, ensure_route_priorities_for_items,
-    RerunLineage, SendItemOutcome, SendMode, SendTaskBatchAnswer, SendTaskError,
+    ReplayedRunEnd, RerunLineage, SendItemOutcome, SendMode, SendTaskBatchAnswer, SendTaskError,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::installation::{
@@ -495,7 +496,7 @@ pub enum AppliedCommandOutcome {
     /// Single keyed task send or rerun replayed an existing open or kept task run.
     TaskKeyReplayed {
         task_run_id: Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     /// Task send batch committed atomically. `items` is populated when the
@@ -512,7 +513,7 @@ pub enum AppliedCommandOutcome {
     /// Held keyed workflow start replayed the open or kept run of its key.
     WorkflowKeyReplayed {
         workflow_run_id: Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     /// Workflow rerun of a caller's transaction (kind 8, or its inline form):
@@ -1257,7 +1258,7 @@ pub(crate) fn encode_applied_answer(
                 } => {
                     buf.push(ANSWER_TAG_TASK_KEY_REPLAYED);
                     buf.extend_from_slice(task_run_id.as_bytes());
-                    write_opt_i16(&mut buf, *end_kind);
+                    write_opt_i16(&mut buf, end_kind.stored_code());
                     write_opt_timestamp(&mut buf, *kept_until);
                     CallerCommandAnswerCode::KeyReplayed
                 }
@@ -1336,7 +1337,7 @@ pub(crate) fn encode_task_rerun_applied_answer(
         } => {
             buf.push(ANSWER_TAG_TASK_KEY_REPLAYED);
             buf.extend_from_slice(task_run_id.as_bytes());
-            write_opt_i16(&mut buf, *end_kind);
+            write_opt_i16(&mut buf, end_kind.stored_code());
             write_opt_timestamp(&mut buf, *kept_until);
             CallerCommandAnswerCode::KeyReplayed
         }
@@ -1518,7 +1519,7 @@ pub(crate) fn decode_command_answer(
         }
         (CallerCommandAnswerCode::KeyReplayed, ANSWER_TAG_TASK_KEY_REPLAYED) => {
             let task_run_id = read_uuid_detail(&mut reader)?;
-            let end_kind = read_opt_i16_detail(&mut reader)?;
+            let end_kind = read_replayed_end_detail(&mut reader)?;
             let kept_until = read_opt_timestamp_detail(&mut reader)?;
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskKeyReplayed {
                 task_run_id,
@@ -1779,6 +1780,19 @@ fn read_uuid_detail(reader: &mut BinaryReader<'_>) -> Result<Uuid, OutboxError> 
         .map_err(|_| OutboxError::CorruptCommandRecord {
             reason: "truncated uuid in answer_detail".to_owned(),
         })
+}
+
+/// Reads the stored end of a replayed run; a code outside `RunEndKind` is a
+/// corrupt command record.
+pub(super) fn read_replayed_end_detail(
+    reader: &mut BinaryReader<'_>,
+) -> Result<ReplayedRunEnd, OutboxError> {
+    let code = read_opt_i16_detail(reader)?;
+    ReplayedRunEnd::from_stored_code(code).map_err(|UnknownRunEndCode(raw)| {
+        OutboxError::CorruptCommandRecord {
+            reason: format!("unknown replayed run end_kind {raw} in answer_detail"),
+        }
+    })
 }
 
 fn read_opt_i16_detail(reader: &mut BinaryReader<'_>) -> Result<Option<i16>, OutboxError> {
@@ -2519,10 +2533,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendLimitDisposition};
+    use crate::broker::enqueue_task::{
+        send_task, NoticeDrain, ReplayedRunEnd, SendLimitDisposition,
+    };
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::broker::run_limits::run_arrival_pass;
+    use crate::catalog::RunEndKind;
     use crate::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
     use crate::core::history::commands::{CloseOptions, DropOptions};
     use crate::core::history::enqueue::{
@@ -2533,6 +2550,64 @@ mod tests {
     use crate::core::history::outcomes::RangeDropOutcome;
     use crate::core::task::SendOnce;
     use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
+
+    fn replayed_task_answer(end_kind: ReplayedRunEnd) -> SendTaskBatchAnswer {
+        SendTaskBatchAnswer {
+            items: vec![SendItemOutcome::Replayed {
+                task_run_id: Uuid::from_u128(7),
+                end_kind,
+                kept_until: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_held_task_answer_that_replayed_a_key_reads_back_its_closed_end_kind() {
+        let mut ends = vec![ReplayedRunEnd::NotEnded];
+        ends.extend(RunEndKind::ALL.map(ReplayedRunEnd::Ended));
+        for end_kind in ends {
+            let (code, detail) =
+                encode_applied_answer(CallerCommandKind::TaskSend, &replayed_task_answer(end_kind))
+                    .expect("encodes");
+            let read = decode_command_answer(
+                CallerCommandKind::TaskSend,
+                code.to_db_code(),
+                Some(&detail),
+            )
+            .expect("decodes");
+            assert_eq!(
+                read,
+                CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskKeyReplayed {
+                    task_run_id: Uuid::from_u128(7),
+                    end_kind,
+                    kept_until: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_task_answer_with_an_end_code_outside_the_closed_set_is_a_corrupt_record() {
+        let (code, mut detail) = encode_applied_answer(
+            CallerCommandKind::TaskSend,
+            &replayed_task_answer(ReplayedRunEnd::Ended(RunEndKind::Completed)),
+        )
+        .expect("encodes");
+        // version, tag, 16 bytes of run id, presence byte, then the i16 code.
+        assert_eq!(detail[18], 1);
+        detail[19..21].copy_from_slice(&9_i16.to_be_bytes());
+        let read = decode_command_answer(
+            CallerCommandKind::TaskSend,
+            code.to_db_code(),
+            Some(&detail),
+        );
+        match read {
+            Err(OutboxError::CorruptCommandRecord { reason }) => {
+                assert!(reason.contains("end_kind 9"), "{reason}");
+            }
+            other => panic!("expected a corrupt record, got {other:?}"),
+        }
+    }
 
     fn make_item(
         task_name: &str,
@@ -2628,7 +2703,7 @@ mod tests {
                 if idx % 5 == 0 {
                     SendItemOutcome::Replayed {
                         task_run_id: id,
-                        end_kind: None,
+                        end_kind: ReplayedRunEnd::NotEnded,
                         kept_until: None,
                     }
                 } else {

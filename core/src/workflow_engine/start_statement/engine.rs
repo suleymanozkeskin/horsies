@@ -37,6 +37,7 @@ use super::{
 use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
 };
+use crate::broker::enqueue_task::ReplayedRunEnd;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
 use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
@@ -585,7 +586,8 @@ fn judge_key(
     match (key.still_active, key.request == item.request_digest) {
         (true, true) => Ok(KeyVerdict::Replay(StartWorkflowItemOutcome::Replayed {
             workflow_run_id: key.subject,
-            end_kind,
+            end_kind: ReplayedRunEnd::decode_row(LOCK_CONFLICTING_KEYS.name(), end_kind)
+                .map_err(broker)?,
             kept_until,
         })),
         (true, false) => Err(StartWorkflowError::KeyConflict {

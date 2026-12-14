@@ -359,3 +359,31 @@ fn the_key_of_a_workflow_rerun_limit_follows_the_scope_of_its_limit() {
         "a rerun is created by no run"
     );
 }
+
+#[test]
+fn a_keyed_workflow_rerun_that_replayed_a_run_answers_the_closed_end_kind_of_that_run() {
+    use crate::catalog::RunEndKind;
+    let lineage = StartLineage::RerunOf {
+        rerun_of_workflow_run_id: Uuid::from_u128(2),
+        rerun_root_workflow_run_id: Uuid::from_u128(3),
+    };
+    let mut ends = vec![ReplayedRunEnd::NotEnded];
+    ends.extend(RunEndKind::ALL.map(ReplayedRunEnd::Ended));
+    for end_kind in ends {
+        let outcome = StartWorkflowItemOutcome::Replayed {
+            workflow_run_id: Uuid::from_u128(9),
+            end_kind,
+            kept_until: None,
+        };
+        let (answer, run, replayed) = rerun_answer(&outcome, lineage);
+        assert_eq!(
+            answer,
+            WorkflowRerunAnswer::KeyReplayed {
+                workflow_run_id: Uuid::from_u128(9),
+                end_kind,
+                kept_until: None,
+            }
+        );
+        assert_eq!((run, replayed), (Uuid::from_u128(9), true));
+    }
+}

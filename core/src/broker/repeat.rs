@@ -20,8 +20,8 @@ use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskAnswer,
-    SendTaskBatchAnswer, SendTaskError,
+    send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendMode,
+    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
@@ -1593,7 +1593,7 @@ pub enum OperatorCommandRepeatProbe {
 struct ReplayedKeyRow {
     subject_id: Uuid,
     state: i16,
-    end_kind: Option<i16>,
+    end_kind: ReplayedRunEnd,
     expires_at: Option<DateTime<Utc>>,
 }
 
@@ -2168,7 +2168,7 @@ async fn reconstruct_committed_batch(
                 ReplayedKeyRow {
                     subject_id: sid,
                     state: st,
-                    end_kind: ek,
+                    end_kind: ReplayedRunEnd::decode_row(LOOKUP_REPLAYED_KEYS.name(), ek)?,
                     expires_at: exp,
                 },
             );
@@ -2213,7 +2213,11 @@ async fn reconstruct_committed_batch(
             };
             outcomes.push(SendItemOutcome::Replayed {
                 task_run_id: rk.subject_id,
-                end_kind: if rk.state == 2 { rk.end_kind } else { None },
+                end_kind: if rk.state == 2 {
+                    rk.end_kind
+                } else {
+                    ReplayedRunEnd::NotEnded
+                },
                 kept_until: if rk.state == 2 { rk.expires_at } else { None },
             });
         }
@@ -2871,7 +2875,7 @@ async fn reconstruct_committed_workflow_batch(
                 ReplayedKeyRow {
                     subject_id: sid,
                     state: st,
-                    end_kind: ek,
+                    end_kind: ReplayedRunEnd::decode_row(LOOKUP_REPLAYED_KEYS.name(), ek)?,
                     expires_at: exp,
                 },
             );
@@ -2919,7 +2923,11 @@ async fn reconstruct_committed_workflow_batch(
             };
             outcomes.push(StartWorkflowItemOutcome::Replayed {
                 workflow_run_id: rk.subject_id,
-                end_kind: if rk.state == 2 { rk.end_kind } else { None },
+                end_kind: if rk.state == 2 {
+                    rk.end_kind
+                } else {
+                    ReplayedRunEnd::NotEnded
+                },
                 kept_until: if rk.state == 2 { rk.expires_at } else { None },
             });
         }
