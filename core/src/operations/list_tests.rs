@@ -234,7 +234,7 @@ fn wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list() {
         WIDEST_FRAME_BYTES + WIDEST_OPERATION.len() + WIDEST_REQUEST_BYTES,
         "WIRE_META_MAXIMUM is the sum of the widest call: change the pins with the bound"
     );
-    assert_eq!(WIRE_META_MAXIMUM, 5_953_082);
+    assert_eq!(WIRE_META_MAXIMUM, 7_517_423);
 }
 
 #[test]

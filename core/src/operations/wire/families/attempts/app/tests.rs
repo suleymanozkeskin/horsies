@@ -289,17 +289,17 @@ fn workflow_started() -> StartWorkflowItemOutcome {
 
 /// One first answer for each call that a repeat repairs.
 fn repeated_answers() -> Vec<RepeatedAnswer> {
+    let mut answers = repeated_run_answers();
+    answers.extend(repeated_command_answers());
+    answers
+}
+
+/// The first answers of the sends, the starts, the signals and the reruns.
+fn repeated_run_answers() -> Vec<RepeatedAnswer> {
     use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
-    use crate::operations::commands::{
-        EndRequestRecorded, MaxOpenChanged, ScheduleCreated, ScheduleFired,
-    };
     use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
     use crate::workflow_engine::start_statement::StartWorkflowBatchAnswer;
 
-    let applied = || CommandApplied {
-        applied_at: at(),
-        effect: CommandEffect::Applied,
-    };
     vec![
         RepeatedAnswer::TaskSend(SendTaskAnswer { item: task_sent() }),
         RepeatedAnswer::TaskSendBatch(SendTaskBatchAnswer {
@@ -345,6 +345,21 @@ fn repeated_answers() -> Vec<RepeatedAnswer> {
             },
             copy: CopyOutcome::RepeatCommittedIt,
         }),
+    ]
+}
+
+/// The first answers of the commands on runs, schedules, queues, limits and
+/// workers.
+fn repeated_command_answers() -> Vec<RepeatedAnswer> {
+    use crate::operations::commands::{
+        EndRequestRecorded, MaxOpenChanged, ScheduleCreated, ScheduleFired,
+    };
+
+    let applied = || CommandApplied {
+        applied_at: at(),
+        effect: CommandEffect::Applied,
+    };
+    vec![
         RepeatedAnswer::CancelTaskRun(applied()),
         RepeatedAnswer::CancelWorkflowRun(applied()),
         RepeatedAnswer::PauseWorkflowRun(applied()),

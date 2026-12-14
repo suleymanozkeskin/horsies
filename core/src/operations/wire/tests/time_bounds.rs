@@ -73,9 +73,7 @@ fn an_instant_before_the_unix_epoch_is_refused_time_before_minimum() {
     );
     assert_eq!(
         micros_of_instant(chrono::DateTime::<Utc>::UNIX_EPOCH - chrono::Duration::seconds(1)),
-        Err(InstantRefused::BeforeMinimum {
-            micros: -1_000_000
-        })
+        Err(InstantRefused::BeforeMinimum { micros: -1_000_000 })
     );
 }
 
