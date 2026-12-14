@@ -533,3 +533,308 @@ async fn a_tick_that_refuses_the_fire_of_a_data_owned_schedule_counts_it_under_t
         )]
     );
 }
+
+#[tokio::test]
+async fn a_failing_schedule_fire_is_isolated_in_failures_while_other_due_schedules_fire() {
+    let fx = TaskSendFixture::new().await;
+    let svc = SchedulerService::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        SchedulerConfig::default(),
+        SchedulerStop::new(),
+    )
+    .expect("service");
+    let schedules = vec![
+        CodeScheduleInput {
+            name: "iso.broken".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        CodeScheduleInput {
+            name: "iso.healthy".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+    ];
+    svc.sync_code_schedules(&schedules, None)
+        .await
+        .expect("sync");
+
+    let broken_id: i32 = sql::query_scalar(
+        "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = 'iso.broken'",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("broken id");
+    // Corrupt the stored time_zone of iso.broken so fire_schedule_slot returns Err(InvalidTimezone).
+    sql::query(
+        "UPDATE horsies.horsies_schedule_definitions SET time_zone = 'Not/A_Zone' \
+         WHERE schedule_name_id = $1",
+    )
+    .bind(broken_id)
+    .execute(&fx.pool)
+    .await
+    .expect("corrupt timezone");
+
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let report = svc.tick().await.expect("tick completes");
+
+    assert_eq!(report.schedules_scanned, 2);
+    assert_eq!(report.slots_fired, 1);
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert_eq!(report.failures[0].schedule_name_id, broken_id);
+}
+
+#[tokio::test]
+async fn a_schedule_pattern_with_no_computable_next_fire_is_refused() {
+    let fx = TaskSendFixture::new().await;
+    let svc = SchedulerService::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        SchedulerConfig::default(),
+        SchedulerStop::new(),
+    )
+    .expect("service");
+    let uncomputable = CodeScheduleInput {
+        name: "sched.never".to_owned(),
+        pattern: SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(u64::MAX),
+        }),
+        timezone: "UTC".to_owned(),
+        target: task_target("plain_task"),
+        plain_input: b"{}".to_vec(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    };
+
+    let err = svc
+        .sync_code_schedules(&[uncomputable], None)
+        .await
+        .expect_err("uncomputable pattern must be refused");
+    assert!(
+        matches!(
+            err,
+            crate::broker::schedules::ScheduleError::NoComputableNextFire { ref name }
+                if name == "sched.never"
+        ),
+        "expected NoComputableNextFire, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
+    let fx = TaskSendFixture::new().await;
+    let options_json = r#"{"timeout_ms":5000,"retry_policy":{"max_retries":2,"intervals_seconds":[60,120],"backoff_strategy":"fixed","jitter":false,"retry_for":["UNHANDLED_EXCEPTION"]}}"#;
+    let options_id: i32 = 9101;
+    sql::query(
+        "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(options_id)
+    .bind(uuid::Uuid::new_v4())
+    .bind(options_json.as_bytes().to_vec())
+    .execute(&fx.pool)
+    .await
+    .expect("insert task options");
+    sql::query("UPDATE horsies.horsies_task_names SET options_id = $1 WHERE name = 'plain_task'")
+        .bind(options_id)
+        .execute(&fx.pool)
+        .await
+        .expect("link task options");
+
+    let svc = SchedulerService::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        SchedulerConfig::default(),
+        SchedulerStop::new(),
+    )
+    .expect("service");
+    svc.sync_code_schedules(
+        &[CodeScheduleInput {
+            name: "sched.with_opts".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        }],
+        None,
+    )
+    .await
+    .expect("sync");
+
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let report = svc.tick().await.expect("tick");
+    assert_eq!(report.slots_fired, 1);
+
+    let (max_attempts, run_options_id, stored_options): (i16, i32, Vec<u8>) = sql::query_as(
+        "SELECT r.max_attempts, r.options_id, o.options \
+         FROM horsies.horsies_task_runs r \
+         JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id \
+         JOIN horsies.horsies_task_options o ON o.options_id = r.options_id \
+         WHERE n.name = 'plain_task'",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("task run");
+    assert_eq!(max_attempts, 3, "1 initial attempt + 2 retries");
+    assert_eq!(run_options_id, options_id);
+    assert_eq!(stored_options, options_json.as_bytes());
+}
+
+#[tokio::test]
+async fn a_tick_fires_a_due_slot_on_a_pool_of_one_connection() {
+    let fx = TaskSendFixture::new().await;
+    let one_conn_pool = session_core_pool_for_test_url(fx.pool.url(), 1);
+    assert_eq!(one_conn_pool.status().max_size, 1);
+
+    create_data_schedule(
+        &one_conn_pool,
+        StatementLog::Off,
+        &CreateDataScheduleRequest {
+            name: "sched.one_conn".to_owned(),
+            command_id: fx.mint_id_at_db_now().await,
+            operator_reason: "test one connection pool".to_owned(),
+            pattern: interval_pattern(60),
+            timezone: "UTC".to_owned(),
+            target: task_target("plain_task"),
+            plain_input: b"{}".to_vec(),
+            retention_class_id: fx.period_14d_class,
+            catch_up: 1,
+        },
+        None,
+    )
+    .await
+    .expect("create schedule");
+
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let report = run_scheduler_tick(
+        &one_conn_pool,
+        StatementLog::Off,
+        None,
+        &SchedulerConfig::default(),
+    )
+    .await
+    .expect("tick on one connection");
+
+    assert_eq!(report.slots_fired, 1);
+    let view = get_schedule(&one_conn_pool, StatementLog::Off, "sched.one_conn")
+        .await
+        .expect("get schedule");
+    assert_eq!(view.fire_count, 1);
+    one_conn_pool.close();
+}
+
+#[tokio::test]
+async fn a_failed_tick_is_logged_and_the_service_loop_ticks_again() {
+    let fx = TaskSendFixture::new().await;
+    let broken_pool = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1));
+    broken_pool.close();
+    let stop = SchedulerStop::new();
+    let cfg = SchedulerConfig {
+        check_interval_seconds: 1,
+        ..Default::default()
+    };
+    let svc = SchedulerService::new(
+        broken_pool,
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        cfg,
+        stop.clone(),
+    )
+    .expect("service");
+
+    let capture = crate::test_support::LogCapture::new();
+    let _default = capture.set_default();
+    let handle = tokio::spawn(async move { svc.run().await });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while capture
+            .lines_starting(tracing::Level::WARN, "scheduler tick due-scan failed")
+            .len()
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("service logs at least two failed ticks");
+
+    assert!(!handle.is_finished(), "failed ticks do not stop the loop");
+    stop.stop();
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("service stops")
+        .expect("no panic");
+}
+
+#[tokio::test]
+async fn a_schedule_config_change_recomputes_next_fire_and_keeps_the_run_record() {
+    let fx = TaskSendFixture::new().await;
+    let svc = SchedulerService::new(
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
+        StatementLog::Off,
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        SchedulerConfig::default(),
+        SchedulerStop::new(),
+    )
+    .expect("service");
+    let first = CodeScheduleInput {
+        name: "sched.keep_record".to_owned(),
+        pattern: interval_pattern(60),
+        timezone: "UTC".to_owned(),
+        target: task_target("plain_task"),
+        plain_input: b"{}".to_vec(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    };
+    svc.sync_code_schedules(&[first], None)
+        .await
+        .expect("first sync");
+    fx.advance_clock(Duration::from_secs(65)).await;
+    let report = svc.tick().await.expect("tick");
+    assert_eq!(report.slots_fired, 1);
+
+    let before = get_schedule(&fx.core, StatementLog::Off, "sched.keep_record")
+        .await
+        .expect("get before");
+    assert_eq!(before.fire_count, 1);
+    assert!(before.last_fire_at.is_some());
+    assert!(before.last_fire_subject_id.is_some());
+
+    // Change the pattern; sync must recompute next_fire_at while keeping fire_count and last-fire facts.
+    let updated = CodeScheduleInput {
+        name: "sched.keep_record".to_owned(),
+        pattern: interval_pattern(300),
+        timezone: "UTC".to_owned(),
+        target: task_target("plain_task"),
+        plain_input: b"{}".to_vec(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    };
+    let synced = svc
+        .sync_code_schedules(&[updated], None)
+        .await
+        .expect("second sync");
+    assert_eq!(synced.upserted.len(), 1);
+
+    let after = get_schedule(&fx.core, StatementLog::Off, "sched.keep_record")
+        .await
+        .expect("get after");
+    assert_ne!(after.next_fire_at, before.next_fire_at);
+    assert_eq!(after.fire_count, before.fire_count);
+    assert_eq!(after.last_fire_at, before.last_fire_at);
+    assert_eq!(after.last_fire_subject_id, before.last_fire_subject_id);
+}

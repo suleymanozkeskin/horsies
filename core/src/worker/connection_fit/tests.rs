@@ -407,3 +407,110 @@ fn workload_sizing_gives_zero_child_db_conns_for_tasks_only_and_full_wake_up_poo
     );
     assert!(matches!(fit_workflows, ConnectionFit::ExceedsServer { .. }));
 }
+
+#[tokio::test]
+async fn an_unreachable_server_makes_the_connection_limit_unreadable() {
+    let read = read_connection_limit_on(&unreachable_pool(), StatementLog::Off).await;
+
+    assert!(
+        matches!(
+            read,
+            Err(ConnectionLimitUnreadable::Database(BrokerError::Statement(
+                _
+            )))
+        ),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_refusal_makes_the_connection_limit_unreadable_with_its_sqlstate() {
+    let url = crate::test_support::migrated_database_url().await;
+    let missing = crate::test_support::with_database(
+        &url,
+        &format!("horsies_missing_{}", uuid::Uuid::new_v4().simple()),
+    );
+    let pool = core_pool_for(&missing, Duration::from_secs(10));
+
+    let read = read_connection_limit_on(&pool, StatementLog::Off).await;
+
+    match &read {
+        Err(ConnectionLimitUnreadable::Database(BrokerError::Statement(
+            crate::db::StatementFailure::NotSent {
+                cause:
+                    crate::db::NotSentCause::Checkout(crate::db::CheckoutFailure::ConnectFailed {
+                        cause: connect,
+                        ..
+                    }),
+                ..
+            },
+        ))) => match &connect.cause {
+            crate::db::ConnectFailure::ServerRefused(error) => {
+                assert_eq!(error.code().code(), "3D000", "{error}");
+            }
+            _ => panic!("expected the server's refusal, got {read:?}"),
+        },
+        other => panic!("expected the server's refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_server_makes_the_connection_limit_time_out_at_its_bound() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a local port");
+    let port = silent.local_addr().expect("bound address").port();
+    let held = tokio::spawn(async move { silent.accept().await });
+    let connect_bound = CONNECTION_LIMIT_READ_TIMEOUT * 6;
+    let pool = core_pool_for(
+        &format!(
+            "postgresql://postgres:none@127.0.0.1:{port}/none?connect_timeout={}",
+            connect_bound.as_secs()
+        ),
+        connect_bound,
+    );
+
+    let read = read_connection_limit_on(&pool, StatementLog::Off).await;
+
+    held.abort();
+    match read {
+        Err(ConnectionLimitUnreadable::TimedOut { bound }) => {
+            assert_eq!(bound, CONNECTION_LIMIT_READ_TIMEOUT);
+        }
+        other => panic!("expected timeout, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn boot_with_an_unreadable_limit_logs_one_warning() {
+    let fit = boot_connection_fit_on(
+        &isolated_only(1),
+        WorkerWorkloadKind::TasksOnly,
+        &direct(),
+        &unreachable_pool(),
+        StatementLog::Off,
+    )
+    .await;
+
+    assert!(
+        matches!(fit, BootConnectionFit::LimitUnreadable(_)),
+        "{fit:?}"
+    );
+    let record = boot_connection_log("batch", &fit);
+    assert_eq!(record.level, BootLogLevel::Warning);
+    assert!(
+        record.message.starts_with(
+            "Worker profile 'batch': the server connection limit could not be read \
+             (reading the server connection limit failed: "
+        ),
+        "{}",
+        record.message
+    );
+    assert!(
+        record
+            .message
+            .ends_with("; the connections of this worker were not compared with it"),
+        "{}",
+        record.message
+    );
+}

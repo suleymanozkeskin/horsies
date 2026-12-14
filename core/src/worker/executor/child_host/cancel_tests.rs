@@ -1091,6 +1091,43 @@ fn a_shared_thread_cancel_before_the_body_keeps_the_body_from_starting() {
     assert_eq!(gate.begin_body(), BodyStart::CancelledBeforeBody);
 }
 
+/// A cancel already fired before a shared async body starts sends
+/// `cancel_fired`, ends `Cancelled(NotStarted)`, and never starts the body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log: log.clone() }));
+    let run_ref = RunRef {
+        dispatch: dispatch(6),
+        task_id,
+    };
+    let work = async_work(LONG_TIMEOUT_MS);
+    let frame = shared_run_frame(run_ref, begun_at, work);
+    let facts = super::seats::facts_of(&frame);
+    let signal = super::run_work::RunCancelSignal::new();
+    let _fired = signal.fire(CancelCause::Operator);
+    let watch = PollWatch::without_thread(Instant::now());
+
+    let (end, _started, after) = super::seats::async_seat_run(
+        &context,
+        &watch,
+        &frame,
+        &facts,
+        super::seats::AsyncSeatWork::Task {
+            timeout: TaskTimeoutMs::new(LONG_TIMEOUT_MS).expect("timeout"),
+            grace: CancelGraceMs::new(SHORT_GRACE_MS).expect("grace"),
+        },
+        signal,
+    )
+    .await;
+
+    assert_eq!(after, RunAfter::ServesOn);
+    assert_eq!(child.next().await, ChildFrame::CancelFired(run_ref));
+    assert_eq!(end, SeatEnd::Cancelled(CancelledBody::NotStarted));
+    assert_eq!(log.starts(), 0);
+}
+
 /// Host-held work past the grace after the deadline: `second_cancel`, each
 /// round asks the work to stop with the deadline cause, `run_stuck` names
 /// the work, and the run keeps its seat until the host ends the work; the

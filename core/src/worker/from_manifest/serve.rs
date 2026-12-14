@@ -1236,3 +1236,77 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
     )
     .await
 }
+
+#[cfg(test)]
+mod settlement_log_tests {
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use super::log_settlement;
+    use crate::core::task::ExecutionMode;
+    use crate::events::{RunTrace, SpanEndState};
+    use crate::telemetry::trace_carrier::StoredTraceId;
+    use crate::test_support::LogCapture;
+    use crate::worker::executor::slots::{
+        ClaimedTask, RetryFacts, Settlement, TaskOrigin, TerminalState, WrittenEnd,
+    };
+    use crate::worker::retry::read_stored_options;
+
+    #[test]
+    fn log_settlement_names_the_task_on_unwritten_ends_and_leaks_no_result() {
+        let now = Utc::now();
+        let task_id = Uuid::new_v4();
+        let task = ClaimedTask {
+            task_id,
+            tree_root: task_id,
+            operation_chain_root: task_id,
+            task_name: "sensitive_task".to_owned(),
+            queue_name: "default".to_owned(),
+            claimed_at: now,
+            claim_generation: 1,
+            begun_at: now,
+            retention_class_id: 1,
+            origin: 1,
+            execution: ExecutionMode::Isolated,
+            task_origin: TaskOrigin::Plain,
+            retry: RetryFacts {
+                retry_count: 0,
+                max_retries: 0,
+            },
+            options: read_stored_options(None),
+            trace: RunTrace::NoCarrier,
+            trace_id: StoredTraceId::NoTraceId,
+        };
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+
+        for silent in [
+            Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)),
+            Settlement::NotHeld,
+            Settlement::RecordedByCancel,
+        ] {
+            log_settlement(&task, silent);
+        }
+        assert!(capture.events().is_empty(), "{:?}", capture.events());
+
+        let unwritten = [
+            Settlement::LeftToRecovery,
+            Settlement::EndWriteSpanEnded(SpanEndState::RowUnchanged),
+            Settlement::EndBatcherClosed(SpanEndState::CommitUnknown),
+            Settlement::HeldEndsAtBound,
+            Settlement::WriteFailed,
+        ];
+        for settlement in unwritten {
+            log_settlement(&task, settlement);
+        }
+        let logged = capture.lines_starting(
+            tracing::Level::WARN,
+            "the end of the attempt was not written",
+        );
+        assert_eq!(logged.len(), 5, "{logged:?}");
+        let id_text = task_id.to_string();
+        for event in &logged {
+            assert_eq!(event.field("task_id"), Some(id_text.as_str()));
+        }
+    }
+}
