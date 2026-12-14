@@ -32,7 +32,7 @@ use crate::refusal::NameKind;
 use crate::refusal::RefusalKind;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
+use crate::client::SchedulerSettings;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -300,7 +300,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

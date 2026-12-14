@@ -22,6 +22,7 @@
 use std::time::Duration;
 
 use crate::client::defaults::CLIENT_DEFAULTS;
+use crate::core::config::worker_profile::ParentCpu;
 use crate::worker::executor::supervisor::spawner::ChildCommand;
 use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
 
@@ -156,6 +157,28 @@ pub enum ChildProcessStartSettings {
     Within(Duration),
 }
 
+/// Whether the worker process runs the scheduler (v9 `Scheduler`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerSettings {
+    /// The process runs no scheduler.
+    NoScheduler,
+    /// The process runs the scheduler: one tick, then one every
+    /// `check_interval` while no schedule is left due. The worker manifest
+    /// holds whole seconds, 1 to 60: a length with a part below a second,
+    /// or outside the range, is refused at the check
+    /// (`VALUE_OUT_OF_BOUND`), never rounded.
+    RunScheduler { check_interval: Duration },
+}
+
+impl SchedulerSettings {
+    /// v9 `Scheduler()`: the default check interval ([`CLIENT_DEFAULTS`]).
+    pub const fn with_defaults() -> SchedulerSettings {
+        SchedulerSettings::RunScheduler {
+            check_interval: CLIENT_DEFAULTS.scheduler.check_interval,
+        }
+    }
+}
+
 /// The most attempts and wake-ups of one queue claimed or running at once
 /// (v9 `Cap`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +251,12 @@ pub struct WorkerSettings {
     pub self_stop_after: Duration,
     pub liveness_margin: Duration,
     pub shutdown_wait_limit: Duration,
+    /// Where the parent process of the worker runs (v9 `parent_cpu`):
+    /// [`ParentCpu::Shared`] is the default; [`ParentCpu::OwnCore`] gives the
+    /// parent process a CPU core of its own on Linux. The worker start
+    /// refuses a platform or a CPU set that cannot carry it
+    /// (`WORKER_PLACEMENT_NOT_ON_LINUX` and the sibling codes).
+    pub parent_cpu: ParentCpu,
     /// Every queue of the definitions of the app.
     pub queues: Vec<QueueSettings>,
     pub launch: ChildLaunchSettings,
@@ -257,6 +286,7 @@ impl WorkerSettings {
             self_stop_after: defaults.self_stop_after,
             liveness_margin: defaults.liveness_margin,
             shutdown_wait_limit: defaults.shutdown_wait_limit,
+            parent_cpu: ParentCpu::Shared,
             queues,
             launch,
         }

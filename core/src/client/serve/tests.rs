@@ -95,7 +95,7 @@ pub(super) fn client_from(
         // The check builds the worker of the settings; this test gives the
         // manifest of the checked worker itself.
         worker: WorkerChoice::NoWorker,
-        scheduler: crate::worker_manifest::SchedulerChoice::NoScheduler,
+        scheduler: crate::client::SchedulerSettings::NoScheduler,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
             metrics: crate::client::MetricsPort::Off,

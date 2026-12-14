@@ -96,7 +96,7 @@ use crate::operations::ops::replay_test::{ReplayReport, ReplayTest};
 use crate::refusal::{Refusal, RegisteredName};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
+use crate::client::SchedulerSettings;
 
 /// The wake-up crash limit of a test runtime that does not set one: a test
 /// value, not a production default.
@@ -310,7 +310,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .unwrap_or_else(|_| panic!("no app database is a valid set")),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

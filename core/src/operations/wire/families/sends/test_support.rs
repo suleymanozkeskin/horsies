@@ -33,7 +33,7 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::SchedulerChoice;
+use crate::client::SchedulerSettings;
 
 /// A client of the family Rust on the database `url`, with the app databases
 /// `app_databases`, no worker and plain values.
@@ -54,7 +54,7 @@ pub(crate) fn client_with_faults(
         ),
         app_databases,
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
