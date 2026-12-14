@@ -29,6 +29,12 @@ pub(crate) mod codes;
 mod task_records;
 mod workflow_records;
 
+// The members of the requests of the reads and waits.
+pub use arguments::{
+    ChangeTokenWire, MaxWait, OutputPosition, PageArguments, PageCursorWire, PageSize,
+    ReceiverArguments, RetentionClassNumber, SentSignalArguments, StepAddress, StepDefinition,
+};
+
 #[cfg(test)]
 mod tests;
 
@@ -43,11 +49,6 @@ use crate::operations::wire::operation::{ReachedFrom, WireOperation};
 use crate::operations::NoWaitOperation;
 use crate::refusal::{CallField, RegisteredName, TaskRunId, WorkflowRunId};
 use crate::wire_request;
-
-use arguments::{
-    ChangeTokenWire, MaxWait, OutputPosition, PageArguments, SentSignalArguments, StepAddress,
-    StepDefinition,
-};
 
 impl From<ExpectedDefinition> for Option<RegisteredName> {
     fn from(expected: ExpectedDefinition) -> Self {

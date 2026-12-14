@@ -49,7 +49,7 @@ impl RerunWorkflowRun {
     /// Errors: the refusal that the call answers for a request that fails its
     /// boundary check (a reason outside its bounds, a command id that is not a
     /// client UUIDv7). Pure: it reads no database.
-    pub fn new(request: WorkflowRerunRequest) -> Result<Self, Refusal> {
+    pub(crate) fn new(request: WorkflowRerunRequest) -> Result<Self, Refusal> {
         let source_run = RunId::Workflow(WorkflowRunId::new(request.source.workflow_run_id));
         let refuse = |failure: Failure| {
             refusal_at_prepare(
@@ -65,7 +65,7 @@ impl RerunWorkflowRun {
     }
 
     /// The request.
-    pub fn request(&self) -> &WorkflowRerunRequest {
+    pub(crate) fn request(&self) -> &WorkflowRerunRequest {
         &self.request
     }
 }

@@ -3,10 +3,16 @@
 
 use super::*;
 
+/// A stored row that every build serves (`min_compatible_version` 1).
 fn stored(version: i64, checksum: u8) -> StoredMigration {
+    stored_with_minimum(version, checksum, 1)
+}
+
+fn stored_with_minimum(version: i64, checksum: u8, minimum: i64) -> StoredMigration {
     StoredMigration {
         version,
         checksum: vec![checksum],
+        min_compatible_version: minimum,
     }
 }
 
@@ -14,6 +20,7 @@ fn shipped(version: i64, checksum: u8) -> ShippedMigration {
     ShippedMigration {
         version,
         checksum: vec![checksum],
+        min_compatible_version: 1,
     }
 }
 
@@ -46,14 +53,79 @@ fn a_stored_prefix_of_the_shipped_chain_is_older() {
 }
 
 #[test]
-fn a_stored_version_above_the_newest_shipped_version_is_newer() {
+fn a_newer_row_that_raises_the_minimum_above_the_build_refuses_the_build() {
     let state = classify_chain(
-        &[stored(1, 10), stored(2, 20), stored(3, 30)],
+        &[stored(1, 10), stored(2, 20), stored_with_minimum(3, 30, 3)],
         &two_versions(),
     );
     assert_eq!(
         state,
-        ChainState::Refused(ChainRefusal::Newer { stored: 3, own: 2 })
+        ChainState::Refused(ChainRefusal::Newer {
+            stored: 3,
+            own: 2,
+            minimum: 3,
+        })
+    );
+}
+
+#[test]
+fn a_newer_row_that_keeps_the_minimum_at_the_build_admits_the_build() {
+    let state = classify_chain(
+        &[stored(1, 10), stored(2, 20), stored_with_minimum(3, 30, 2)],
+        &two_versions(),
+    );
+    assert_eq!(state, ChainState::CompatibleNewer { stored: 3 });
+}
+
+#[test]
+fn every_newer_row_must_admit_the_build_and_the_refusal_names_the_highest_minimum() {
+    let rows = |second_minimum| {
+        vec![
+            stored(1, 10),
+            stored(2, 20),
+            stored_with_minimum(3, 30, 1),
+            stored_with_minimum(4, 40, second_minimum),
+        ]
+    };
+    assert_eq!(
+        classify_chain(&rows(2), &two_versions()),
+        ChainState::CompatibleNewer { stored: 4 }
+    );
+    assert_eq!(
+        classify_chain(&rows(4), &two_versions()),
+        ChainState::Refused(ChainRefusal::Newer {
+            stored: 4,
+            own: 2,
+            minimum: 4,
+        })
+    );
+}
+
+#[test]
+fn newer_rows_do_not_hide_an_edited_row_of_the_shared_prefix() {
+    let state = classify_chain(
+        &[stored(1, 11), stored(2, 20), stored_with_minimum(3, 30, 1)],
+        &two_versions(),
+    );
+    assert!(matches!(
+        state,
+        ChainState::Refused(ChainRefusal::Edited { version: 1, .. })
+    ));
+}
+
+#[test]
+fn newer_rows_above_a_prefix_that_misses_a_shipped_version_are_not_the_chain_of_the_build() {
+    let state = classify_chain(
+        &[stored(1, 10), stored_with_minimum(3, 30, 1)],
+        &two_versions(),
+    );
+    assert_eq!(
+        state,
+        ChainState::Refused(ChainRefusal::NotOwnChain {
+            content: SchemaContent::OtherVersions {
+                versions: vec![1, 3]
+            }
+        })
     );
 }
 

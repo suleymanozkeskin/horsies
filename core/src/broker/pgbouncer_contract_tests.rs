@@ -204,9 +204,11 @@ fn sized(mut config: PostgresConfig) -> PostgresConfig {
 
 /// The connect of a worker with `config`, as the worker builder calls it.
 async fn connect_worker(config: &PostgresConfig) -> Result<ProcessConnection, ProcessConnectError> {
-    let inputs =
-        crate::client::ConnectInputs::parse(config.clone(), crate::broker::PoolProfile::Worker)
-            .expect("the settings of the contract test parse");
+    let inputs = crate::client::ConnectInputs::parse_config(
+        config.clone(),
+        crate::broker::PoolProfile::Worker,
+    )
+    .expect("the settings of the contract test parse");
     connect_process(
         &inputs,
         ClientFamily::Rust,

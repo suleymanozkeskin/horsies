@@ -36,6 +36,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
+use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::PoolSettingsError;
 use crate::core::PostgresConfig;
 use crate::db::{
@@ -47,8 +48,8 @@ use crate::process_exit::ProcessExit;
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
     compute_seat_occupant_lease, write_worker_beat, BeatOutcome, EndPathStop, EndPathStopSeen,
-    LivenessState, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
-    SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+    LivenessState, SchemaStop, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
+    SCHEMA_STOPPED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
@@ -179,6 +180,11 @@ pub enum SelfStopReason {
     /// The end path asked for the stop: an attempt end that the worker
     /// cannot keep, or cannot write within its self-stop bound.
     EndPath(EndPathStop),
+    /// A beat read a schema chain whose highest `min_compatible_version` is
+    /// above the schema version of this build. The watchdog does not call
+    /// the self-stop hook for this reason: it raises the schema stop token
+    /// of the liveness state, and `serve` ends with the schema refusal.
+    SchemaMinimumAboveBuild(SchemaStop),
 }
 
 impl SelfStopReason {
@@ -191,6 +197,7 @@ impl SelfStopReason {
             | Self::DeclaredDead { .. }
             | Self::BeatWriterDied
             | Self::EndPath(_) => SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+            Self::SchemaMinimumAboveBuild(_) => SCHEMA_STOPPED_EXIT_CODE,
         }
     }
 }
@@ -229,6 +236,7 @@ impl std::fmt::Display for SelfStopReason {
                 formatter.write_str("dedicated worker beat writer thread exited unexpectedly")
             }
             Self::EndPath(cause) => write!(formatter, "{cause}"),
+            Self::SchemaMinimumAboveBuild(stop) => write!(formatter, "{stop}"),
         }
     }
 }
@@ -516,6 +524,7 @@ impl WorkerBeatRuntime {
                     cancel: writer_cancel_clone,
                     wake_now: writer_wake_clone,
                     watchdog_tx: writer_watchdog_tx,
+                    own_schema_version: expected_schema_version(),
                 }));
             }))?;
 
@@ -620,6 +629,9 @@ struct BeatWriterArgs {
     cancel: CancellationToken,
     wake_now: Arc<Notify>,
     watchdog_tx: SyncSender<WatchdogSignal>,
+    /// The schema version of this build: a beat that reads a minimum above
+    /// it stops the worker.
+    own_schema_version: i64,
 }
 
 async fn run_beat_writer_loop(args: BeatWriterArgs) {
@@ -650,7 +662,13 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
         };
 
         let wait_duration = match outcome {
-            Ok(BeatOutcome::Alive { drain_requested_at }) => {
+            Ok(BeatOutcome::Alive {
+                drain_requested_at,
+                schema,
+            }) => {
+                if let Some(stop) = SchemaStop::of_read(schema, args.own_schema_version) {
+                    return stop_for_schema(&args, stop).await;
+                }
                 args.liveness.record_committed_beat(beat_sent_at);
                 if consecutive_failures > 0 {
                     // A beat committed after a failed one: liveness was
@@ -724,6 +742,25 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
     }
 }
 
+/// The schema stop of the beat writer: the claim gate closes, the watchdog
+/// is told, and the writer waits until it is cancelled, as after a death
+/// declaration. The beat that read the stop is not noted as a committed
+/// beat: the worker serves no more.
+async fn stop_for_schema(args: &BeatWriterArgs, stop: SchemaStop) {
+    tracing::error!(
+        worker_id = args.worker_id,
+        newest_version = stop.newest_version,
+        minimum_compatible = stop.minimum_compatible,
+        own_version = stop.own_version,
+        "worker {} stops: {stop}",
+        args.worker_id,
+    );
+    args.liveness.request_schema_stop(stop);
+    args.leases_open.store(false, Ordering::Release);
+    let _ = args.watchdog_tx.try_send(WatchdogSignal::CheckNow);
+    args.cancel.cancelled().await;
+}
+
 struct WatchdogArgs {
     worker_id: i32,
     timing: WorkerLivenessTiming,
@@ -762,7 +799,19 @@ fn run_watchdog_loop(mut args: WatchdogArgs) {
                 .child_kill_hook
                 .kill_held_children(&reason, args.timing.child_kill_wait);
 
-            // 3. Invoke self-stop hook (in production: ProcessExit::end(5 | 82)).
+            // 3. A schema stop ends `serve` with the schema refusal; any other
+            // reason invokes the self-stop hook (in production:
+            // ProcessExit::end(5 | 82)).
+            if let SelfStopReason::SchemaMinimumAboveBuild(_) = &reason {
+                tracing::error!(
+                    worker_id = args.worker_id,
+                    ?child_kill_outcome,
+                    "the held children were killed for a schema stop; serve ends with the \
+                     schema refusal",
+                );
+                args.liveness.raise_schema_stop();
+                return;
+            }
             let exit_code = reason.exit_code();
             let trigger = SelfStopTrigger {
                 reason,
@@ -802,7 +851,16 @@ fn evaluate_watchdog_tick(
         ));
     }
 
-    // Priority 2: the end path asked for the stop (exit 5).
+    // Priority 2: a beat read a schema chain that this build is too old for.
+    if let Some(stop) = args.liveness.schema_stop() {
+        return Some((
+            SelfStopReason::SchemaMinimumAboveBuild(stop),
+            now,
+            monotonic_elapsed,
+        ));
+    }
+
+    // Priority 3: the end path asked for the stop (exit 5).
     match args.liveness.end_path_stop() {
         EndPathStopSeen::Requested(cause) => {
             return Some((SelfStopReason::EndPath(cause), now, monotonic_elapsed));

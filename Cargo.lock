@@ -734,6 +734,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "horsies-outside-client"
+version = "0.0.0"
+dependencies = [
+ "horsies-core",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "horsies-standard-programs"
 version = "0.9.0"
 dependencies = [

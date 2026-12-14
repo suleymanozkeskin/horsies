@@ -431,11 +431,12 @@ pub(super) async fn outbox_ids(world: &RelayWorld) -> Vec<Uuid> {
 }
 
 async fn recovery_turn(world: &RelayWorld) -> ReaperPassReport {
-    world
+    let report = world
         .worker
-        .run_recovery_turn(Instant::now())
-        .await
-        .expect("recovery turn")
+        .run_recovery_turn(Instant::now(), &CancellationToken::new())
+        .await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    report
 }
 
 /// One relay pass over each app database, as each relay runs at a wake.

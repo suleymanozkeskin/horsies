@@ -355,6 +355,18 @@ pub enum RelayError {
     Outbox(#[from] OutboxError),
 }
 
+impl RelayError {
+    /// Whether the pass failed because its pool is closed. Pure.
+    pub fn pool_is_closed(&self) -> bool {
+        match self {
+            Self::Broker(error) | Self::Outbox(OutboxError::Broker(error)) => {
+                error.pool_is_closed()
+            }
+            Self::Outbox(_) => false,
+        }
+    }
+}
+
 /// How the relay treats a task command (send, rerun, send batch) that did
 /// not apply.
 enum RelayApplyDisposition {

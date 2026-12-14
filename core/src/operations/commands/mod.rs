@@ -15,6 +15,18 @@
 )]
 
 pub mod limits;
+
+// The members of the requests and answers of the schedule commands and the
+// cancel of a task run.
+pub use crate::broker::schedules::{
+    FireCursorEntry, FireIssuer, FiredRun, FiredRunState, ScheduleDeadline,
+    ScheduleDeadlineRefused, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFireTime,
+    ScheduleFireTimeRefused, ScheduleFiresCursor, ScheduleFiresPage, ScheduleFiresPageRequest,
+    ScheduleFiringState, ScheduleOwner, ScheduleRefusalCause, ScheduleTarget,
+};
+pub use crate::broker::task_run_cancel::CancelScope;
+// The failure of the mint of a command id.
+pub use crate::core::history::identity::uuid7::Uuid7Error;
 #[cfg(test)]
 mod limits_tests;
 pub mod lost;

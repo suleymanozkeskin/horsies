@@ -8,6 +8,7 @@ members = [
     "clients/rust/tests/surface",
     "clients/rust/tests/programs",
     "clients/rust/tests/acme-billing",
+    "core/tests/outside-client",
 ]
 # Unported crates remain on disk and are re-included per phase as they port to 0.9.0:
 # - Rust client & tests: deferred to client phase

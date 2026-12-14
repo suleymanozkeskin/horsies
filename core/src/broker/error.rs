@@ -238,6 +238,12 @@ pub enum BrokerError {
 }
 
 impl BrokerError {
+    /// Whether this error is a statement that was not sent because its pool
+    /// is closed. Pure.
+    pub fn pool_is_closed(&self) -> bool {
+        matches!(self, Self::Statement(failure) if failure.pool_is_closed())
+    }
+
     /// Whether this error is PostgreSQL's nonblocking lock refusal.
     pub fn is_lock_not_available(&self) -> bool {
         match self {

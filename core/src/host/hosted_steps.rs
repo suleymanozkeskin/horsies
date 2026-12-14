@@ -112,8 +112,13 @@ pub(crate) async fn run_hosted_inline_step(
 ) -> Result<DurableStepOutcome, DurableBodyError> {
     let hosted = services.hosted(&step.task_name)?;
     let task = match hosted.code.tasks().get(&step.task_name) {
-        Ok(task) => task.clone(),
-        Err(refused) => return Err(missing_body(&step.task_name, &refused.to_string())),
+        Some(task) => task.clone(),
+        None => {
+            return Err(missing_body(
+                &step.task_name,
+                "no body is registered under the task name",
+            ))
+        }
     };
     let connected = Arc::new(Connected::new(
         ConnectedScope::WakeUpChild {

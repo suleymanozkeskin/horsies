@@ -2,7 +2,8 @@
 //!
 //! The coordinator of a worker owns one [`ReaperPassMemory`] for its life. It
 //! holds the two things that a pass cannot read from the database: the
-//! observations of the death tracker, and the instant of the last purge pass.
+//! observations of the death tracker, the instant of the last purge pass, and
+//! the failures in a row of each step.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,6 +16,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::worker::recovery::failure_log::FailureStreaks;
 use crate::worker::recovery::owner_gone::OwnerDeathTracker;
 
 /// When the purge step ran last, on the monotonic clock of the worker.
@@ -44,6 +46,8 @@ pub struct ReaperPassMemory {
     pub death_tracker: OwnerDeathTracker,
     /// When the purge step ran last.
     pub purge_cadence: PurgeCadence,
+    /// The failures in a row of each step, for the log cadence.
+    pub failure_streaks: FailureStreaks,
 }
 
 impl ReaperPassMemory {
@@ -54,6 +58,7 @@ impl ReaperPassMemory {
         Self {
             death_tracker: OwnerDeathTracker::new(death_span),
             purge_cadence: PurgeCadence::NeverRan,
+            failure_streaks: FailureStreaks::default(),
         }
     }
 

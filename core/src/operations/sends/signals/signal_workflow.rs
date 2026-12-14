@@ -49,7 +49,7 @@ impl SignalWorkflow {
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse
     /// (`InvalidCall`), or whose text form does not fit its cap.
-    pub fn prepare(request: SignalSendRequest) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(request: SignalSendRequest) -> Result<Self, Refusal> {
         let target = WorkflowRunLocation {
             workflow_run_id: request.target.workflow_run_id,
             retention_class_id: request.target.retention_class_id,
@@ -82,7 +82,7 @@ impl SignalWorkflow {
     ///
     /// Errors: the invalid-call refusal for a signal whose repair text is over
     /// its size bound.
-    pub fn of_prepared(prepared: PreparedSignal) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(prepared: PreparedSignal) -> Result<Self, Refusal> {
         let target = SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
             prepared.target().workflow_run_id,
         )));
@@ -96,7 +96,7 @@ impl SignalWorkflow {
     }
 
     /// The prepared signal.
-    pub fn prepared(&self) -> &PreparedSignal {
+    pub(crate) fn prepared(&self) -> &PreparedSignal {
         &self.prepared
     }
 

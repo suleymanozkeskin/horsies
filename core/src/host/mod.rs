@@ -60,3 +60,105 @@ pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
 };
+
+// The task bodies of an app: the registry that `AppCode` holds, the two body
+// traits that a client implements, and what a body answers.
+pub use crate::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
+pub use crate::core::task::fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
+};
+pub use crate::core::task::{
+    BuiltInTaskCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord, OperationalCode,
+    OutcomeCode, ResultBlocks, ResultOverBound, RetrievalCode, StoredErrorRefused, TaskError,
+    TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
+};
+
+// How an app stores its values (`AppCode` and the client config hold it).
+pub use crate::worker::from_manifest::AppCodec;
+
+// The child entries: the program of a worker child checks child mode first
+// and serves the worker with the app's code.
+pub use crate::worker::executor::child_host::{
+    child_command, child_mode, current_run, run_cancel_signal, run_cancel_state, run_child_host,
+    run_fencing_token, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope,
+    BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError, ChildHookFailure, ChildHostExit,
+    ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts, ChildStartFuture, ChildStartHook,
+    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, EventHandlerRefused,
+    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreRead, HostCoreState,
+    HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork, HostWorkRefused,
+    NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused,
+    RunSignalRefused, RunSpawnRefused, RunWorkflow, WorkStopCause, WorkflowNodeIndex,
+    CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
+};
+pub use crate::worker::executor::child_host::{
+    EndPathEntry, EndPathStep, LoopSpanDefect, NegativeWorkflowNodeIndex,
+};
+pub use crate::worker::executor::supervisor::ChildCommand;
+// The fencing token of an attempt (`run_fencing_token`) and the failure of a
+// child workflow that a task error carries.
+pub use crate::core::task::{FencingToken, FencingTokenRefused, SubWorkflowFailure};
+
+// The version of a workflow in the code registry.
+pub use crate::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
+
+// What a durable body answers, and the requests and answers of the methods of
+// its context.
+pub use crate::workflow_engine::durable::database_step::DatabaseStepTx;
+pub use crate::workflow_engine::durable::recorded_calls::{
+    DurableSignalOrStartRequest, KeptUntil, RecordedEndRequest, RecordedLimit, RecordedRead,
+    RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat, RecordedReply, RecordedRunRefusal,
+    RecordedSend, RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
+    RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    ReplayedRunState,
+};
+pub use crate::workflow_engine::durable::waits::{
+    ChangeAnswer, ChangeOfMember, ReceivedSignal, SignalArrival, WaitAllAnswer,
+    WaitAllMemberAnswer, WaitFirstAnswer, WaitMember, WaitUntil,
+};
+pub use crate::workflow_engine::durable::{
+    CodedArgument, DatabaseStepBodyError, DurableBodyError, DurableBodyResult, DurableChildRequest,
+    DurableHandle, DurableSleepRequest, DurableStepOutcome, DurableSuspendReason,
+    DurableSuspendSignal, DurableTaskRequest, InlineAttemptFacts, InlineStepBodyError,
+    InvalidDurableCall, MoveDifference, NewSegmentError, RecordBegun, RecordComputed, RecordSlot,
+    StepHandleArgument, WorkflowRunOrigin,
+};
+
+// The nodes of a graph that a builder gives.
+pub use crate::workflow_engine::graph_runtime::{
+    ChildAtParentEnd, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeKind,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
+    GraphTimerTarget,
+};
+
+// The requests and answers of the calls of a durable context that send,
+// start, signal, command, wait and read, the configs of its hosted steps,
+// and the detail of a quarantine of its run.
+pub use crate::broker::workflow_reads::WorkflowAbsenceReason;
+pub use crate::core::history::enqueue::{TaskSendItem, TaskSendTrace};
+pub use crate::core::task::error::{
+    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
+};
+pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
+pub use crate::workflow_engine::args_merge::NodeInputBinding;
+pub use crate::workflow_engine::change_waiters::{
+    ChangeMemberRefusal, ObservedFact, SeenToken, TaskEndOutcome, TaskRunFact, TaskRunLocation,
+    WatchedFact, WorkflowRunFact,
+};
+pub use crate::workflow_engine::durable::{
+    DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,
+    InlineStepConfig,
+};
+pub use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+pub use crate::workflow_engine::lifecycle::{
+    CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
+};
+pub use crate::workflow_engine::quarantine::{
+    CodePlace, DetailProblem, DetailTarget, DetailText, NextCall, QuarantineDetail,
+    QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss, UnreadableRecord,
+};
+pub use crate::workflow_engine::signals::{
+    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, SignalDedup,
+    SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal, SignalRefusal,
+    SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge,
+};
+pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};

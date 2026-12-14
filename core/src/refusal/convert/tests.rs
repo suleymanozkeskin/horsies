@@ -40,11 +40,14 @@ use crate::operations::{
     CallName, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
 };
 use crate::process_runtime::{OsErrorCode, ProcessRuntimeRefusal};
+use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::convert::database::database_failure;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    HorsiesDefect, RefusalKind, RunId, StoredWhat, TaskRunId, UnclassifiedSqlState,
+    HorsiesDefect, RefusalKind, RunId, SchemaVersionFacts, StoredWhat, TaskRunId,
+    UnclassifiedSqlState,
 };
+use crate::worker::liveness::SchemaStop;
 use crate::SendPart;
 
 fn record() -> LostCallRecord {
@@ -513,7 +516,11 @@ fn broker_cases_of_the_database() -> Vec<BrokerCase> {
             deploy(DeployCode::DatabaseOfOtherClientFamily),
         ),
         (
-            BrokerError::SchemaRefused(crate::SchemaRefusal::SchemaNewer { stored: 2, own: 1 }),
+            BrokerError::SchemaRefused(crate::SchemaRefusal::SchemaNewer {
+                stored: 2,
+                own: 1,
+                minimum: 2,
+            }),
             deploy(DeployCode::DatabaseSchemaNewerThanClient),
         ),
         (
@@ -676,7 +683,11 @@ fn connect_cases_of_the_database() -> Vec<ConnectCase> {
             deploy(DeployCode::DatabaseSchemaOlderThanClient),
         ),
         (
-            ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+            ProcessConnectError::SchemaNewer {
+                stored: 3,
+                own: 2,
+                minimum: 3,
+            },
             deploy(DeployCode::DatabaseSchemaNewerThanClient),
         ),
         (
@@ -716,6 +727,92 @@ fn connect_cases_of_the_database() -> Vec<ConnectCase> {
             deploy(DeployCode::DatabaseSchemaObjectMissing),
         ),
     ]
+}
+
+/// The numbers of the schema versions of a failure, or the panic of a
+/// failure that is not a refusal.
+fn schema_versions_of(failure: &Failure) -> SchemaVersionFacts {
+    match failure {
+        Failure::Refused { detail, .. } => detail.schema_versions(),
+        Failure::Defect(defect) => panic!("expected a refusal, met {defect:?}"),
+    }
+}
+
+#[test]
+fn a_schema_refusal_of_the_connect_carries_the_found_and_the_client_versions_as_numbers() {
+    let newer = ProcessConnectError::SchemaNewer {
+        stored: 7,
+        own: 3,
+        minimum: 5,
+    }
+    .failure(&write_site());
+    assert_eq!(
+        schema_versions_of(&newer),
+        SchemaVersionFacts::Newer {
+            found: 7,
+            client: 3,
+            minimum_compatible: 5,
+        }
+    );
+    let older = ProcessConnectError::SchemaOlder { stored: 1, own: 4 }.failure(&write_site());
+    assert_eq!(
+        schema_versions_of(&older),
+        SchemaVersionFacts::Older {
+            found: 1,
+            client: 4,
+        }
+    );
+    let install = BrokerError::SchemaRefused(crate::SchemaRefusal::SchemaNewer {
+        stored: 9,
+        own: 2,
+        minimum: 8,
+    })
+    .failure(&write_site());
+    assert_eq!(
+        schema_versions_of(&install),
+        SchemaVersionFacts::Newer {
+            found: 9,
+            client: 2,
+            minimum_compatible: 8,
+        }
+    );
+    let not_a_version = ProcessConnectError::SchemaEdited { version: 1 }.failure(&write_site());
+    assert_eq!(
+        schema_versions_of(&not_a_version),
+        SchemaVersionFacts::NotStated
+    );
+}
+
+#[test]
+fn the_failure_of_a_schema_stop_is_the_newer_than_client_refusal_with_its_versions() {
+    let stop = SchemaStop {
+        newest_version: 6,
+        own_version: 2,
+        minimum_compatible: 4,
+    };
+    let failure = schema_stop_failure(&stop);
+    assert_eq!(
+        kind_of(&failure),
+        &RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient)
+    );
+    assert_eq!(
+        schema_versions_of(&failure),
+        SchemaVersionFacts::Newer {
+            found: 6,
+            client: 2,
+            minimum_compatible: 4,
+        }
+    );
+    match failure {
+        Failure::Refused { detail, .. } => assert!(
+            detail
+                .as_str()
+                .contains("serves builds of schema version 4 and newer"),
+            "{}",
+            detail.as_str()
+        ),
+        Failure::Defect(defect) => panic!("expected a refusal, met {defect:?}"),
+    }
 }
 
 #[test]

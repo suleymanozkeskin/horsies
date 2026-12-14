@@ -79,7 +79,7 @@ impl SignalWorkflowInCaller {
     /// connection. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub fn on_horsies(
+    pub(crate) fn on_horsies(
         request: SignalSendRequest,
         knowledge: SignalTargetKnowledge,
         app_database: AppDatabaseName,
@@ -94,7 +94,7 @@ impl SignalWorkflowInCaller {
     /// `outbox`. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub fn on_outbox(
+    pub(crate) fn on_outbox(
         request: SignalSendRequest,
         knowledge: SignalTargetKnowledge,
         outbox: AppOutbox,

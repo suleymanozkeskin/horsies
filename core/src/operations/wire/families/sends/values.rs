@@ -20,9 +20,9 @@ use uuid::Uuid;
 use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, RETENTION_PERIOD_MAXIMUM};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
-use crate::core::history::enqueue::{DeclaredRunLimit, TaskSendDeadline, TaskSendDue};
+pub use crate::core::history::enqueue::{DeclaredRunLimit, TaskSendDeadline, TaskSendDue};
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
-use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
+pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Int, RawBytes, Span, Text, UserJson};
 use crate::operations::wire::shape::{
@@ -30,7 +30,7 @@ use crate::operations::wire::shape::{
 };
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
-use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
 /// The member that names the variant of a tagged union.
 pub(crate) const TAG: &str = "kind";

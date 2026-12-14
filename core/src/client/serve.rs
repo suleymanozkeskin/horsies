@@ -24,6 +24,7 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_exit::ProcessExit;
+use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
     RefusalCode, RefusalKind, RefusalOf, SubjectTarget,
@@ -70,15 +71,18 @@ fn stop_cause_of(stop: &CancellationToken) -> WorkerStopCause {
     }
 }
 
-/// The answer of a run that ended without a start refusal. A service loop
-/// that died while the worker served is a defect: the worker stopped, and the
-/// process supervisor restarts the process.
-fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> ServeStopped {
+/// The answer of a run that ended without a start refusal. A worker that
+/// stopped for a schema stop answers the schema refusal
+/// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with its versions as numbers). A
+/// service loop that died while the worker served is a defect: the worker
+/// stopped, and the process supervisor restarts the process.
+fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeStopped, Refusal> {
     match end {
-        WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_) => ServeStopped {
+        WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_) => Ok(ServeStopped {
             cause: stop_cause_of(stop),
             stopped_at: Utc::now(),
-        },
+        }),
+        WorkerRunEnd::SchemaStopped { stop, .. } => Err(serve_refusal(schema_stop_failure(&stop))),
         WorkerRunEnd::ServiceLoopDied { death, .. } => {
             tracing::error!(
                 service = death.service.name(),
@@ -119,7 +123,10 @@ impl ClientCore {
     /// the worker runs. Serving twice on one client runs the second worker with
     /// the manifest as configured.
     ///
-    /// Answers: [`ServeStopped`] when the worker stopped gracefully. After a
+    /// Answers: [`ServeStopped`] when the worker stopped gracefully. A worker
+    /// whose build is older than the oldest version that the database serves
+    /// (a breaking migration applied while it ran) stops at once with no
+    /// drain, and answers `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. After a
     /// refusal at or past the registration, the worker row stays registered
     /// with no beat: a peer's reaper declares it dead.
     ///
@@ -155,7 +162,7 @@ impl ClientCore {
             loop_fault: Default::default(),
         };
         match run_worker(start, stop.clone()).await {
-            Ok(end) => Ok(stopped_answer(end, &stop)),
+            Ok(end) => stopped_answer(end, &stop),
             Err(refused) => Err(serve_refusal(refused.failure(&SERVE_SITE))),
         }
     }

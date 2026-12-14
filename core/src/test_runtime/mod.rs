@@ -304,7 +304,9 @@ pub struct TestRuntime {
 /// scheduler and no app database.
 fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
     ClientConfigData {
-        database: PostgresConfig::from_database_url(url),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(url),
+        ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .unwrap_or_else(|_| panic!("no app database is a valid set")),
         worker: WorkerChoice::NoWorker,

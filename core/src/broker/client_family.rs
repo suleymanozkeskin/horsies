@@ -196,7 +196,8 @@ static WAIT_FOR_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
 /// ([`CATALOG_ROW_LIMIT`]).
 static READ_CHAIN_FOR_ADMISSION: TypedStatement = TypedStatement::new(
     "read_chain_for_admission",
-    "SELECT version, checksum FROM horsies.horsies_migrations ORDER BY version ASC LIMIT $1",
+    "SELECT version, checksum, min_compatible_version FROM horsies.horsies_migrations \
+     ORDER BY version ASC LIMIT $1",
     &[ParameterType::Int8],
 );
 
@@ -325,7 +326,7 @@ fn admit_chain(chain: ChainRead, shipped: &ShippedChain) -> Result<(), FamilyChe
             content: SchemaContent::NoChainTable,
         })),
         ChainRead::Rows(rows) => match classify_chain(&rows, shipped) {
-            ChainState::Current => Ok(()),
+            ChainState::Current | ChainState::CompatibleNewer { .. } => Ok(()),
             ChainState::Refused(refusal) => Err(FamilyCheckError::ChainRefused(refusal)),
         },
     }
@@ -437,7 +438,13 @@ async fn read_chain_in(
     for row in &rows {
         let version: i64 = column(row, statement, "version").map_err(undecodable)?;
         let checksum: Vec<u8> = column(row, statement, "checksum").map_err(undecodable)?;
-        chain.push(StoredMigration { version, checksum });
+        let min_compatible_version: i64 =
+            column(row, statement, "min_compatible_version").map_err(undecodable)?;
+        chain.push(StoredMigration {
+            version,
+            checksum,
+            min_compatible_version,
+        });
     }
     Ok(chain)
 }

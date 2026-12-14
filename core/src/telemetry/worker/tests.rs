@@ -633,14 +633,11 @@ fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
 }
 
 #[test]
-fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_part() {
-    use crate::broker::error::BrokerError;
+fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_counts_once() {
     use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
     use crate::broker::paused_queue_timers::PausedQueueTimerReport;
     use crate::broker::run_limits::ArrivalPassReport;
-    use crate::core::history::errors::HistoryError;
-    use crate::worker::recovery::{OperationalSweepReport, ReaperPassError};
-    use crate::worker::relay::RelayError;
+    use crate::worker::recovery::{OperationalSweepReport, RecoveryStep, RecoveryStepFailure};
     let watched = WatchedTelemetry::new();
     let report = ReaperPassReport {
         declared_dead: Vec::new(),
@@ -676,30 +673,23 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
         relay: None,
         change_waiter_pass: None,
         purge: None,
+        failures: [
+            RecoveryStep::LeaseExpiry,
+            RecoveryStep::PartitionDrop,
+            RecoveryStep::Purge,
+            RecoveryStep::Relay,
+        ]
+        .map(|step| RecoveryStepFailure {
+            step,
+            cause: "x".to_owned(),
+        })
+        .to_vec(),
+        succeeded: Vec::new(),
+        end: Default::default(),
     };
 
     watched.telemetry.reaper_pass(&report);
     WorkerTelemetry::Off.reaper_pass(&report);
-    watched
-        .telemetry
-        .reaper_pass_failed(&ReaperPassError::Broker(BrokerError::InvalidStatus(
-            "x".to_owned(),
-        )));
-    watched
-        .telemetry
-        .reaper_pass_failed(&ReaperPassError::Relay(RelayError::Broker(
-            BrokerError::InvalidStatus("y".to_owned()),
-        )));
-    watched
-        .telemetry
-        .reaper_pass_failed(&ReaperPassError::PartitionMaintenance(
-            HistoryError::Contract("maintenance".to_owned()),
-        ));
-    watched
-        .telemetry
-        .reaper_pass_failed(&ReaperPassError::Purge(HistoryError::Contract(
-            "purge".to_owned(),
-        )));
 
     assert_eq!(
         counter_of(&watched, MetricId::RecoveryRows),
@@ -723,11 +713,48 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_a_failure_counts_its_p
     assert_eq!(
         counter_of(&watched, MetricId::RecoveryPassFailures),
         vec![
-            (texts(&["database_steps"]), 1),
-            (texts(&["partition_maintenance"]), 1),
+            (texts(&["lease_expiry"]), 1),
+            (texts(&["partition_drop"]), 1),
             (texts(&["purge"]), 1),
             (texts(&["relay"]), 1),
         ]
+    );
+}
+
+/// Each of the 17 steps counts under `horsies.recovery.pass.failures` with
+/// the label of its own name, once for each pass in which it failed.
+#[test]
+fn each_failed_step_counts_under_the_label_of_its_name() {
+    use crate::worker::recovery::{ReaperPassReport, RecoveryStep, RecoveryStepFailure};
+    let watched = WatchedTelemetry::new();
+    for step in RecoveryStep::ALL {
+        watched.telemetry.reaper_pass(&ReaperPassReport {
+            failures: vec![RecoveryStepFailure {
+                step,
+                cause: "x".to_owned(),
+            }],
+            ..ReaperPassReport::default()
+        });
+    }
+    watched.telemetry.reaper_pass(&ReaperPassReport {
+        failures: vec![RecoveryStepFailure {
+            step: RecoveryStep::Purge,
+            cause: "x".to_owned(),
+        }],
+        ..ReaperPassReport::default()
+    });
+
+    let mut expected: Vec<(Vec<String>, u64)> = RecoveryStep::ALL
+        .iter()
+        .map(|step| {
+            let count = if *step == RecoveryStep::Purge { 2 } else { 1 };
+            (texts(&[step.name()]), count)
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(
+        counter_of(&watched, MetricId::RecoveryPassFailures),
+        expected
     );
 }
 

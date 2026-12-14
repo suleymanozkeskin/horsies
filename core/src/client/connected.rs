@@ -17,12 +17,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::connect::ProcessConnection;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::migrations::expected_schema_version;
 use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::{OpenPools, PoolSettingsError};
 use crate::broker::process_listener::ProcessListener;
 use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
 use crate::refusal::NameKind;
+
+mod schema_watch;
+use crate::worker::liveness::SchemaStop;
+use schema_watch::SchemaWatch;
+pub(crate) use schema_watch::SCHEMA_CHECK_INTERVAL;
 
 /// The id that the registry gave to a registered name. A registry row is never
 /// deleted, so an id never goes stale.
@@ -141,6 +147,7 @@ pub struct Connected {
     names: RegisteredNameCache,
     calls: CancellationToken,
     sequencer_watch: Arc<FeedSequencerWatch>,
+    schema_watch: SchemaWatch,
 }
 
 impl Connected {
@@ -158,6 +165,45 @@ impl Connected {
             names: RegisteredNameCache::with_capacity(name_capacity),
             calls: CancellationToken::new(),
             sequencer_watch: Arc::new(FeedSequencerWatch::new()),
+            schema_watch: SchemaWatch::admitted_at(
+                expected_schema_version(),
+                std::time::Instant::now(),
+            ),
+        }
+    }
+
+    /// Moves the last read of the schema chain `by` into the past (a test of
+    /// the interval needs no wait).
+    #[cfg(test)]
+    pub(crate) fn age_schema_check(&self, by: std::time::Duration) {
+        self.schema_watch.aged_by(by);
+    }
+
+    /// Checks that the schema chain of the database still admits this build
+    /// ([`schema_watch`]): at most one read per [`SCHEMA_CHECK_INTERVAL`], on
+    /// a connection of the client's own pool, never in a caller's
+    /// transaction. Only a client scope is checked; the pools of a worker
+    /// are checked by its beats.
+    ///
+    /// Errors: the [`SchemaStop`] of a definitive read that shows a minimum
+    /// above this build, latched for every later call. Closed pools and
+    /// failed reads are not errors here: the call meets them on its own
+    /// statements.
+    pub(crate) async fn check_schema(&self) -> Result<(), SchemaStop> {
+        match &self.scope {
+            ConnectedScope::Client(connection) => match connection.core().pools() {
+                Ok(open) => {
+                    self.schema_watch
+                        .check(
+                            open.main(),
+                            connection.statement_log(),
+                            std::time::Instant::now(),
+                        )
+                        .await
+                }
+                Err(_pools_closed) => Ok(()),
+            },
+            ConnectedScope::WakeUpChild { .. } | ConnectedScope::WorkerParent { .. } => Ok(()),
         }
     }
 
@@ -260,9 +306,11 @@ impl Connected {
         let mut config = crate::core::PostgresConfig::from_database_url(url);
         config.pool_size = 4;
         config.max_overflow = 0;
-        let inputs =
-            crate::client::ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
-                .expect("the settings of the test database parse");
+        let inputs = crate::client::ConnectInputs::parse_config(
+            config,
+            crate::broker::PoolProfile::Producer,
+        )
+        .expect("the settings of the test database parse");
         let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
             .await
             .expect("an app connects to the migrated test database");

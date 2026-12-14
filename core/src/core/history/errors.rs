@@ -100,6 +100,11 @@ impl HistoryError {
         Self::Contract(detail.into())
     }
 
+    /// Whether the call failed because its pool is closed. Pure.
+    pub fn pool_is_closed(&self) -> bool {
+        matches!(self, Self::Statement(failure) if failure.pool_is_closed())
+    }
+
     /// Whether the call may be retried: a core statement failure by its
     /// transience. Every other variant is not retryable (the rule of
     /// `WorkerError::is_retryable` for history errors).

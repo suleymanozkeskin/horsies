@@ -15,9 +15,9 @@
 
 use serde::Serialize;
 
-use crate::broker::migrations::{expected_schema_version, BASELINE_MIGRATION_VERSION};
+use crate::broker::migrations::expected_schema_version;
 use crate::catalog::DeployCode;
-use crate::refusal::RefusalKind;
+use crate::refusal::{Refusal, RefusalKind, SchemaVersionFacts};
 
 /// What the ledger of the database says. One variant per cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,10 +57,11 @@ const SCHEMA_STATE_OF_CODE: [(DeployCode, SchemaState); 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct SchemaStatus {
     pub state: SchemaState,
-    /// The ledger's highest version. `Some` for a match; `None` for every
-    /// refusal, because a refusal of the connect names the version in its
-    /// detail text only.
+    /// The ledger's highest version. `Some` for a match, and for a ledger
+    /// that is older or newer than this build (the typed version of the
+    /// connect refusal); `None` for every other refusal.
     pub version: Option<i64>,
+    /// The schema version of this build.
     pub expected_version: i64,
 }
 
@@ -70,23 +71,28 @@ impl SchemaStatus {
         Self {
             state: SchemaState::Match,
             version: Some(expected_schema_version()),
-            expected_version: BASELINE_MIGRATION_VERSION,
+            expected_version: expected_schema_version(),
         }
     }
 
     /// The status that the refusal `kind` of the connect names. `None` when
     /// the refusal is not one of the four schema states of the page.
-    pub(crate) fn of_refusal(kind: &RefusalKind) -> Option<Self> {
-        let RefusalKind::Deploy(code) = kind else {
+    pub(crate) fn of_refusal(refusal: &Refusal) -> Option<Self> {
+        let RefusalKind::Deploy(code) = &refusal.kind else {
             return None;
+        };
+        let (version, expected_version) = match refusal.detail.schema_versions() {
+            SchemaVersionFacts::NotStated => (None, expected_schema_version()),
+            SchemaVersionFacts::Older { found, client }
+            | SchemaVersionFacts::Newer { found, client, .. } => (Some(found), client),
         };
         SCHEMA_STATE_OF_CODE
             .iter()
             .find(|(own_code, _)| own_code == code)
             .map(|(_, state)| Self {
                 state: *state,
-                version: None,
-                expected_version: BASELINE_MIGRATION_VERSION,
+                version,
+                expected_version,
             })
     }
 }

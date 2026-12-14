@@ -57,10 +57,10 @@ const PUBLIC_MODULES: &[&str] = &[
 ];
 
 /// The names that the root of the crate exports besides its modules: the
-/// worker entry of the CLI, the frame codec of the child programs
-/// (`frame_protocol`, a module by alias) and the baseline SQL texts that the
-/// schema guard suites read.
-const ROOT_EXPORTS: &[&str] = &["BASELINE_SQL_FILE_TEXTS", "frame_protocol", "run_worker"];
+/// frame codec of the child programs (`frame_protocol`, a module by alias)
+/// and the baseline SQL texts that the schema guard suites read. A client
+/// starts its worker with `client::ClientCore::serve`.
+const ROOT_EXPORTS: &[&str] = &["BASELINE_SQL_FILE_TEXTS", "frame_protocol"];
 
 /// The deepest nesting of a `use` tree that the scan enters.
 const MAX_USE_DEPTH: usize = 16;

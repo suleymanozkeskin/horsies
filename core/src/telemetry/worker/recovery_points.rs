@@ -1,10 +1,9 @@
 //! The recovery points of a worker: what a reaper pass of the worker
-//! changed, and the pass that failed.
+//! changed, and the steps that failed.
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::reaper_pass`] | `horsies.recovery.rows{action}` |
-//! | [`WorkerTelemetry::reaper_pass_failed`] | `horsies.recovery.pass.failures{step}` |
+//! | [`WorkerTelemetry::reaper_pass`] | `horsies.recovery.rows{action}`, `horsies.recovery.pass.failures{step}` |
 
 #![deny(
     clippy::too_many_lines,
@@ -18,15 +17,28 @@
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::core::history::purge::PurgePassReport;
 use crate::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
-use crate::worker::recovery::{ReaperPassError, ReaperPassReport};
+use crate::worker::recovery::{ReaperPassReport, RecoveryStep};
 
-/// The failed part of a reaper pass that ended with `error`. Pure.
-pub(crate) fn failed_step_of(error: &ReaperPassError) -> PassFailure {
-    match error {
-        ReaperPassError::Broker(_) => PassFailure::DatabaseSteps,
-        ReaperPassError::PartitionMaintenance(_) => PassFailure::PartitionMaintenance,
-        ReaperPassError::Purge(_) => PassFailure::Purge,
-        ReaperPassError::Relay(_) => PassFailure::Relay,
+/// The metric label of a failed step. Pure.
+pub(crate) fn failed_step_of(step: RecoveryStep) -> PassFailure {
+    match step {
+        RecoveryStep::DeclareDead => PassFailure::DeclareDead,
+        RecoveryStep::ReapDeadWorkers => PassFailure::ReapDeadWorkers,
+        RecoveryStep::LeaseExpiry => PassFailure::LeaseExpiry,
+        RecoveryStep::TaskDeadlines => PassFailure::TaskDeadlines,
+        RecoveryStep::WakeUpDeadlines => PassFailure::WakeUpDeadlines,
+        RecoveryStep::TaskArrivals => PassFailure::TaskArrivals,
+        RecoveryStep::WorkflowArrivals => PassFailure::WorkflowArrivals,
+        RecoveryStep::LimitGrow => PassFailure::LimitGrow,
+        RecoveryStep::IdleLimitKeys => PassFailure::IdleLimitKeys,
+        RecoveryStep::PartitionCoverage => PassFailure::PartitionCoverage,
+        RecoveryStep::PartitionClose => PassFailure::PartitionClose,
+        RecoveryStep::PartitionDrop => PassFailure::PartitionDrop,
+        RecoveryStep::PartitionAnalyze => PassFailure::PartitionAnalyze,
+        RecoveryStep::OperationalSweeps => PassFailure::OperationalSweeps,
+        RecoveryStep::Relay => PassFailure::Relay,
+        RecoveryStep::ChangeWaiters => PassFailure::ChangeWaiters,
+        RecoveryStep::Purge => PassFailure::Purge,
     }
 }
 
@@ -182,23 +194,16 @@ impl WorkerTelemetry {
             Self::On(on) => on.reaper_pass(report),
         }
     }
-
-    /// A reaper pass of this worker stopped at a failure of `error`.
-    pub(crate) fn reaper_pass_failed(&self, error: &ReaperPassError) {
-        match self {
-            Self::Off => {}
-            Self::On(on) => {
-                let _recorded = on
-                    .metrics
-                    .recovery_failures
-                    .add((failed_step_of(error),), 1);
-            }
-        }
-    }
 }
 
 impl TelemetryOn {
     fn reaper_pass(&self, report: &ReaperPassReport) {
+        for failure in &report.failures {
+            let _recorded = self
+                .metrics
+                .recovery_failures
+                .add((failed_step_of(failure.step),), 1);
+        }
         for (action, changed) in recovery_rows_of(report) {
             let _recorded = self.metrics.recovery_rows.add((action,), changed);
         }

@@ -437,10 +437,6 @@ impl DurableStepMetadata {
 
 /// Reason a durable function body suspended at its frontier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "each variant names what the body waits on"
-)]
 pub enum DurableSuspendReason {
     WaitingOnStep,
     WaitingOnChild,

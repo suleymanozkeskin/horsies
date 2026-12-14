@@ -30,7 +30,9 @@ use crate::worker_manifest::{
 pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProblemCode {
     match refusal {
         ConnectInputsRefused::Url { .. } => CheckProblemCode::DatabaseUrlMalformed,
-        ConnectInputsRefused::Sizing { .. } => CheckProblemCode::ValueOutOfBound,
+        ConnectInputsRefused::Sizing { .. } | ConnectInputsRefused::Duration { .. } => {
+            CheckProblemCode::ValueOutOfBound
+        }
         ConnectInputsRefused::Config(cause) => match cause {
             PostgresConfigError::InvalidUrlScheme(_)
             | PostgresConfigError::InvalidSessionUrlScheme(_) => {
@@ -45,15 +47,15 @@ pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProb
 }
 
 /// The parsed database settings, or the problem of the refusal.
+///
+/// The settings are those of the app connect of the client, whose pools are
+/// producer pools (`ConnectingProcess::App`), also when the client has a
+/// worker: the worker connects with the database of its own manifest.
 pub(crate) fn database_problems(
     config: &ClientConfigData,
     found: &mut Found,
 ) -> Option<ConnectInputs> {
-    let profile = match &config.worker {
-        WorkerChoice::Worker(_) => PoolProfile::Worker,
-        WorkerChoice::NoWorker => PoolProfile::Producer,
-    };
-    match ConnectInputs::parse(config.database.clone(), profile) {
+    match ConnectInputs::parse(&config.database, PoolProfile::Producer) {
         Ok(parsed) => Some(parsed),
         Err(refusal) => {
             found.add(

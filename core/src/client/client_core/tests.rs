@@ -102,7 +102,9 @@ pub(crate) fn checked_with_definitions(
     definitions: AppDefinitions,
 ) -> CheckedClient {
     let data = ClientConfigData {
-        database: config.clone(),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(&config.database_url),
+        ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker,
@@ -115,7 +117,7 @@ pub(crate) fn checked_with_definitions(
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
     };
-    let connect = ConnectInputs::parse(config, PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
     CheckedClient::for_test(
         ClientFamily::Rust,
@@ -547,8 +549,9 @@ async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_migrations \
-                 (version, description, installed_on, checksum, execution_time) \
-             VALUES (2, 'a later version', now(), '\\x00'::bytea, 0)",
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'a later version', now(), '\\x00'::bytea, 0, 2)",
             &[],
         )
         .await
@@ -561,6 +564,125 @@ async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
         .expect_err("a newer chain refuses the app");
 
     assert_eq!(refused.code(), RefusalCode::DatabaseSchemaNewerThanClient);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+/// The connected client of `client`, after its first call connected it.
+fn connected_of(client: &ClientCore) -> Arc<Connected> {
+    use crate::client::connect_stage::ClientStage;
+    match &*client.shared.stage.lock() {
+        ClientStage::Connected(connected) => Arc::clone(connected),
+        ClientStage::NotConnected | ClientStage::Connecting(_) | ClientStage::Closed => {
+            panic!("the client is connected after its first call")
+        }
+    }
+}
+
+/// A migration that commits after the connect, with a minimum above the
+/// build, stops the app at its next call after the check interval. The
+/// refusal is `DATABASE_SCHEMA_NEWER_THAN_CLIENT` with the versions as
+/// numbers, and it stays.
+#[tokio::test]
+async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interval() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("the client connects to the chain of this build");
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+            &[],
+        )
+        .await
+        .expect("record a breaking version after the connect");
+
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("inside the interval the app makes no read and goes on");
+
+    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    let refused = client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect_err("the read after the interval sees the breaking migration");
+    assert_eq!(refused.code(), RefusalCode::DatabaseSchemaNewerThanClient);
+    assert_eq!(
+        refused.detail.schema_versions(),
+        crate::refusal::SchemaVersionFacts::Newer {
+            found: 2,
+            client: 1,
+            minimum_compatible: 2,
+        }
+    );
+    let again = client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect_err("the refusal is latched");
+    assert_eq!(again.code(), RefusalCode::DatabaseSchemaNewerThanClient);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+/// A migration that every build serves does not stop the app.
+#[tokio::test]
+async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("the client connects to the chain of this build");
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+            &[],
+        )
+        .await
+        .expect("record a compatible version after the connect");
+
+    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("a minimum at or below the build does not refuse");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+/// An app that connects to a database that a newer build migrated with a
+/// compatible minimum is admitted at the connect.
+#[tokio::test]
+async fn an_app_connects_to_a_compatible_newer_chain() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+            &[],
+        )
+        .await
+        .expect("record a compatible later version");
+    let client = client_on(database.url());
+
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("the compatible newer chain admits the app");
     let _closed = client.close().await;
     database.drop().await;
 }

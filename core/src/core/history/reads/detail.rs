@@ -18,10 +18,6 @@ use crate::feed::event::TaskRunEndCause;
 /// Why a by-id read found neither a live queue entry nor a stored task run row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
 #[code_catalog(module = "history", values = "equal_text")]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "each variant is the name of a code of the history catalog"
-)]
 pub enum TaskAbsenceReason {
     /// No covering period range was dropped, detaching, pinned, purged, or open:
     /// the run did not exist (or its caller transaction rolled back before the

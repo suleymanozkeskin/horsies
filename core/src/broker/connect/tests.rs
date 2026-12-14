@@ -7,7 +7,8 @@ use std::time::Duration;
 use super::*;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::{
-    install_lock_key, SchemaContent, SchemaRefusal, BASELINE_MIGRATION_VERSION,
+    install_lock_key, LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal,
+    BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
 use crate::catalog::DeployCode;
@@ -30,7 +31,7 @@ fn small_config(url: &str) -> PostgresConfig {
 
 /// The settings of `config`, parsed for the pools of `profile`.
 fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
-    ConnectInputs::parse(config, profile).expect("the settings of the test parse")
+    ConnectInputs::parse_config(config, profile).expect("the settings of the test parse")
 }
 
 /// The deploy code that an error answers on the path of an app, through the
@@ -209,7 +210,11 @@ fn an_unreadable_setting_and_each_chain_refusal_of_an_app_are_not_retryable() {
             }),
         },
         ProcessConnectError::SchemaOlder { stored: 1, own: 2 },
-        ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+        ProcessConnectError::SchemaNewer {
+            stored: 3,
+            own: 2,
+            minimum: 3,
+        },
         ProcessConnectError::SchemaEdited { version: 1 },
         ProcessConnectError::SchemaNotOwnChain {
             content: SchemaContent::NoChainTable,
@@ -232,6 +237,7 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
                 SchemaRefusal::SchemaNewer {
                     stored: BASELINE_MIGRATION_VERSION + 1,
                     own: BASELINE_MIGRATION_VERSION,
+                    minimum: BASELINE_MIGRATION_VERSION + 1,
                 },
             )),
             false,
@@ -310,7 +316,11 @@ fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
             Some(DeployCode::DatabaseSchemaOlderThanClient),
         ),
         (
-            ProcessConnectError::SchemaNewer { stored: 3, own: 2 },
+            ProcessConnectError::SchemaNewer {
+                stored: 3,
+                own: 2,
+                minimum: 3,
+            },
             Some(DeployCode::DatabaseSchemaNewerThanClient),
         ),
         (
@@ -365,7 +375,19 @@ fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
         ),
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
-                SchemaRefusal::SchemaOlder { stored: 1, own: 2 },
+                SchemaRefusal::LiveWorkersBelowMinimum {
+                    version: 2,
+                    minimum: 2,
+                    workers: LiveWorkersBelow {
+                        total: 1,
+                        named: vec![LiveWorkerBelow {
+                            worker_id: 1,
+                            hostname: "host".to_owned(),
+                            pid: 7,
+                            schema_version: 1,
+                        }],
+                    },
+                },
             )),
             DeployCode::DatabaseSchemaOlderThanClient,
         ),
@@ -442,8 +464,9 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_migrations \
-                 (version, description, installed_on, checksum, execution_time) \
-             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0)",
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
             &[&newer],
         )
         .await
@@ -459,8 +482,14 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
         matches!(
             &refused,
             ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
-                SchemaRefusal::SchemaNewer { stored, own }
-            )) if *stored == newer && *own == BASELINE_MIGRATION_VERSION
+                SchemaRefusal::SchemaNewer {
+                    stored,
+                    own,
+                    minimum,
+                }
+            )) if *stored == newer
+                && *own == BASELINE_MIGRATION_VERSION
+                && *minimum == newer
         ),
         "{refused:?}"
     );
@@ -885,8 +914,9 @@ async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_migrations \
-                 (version, description, installed_on, checksum, execution_time) \
-             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0)",
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
             &[&newer],
         )
         .await
@@ -901,8 +931,10 @@ async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
     assert!(
         matches!(
             &refused,
-            ProcessConnectError::SchemaNewer { stored, own }
-                if *stored == newer && *own == BASELINE_MIGRATION_VERSION
+            ProcessConnectError::SchemaNewer { stored, own, minimum }
+                if *stored == newer
+                    && *own == BASELINE_MIGRATION_VERSION
+                    && *minimum == newer
         ),
         "{refused:?}"
     );
@@ -957,9 +989,10 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
     let database = TestDatabase::create().await;
     database
         .client()
-        .execute(
-            "UPDATE horsies.horsies_migrations SET version = 0 WHERE version = 1",
-            &[],
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_migrations \
+                 DROP CONSTRAINT horsies_migrations_min_compatible_range; \
+             UPDATE horsies.horsies_migrations SET version = 0 WHERE version = 1",
         )
         .await
         .expect("record a version below the baseline");
@@ -1002,10 +1035,12 @@ async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_olde
     let shipped = ShippedChain::single(ShippedMigration {
         version: BASELINE_MIGRATION_VERSION,
         checksum: stored,
+        min_compatible_version: 1,
     })
     .then(ShippedMigration {
         version: BASELINE_MIGRATION_VERSION + 1,
         checksum: vec![2],
+        min_compatible_version: 1,
     });
     let connection = connect_app(database.url())
         .await

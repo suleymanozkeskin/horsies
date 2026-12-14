@@ -1539,7 +1539,7 @@ pub enum ProfileSelectionRefused {
 impl ProfileSelectionRefused {
     /// The startup errors of the refusal, with Python's text
     /// (`clients/python/horsies/core/cli.py:467-518`, `_profile_selection_error`). Pure.
-    pub fn errors(&self) -> Vec<HorsiesError> {
+    pub(crate) fn errors(&self) -> Vec<HorsiesError> {
         match self {
             Self::InvalidProfiles { errors } => errors.clone(),
             Self::NotGiven { defined } => vec![HorsiesError::new("--profile is required")

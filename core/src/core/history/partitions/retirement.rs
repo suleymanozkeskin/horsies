@@ -37,7 +37,8 @@ use crate::core::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name}
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::{fact_tables_for_family, FEED_EVENTS, WORKFLOW_RUNS_TABLE};
 use crate::core::history::outcomes::{
-    ClosePassReport, DropPassReport, FeedLeafDropOutcome, RangeCloseOutcome, RangeDropOutcome,
+    contain_unit, ClosePassReport, DropPassReport, FeedLeafDropOutcome, FeedLeavesDropped,
+    PartitionUnit, RangeCloseOutcome, RangeDropOutcome,
 };
 use crate::core::history::partitions::catalog::{
     checkout_maintenance, decode_family, feed_counter_exists, inspect_leaf_attachment_on,
@@ -302,11 +303,18 @@ pub async fn close_eligible_ranges(
     let mut report = ClosePassReport {
         candidates_checked: candidates.len(),
         outcomes: Vec::with_capacity(candidates.len()),
+        failures: Vec::new(),
     };
 
     for candidate in candidates {
-        let outcome = close_one_range(pool, log, &candidate).await?;
-        report.outcomes.push(outcome);
+        let closed = close_one_range(pool, log, &candidate).await;
+        let unit = PartitionUnit::Range {
+            range_id: candidate.range_id,
+            retention_class_id: candidate.retention_class_id,
+        };
+        if let Some(outcome) = contain_unit(&mut report.failures, unit, closed)? {
+            report.outcomes.push(outcome);
+        }
     }
 
     Ok(report)
@@ -504,12 +512,22 @@ pub async fn drop_expired_ranges(
     let mut report = DropPassReport::default();
 
     for candidate in candidates {
-        if let Some(outcome) = drop_one_fact_range(pool, log, &candidate, options).await? {
+        let dropped = drop_one_fact_range(pool, log, &candidate, options).await;
+        let unit = PartitionUnit::Range {
+            range_id: candidate.range_id,
+            retention_class_id: candidate.retention_class_id,
+        };
+        if let Some(Some(outcome)) = contain_unit(&mut report.failures, unit, dropped)? {
             report.fact_outcomes.push(outcome);
         }
     }
 
-    report.feed_outcomes = drop_expired_feed_leaves(pool, log, options).await?;
+    let feed_leaves = drop_expired_feed_leaves(pool, log, options).await;
+    let feed_unit = PartitionUnit::FeedLeaves;
+    if let Some(feed) = contain_unit(&mut report.failures, feed_unit, feed_leaves)? {
+        report.feed_outcomes = feed.outcomes;
+        report.failures.extend(feed.failures);
+    }
 
     Ok(report)
 }
@@ -840,18 +858,21 @@ async fn reattach_leaves_and_reopen(
 /// Runs `horsies_feed_drop_decision`, finalizes or concurrently detaches all
 /// `state = 2` feed leaves, drops them, and marks `horsies_feed_leaves.state = 3`.
 /// Each detach runs under the tried DDL lock of its leaf.
+///
+/// A leaf whose detach or drop fails is recorded in
+/// [`FeedLeavesDropped::failures`], and the pass goes on with the others.
 pub async fn drop_expired_feed_leaves(
     pool: &CorePool,
     log: StatementLog,
     options: &DropOptions,
-) -> Result<Vec<FeedLeafDropOutcome>, HistoryError> {
+) -> Result<FeedLeavesDropped, HistoryError> {
     if options.detach_lock_timeout_ms == 0 {
         return Err(HistoryError::contract(
             "detach_lock_timeout_ms must be positive",
         ));
     }
     if !feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await? {
-        return Ok(Vec::new());
+        return Ok(FeedLeavesDropped::default());
     }
 
     let max_leaves = options
@@ -894,13 +915,16 @@ pub async fn drop_expired_feed_leaves(
     }
     detaching.truncate(max_leaves);
 
-    let mut outcomes = Vec::with_capacity(detaching.len());
+    let mut dropped = FeedLeavesDropped::default();
     for (lower_position, upper_position) in detaching {
-        outcomes.push(
-            detach_and_drop_feed_leaf(pool, log, options, lower_position, upper_position).await?,
-        );
+        let leaf =
+            detach_and_drop_feed_leaf(pool, log, options, lower_position, upper_position).await;
+        let unit = PartitionUnit::FeedLeaf { lower_position };
+        if let Some(outcome) = contain_unit(&mut dropped.failures, unit, leaf)? {
+            dropped.outcomes.push(outcome);
+        }
     }
-    Ok(outcomes)
+    Ok(dropped)
 }
 
 /// Detaches one `state = 2` feed leaf under its tried DDL lock, drops it, and

@@ -66,7 +66,7 @@ pub enum KeyHorizonInvalid {
 impl KeyHorizonInvalid {
     /// The startup error of the refusal of a horizon declared at `level`
     /// (code `KEY_HORIZON_INVALID`). Pure.
-    pub fn to_horsies_error(self, level: &str) -> HorsiesError {
+    pub(crate) fn to_horsies_error(self, level: &str) -> HorsiesError {
         HorsiesError::new(format!("{level}: {self}"))
             .with_code(HorsiesErrorCode::KeyHorizonInvalid)
             .with_help(format!(
@@ -331,7 +331,7 @@ pub struct KeyHorizonAboveRetention {
 impl KeyHorizonAboveRetention {
     /// The startup error of the refusal of a horizon declared at `source`
     /// (code `KEY_HORIZON_ABOVE_RETENTION`). Pure.
-    pub fn to_horsies_error(&self, source: KeyHorizonSource) -> HorsiesError {
+    pub(crate) fn to_horsies_error(&self, source: KeyHorizonSource) -> HorsiesError {
         HorsiesError::new(self.to_string())
             .with_code(HorsiesErrorCode::KeyHorizonAboveRetention)
             .with_note(format!(

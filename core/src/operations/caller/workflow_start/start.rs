@@ -85,7 +85,7 @@ pub struct StartWorkflowInCaller {
 impl StartWorkflowInCaller {
     /// The start of `prepared` in a transaction on `database`;
     /// `main_database` is the name of the horsies database for its record.
-    pub fn new(
+    pub(crate) fn new(
         prepared: PreparedWorkflowStart,
         database: CallerDatabase,
         main_database: AppDatabaseName,
@@ -158,7 +158,7 @@ pub struct StartWorkflowBatchInCaller {
 
 impl StartWorkflowBatchInCaller {
     /// The start of the batch `prepared` in a transaction on `database`.
-    pub fn new(
+    pub(crate) fn new(
         prepared: PreparedWorkflowStartBatch,
         database: CallerDatabase,
         main_database: AppDatabaseName,

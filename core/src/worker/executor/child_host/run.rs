@@ -166,11 +166,11 @@ pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
 /// `WORKER_SERIALIZATION_ERROR`.
 pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> Prepared {
     let task = match app.tasks().get(task_name) {
-        Ok(task) => task.clone(),
-        Err(error) => {
+        Some(task) => task.clone(),
+        None => {
             return Prepared::Ended(error_envelope(TaskError::built_in(
                 OperationalCode::WorkerResolutionError,
-                format!("task '{task_name}' is not registered in this binary: {error}"),
+                format!("task '{task_name}' is not registered in this binary"),
             )))
         }
     };

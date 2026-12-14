@@ -15,7 +15,8 @@ use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::{leaf_range_constraint_name, period_leaf_name};
 use crate::core::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES, WORKFLOW_FACT_TABLES};
 use crate::core::history::outcomes::{
-    FeedLeafDropOutcome, RangeAbsenceReason, RangeCloseOutcome, RangeDropOutcome, RangeState,
+    FeedLeafDropOutcome, PartitionSubStep, PartitionUnit, RangeAbsenceReason, RangeCloseOutcome,
+    RangeDropOutcome, RangeState,
 };
 use crate::core::history::periods::{
     aligned_range_for_date, aligned_ranges_ahead, boundary_uuid, boundary_uuid_from_millis,
@@ -2015,11 +2016,11 @@ async fn the_maintenance_passes_leave_no_advisory_lock_and_no_open_transaction()
     assert_eq!(open_transactions, 0);
 }
 
-/// A coverage pass stops at the first class that fails, and the failure names
-/// the relation. The class before it is covered, the class after it is not
-/// touched in that pass, and the pass after the cause is removed covers both.
+/// A coverage pass records the class that fails, with the relation in the
+/// cause, and covers the classes before and after it in the same pass. The
+/// pass after the cause is removed covers the failed class too.
 #[tokio::test]
-async fn a_coverage_pass_stops_at_the_first_failing_class_and_the_next_pass_covers_the_rest() {
+async fn a_coverage_pass_records_the_failing_class_and_covers_the_classes_after_it() {
     let pool = crate::test_support::migrated_pool().await;
     let core = session_core_pool_for_test_url(pool.url(), 4);
     for class in 1..=3 {
@@ -2034,16 +2035,26 @@ async fn a_coverage_pass_stops_at_the_first_failing_class_and_the_next_pass_cove
     .await
     .expect("make an unattached table with the name of a class partition");
 
-    let failed = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+    let report = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
         .await
-        .expect_err("the failing class stops the pass");
+        .expect("a failing class is contained");
 
+    let [failure] = report.failures.as_slice() else {
+        panic!("one failed unit expected: {:?}", report.failures);
+    };
+    assert_eq!(
+        failure.unit,
+        PartitionUnit::ClassPartition {
+            retention_class_id: 2,
+            table_name: table
+        }
+    );
     assert!(
-        matches!(&failed, HistoryError::Contract(text) if text.contains(failing_partition.as_str())),
-        "{failed:?}"
+        failure.cause.contains(failing_partition.as_str()),
+        "{failure:?}"
     );
     assert!(relation_exists(&pool, class_partition_name(table, 1).unwrap().as_str()).await);
-    assert!(!relation_exists(&pool, class_partition_name(table, 3).unwrap().as_str()).await);
+    assert!(relation_exists(&pool, class_partition_name(table, 3).unwrap().as_str()).await);
 
     sql::query(&format!("DROP TABLE horsies.{failing_partition}"))
         .execute(&pool)
@@ -2053,8 +2064,53 @@ async fn a_coverage_pass_stops_at_the_first_failing_class_and_the_next_pass_cove
         .await
         .expect("the next coverage pass");
     assert_eq!(later.classes_inspected, 3);
+    assert!(later.failures.is_empty(), "{:?}", later.failures);
     assert!(relation_exists(&pool, failing_partition.as_str()).await);
-    assert!(relation_exists(&pool, class_partition_name(table, 3).unwrap().as_str()).await);
+    core.close();
+}
+
+/// A sub-step that fails as a whole (the drop refuses its options) is
+/// recorded, and the sub-steps before and after it run: each keeps its own
+/// report.
+#[tokio::test]
+async fn a_maintenance_pass_runs_the_sub_steps_after_a_failed_one() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let refused_drop = DropOptions {
+        detach_lock_timeout_ms: 0,
+        ..DropOptions::default()
+    };
+
+    let report = run_partition_maintenance_pass(
+        &core,
+        StatementLog::Off,
+        &CoverageOptions::default(),
+        &CloseOptions::default(),
+        &refused_drop,
+        &AnalyzeOptions::default(),
+    )
+    .await
+    .expect("a failed sub-step is contained");
+
+    let [failure] = report.failed_sub_steps.as_slice() else {
+        panic!(
+            "one failed sub-step expected: {:?}",
+            report.failed_sub_steps
+        );
+    };
+    assert_eq!(failure.sub_step, PartitionSubStep::Drop);
+    assert!(
+        failure.cause.contains("detach_lock_timeout_ms"),
+        "{failure:?}"
+    );
+    assert_eq!(report.coverage.classes_inspected, 1);
+    assert!(report.coverage.failures.is_empty());
+    assert!(
+        report.analyze.candidates_inspected >= 1,
+        "{:?}",
+        report.analyze
+    );
     core.close();
 }
 
@@ -2084,12 +2140,12 @@ async fn a_leaf_held_by_another_session_does_not_stop_the_classes_after_it() {
     core.close();
 }
 
-/// A drop pass stops at the first range whose drop fails and names the cause.
-/// The failed range keeps its leaves (its drop transaction rolled back) and
-/// stays a candidate, the range after it is not touched in that pass, and the
-/// pass after the cause is removed drops both.
+/// A drop pass records the range whose drop fails and drops the range after
+/// it in the same pass. The failed range keeps its leaves (its drop
+/// transaction rolled back) and stays a candidate: the pass after the cause is
+/// removed drops it.
 #[tokio::test]
-async fn a_drop_pass_stops_at_the_first_failing_range_and_the_next_pass_finishes_both() {
+async fn a_drop_pass_records_the_failing_range_and_drops_the_range_after_it() {
     let pool = crate::test_support::migrated_pool().await;
     let core = session_core_pool_for_test_url(pool.url(), 4);
     register_period_class(&pool, 1, 1, 1, 1).await;
@@ -2106,14 +2162,23 @@ async fn a_drop_pass_stops_at_the_first_failing_range_and_the_next_pass_finishes
     .await
     .expect("make a view that blocks the drop of a leaf");
 
-    let failed = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+    let report = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
         .await
-        .expect_err("the blocked drop fails the pass");
+        .expect("a blocked range is contained");
 
-    assert!(matches!(failed, HistoryError::Statement(_)), "{failed:?}");
-    assert!(!failed.is_retryable(), "{failed}");
+    let [failure] = report.failures.as_slice() else {
+        panic!("one failed unit expected: {:?}", report.failures);
+    };
+    assert_eq!(
+        failure.unit,
+        PartitionUnit::Range {
+            range_id: older.range_id,
+            retention_class_id: 1
+        }
+    );
+    assert_eq!(report.fact_outcomes.len(), 1, "{report:?}");
     assert_eq!(state_of_range(&pool, older.range_id).await, 3);
-    assert_eq!(state_of_range(&pool, newer.range_id).await, 2);
+    assert_eq!(state_of_range(&pool, newer.range_id).await, 4);
     assert!(relation_exists(&pool, older_leaf.as_str()).await);
 
     sql::query("DROP VIEW horsies.leaf_reader")
@@ -2123,8 +2188,8 @@ async fn a_drop_pass_stops_at_the_first_failing_range_and_the_next_pass_finishes
     let later = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
         .await
         .expect("the next drop pass");
-    assert_eq!(later.fact_outcomes.len(), 2, "{later:?}");
+    assert!(later.failures.is_empty(), "{:?}", later.failures);
+    assert_eq!(later.fact_outcomes.len(), 1, "{later:?}");
     assert_eq!(state_of_range(&pool, older.range_id).await, 4);
-    assert_eq!(state_of_range(&pool, newer.range_id).await, 4);
     core.close();
 }

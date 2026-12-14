@@ -45,7 +45,7 @@ pub struct RerunWorkflowRunInCaller {
 impl RerunWorkflowRunInCaller {
     /// The rerun of `request` in a transaction on `database`;
     /// `main_database` is the name of the horsies database for its record.
-    pub fn new(
+    pub(crate) fn new(
         request: WorkflowRerunRequest,
         database: CallerDatabase,
         main_database: AppDatabaseName,

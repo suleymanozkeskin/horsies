@@ -85,7 +85,9 @@ pub(super) fn client_from(
     definitions: crate::worker::from_manifest::AppDefinitions,
 ) -> ClientCore {
     let data = ClientConfigData {
-        database: config.clone(),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(&config.database_url),
+        ),
         app_databases: crate::core::config::app_databases::AppDatabasesManifest::try_from(
             BTreeMap::new(),
         )
@@ -100,7 +102,7 @@ pub(super) fn client_from(
         codec: crate::worker::from_manifest::AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
     };
-    let connect = ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
@@ -231,6 +233,71 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
     assert!(
         client.take_notice_handlers().is_none(),
         "serve took the set"
+    );
+    database.drop().await;
+}
+
+/// A breaking migration that commits while the worker serves stops it at
+/// once, and `serve` answers `DATABASE_SCHEMA_NEWER_THAN_CLIENT` with the
+/// found, the client and the minimum versions as numbers. The stop token of
+/// the caller was never cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_while_it_runs() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let client = std::sync::Arc::new(client_with_worker(database.url(), &command));
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn({
+        let client = std::sync::Arc::clone(&client);
+        let stop = stop.clone();
+        async move { client.serve(stop).await }
+    });
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let rows = database
+                .client()
+                .query_opt("SELECT worker_id FROM horsies.horsies_workers", &[])
+                .await;
+            if let Ok(Some(_registered)) = rows {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the worker registers");
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+    database
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+            &[],
+        )
+        .await
+        .expect("record a breaking version while the worker runs");
+    let ended = tokio::time::timeout(Duration::from_secs(60), serving)
+        .await
+        .expect("the worker stops by itself within its bound")
+        .expect("the serve task ends")
+        .expect_err("serve answers the schema refusal");
+
+    assert_eq!(ended.code(), RefusalCode::DatabaseSchemaNewerThanClient);
+    assert_eq!(
+        ended.detail.schema_versions(),
+        crate::refusal::SchemaVersionFacts::Newer {
+            found: 2,
+            client: 1,
+            minimum_compatible: 2,
+        }
+    );
+    assert!(
+        !stop.is_cancelled(),
+        "the caller's token was never cancelled"
     );
     database.drop().await;
 }

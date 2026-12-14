@@ -51,7 +51,7 @@ impl RerunTaskRun {
     ///
     /// Errors: the refusal that the v9 `rerun` answers for a call that fails
     /// its boundary check.
-    pub fn prepare(mut request: TaskRerunRequest) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(mut request: TaskRerunRequest) -> Result<Self, Refusal> {
         let site = CallSite {
             call: CallName::Rerun,
             access: StatementAccess::ReadOnly,
@@ -90,7 +90,7 @@ impl RerunTaskRun {
     }
 
     /// The request, with its command id and run id assigned.
-    pub fn request(&self) -> &TaskRerunRequest {
+    pub(crate) fn request(&self) -> &TaskRerunRequest {
         &self.request
     }
 

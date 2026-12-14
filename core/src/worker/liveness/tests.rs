@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::migrations::expected_schema_version;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
 };
@@ -22,6 +23,12 @@ use crate::worker::runner_beats::suspend::{
 use crate::worker::runner_beats::{
     test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
     SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
+
+/// What a beat reads of the baseline schema chain: version 1, minimum 1.
+const BASELINE_SCHEMA_READ: SchemaRead = SchemaRead {
+    newest_version: 1,
+    newest_minimum: 1,
 };
 
 fn registration_request(name: &str) -> RegistrationRequest {
@@ -228,6 +235,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
         first,
         BeatOutcome::Alive {
             drain_requested_at: None,
+            schema: BASELINE_SCHEMA_READ,
         }
     );
 
@@ -238,6 +246,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
         second,
         BeatOutcome::Alive {
             drain_requested_at: None,
+            schema: BASELINE_SCHEMA_READ,
         }
     );
 
@@ -269,7 +278,8 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
     assert!(matches!(
         third,
         BeatOutcome::Alive {
-            drain_requested_at: Some(_)
+            drain_requested_at: Some(_),
+            ..
         }
     ));
 
@@ -810,4 +820,184 @@ async fn watchdog_self_stops_on_host_suspend_jump() {
     assert!(!gate.is_claim_allowed());
 
     runtime.stop();
+}
+
+/// The beat reads the newest version and the highest minimum of the chain
+/// in the statement that writes the beat, and the worker row records the
+/// schema version of its build at registration.
+#[tokio::test]
+async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_version() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("beat-schema-read"))
+        .await
+        .expect("register worker");
+    let recorded: i64 = client
+        .query_one(
+            "SELECT schema_version FROM horsies.horsies_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("read the schema version of the worker")
+        .get(0);
+    assert_eq!(recorded, expected_schema_version());
+
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
+                    (3, 'breaking later', now(), '\\x01'::bytea, 0, 3)",
+            &[],
+        )
+        .await
+        .expect("record two later versions");
+    let beat_pool = test_beat_pool(db.url());
+    let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
+    let beat = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 1, deadline)
+        .await
+        .expect("beat 1");
+    assert_eq!(
+        beat,
+        BeatOutcome::Alive {
+            drain_requested_at: None,
+            schema: SchemaRead {
+                newest_version: 3,
+                newest_minimum: 3,
+            },
+        }
+    );
+}
+
+/// A pure rule: a minimum above the build's version is a stop; a minimum at
+/// or below it is not, however far the newest version is above the build.
+#[test]
+fn a_schema_read_asks_a_stop_only_when_the_minimum_is_above_the_build() {
+    let read = |newest_version, newest_minimum| SchemaRead {
+        newest_version,
+        newest_minimum,
+    };
+    assert_eq!(SchemaStop::of_read(read(1, 1), 1), None);
+    assert_eq!(SchemaStop::of_read(read(9, 2), 2), None);
+    assert_eq!(
+        SchemaStop::of_read(read(9, 3), 2),
+        Some(SchemaStop {
+            newest_version: 9,
+            own_version: 2,
+            minimum_compatible: 3,
+        })
+    );
+}
+
+/// A beat that reads a minimum above the build stops the worker at once: the
+/// claim gate closes, the watchdog kills the held children as on a death
+/// declaration, it raises the schema stop token, and it does not call the
+/// self-stop hook (serve ends with the schema refusal instead).
+#[tokio::test]
+async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_the_exit_hook() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("beat-schema-stop"))
+        .await
+        .expect("register worker");
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (killed_tx, killed_rx) = mpsc::sync_channel::<SelfStopReason>(1);
+    let hook_calls = Arc::new(AtomicUsize::new(0));
+    let hook_seen = Arc::clone(&hook_calls);
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(80),
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |reason: &SelfStopReason, _wait: Duration| {
+                    let _ = killed_tx.try_send(reason.clone());
+                    ChildKillOutcome::AllExited { killed: 2 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |_trigger| {
+                hook_seen.fetch_add(1, Ordering::SeqCst);
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+    let wait_first = Instant::now() + Duration::from_secs(5);
+    while liveness.current_beat_count() < 1 {
+        assert!(Instant::now() < wait_first, "first beat did not commit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        liveness.is_claim_allowed(),
+        "the claim gate is open before the migration"
+    );
+
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'breaking later', now(), '\\x00'::bytea, 0, 2)",
+            &[],
+        )
+        .await
+        .expect("record a breaking version");
+    runtime.trigger_beat_now();
+
+    let reason = tokio::task::spawn_blocking(move || {
+        killed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the watchdog kills the held children for the schema stop")
+    })
+    .await
+    .expect("recv task joins");
+    let expected = SchemaStop {
+        newest_version: 2,
+        own_version: 1,
+        minimum_compatible: 2,
+    };
+    assert_eq!(reason, SelfStopReason::SchemaMinimumAboveBuild(expected));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        liveness.schema_stop_token().cancelled(),
+    )
+    .await
+    .expect("the schema stop token is raised after the children were killed");
+    assert!(!liveness.is_claim_allowed());
+    assert_eq!(liveness.schema_stop(), Some(expected));
+    assert_eq!(
+        hook_calls.load(Ordering::SeqCst),
+        0,
+        "the self-stop hook does not run for a schema stop"
+    );
+    runtime.stop();
+}
+
+/// The exit code of a schema stop is the deployment-problem code of the
+/// worker CLI.
+#[test]
+fn a_schema_stop_has_the_exit_code_of_a_deployment_problem() {
+    let stop = SchemaStop {
+        newest_version: 2,
+        own_version: 1,
+        minimum_compatible: 2,
+    };
+    assert_eq!(
+        SelfStopReason::SchemaMinimumAboveBuild(stop).exit_code(),
+        crate::worker::run_end::WorkerExitCode::DeploymentProblem.code()
+    );
 }

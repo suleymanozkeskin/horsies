@@ -302,7 +302,7 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
         .await;
     let schema = match state.connect_refusal().await {
         Ok(_connected) => SchemaStatus::matching(),
-        Err(GateRefusal::Refused(refusal)) => match SchemaStatus::of_refusal(&refusal.kind) {
+        Err(GateRefusal::Refused(refusal)) => match SchemaStatus::of_refusal(&refusal) {
             Some(schema) => schema,
             None => return api_error_of_refusal(&refusal).into_response(),
         },

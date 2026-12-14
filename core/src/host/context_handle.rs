@@ -262,13 +262,13 @@ impl DurableContextHandle {
     /// The handle of `context`, with no call in flight and no suspend armed.
     /// The wake-up has no registered code: a call that runs a registered step
     /// body quarantines the run.
-    pub fn new(context: DurableContext) -> DurableContextHandle {
+    pub(crate) fn new(context: DurableContext) -> DurableContextHandle {
         Self::with_code(context, CodeAccess::NoCode)
     }
 
     /// The handle of `context` over the registered code `hosted`: the calls
     /// that run step bodies find them there.
-    pub fn hosted(context: DurableContext, hosted: HostedCode) -> DurableContextHandle {
+    pub(crate) fn hosted(context: DurableContext, hosted: HostedCode) -> DurableContextHandle {
         Self::with_code(context, CodeAccess::Hosted(Arc::new(hosted)))
     }
 
