@@ -42,6 +42,7 @@ pub(crate) mod origin;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
+pub(crate) mod registry_cache;
 pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;

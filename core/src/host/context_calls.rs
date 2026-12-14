@@ -23,6 +23,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -30,9 +31,10 @@ use crate::core::history::enqueue::TaskSendItem;
 use crate::host::context_handle::{CallError, CallFuture, DurableContextHandle};
 use crate::host::hosted_steps::{
     run_hosted_database_step, run_hosted_inline_step, DatabaseStepCall, HostServices,
-    InlineStepCall, StepTxToken,
+    InlineStepCall, StepCallerOutcome, StepTxToken,
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
+use crate::operations::wire::WireCall;
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
@@ -172,7 +174,7 @@ pub enum ContextReply {
     clippy::too_many_lines,
     reason = "one arm for each call of the closed set; a split would hide a missing call"
 )]
-fn execute(
+pub(crate) fn execute(
     context: &mut DurableContext,
     call: ContextCall,
     services: HostServices,
@@ -273,7 +275,7 @@ fn execute(
 }
 
 /// The reply of a finished call. Pure.
-fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
+pub(crate) fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
     match result {
         Ok(answer) => ContextReply::Answer(answer),
         Err(CallError::AnotherCallRuns) => {
@@ -401,6 +403,21 @@ impl DurableContextHandle {
         statement: StepStatement,
     ) -> StepStatementOutcome {
         self.services().open_step.run_statement(tx, statement).await
+    }
+
+    /// Runs one caller-transaction wire call on the transaction of the open
+    /// database step. It does not take the latch: it belongs to the
+    /// `RunDatabaseStep` call in flight.
+    pub async fn run_step_caller_wire(
+        &self,
+        tx: StepTxToken,
+        call: WireCall,
+        family: ClientFamily,
+    ) -> StepCallerOutcome {
+        self.services()
+            .open_step
+            .run_caller_wire(tx, call, family)
+            .await
     }
 
     /// Runs a task as a step and waits for its end.

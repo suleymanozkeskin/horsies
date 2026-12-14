@@ -69,14 +69,14 @@ impl CallContract {
     }
 }
 
-fn task_trace(trace: &TraceWire) -> TaskSendTrace {
+pub(crate) fn task_trace(trace: &TraceWire) -> TaskSendTrace {
     TaskSendTrace {
         trace_id: trace.trace_id,
         trace_carrier: trace.carrier.clone(),
     }
 }
 
-fn workflow_trace(trace: &TraceWire) -> WorkflowStartTrace {
+pub(crate) fn workflow_trace(trace: &TraceWire) -> WorkflowStartTrace {
     WorkflowStartTrace {
         trace_id: trace.trace_id,
         trace_carrier: trace.carrier.clone(),
@@ -86,7 +86,7 @@ fn workflow_trace(trace: &TraceWire) -> WorkflowStartTrace {
 /// The send item of `item` of the task `task`. The priority of an item that
 /// names none and the attempts are the ones that `defaults` read from the
 /// registry.
-fn task_send_item(
+pub(crate) fn task_send_item(
     task: &TaskTarget,
     trace: Option<&TraceWire>,
     item: TaskItem,
@@ -118,7 +118,7 @@ fn task_send_item(
 }
 
 /// The start item of `item` of the workflow `workflow`.
-fn workflow_start_item(
+pub(crate) fn workflow_start_item(
     workflow: &WorkflowTarget,
     trace: Option<&TraceWire>,
     item: WorkflowItem,
@@ -389,7 +389,7 @@ pub(crate) async fn workflow_rerun(
 }
 
 /// The match key and the dedup rule of `signal`.
-fn signal_keys(signal: &SignalWire) -> (SignalMatchKey, SignalDedup) {
+pub(crate) fn signal_keys(signal: &SignalWire) -> (SignalMatchKey, SignalDedup) {
     let match_key = match &signal.match_key {
         Some(key) => SignalMatchKey::Key(key.0.clone()),
         None => SignalMatchKey::NoKey,

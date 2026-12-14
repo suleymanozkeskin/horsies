@@ -117,5 +117,20 @@ macro_rules! wire_caller_family {
                 $( Name::$op => $crate::operations::wire::run::run_one_caller::<$op, T>(call, caller).await ),*
             }
         }
+
+        /// Runs the operation `name` for a database step's open transaction.
+        pub(crate) async fn run_in_database_step(
+            name: Name,
+            args: &serde_json::Value,
+            area: $crate::operations::wire::read::ValueArea<'_>,
+            tx: &mut $crate::workflow_engine::durable::database_step::DatabaseStepTx<'_, '_>,
+        ) -> Result<
+            $crate::operations::wire::operation::WireAnswer,
+            $crate::refusal::Refusal,
+        > {
+            match name {
+                $( Name::$op => $crate::operations::wire::run::run_one_in_database_step::<$op>(args, area, tx).await ),*
+            }
+        }
     };
 }

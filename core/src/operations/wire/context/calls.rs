@@ -87,9 +87,28 @@ fn only_call_members(from: &Reader<'_>, names: &[&str]) -> Result<(), ReadFailur
     Ok(())
 }
 
-/// The conversion of the members of a call into the typed call. It may read
-/// the handle (a held record slot).
-type IntoCall<R> = fn(R, &DurableContextHandle) -> Result<ContextCall, CallUnread>;
+/// A parsed context call from the wire: either already converted into a typed
+/// [`ContextCall`], or carrying named retention classes / published value
+/// names that the durable context resolves through its registry cache before
+/// executing.
+#[derive(Debug)]
+pub enum WireContextCall {
+    Direct(ContextCall),
+    Send(SendCall),
+    Start(StartCall),
+    Signal(SignalCall),
+    SignalOrStart(SignalOrStartCall),
+    RequestEnd(RequestEndCall),
+    CommandWorkflowRun(CommandCall),
+    CancelTaskRun(CancelTaskCall),
+    ReadOtherRun(ReadOtherRunCall),
+    WaitFirst(WaitFirstCall),
+    WaitAll(WaitAllCall),
+}
+
+/// The conversion of the members of a call into the parsed wire call. It may
+/// read the handle (a held record slot).
+type IntoCall<R> = fn(R, &DurableContextHandle) -> Result<WireContextCall, CallUnread>;
 
 /// The table of the context calls.
 macro_rules! context_calls {
@@ -115,7 +134,7 @@ macro_rules! context_calls {
             name: &Reader<'_>,
             from: &Reader<'_>,
             handle: &DurableContextHandle,
-        ) -> Result<ContextCall, CallUnread> {
+        ) -> Result<WireContextCall, CallUnread> {
             match name.text()? {
                 $( $text => {
                     only_call_members(from, <$record>::NAMES)?;
@@ -134,97 +153,78 @@ macro_rules! context_calls {
 
 context_calls! {
     "run_step" => TaskStepCall, answer StepOutcomeWire,
-        |call, _| Ok(ContextCall::RunStep(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::RunStep(call.into())));
     "start_step" => TaskStepCall, answer HandleWire,
-        |call, _| Ok(ContextCall::StartStep(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::StartStep(call.into())));
     "await_step" => AwaitStepCall, answer StepOutcomeWire,
-        |call, _| Ok(ContextCall::AwaitStep(call.handle.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::AwaitStep(call.handle.into())));
     "run_inline_step" => InlineStepCallWire, answer StepOutcomeWire,
-        |call, _| Ok(ContextCall::RunInlineStep(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::RunInlineStep(call.into())));
     "run_database_step" => DatabaseStepCallWire, answer StepOutcomeWire,
-        |call, _| Ok(ContextCall::RunDatabaseStep(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::RunDatabaseStep(call.into())));
     "step_statement" => StepStatementCall, answer StatementOutcomeWire,
         |call, _| {
             let (tx, statement) = call.into_parts();
-            Ok(ContextCall::StepStatement { tx, statement })
+            Ok(WireContextCall::Direct(ContextCall::StepStatement { tx, statement }))
         };
     "run_child" => ChildCall, answer StepOutcomeWire,
-        |call, _| Ok(ContextCall::RunChild(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::RunChild(call.into())));
     "start_child" => ChildCall, answer HandleWire,
-        |call, _| Ok(ContextCall::StartChild(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::StartChild(call.into())));
     "sleep" => SleepCall, answer NoMembers,
-        |call, _| Ok(ContextCall::Sleep(call.into()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::Sleep(call.into())));
     "stop_steps" => StopStepsCall, answer NoMembers,
-        |call, _| Ok(ContextCall::StopSteps(call.handles.0.into_iter().map(Into::into).collect()));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::StopSteps(call.handles.0.into_iter().map(Into::into).collect())));
     "record_begin" => EmptyCall, answer RecordBegunWire,
-        |_, _| Ok(ContextCall::RecordBegin);
+        |_, _| Ok(WireContextCall::Direct(ContextCall::RecordBegin));
     "record_finish" => RecordFinishCall, answer StepOutcomeWire,
         |call, handle| match handle.take_record_slot(call.slot.0) {
-            Some(slot) => Ok(ContextCall::RecordFinish { slot, computed: call.computed.into() }),
+            Some(slot) => Ok(WireContextCall::Direct(ContextCall::RecordFinish { slot, computed: call.computed.into() })),
             None => Err(CallUnread::RecordSlotNotHeld { number: call.slot.0 }),
         };
     "patch_applies" => PatchAppliesCall, answer bool,
-        |call, _| Ok(ContextCall::PatchApplies(call.patch_id.0));
+        |call, _| Ok(WireContextCall::Direct(ContextCall::PatchApplies(call.patch_id.0)));
     "now" => EmptyCall, answer DateTime<Utc>,
-        |_, _| Ok(ContextCall::Now);
+        |_, _| Ok(WireContextCall::Direct(ContextCall::Now));
     "new_id" => EmptyCall, answer Uuid,
-        |_, _| Ok(ContextCall::NewId);
+        |_, _| Ok(WireContextCall::Direct(ContextCall::NewId));
     "publish" => PublishCall, answer PublishOutcomeWire,
-        |call, _| Ok(ContextCall::Publish { name: call.name.0, plain_value: call.plain_value.0 });
+        |call, _| Ok(WireContextCall::Direct(ContextCall::Publish { name: call.name.0, plain_value: call.plain_value.0 }));
     "send" => SendCall, answer RecordedSendWire,
-        |call, _| Ok(ContextCall::Send(call.into()));
+        |call, _| Ok(WireContextCall::Send(call));
     "start" => StartCall, answer RecordedStartWire,
-        |call, _| Ok(ContextCall::Start(call.into()));
+        |call, _| Ok(WireContextCall::Start(call));
     "signal" => SignalCall, answer RecordedSignalWire,
-        |call, _| Ok(ContextCall::Signal(call.into()));
+        |call, _| Ok(WireContextCall::Signal(call));
     "signal_or_start" => SignalOrStartCall, answer RecordedSignalOrStartWire,
-        |call, _| Ok(ContextCall::SignalOrStart(call.into()));
+        |call, _| Ok(WireContextCall::SignalOrStart(call));
     "reply" => ReplyCall, answer RecordedReplyWire,
-        |call, _| Ok(ContextCall::Reply {
+        |call, _| Ok(WireContextCall::Direct(ContextCall::Reply {
             received: call.received.into(),
             plain_value: call.plain_value.0,
-        });
+        }));
     "request_end" => RequestEndCall, answer RecordedEndRequestWire,
-        |call, _| Ok(ContextCall::RequestEnd {
-            target: call.target.into(),
-            window: call.window.0,
-            reason: call.reason.0,
-        });
+        |call, _| Ok(WireContextCall::RequestEnd(call));
     "command_workflow_run" => CommandCall, answer RecordedCommandWire,
-        |call, _| Ok(ContextCall::CommandWorkflowRun {
-            target: call.target.into(),
-            action: call.action.into(),
-            reason: call.reason.0,
-        });
+        |call, _| Ok(WireContextCall::CommandWorkflowRun(call));
     "cancel_task_run" => CancelTaskCall, answer RecordedCancelWire,
-        |call, _| Ok(ContextCall::CancelTaskRun {
-            target: call.target.into(),
-            scope: call.scope.into(),
-            reason: call.reason.0,
-        });
+        |call, _| Ok(WireContextCall::CancelTaskRun(call));
     "read_other_run" => ReadOtherRunCall, answer RecordedReadWire,
-        |call, _| Ok(ContextCall::ReadOtherRun { target: call.target.into(), what: call.what.into() });
+        |call, _| Ok(WireContextCall::ReadOtherRun(call));
     "wait_first" => WaitFirstCall, answer WaitFirstAnswerWire,
-        |call, _| Ok(ContextCall::WaitFirst {
-            members: call.members.0.into_iter().map(Into::into).collect(),
-            until: call.until.into(),
-        });
+        |call, _| Ok(WireContextCall::WaitFirst(call));
     "wait_all" => WaitAllCall, answer WaitAllAnswerWire,
-        |call, _| Ok(ContextCall::WaitAll {
-            members: call.members.0.into_iter().map(Into::into).collect(),
-            early: call.early.0.into_iter().map(Into::into).collect(),
-            until: call.until.into(),
-        });
+        |call, _| Ok(WireContextCall::WaitAll(call));
 }
 
-/// Reads the typed call of the metadata at `from` (the root of the
-/// metadata). A `record_finish` takes the record slot that the handle holds.
+/// Reads the wire call of the metadata at `from` (the root of the metadata). A
+/// `record_finish` takes the record slot that the handle holds.
 ///
 /// Errors: [`CallUnread`].
 pub fn read_context_call(
     from: &Reader<'_>,
     handle: &DurableContextHandle,
-) -> Result<ContextCall, CallUnread> {
+) -> Result<WireContextCall, CallUnread> {
     let name = from.member(CALL_TAG)?;
     read_named_call(&name, from, handle)
 }
