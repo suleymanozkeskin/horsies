@@ -92,6 +92,7 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
+use crate::worker::liveness::LivenessState;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
 use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};
@@ -144,9 +145,12 @@ struct ServicesEnd {
 }
 
 /// Serves `booted` until `stop` is cancelled, an operator asks the drain
-/// of the worker, or a service loop dies ([`Supervision`]), then stops it
-/// gracefully ([`stop_serving`]). A worker that stopped for a death ends as
-/// [`WorkerRunEnd::ServiceLoopDied`], with the first loop that died.
+/// of the worker, a service loop dies ([`Supervision`]), or a beat asks the
+/// schema stop, then stops it ([`stop_serving`]). A worker that stopped for
+/// a death ends as [`WorkerRunEnd::ServiceLoopDied`], with the first loop
+/// that died. A worker that stopped for a schema stop ends as
+/// [`WorkerRunEnd::SchemaStopped`], and the schema stop wins over a death:
+/// the watchdog killed the held children before the loops ended.
 pub(super) async fn serve_until_stopped(
     mut booted: BootedWorker,
     stop: &CancellationToken,
@@ -180,11 +184,13 @@ pub(super) async fn serve_until_stopped(
     let snapshots = snapshot_loop_of(&booted.serving, &shared);
     open_probes(&booted.serving, &booted.beats);
     let services = run_services(&mut booted, &shared, snapshots, stop, fault).await;
+    let schema_stop = booted.beats.liveness.schema_stop();
     let stopped = stop_serving(booted, attempts, services, &wake_ups, &ahead).await;
     endpoint_thread.stop().await;
-    match deaths.first() {
-        None => WorkerRunEnd::Stopped(stopped),
-        Some(death) => WorkerRunEnd::ServiceLoopDied { death, stopped },
+    match (schema_stop, deaths.first()) {
+        (Some(stop), _) => WorkerRunEnd::SchemaStopped { stop, stopped },
+        (None, None) => WorkerRunEnd::Stopped(stopped),
+        (None, Some(death)) => WorkerRunEnd::ServiceLoopDied { death, stopped },
     }
 }
 
@@ -208,7 +214,7 @@ async fn run_services(
     stop: &CancellationToken,
     fault: LoopFault,
 ) -> ServicesEnd {
-    let drain = booted.beats.liveness.drain_token();
+    let liveness = &booted.beats.liveness;
     let connection = &booted.connection;
     let pool_evictions = || connection.core().oversized_evictions();
     let failed_beats = || booted.beats.liveness.failed_beats();
@@ -243,7 +249,7 @@ async fn run_services(
         telemetry: &parts.telemetry,
     };
     let joined = tokio::join!(
-        raise_serve_stop(stop, &drain, shared.deaths, &serve_stop),
+        raise_serve_stop(stop, liveness, shared.deaths, &serve_stop),
         supervision.run(
             ServiceLoop::ClaimLoop,
             claim_loop(&serving, claim_wakes, &serve_stop)
@@ -335,13 +341,16 @@ fn open_probes(_parts: &ServingParts, _beats: &StartedBeats) {}
 /// `drain`, or a service loop of `deaths` died.
 async fn raise_serve_stop(
     stop: &CancellationToken,
-    drain: &CancellationToken,
+    liveness: &LivenessState,
     deaths: &ServiceDeaths,
     serve_stop: &CancellationToken,
 ) {
+    let drain = liveness.drain_token();
+    let schema_stop = liveness.schema_stop_token();
     tokio::select! {
         () = stop.cancelled() => {}
         () = drain.cancelled() => {}
+        () = schema_stop.cancelled() => {}
         () = deaths.raised() => {}
     }
     serve_stop.cancel();

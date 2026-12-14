@@ -98,6 +98,8 @@ mod relay_tests;
 #[cfg(test)]
 mod retention_served_tests;
 #[cfg(test)]
+mod schema_stop_tests;
+#[cfg(test)]
 mod segment_limit_tests;
 mod serve;
 #[cfg(test)]
@@ -160,7 +162,7 @@ use crate::worker::executor::placement::PlacementRefused;
 use crate::worker::executor::slots::ChildrenStartFailed;
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::linger_wakes::LingerWakeEnd;
-use crate::worker::liveness::LivenessTimingError;
+use crate::worker::liveness::{LivenessTimingError, SchemaStop};
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
 use crate::worker::worker::CoordinatorStopped;
@@ -410,6 +412,14 @@ pub enum WorkerRunEnd {
         death: ServiceLoopDeath,
         stopped: WorkerStopped,
     },
+    /// A beat read a schema chain that serves only builds newer than this
+    /// one: the claim gate closed, the watchdog killed the held children, and
+    /// the worker stopped with no drain. `stop` states the versions. The
+    /// answer of `serve` is the schema refusal.
+    SchemaStopped {
+        stop: SchemaStop,
+        stopped: WorkerStopped,
+    },
 }
 
 /// Boots the worker of `start`, serves until `stop` is cancelled (or an
@@ -429,6 +439,11 @@ pub enum WorkerRunEnd {
 /// - `Ok(`[`WorkerRunEnd::ServiceLoopDied`]`)`: a service loop ended or
 ///   panicked while the worker served; the worker stopped gracefully, and
 ///   the end names the first loop that died.
+/// - `Ok(`[`WorkerRunEnd::SchemaStopped`]`)`: a beat read a schema chain
+///   whose highest `min_compatible_version` is above the schema version of
+///   this build. The worker stopped fail-closed at once (it never drains):
+///   the claim gate closed, the held children were killed, and the loops
+///   ended. The self-stop hook did not run.
 /// - `Err(`[`WorkerStartRefused`]`)`: the first refusal of a boot step.
 ///   What the boot opened is closed. After a refusal at or past the
 ///   registration, the worker row stays registered with no beat, and a
