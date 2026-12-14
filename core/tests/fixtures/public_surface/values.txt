@@ -1,6 +1,7 @@
 use CodecContext
 use CodecOperation
 use CodecRole
+use JsonConstant
 use JsonText
 use JsonTextRefused
 use KEY_TEXT_PLAIN_MAXIMUM
@@ -13,6 +14,9 @@ use RECORDED_VALUE_MAXIMUM
 use STORED_VALUE_MAXIMUM
 use STORED_VALUE_WRAPPER_MARGIN
 use STORED_WRAPPER_MAXIMUM
+use StrictJsonError
+use SyntaxReason
+use UserValueRefused
 use ValueCodec
 use ValueCodecError
 use ValueErased

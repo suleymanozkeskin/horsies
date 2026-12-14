@@ -1,0 +1,32 @@
+[package]
+name = "horsies-outside-client"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "An app and a client life built from outside horsies-core, through its public paths only"
+license = "MIT"
+
+[features]
+# The web handler step of the life (`WebHandler::from_client`).
+web = ["horsies-core/web"]
+metrics-endpoint = ["horsies-core/metrics-endpoint"]
+
+[dependencies]
+horsies-core = { path = "../.." }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+# The life creates and drops its own databases on the test server.
+tokio-postgres = "=0.7.18"
+
+# The life is a program: a worker binary checks child mode first, so the test
+# binary serves as the child program of its own worker.
+[[test]]
+name = "life"
+path = "tests/life.rs"
+harness = false
+
+[lints]
+workspace = true

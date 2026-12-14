@@ -28,6 +28,7 @@ use crate::core::{PostgresConfig, PostgresConfigError};
 use crate::db::{PoolRole, PoolSizingError};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::refusal::NameKind;
+use crate::refusal::RefusalKind;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 use crate::worker_manifest::SchedulerChoice;
@@ -113,7 +114,7 @@ fn url(text: &str) -> PostgresConfig {
 
 #[test]
 fn a_database_url_that_parses_gives_connect_inputs() {
-    let inputs = ConnectInputs::parse(url("postgresql://u@h/d"), PoolProfile::Producer)
+    let inputs = ConnectInputs::parse_config(url("postgresql://u@h/d"), PoolProfile::Producer)
         .expect("a plain URL parses");
     assert_eq!(inputs.config().database_url, "postgresql://u@h/d");
     assert_eq!(inputs.profile(), PoolProfile::Producer);
@@ -121,7 +122,7 @@ fn a_database_url_that_parses_gives_connect_inputs() {
 
 #[test]
 fn a_url_with_another_scheme_is_refused_as_a_config_rule() {
-    let refused = ConnectInputs::parse(url("mysql://u@h/d"), PoolProfile::Producer)
+    let refused = ConnectInputs::parse_config(url("mysql://u@h/d"), PoolProfile::Producer)
         .expect_err("the scheme is refused");
     assert!(matches!(
         refused,
@@ -131,8 +132,9 @@ fn a_url_with_another_scheme_is_refused_as_a_config_rule() {
 
 #[test]
 fn a_url_that_the_statement_layer_refuses_is_refused_with_its_pool_role() {
-    let refused = ConnectInputs::parse(url("postgresql://u@h:notaport/d"), PoolProfile::Producer)
-        .expect_err("the URL is refused");
+    let refused =
+        ConnectInputs::parse_config(url("postgresql://u@h:notaport/d"), PoolProfile::Producer)
+            .expect_err("the URL is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Url {
@@ -149,7 +151,7 @@ fn a_session_url_that_the_statement_layer_refuses_is_refused_with_the_session_ro
         url: "postgresql://u@h:notaport/d".to_owned(),
     };
     let refused =
-        ConnectInputs::parse(config, PoolProfile::Producer).expect_err("the URL is refused");
+        ConnectInputs::parse_config(config, PoolProfile::Producer).expect_err("the URL is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Url {
@@ -164,8 +166,8 @@ fn a_pool_size_of_zero_is_refused_as_a_sizing() {
     let mut config = url("postgresql://u@h/d");
     config.pool_size = 0;
     config.max_overflow = 0;
-    let refused =
-        ConnectInputs::parse(config, PoolProfile::Producer).expect_err("the size is refused");
+    let refused = ConnectInputs::parse_config(config, PoolProfile::Producer)
+        .expect_err("the size is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Sizing {
@@ -291,7 +293,9 @@ fn empty_definitions() -> AppDefinitions {
 
 fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
     ClientConfigData {
-        database: url("postgresql://u@h/d"),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url("postgresql://u@h/d"),
+        ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
@@ -309,8 +313,8 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
 #[test]
 fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     let data = config_data(SendsAndStarts::TurnedOff);
-    let connect = ConnectInputs::parse(data.database.clone(), PoolProfile::Producer)
-        .expect("a plain URL parses");
+    let connect =
+        ConnectInputs::parse(&data.database, PoolProfile::Producer).expect("a plain URL parses");
     let config = ClientConfig::of_checked(data, connect);
     let code = AppCode::new(AppCodeParts {
         tasks: crate::core::TaskRegistry::new(),
@@ -333,4 +337,168 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     );
     assert!(checked.definitions().tasks.is_empty());
     assert!(!checked.code().tasks().contains("t.a"));
+}
+
+/// A client whose database is on a port that no server listens on: a call
+/// that is refused before its connect never meets that.
+fn unconnected_client() -> ClientCore {
+    ClientCore::create(crate::client::client_core::tests::checked_on(
+        crate::client::client_core::tests::small_config("postgresql://u@127.0.0.1:1/none"),
+        SendsAndStarts::Allowed,
+        WorkerChoice::NoWorker,
+    ))
+}
+
+/// The typed request of a send of `t.echo` with `priority`.
+fn echo_send(priority: i64) -> crate::operations::wire::families::sends::requests::SendTaskRequest {
+    use crate::operations::wire::families::sends::requests::{
+        SendTaskRequest, TaskItem, TaskTarget,
+    };
+    use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
+    use crate::operations::wire::scalars::{Int, UserJson};
+    SendTaskRequest {
+        task: TaskTarget {
+            name: crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
+            queue: None,
+            max_attempts: Int(1),
+        },
+        trace: None,
+        item: TaskItem {
+            input: UserJson(b"{}".to_vec()),
+            priority: Int(priority),
+            retention: RetentionWire::Days(14),
+            due: DueWire(TaskSendDue::Immediate),
+            deadline: None,
+            key: None,
+            run_limit: None,
+            sent_at: None,
+            run: None,
+        },
+    }
+}
+
+/// A typed request passes the reader of the wire in `ClientCore::build`: a
+/// value outside its v9 bound is the `InvalidCall` of a wire call, with its
+/// argument, before any connect.
+#[tokio::test]
+async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
+    use crate::operations::sends::task_send::SendTask;
+    let client = unconnected_client();
+    let refused = client
+        .build::<SendTask>(echo_send(500), CallForm::Async)
+        .await
+        .expect_err("the priority is outside 1..=100");
+    assert_eq!(
+        refused.kind,
+        RefusalKind::InvalidCall {
+            code: crate::catalog::InvalidCallCode::CountOutOfRange,
+            field: crate::refusal::CallField::Priority,
+        }
+    );
+    assert_eq!(client.close().await, CloseOutcome::NeverConnected);
+}
+
+/// `ClientCore::build_caller` reads its typed request back as
+/// `ClientCore::build` does.
+#[tokio::test]
+async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::operations::wire::families::caller::InCaller;
+    let client = unconnected_client();
+    let request = InCaller {
+        database: CallerDatabaseWire::Horsies,
+        call: echo_send(500),
+    };
+    let refused = client
+        .build_caller::<SendTaskInCaller>(request, CallForm::Async)
+        .await
+        .expect_err("the priority is outside 1..=100");
+    assert!(
+        matches!(
+            refused.kind,
+            RefusalKind::InvalidCall {
+                code: crate::catalog::InvalidCallCode::CountOutOfRange,
+                ..
+            }
+        ),
+        "{:?}",
+        refused.kind
+    );
+    assert_eq!(client.close().await, CloseOutcome::NeverConnected);
+}
+
+/// The database settings of v9 `Database(url)` with no other value.
+fn v9_database() -> DatabaseSettings {
+    DatabaseSettings::with_defaults(crate::manifest::core_database_url("postgresql://u@h/d"))
+}
+
+#[test]
+fn the_v9_database_settings_give_the_pool_config_of_their_values() {
+    let settings = DatabaseSettings {
+        session: SessionConnection::PoolerSessionUrl(crate::manifest::core_database_url(
+            "postgresql://u@h:6432/d",
+        )),
+        pool_size: 7,
+        acquire_timeout: Duration::from_secs(12),
+        recycle_after: Duration::from_secs(600),
+        tcp_user_timeout: Duration::from_millis(15_000),
+        ..v9_database()
+    };
+    let inputs =
+        ConnectInputs::parse(&settings, PoolProfile::Producer).expect("the settings parse");
+    let config = inputs.config();
+    assert_eq!(config.pool_size, 7);
+    assert_eq!(config.pool_timeout_seconds, 12);
+    assert_eq!(
+        config.pool_recycle,
+        crate::manifest::PoolRecycle::after_seconds(600)
+    );
+    assert_eq!(
+        config.tcp_user_timeout,
+        crate::core::config::socket::input::TcpUserTimeoutConfig::After {
+            milliseconds: 15_000
+        }
+    );
+    assert_eq!(
+        config.session_database,
+        crate::core::SessionDatabase::Separate {
+            url: "postgresql://u@h:6432/d".to_owned()
+        }
+    );
+    assert_eq!(inputs.profile(), PoolProfile::Producer);
+}
+
+#[test]
+fn a_database_length_with_a_part_below_its_unit_is_refused_with_its_field() {
+    let settings = DatabaseSettings {
+        acquire_timeout: Duration::from_millis(1_500),
+        ..v9_database()
+    };
+    let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
+        .expect_err("a fraction of a second is refused");
+    assert!(matches!(
+        refused,
+        ConnectInputsRefused::Duration {
+            field: DatabaseDurationField::AcquireTimeout,
+            cause: DurationSettingRefused::NotWholeUnits,
+        }
+    ));
+}
+
+#[test]
+fn a_database_length_above_32_bits_of_its_unit_is_refused_with_its_field() {
+    let settings = DatabaseSettings {
+        tcp_user_timeout: Duration::from_millis(u64::from(u32::MAX) + 1),
+        ..v9_database()
+    };
+    let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
+        .expect_err("the milliseconds do not fit 32 bits");
+    assert!(matches!(
+        refused,
+        ConnectInputsRefused::Duration {
+            field: DatabaseDurationField::TcpUserTimeout,
+            cause: DurationSettingRefused::AboveMaximum { maximum: u32::MAX },
+        }
+    ));
 }

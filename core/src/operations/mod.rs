@@ -42,6 +42,9 @@ pub use operation::{
     AttemptOwnOperation, CoreOperation, NoWaitOperation, OperationFuture, RelayAnswerReader,
     RelayedCall,
 };
+// The fences of the origins of a call.
+pub use crate::core::lifecycle::attempt::{AttemptFence, AttemptFenceError};
+pub use crate::workflow_engine::quarantine::WakeUpFence;
 pub use site::{
     CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallRecord, LostCallText,
     LostCallTextRefused, LostReplyRepair, QueuedAttempt, StatementAccess,

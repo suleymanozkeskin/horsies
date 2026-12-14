@@ -84,7 +84,11 @@ impl SendTaskInCaller {
     /// The send `send` in the caller's transaction on `database`.
     /// `app_database` is the name that a record of the deferred call holds for
     /// a call on the horsies database.
-    pub fn new(send: SendTask, database: CallerDatabase, app_database: AppDatabaseName) -> Self {
+    pub(crate) fn new(
+        send: SendTask,
+        database: CallerDatabase,
+        app_database: AppDatabaseName,
+    ) -> Self {
         Self {
             send,
             database,
@@ -153,7 +157,7 @@ pub struct SendTaskBatchInCaller {
 
 impl SendTaskBatchInCaller {
     /// The batch `batch` in the caller's transaction on `database`.
-    pub fn new(
+    pub(crate) fn new(
         batch: SendTaskBatch,
         database: CallerDatabase,
         app_database: AppDatabaseName,

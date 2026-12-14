@@ -14,12 +14,17 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use crate::broker::pools::main_pool_plan;
 use crate::broker::PoolProfile;
+use crate::client::defaults::CLIENT_DEFAULTS;
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
+use crate::manifest::{DatabaseUrl, PoolRecycle};
 use crate::worker::from_manifest::AppCodec;
 use crate::worker_manifest::{SchedulerChoice, WorkerManifest};
 
@@ -115,10 +120,91 @@ pub struct TelemetrySettings {
     pub otlp_trace: OtlpEndpoint,
 }
 
+/// Where the statements that need a session connect (advisory locks, the
+/// notices, the schema work).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionConnection {
+    /// No transaction pooler sits in front of the database: the session
+    /// statements use the database URL.
+    SameAsDatabaseUrl,
+    /// A transaction pooler sits in front of the database; the database URL
+    /// is the pooler, and this is a session-mode URL (v9
+    /// `Database.pooler_session_url`).
+    PoolerSessionUrl(DatabaseUrl),
+}
+
+/// The v9 `Database` of a client, as boundary data. [`ConnectInputs::parse`]
+/// checks it; a client holds no rule of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSettings {
+    /// The database URL (with a pooler: the pooler URL). Build it with
+    /// [`crate::manifest::core_database_url`].
+    pub url: DatabaseUrl,
+    pub session: SessionConnection,
+    /// The connections that the pool of the client keeps.
+    pub pool_size: u32,
+    /// The longest a call waits for a free connection: whole seconds.
+    pub acquire_timeout: Duration,
+    /// The age after which a connection is replaced at its next checkout:
+    /// whole seconds.
+    pub recycle_after: Duration,
+    /// How long sent data may stay unacknowledged before the kernel closes
+    /// the connection: whole milliseconds.
+    pub tcp_user_timeout: Duration,
+}
+
+impl DatabaseSettings {
+    /// The settings of v9 `Database(url)`: every other value is its default
+    /// ([`CLIENT_DEFAULTS`]).
+    pub fn with_defaults(url: DatabaseUrl) -> DatabaseSettings {
+        let defaults = CLIENT_DEFAULTS.database;
+        DatabaseSettings {
+            url,
+            session: SessionConnection::SameAsDatabaseUrl,
+            pool_size: defaults.pool_size,
+            acquire_timeout: defaults.acquire_timeout,
+            recycle_after: defaults.recycle_after,
+            tcp_user_timeout: defaults.tcp_user_timeout,
+        }
+    }
+}
+
+/// A length of time of [`DatabaseSettings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseDurationField {
+    AcquireTimeout,
+    RecycleAfter,
+    TcpUserTimeout,
+}
+
+impl DatabaseDurationField {
+    /// The argument name of v9 `Database`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::AcquireTimeout => "acquire_timeout",
+            Self::RecycleAfter => "recycle_after",
+            Self::TcpUserTimeout => "tcp_user_timeout",
+        }
+    }
+}
+
+/// Why a length of time of [`DatabaseSettings`] has no form in the settings
+/// of the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DurationSettingRefused {
+    /// The length has a part below its unit (a second, or a millisecond for
+    /// the user timeout).
+    #[error("it has a part below its unit")]
+    NotWholeUnits,
+    /// The length in its unit does not fit 32 bits.
+    #[error("it is above {maximum} of its unit")]
+    AboveMaximum { maximum: u32 },
+}
+
 /// The v9 `Config` of a client, as boundary data. A client builds it; the
 /// check parses it.
 pub struct ClientConfigData {
-    pub database: PostgresConfig,
+    pub database: DatabaseSettings,
     pub app_databases: AppDatabasesManifest,
     pub worker: WorkerChoice,
     pub scheduler: SchedulerChoice,
@@ -143,6 +229,62 @@ pub enum ConnectInputsRefused {
         role: PoolRole,
         cause: PoolSizingError,
     },
+    /// A length of time has no form in the settings of the pool.
+    #[error("the {} of the database settings is refused: {cause}", .field.name())]
+    Duration {
+        field: DatabaseDurationField,
+        cause: DurationSettingRefused,
+    },
+}
+
+/// `duration` in whole units of `unit`, as 32 bits. Pure.
+fn whole_units(
+    duration: Duration,
+    unit: Duration,
+    field: DatabaseDurationField,
+) -> Result<u32, ConnectInputsRefused> {
+    let refuse = |cause| ConnectInputsRefused::Duration { field, cause };
+    let units = duration.as_nanos() / unit.as_nanos();
+    if units * unit.as_nanos() != duration.as_nanos() {
+        return Err(refuse(DurationSettingRefused::NotWholeUnits));
+    }
+    u32::try_from(units)
+        .map_err(|_above| refuse(DurationSettingRefused::AboveMaximum { maximum: u32::MAX }))
+}
+
+/// The broker config of `settings`: the values of v9 `Database` on the
+/// defaults of a config with that URL and session connection.
+///
+/// Errors: [`ConnectInputsRefused::Duration`] for a length of time with no
+/// form in the config. Pure.
+fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, ConnectInputsRefused> {
+    let url = settings.url.expose().to_owned();
+    let mut config = match &settings.session {
+        SessionConnection::SameAsDatabaseUrl => PostgresConfig::from_database_url(url),
+        SessionConnection::PoolerSessionUrl(session) => {
+            PostgresConfig::from_pgbouncer_urls(url, session.expose().to_owned())
+        }
+    };
+    let second = Duration::from_secs(1);
+    config.pool_size = settings.pool_size;
+    config.pool_timeout_seconds = whole_units(
+        settings.acquire_timeout,
+        second,
+        DatabaseDurationField::AcquireTimeout,
+    )?;
+    config.pool_recycle = PoolRecycle::after_seconds(whole_units(
+        settings.recycle_after,
+        second,
+        DatabaseDurationField::RecycleAfter,
+    )?);
+    config.tcp_user_timeout = TcpUserTimeoutConfig::After {
+        milliseconds: whole_units(
+            settings.tcp_user_timeout,
+            Duration::from_millis(1),
+            DatabaseDurationField::TcpUserTimeout,
+        )?,
+    };
+    Ok(config)
 }
 
 /// The database settings of a client that passed every check that needs no
@@ -154,13 +296,24 @@ pub struct ConnectInputs {
 }
 
 impl ConnectInputs {
-    /// Parses `config` for the pools of `profile`: the rules of the config, the
-    /// syntax of its URLs and the size of its pools. Reads no file and no
-    /// environment variable; the files and the password are read at the
-    /// connect.
+    /// Parses the database settings of a client for the pools of `profile`:
+    /// the forms of its lengths of time, the rules of the config, the syntax
+    /// of its URLs and the size of its pools. Reads no file and no environment
+    /// variable; the files and the password are read at the connect.
     ///
     /// Errors: [`ConnectInputsRefused`], the first refusal. Pure.
     pub fn parse(
+        settings: &DatabaseSettings,
+        profile: PoolProfile,
+    ) -> Result<ConnectInputs, ConnectInputsRefused> {
+        Self::parse_config(postgres_config_of(settings)?, profile)
+    }
+
+    /// Parses `config` for the pools of `profile`: the rules of the config, the
+    /// syntax of its URLs and the size of its pools.
+    ///
+    /// Errors: [`ConnectInputsRefused`], the first refusal. Pure.
+    pub(crate) fn parse_config(
         config: PostgresConfig,
         profile: PoolProfile,
     ) -> Result<ConnectInputs, ConnectInputsRefused> {
@@ -187,7 +340,7 @@ impl ConnectInputs {
     }
 
     /// The parsed config.
-    pub fn config(&self) -> &PostgresConfig {
+    pub(crate) fn config(&self) -> &PostgresConfig {
         &self.config
     }
 

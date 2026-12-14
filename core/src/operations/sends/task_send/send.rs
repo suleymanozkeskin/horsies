@@ -87,7 +87,10 @@ impl SendTask {
     ///
     /// Errors: the refusal that the v9 `send` answers for a call that fails
     /// its boundary check.
-    pub fn prepare(item: &TaskSendItem, config: &PrepareSendConfig<'_>) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(
+        item: &TaskSendItem,
+        config: &PrepareSendConfig<'_>,
+    ) -> Result<Self, Refusal> {
         let site = prepare_site(CallName::Send);
         let refuse = |failure: Failure, target: SubjectTarget| {
             refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS)
@@ -102,7 +105,7 @@ impl SendTask {
     ///
     /// Errors: the invalid-call refusal for a send whose repair text is over
     /// its size bound.
-    pub fn of_prepared(prepared: PreparedTaskSend) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(prepared: PreparedTaskSend) -> Result<Self, Refusal> {
         let target = SubjectTarget::Run(RunId::Task(TaskRunId::new(prepared.task_run_id)));
         let text = OutcomeUnknownTaskSend {
             send: prepared.clone(),
@@ -119,7 +122,7 @@ impl SendTask {
     }
 
     /// The prepared request.
-    pub fn prepared(&self) -> &PreparedTaskSend {
+    pub(crate) fn prepared(&self) -> &PreparedTaskSend {
         &self.prepared
     }
 
@@ -216,7 +219,10 @@ impl SendTaskBatch {
     ///
     /// Errors: the refusal that the v9 `send_batch` answers for a call that
     /// fails its boundary check.
-    pub fn prepare(batch: &TaskSendBatch, config: &PrepareSendConfig<'_>) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(
+        batch: &TaskSendBatch,
+        config: &PrepareSendConfig<'_>,
+    ) -> Result<Self, Refusal> {
         let site = prepare_site(CallName::SendBatch);
         let refuse = |failure: Failure| {
             refusal_at_prepare(
@@ -236,7 +242,7 @@ impl SendTaskBatch {
     ///
     /// Errors: the invalid-call refusal for a batch whose repair text is over
     /// its size bound.
-    pub fn of_prepared(prepared: PreparedTaskSendBatch) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(prepared: PreparedTaskSendBatch) -> Result<Self, Refusal> {
         let refuse = |failure: Failure| {
             refusal_at_prepare(
                 CallName::SendBatch,
@@ -260,7 +266,7 @@ impl SendTaskBatch {
     }
 
     /// The prepared batch.
-    pub fn prepared(&self) -> &PreparedTaskSendBatch {
+    pub(crate) fn prepared(&self) -> &PreparedTaskSendBatch {
         &self.prepared
     }
 

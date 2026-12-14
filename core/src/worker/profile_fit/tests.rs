@@ -21,7 +21,7 @@ const PROFILE_RECORD: &str = "Worker profile 'default': ";
 
 /// The settings of `config`, parsed for the pools of a worker parent.
 fn worker_inputs(config: &PostgresConfig) -> crate::client::ConnectInputs {
-    crate::client::ConnectInputs::parse(config.clone(), crate::broker::PoolProfile::Worker)
+    crate::client::ConnectInputs::parse_config(config.clone(), crate::broker::PoolProfile::Worker)
         .expect("the settings parse")
 }
 

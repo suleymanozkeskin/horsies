@@ -25,6 +25,10 @@ pub(crate) mod test_adapter;
 pub mod values;
 pub mod workflow_start;
 
+// The answers of the calls in a caller's transaction.
+pub use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome};
+pub use crate::core::history::rerun::{CallerRerunOutcome, CallerWorkflowRerunOutcome};
+
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};

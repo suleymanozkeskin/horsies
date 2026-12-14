@@ -102,7 +102,9 @@ pub(crate) fn checked_with_definitions(
     definitions: AppDefinitions,
 ) -> CheckedClient {
     let data = ClientConfigData {
-        database: config.clone(),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(&config.database_url),
+        ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker,
@@ -115,7 +117,7 @@ pub(crate) fn checked_with_definitions(
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
     };
-    let connect = ConnectInputs::parse(config, PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
     CheckedClient::for_test(
         ClientFamily::Rust,

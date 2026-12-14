@@ -18,6 +18,29 @@ mod convert;
 pub mod public_runs;
 pub mod replay_test;
 
+// The members of the requests and answers of the ops calls.
+pub use crate::broker::ops::child_exits::WorkerChildExits;
+pub use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthReport, HealthStatus};
+pub use crate::broker::ops::health_facts::FeedSequencerWatch;
+pub use crate::broker::ops::limits::{
+    LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsPage, LimitRunsRequest,
+    LimitRunsRequestError, LimitStanding, LimitedRun,
+};
+pub use crate::broker::ops::list_runs::{
+    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunListRequestError,
+    RunPage, RunPageScan, RunState, RunSubject, RunSummary, RunsBefore, TaskRunScope, TaskTarget,
+    WorkflowRunScope, WorkflowTarget,
+};
+pub use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
+pub use crate::broker::ops::worker_facts::{
+    ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerFacts, WorkerFactsRead,
+    WorkerStateOfRow,
+};
+pub use crate::worker::worker_state::{
+    ChildMode as ChildProcessMode, ChildState, HandlerChildSnapshotState, TelemetryState,
+    WorkerStateError,
+};
+
 #[cfg(test)]
 mod tests;
 
@@ -28,12 +51,9 @@ use serde_json::json;
 
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
-use crate::broker::ops::health::{read_health, HealthReadSettings, HealthReport};
-use crate::broker::ops::health_facts::FeedSequencerWatch;
-use crate::broker::ops::list_runs::{list_runs, RunListRequest};
-use crate::broker::ops::registered::{
-    read_registered_workflow, RegisteredWorkflow, RegisteredWorkflowRead,
-};
+use crate::broker::ops::health::{read_health, HealthReadSettings};
+use crate::broker::ops::list_runs::list_runs;
+use crate::broker::ops::registered::{read_registered_workflow, RegisteredWorkflowRead};
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::DeployCode;
 use crate::client::Connected;

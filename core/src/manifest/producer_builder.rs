@@ -57,7 +57,7 @@ impl DatabaseSettingRefused {
     }
 
     /// The catalog code of the refusal.
-    pub fn code(&self) -> HorsiesErrorCode {
+    pub(crate) fn code(&self) -> HorsiesErrorCode {
         match self {
             Self::PoolSize { .. } | Self::MaxOverflow { .. } => {
                 HorsiesErrorCode::ConfigInvalidDatabasePool

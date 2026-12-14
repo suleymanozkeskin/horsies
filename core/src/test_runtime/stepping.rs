@@ -437,7 +437,7 @@ impl Stepper<'_> {
         handle: AttemptHandle,
         view: &AttemptView,
     ) -> Result<StandInResult, StepError> {
-        let Ok(task) = self.code.tasks().get(&view.task_name) else {
+        let Some(task) = self.code.tasks().get(&view.task_name) else {
             return Err(StepError::NoTaskBody {
                 task_name: view.task_name.clone(),
             });

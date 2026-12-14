@@ -81,7 +81,7 @@ impl DeclaredCodeRefusal {
     /// a reserved code (as for the codes of an exception mapper), `HRS-112`
     /// for another text that fails the code-text rule, `HRS-113` for a
     /// repeated code.
-    pub fn error_code(&self) -> HorsiesErrorCode {
+    pub(crate) fn error_code(&self) -> HorsiesErrorCode {
         match self {
             Self::Text {
                 refusal: CodeTextRefusal::ReservedName,

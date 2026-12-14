@@ -73,6 +73,28 @@ pub use reply::WaitReply;
 pub use state::{ReadTaskState, ReadWorkflowState};
 pub use steps::{ReadStep, ReadSteps};
 pub use target::ExpectedDefinition;
+// The value of an end, and the origin and the stop cause of a task run, as
+// the answers of the reads hold them.
+pub use crate::core::history::reads::detail::DecodedValue;
+pub use crate::core::task::{AttemptStopCause, InvocationKind, TaskRunOrigin};
+// The members of the answers of the reads and waits.
+pub use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
+pub use crate::broker::schedules::ScheduleFiredBy;
+pub use crate::broker::workflow_reads::{
+    StepFailureCode, StepSelector, WorkflowRunFailureCause, WorkflowRunFailureRead,
+    WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepState,
+};
+pub use crate::broker::workflow_waits::{ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused};
+pub use crate::core::history::reads::detail::{
+    RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
+};
+pub use crate::core::history::reads::PageRequestError;
+pub use crate::core::lifecycle::AttemptQueueState;
+pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
+pub use crate::feed::event::TaskRunEndCause;
+pub use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
+pub use crate::workflow_engine::quarantine::QuarantineId;
+pub use crate::workflow_engine::signals::{ReplyNotComingCause, SentSignalRef};
 pub(crate) use target::{check_task_run_target, check_workflow_run_target};
 pub use task_wait::{WaitOutput, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun};
 pub use workflow_wait::{

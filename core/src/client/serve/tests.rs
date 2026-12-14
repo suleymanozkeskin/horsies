@@ -85,7 +85,9 @@ pub(super) fn client_from(
     definitions: crate::worker::from_manifest::AppDefinitions,
 ) -> ClientCore {
     let data = ClientConfigData {
-        database: config.clone(),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(&config.database_url),
+        ),
         app_databases: crate::core::config::app_databases::AppDatabasesManifest::try_from(
             BTreeMap::new(),
         )
@@ -100,7 +102,7 @@ pub(super) fn client_from(
         codec: crate::worker::from_manifest::AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
     };
-    let connect = ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,

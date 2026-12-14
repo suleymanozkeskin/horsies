@@ -83,6 +83,8 @@ use SmallNumberField
 use SpanEndState
 use StateField
 use StepField
+use StepKindField
+use StepKindNotice
 use StepNumber
 use SuspectGroupList
 use SuspectGroupNotice

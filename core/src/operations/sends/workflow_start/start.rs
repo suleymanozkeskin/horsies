@@ -50,7 +50,7 @@ impl StartWorkflow {
     ///
     /// Errors: the refusal that the call answers for an item that fails its
     /// boundary check. Pure: it reads no database.
-    pub fn prepare(
+    pub(crate) fn prepare(
         item: &WorkflowStartItem,
         config: &PrepareWorkflowStartConfig<'_>,
     ) -> Result<Self, Refusal> {
@@ -71,7 +71,7 @@ impl StartWorkflow {
     ///
     /// Errors: the invalid-call refusal for a start whose repair text is over
     /// its size bound.
-    pub fn of_prepared(prepared: PreparedWorkflowStart) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(prepared: PreparedWorkflowStart) -> Result<Self, Refusal> {
         let target = run_target(&prepared);
         let record = start_record(&prepared).map_err(|failure| {
             refusal_at_prepare(CallName::Start, target, failure, Self::REFUSALS)
@@ -80,7 +80,7 @@ impl StartWorkflow {
     }
 
     /// The prepared start.
-    pub fn prepared(&self) -> &PreparedWorkflowStart {
+    pub(crate) fn prepared(&self) -> &PreparedWorkflowStart {
         &self.prepared
     }
 }
@@ -169,7 +169,7 @@ impl StartWorkflowBatch {
     ///
     /// Errors: the refusal that the call answers for a batch that fails its
     /// boundary check. Pure: it reads no database.
-    pub fn prepare(
+    pub(crate) fn prepare(
         batch: &WorkflowStartBatch,
         config: &PrepareWorkflowStartConfig<'_>,
     ) -> Result<Self, Refusal> {
@@ -192,7 +192,7 @@ impl StartWorkflowBatch {
     ///
     /// Errors: the invalid-call refusal for a batch whose repair text is over
     /// its size bound.
-    pub fn of_prepared(prepared: PreparedWorkflowStartBatch) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(prepared: PreparedWorkflowStartBatch) -> Result<Self, Refusal> {
         let record = batch_record(&prepared).map_err(|failure| {
             refusal_at_prepare(
                 CallName::StartBatch,
@@ -205,7 +205,7 @@ impl StartWorkflowBatch {
     }
 
     /// The prepared batch.
-    pub fn prepared(&self) -> &PreparedWorkflowStartBatch {
+    pub(crate) fn prepared(&self) -> &PreparedWorkflowStartBatch {
         &self.prepared
     }
 }

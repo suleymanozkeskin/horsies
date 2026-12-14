@@ -27,8 +27,8 @@ pub use auth::{INTENT_HEADER, INTENT_VALUE};
 /// `bytes` crate: no web framework's own type.
 pub use bytes::Bytes;
 pub use handler::{
-    refusal_by_policy, route_access, AccessGrant, AccessNeed, Actions, RequestParts, RouteAccess,
-    Verdict, WebHandler, WebHandlerConfig, MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BYTES,
+    refusal_by_policy, route_access, AccessGrant, AccessNeed, Actions, RequestParts, ResponseParts,
+    RouteAccess, Verdict, WebHandler, WebHandlerConfig, MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BYTES,
 };
 /// The HTTP types of the handler's request and response parts, from the
 /// `http` crate: no web framework's own type.

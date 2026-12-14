@@ -528,7 +528,7 @@ pub(crate) fn execution_mode_problems(
                 &format!("the {} client does not run {mode:?} tasks", family.as_str()),
             );
         }
-        if let Ok(body) = code.tasks().get(&task.name) {
+        if let Some(body) = code.tasks().get(&task.name) {
             body_kind_problem(found, &owner, mode, body);
         }
     }

@@ -306,9 +306,11 @@ impl Connected {
         let mut config = crate::core::PostgresConfig::from_database_url(url);
         config.pool_size = 4;
         config.max_overflow = 0;
-        let inputs =
-            crate::client::ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
-                .expect("the settings of the test database parse");
+        let inputs = crate::client::ConnectInputs::parse_config(
+            config,
+            crate::broker::PoolProfile::Producer,
+        )
+        .expect("the settings of the test database parse");
         let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
             .await
             .expect("an app connects to the migrated test database");

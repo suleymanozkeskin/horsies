@@ -19,6 +19,12 @@ pub mod refusals;
 pub mod rerun;
 pub mod send;
 
+// The answers of the task sends.
+pub use crate::broker::enqueue_task::{
+    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
+    UnknownRunEndCode,
+};
+pub use crate::core::history::rerun::TaskRerunAnswer;
 pub use rerun::RerunTaskRun;
 pub use send::{SendTask, SendTaskBatch};
 

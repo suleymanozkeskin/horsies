@@ -196,7 +196,7 @@ impl AppDatabasesRefused {
     /// The catalog code of the refusal: `HRS-235`
     /// ([`HorsiesErrorCode::ConfigInvalidAppDatabases`]) for every rule. A
     /// client refuses an app config with this code. Pure.
-    pub fn code(&self) -> HorsiesErrorCode {
+    pub(crate) fn code(&self) -> HorsiesErrorCode {
         match self {
             Self::Name { .. }
             | Self::TooMany { .. }

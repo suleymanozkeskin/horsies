@@ -35,6 +35,16 @@ mod schedule_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+// The requests of the commands: a typed client builds them and passes them
+// to `ClientCore::build`.
+pub use fires::FiresArgs;
+pub use queues_limits::{LimitRunsArgs, SetMaxOpenArgs};
+pub use run_commands::{
+    CancelTaskRunArgs, EndingArgs, MoveToVersionArgs, RequestEndArgs, UnblockArgs, WorkflowRunArgs,
+};
+pub use schedules::{DefinitionArgs, FireArgs};
+pub use values::{NameArgs, NamedCommandArgs, RunningSteps};
+
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CreateSchedule, FailWorkflowRun,
     FireSchedule, ListLimitRuns, ListScheduleFires, MoveWorkflowToVersion, PauseQueue,

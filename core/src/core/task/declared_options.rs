@@ -148,7 +148,7 @@ pub enum DeclaredOptionRefusal {
 
 impl DeclaredOptionRefusal {
     /// The catalog code of the refusal.
-    pub fn error_code(&self) -> HorsiesErrorCode {
+    pub(crate) fn error_code(&self) -> HorsiesErrorCode {
         match self {
             Self::RetryPolicy(_)
             | Self::NoRetryCode
