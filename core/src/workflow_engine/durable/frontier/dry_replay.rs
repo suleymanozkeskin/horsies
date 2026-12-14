@@ -272,7 +272,9 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         notice_pump: Arc::clone(&inputs.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
-        registry_cache: Arc::new(crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new()),
+        registry_cache: Arc::new(
+            crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
+        ),
         version_move: super::MoveReplay::OwnVersion,
         dry_replay: true,
         pending_record: None,

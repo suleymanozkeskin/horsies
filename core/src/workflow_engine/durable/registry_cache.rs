@@ -221,7 +221,9 @@ impl DurableRegistryCache {
         let kind_code: i16 = column(&row, &LOOKUP_CLASS_BY_ID, "kind")?;
         let period_days: Option<i16> = column(&row, &LOOKUP_CLASS_BY_ID, "period_days")?;
         let family = RetentionFamily::from_i16(family_code).map_err(|err| {
-            BrokerError::HistoryReadContract(format!("invalid retention family {family_code}: {err}"))
+            BrokerError::HistoryReadContract(format!(
+                "invalid retention family {family_code}: {err}"
+            ))
         })?;
         let kind = match (kind_code, period_days) {
             (1, Some(days)) => RetentionKind::Period { days },

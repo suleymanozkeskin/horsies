@@ -65,15 +65,10 @@ impl RerunWorkflowRunInCaller {
         caller: &mut T,
     ) -> Result<CallerWorkflowRerunOutcome, crate::refusal::Failure> {
         let prelude = prelude_site();
-        let command = prepare_workflow_rerun_in_caller(
-            pool,
-            log,
-            Some(codec),
-            &self.request,
-            &self.database,
-        )
-        .await
-        .map_err(|error| error.failure(&prelude))?;
+        let command =
+            prepare_workflow_rerun_in_caller(pool, log, Some(codec), &self.request, &self.database)
+                .await
+                .map_err(|error| error.failure(&prelude))?;
         let app_database = match &self.database {
             CallerDatabase::Horsies => self.main_database.clone(),
             CallerDatabase::App(outbox) => outbox.database().clone(),
@@ -148,8 +143,13 @@ impl CallerOperation for RerunWorkflowRunInCaller {
         Box::pin(async move {
             let prelude = prelude_site();
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
-            self.apply_with_pool(pools.main(), on.statement_log(), on.codec().as_ref(), caller)
-                .await
+            self.apply_with_pool(
+                pools.main(),
+                on.statement_log(),
+                on.codec().as_ref(),
+                caller,
+            )
+            .await
         })
     }
 }

@@ -143,8 +143,13 @@ impl CallerOperation for RerunTaskRunInCaller {
         Box::pin(async move {
             let prelude = prelude_site(CallName::Rerun);
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
-            self.apply_with_pool(pools.main(), on.statement_log(), on.codec().as_ref(), caller)
-                .await
+            self.apply_with_pool(
+                pools.main(),
+                on.statement_log(),
+                on.codec().as_ref(),
+                caller,
+            )
+            .await
         })
     }
 }

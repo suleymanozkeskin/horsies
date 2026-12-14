@@ -159,8 +159,7 @@ async fn resolve_read_other_run(
 ) -> Result<ContextCall, DurableBodyError> {
     let (target, owner) = match call.target {
         ReadTargetWire::WorkflowRun { run, workflow_name } => {
-            let resolved =
-                resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?;
+            let resolved = resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?;
             let owner = ValueNameOwner::Workflow(workflow_name.0.clone());
             (
                 RecordedReadTarget::WorkflowRun {
@@ -171,8 +170,7 @@ async fn resolve_read_other_run(
             )
         }
         ReadTargetWire::TaskRun { run, task_name } => {
-            let resolved =
-                resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?;
+            let resolved = resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?;
             let owner = ValueNameOwner::Task(task_name.0.clone());
             (
                 RecordedReadTarget::TaskRun {
@@ -393,7 +391,9 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::Publish(outcome) => encode_answer(&PublishOutcomeWire::from(outcome)),
         ContextAnswer::Sent(sent) => encode_answer(&RecordedSendWire::from(sent)),
         ContextAnswer::Started(started) => encode_answer(&RecordedStartWire::from(started)),
-        ContextAnswer::Signalled(signal) => encode_answer(&encode_signalled(context, signal).await?),
+        ContextAnswer::Signalled(signal) => {
+            encode_answer(&encode_signalled(context, signal).await?)
+        }
         ContextAnswer::SignalOrStarted(answer) => {
             encode_answer(&encode_signal_or_started(context, answer).await?)
         }
@@ -416,7 +416,8 @@ async fn encode_signalled(
 ) -> Result<RecordedSignalWire, DurableBodyError> {
     match signal {
         RecordedSignal::Accepted { sent, .. } => {
-            let retention = resolve_retention_wire(context, sent.receiver.retention_class_id).await?;
+            let retention =
+                resolve_retention_wire(context, sent.receiver.retention_class_id).await?;
             Ok(RecordedSignalWire::from_with_retention(signal, retention))
         }
         RecordedSignal::Refused(refusal) => Ok(RecordedSignalWire::Refused {
@@ -432,7 +433,8 @@ async fn encode_signal_or_started(
     match answer {
         RecordedSignalOrStart::StartedWithSignal { sent, .. }
         | RecordedSignalOrStart::SignaledOpenRun { sent, .. } => {
-            let retention = resolve_retention_wire(context, sent.receiver.retention_class_id).await?;
+            let retention =
+                resolve_retention_wire(context, sent.receiver.retention_class_id).await?;
             Ok(RecordedSignalOrStartWire::from_with_retention(
                 answer, retention,
             ))

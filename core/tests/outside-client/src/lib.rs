@@ -54,7 +54,9 @@ use horsies_core::operations::wire::families::caller::InCaller;
 use horsies_core::operations::wire::families::sends::requests::{
     SendTaskRequest, TaskItem, TaskTarget,
 };
-use horsies_core::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
+use horsies_core::operations::wire::families::sends::values::{
+    DueWire, RetentionWire, TaskSendDue,
+};
 use horsies_core::operations::wire::scalars::{Int, SmallInt, UserJson};
 use horsies_core::process_exit::ProcessExit;
 use horsies_core::refusal::{RegisteredName, RegisteredNameRefused};
@@ -308,7 +310,10 @@ pub fn app_code_parts() -> Result<AppCodeParts, OutsideAppRefused> {
     )?;
     workflows.register_graph(&version_one(ECHO_GRAPH)?, Arc::new(one_echo_graph))?;
     let mut database_steps = BTreeMap::new();
-    database_steps.insert(RegisteredName::new(DB_SEND_STEP.to_owned())?, db_send_step());
+    database_steps.insert(
+        RegisteredName::new(DB_SEND_STEP.to_owned())?,
+        db_send_step(),
+    );
     Ok(AppCodeParts {
         tasks,
         database_steps,

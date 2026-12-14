@@ -194,8 +194,7 @@ async fn retention_class_ids_in(
         let id = match read.get(retention) {
             Some(id) => *id,
             None => {
-                let id =
-                    retention_class_id_in(tx, log, deadline, call, family, *retention).await?;
+                let id = retention_class_id_in(tx, log, deadline, call, family, *retention).await?;
                 let _earlier: Option<i16> = read.insert(*retention, id);
                 id
             }
@@ -336,10 +335,16 @@ pub(crate) async fn run_send(
         .iter()
         .map(|queue| queue.0.as_str())
         .collect();
-    let defaults =
-        task_send_defaults_in(tx, log, deadline, call, request.call.task.name.as_str(), &queues)
-            .await
-            .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let defaults = task_send_defaults_in(
+        tx,
+        log,
+        deadline,
+        call,
+        request.call.task.name.as_str(),
+        &queues,
+    )
+    .await
+    .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let run = request.call.item.run.map(|run| run.uuid());
     let item = task_send_item(
         &request.call.task,
@@ -382,10 +387,16 @@ pub(crate) async fn run_send_batch(
         .iter()
         .filter_map(|item| item.queue.as_ref().map(|queue| queue.0.as_str()))
         .collect();
-    let defaults =
-        task_send_defaults_in(tx, log, deadline, call, request.call.task.name.as_str(), &queues)
-            .await
-            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let defaults = task_send_defaults_in(
+        tx,
+        log,
+        deadline,
+        call,
+        request.call.task.name.as_str(),
+        &queues,
+    )
+    .await
+    .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
         let run = item.run.map(|run| run.uuid());
@@ -507,38 +518,39 @@ pub(crate) async fn run_signal(
     let (tx, log, deadline, codec, _limit, _creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalWorkflowInCaller>();
     let run = request.call.run;
-    let (location, knowledge) = match workflow_location_in(tx, log, deadline, contract.call, run)
-        .await
-    {
-        Ok(location) => (location, SignalTargetKnowledge::Located),
-        Err(Failure::Refused {
-            kind: RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit,
-            ..
-        }) => {
-            let holding = holding_class_in(tx, log, deadline, contract.call)
-                .await
-                .map_err(|failure| {
-                    build_err::<SignalWorkflowInCaller>(
-                        contract.refused(workflow_target(run), failure),
-                    )
-                })?;
-            (
-                WorkflowRunLocation {
-                    workflow_run_id: run.uuid(),
-                    retention_class_id: holding,
-                },
-                SignalTargetKnowledge::NotYetLocated,
-            )
-        }
-        Err(failure) => {
-            return Err(build_err::<SignalWorkflowInCaller>(
-                contract.refused(workflow_target(run), failure),
-            ))
-        }
-    };
+    let (location, knowledge) =
+        match workflow_location_in(tx, log, deadline, contract.call, run).await {
+            Ok(location) => (location, SignalTargetKnowledge::Located),
+            Err(Failure::Refused {
+                kind: RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit,
+                ..
+            }) => {
+                let holding = holding_class_in(tx, log, deadline, contract.call)
+                    .await
+                    .map_err(|failure| {
+                        build_err::<SignalWorkflowInCaller>(
+                            contract.refused(workflow_target(run), failure),
+                        )
+                    })?;
+                (
+                    WorkflowRunLocation {
+                        workflow_run_id: run.uuid(),
+                        retention_class_id: holding,
+                    },
+                    SignalTargetKnowledge::NotYetLocated,
+                )
+            }
+            Err(failure) => {
+                return Err(build_err::<SignalWorkflowInCaller>(
+                    contract.refused(workflow_target(run), failure),
+                ))
+            }
+        };
     let request_id = IdSource::Wall
         .required_id(request.call.request)
-        .map_err(|error| build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into()))?;
+        .map_err(|error| {
+            build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into())
+        })?;
     let (match_key, dedup) = signal_keys(&request.call.signal);
     let signal = SignalSendRequest {
         target: location,

@@ -463,11 +463,7 @@ impl StepTxHandle {
 
     /// Runs one caller-transaction wire call on the open database step's
     /// transaction.
-    pub async fn run_caller_wire(
-        &self,
-        call: WireCall,
-        family: ClientFamily,
-    ) -> StepCallerOutcome {
+    pub async fn run_caller_wire(&self, call: WireCall, family: ClientFamily) -> StepCallerOutcome {
         self.slot.run_caller_wire(self.token, call, family).await
     }
 }

@@ -962,7 +962,10 @@ async fn wire_send_resolves_named_retention_class_from_cache_and_refuses_unknown
             Box::pin(async move {
                 for days in [14_u16, 14, 365] {
                     let reply = heard(ctx.dispatch_wire_bytes(send_echo_wire_call(days)).await);
-                    replies.lock().expect("lock").push((reply, cache.db_lookups()));
+                    replies
+                        .lock()
+                        .expect("lock")
+                        .push((reply, cache.db_lookups()));
                 }
                 Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
             })
@@ -1101,7 +1104,10 @@ async fn wire_read_other_run_resolves_published_value_name_and_refuses_unknown()
                 for name in ["status", "status", "no_such_value"] {
                     let call = read_published_wire_call(target_run, name);
                     let reply = heard(ctx.dispatch_wire_bytes(call).await);
-                    replies.lock().expect("lock").push((reply, cache.db_lookups()));
+                    replies
+                        .lock()
+                        .expect("lock")
+                        .push((reply, cache.db_lookups()));
                 }
                 Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
             })
@@ -1120,7 +1126,10 @@ async fn wire_read_other_run_resolves_published_value_name_and_refuses_unknown()
         panic!("first read should answer, got {:?}", seen[0].0);
     };
     assert_eq!(first_ans["kind"], "workflow_published", "{first_ans}");
-    assert_eq!(seen[0].1, 2, "first read resolves retention and value name once");
+    assert_eq!(
+        seen[0].1, 2,
+        "first read resolves retention and value name once"
+    );
 
     let Heard::Answer(second_ans) = &seen[1].0 else {
         panic!("second read should answer, got {:?}", seen[1].0);

@@ -928,17 +928,15 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
                         14,
                         CallerDatabaseWire::Horsies,
                     ));
-                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) =
-                        handle.run_caller_wire(send_call, ClientFamily::Python).await
+                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) = handle
+                        .run_caller_wire(send_call, ClientFamily::Python)
+                        .await
                     else {
                         panic!("send wire call must answer inside database step");
                     };
-                    let start_call =
-                        caller_wire_call::<StartWorkflowInCaller>(&caller_start_request(
-                            "wf.child",
-                            "{\"wire\":true}",
-                            14,
-                        ));
+                    let start_call = caller_wire_call::<StartWorkflowInCaller>(
+                        &caller_start_request("wf.child", "{\"wire\":true}", 14),
+                    );
                     let StepCallerOutcome::Reply(WireReply::Answered { .. }) = handle
                         .run_caller_wire(start_call, ClientFamily::TypeScript)
                         .await
@@ -952,8 +950,9 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
                             "approval",
                             "{\"wire\":true}",
                         ));
-                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) =
-                        handle.run_caller_wire(signal_call, ClientFamily::Rust).await
+                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) = handle
+                        .run_caller_wire(signal_call, ClientFamily::Rust)
+                        .await
                     else {
                         panic!("signal wire call must answer inside database step");
                     };

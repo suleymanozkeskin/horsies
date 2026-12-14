@@ -16,11 +16,10 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
     ensure_route_priorities_for_items, ensure_route_priorities_in_tx, SendMode,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::db::{Transaction, WorkDeadline};
 use crate::broker::outbox::task_caller::{
     outbox_send, outbox_send_batch, send_batch_in_caller, send_in_caller,
 };
@@ -28,6 +27,7 @@ use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallR
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::CallerTransaction;
+use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::refusals::{

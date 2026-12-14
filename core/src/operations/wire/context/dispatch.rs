@@ -30,7 +30,9 @@ use crate::operations::wire::context::calls::{
     read_context_call, CallUnread, ContextCallSchema, WireContextCall,
 };
 use crate::operations::wire::context::failures::{BodyResultWire, UnansweredReply};
-use crate::operations::wire::context::resolve::{prepare_answer, resolve_wire_call, PreparedAnswer};
+use crate::operations::wire::context::resolve::{
+    prepare_answer, resolve_wire_call, PreparedAnswer,
+};
 use crate::operations::wire::context::scalars::{SlotNumber, Small, Unsigned32};
 use crate::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use crate::operations::wire::operation::WireAnswer;
@@ -156,7 +158,10 @@ fn parse_meta(meta: &[u8]) -> Result<Value, CallUnread> {
 }
 
 /// Reads the wire call of `call`.
-fn read_call(handle: &DurableContextHandle, call: &WireCall) -> Result<WireContextCall, CallUnread> {
+fn read_call(
+    handle: &DurableContextHandle,
+    call: &WireCall,
+) -> Result<WireContextCall, CallUnread> {
     let document = parse_meta(&call.meta)?;
     let root = Reader::root(&document, ValueArea::new(&call.values));
     read_context_call(&root, handle)
