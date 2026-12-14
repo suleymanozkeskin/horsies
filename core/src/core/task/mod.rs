@@ -27,7 +27,9 @@ pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACE
 pub use execution::{
     Execution, ExecutionClass, ExplicitExecutionMode, GraceUse, InvalidExecution, TimeoutUse,
 };
-pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
+pub use fencing::{
+    AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,

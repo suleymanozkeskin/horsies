@@ -80,7 +80,7 @@ pub use crate::worker::from_manifest::AppCodec;
 // and serves the worker with the app's code.
 pub use crate::worker::executor::child_host::{
     child_command, child_mode, current_run, run_cancel_signal, run_cancel_state, run_child_host,
-    run_fencing_token, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope,
+    run_fencing_token, run_task_attempt, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope,
     BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError, ChildHookFailure, ChildHostExit,
     ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts, ChildStartFuture, ChildStartHook,
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, EventHandlerRefused,
@@ -96,7 +96,10 @@ pub use crate::worker::executor::child_host::{
 pub use crate::worker::executor::supervisor::ChildCommand;
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
-pub use crate::core::task::{FencingToken, FencingTokenRefused, SubWorkflowFailure};
+pub use crate::core::task::{
+    AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, SubWorkflowFailure, TaskAttempt,
+    TaskAttemptRefused,
+};
 
 // The version of a workflow in the code registry.
 pub use crate::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
