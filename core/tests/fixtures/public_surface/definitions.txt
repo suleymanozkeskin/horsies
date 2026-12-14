@@ -36,6 +36,7 @@ use RunLimitDeclaration
 use RunLimitScope
 use RunLimitWhenFull
 use SchedulePattern
+use SchedulePatternTextError
 use ScheduleTargetSpec
 use SegmentStepLimit
 use SegmentStepLimitOutOfRange
@@ -55,3 +56,4 @@ use WorkflowVersionBody
 use WorkflowVersionDeclaration
 use fire_times_after_anchor
 use fire_times_between
+use parse_schedule_pattern
