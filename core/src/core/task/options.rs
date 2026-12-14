@@ -498,6 +498,56 @@ impl TaskOptions {
     }
 }
 
+/// The options of a database step task: its retry policy and its timeout.
+/// The task has no queue, no execution class and no cancel grace, so its
+/// stored text holds none of them.
+#[derive(Debug, Clone)]
+pub struct DatabaseStepOptions {
+    pub task_name: String,
+    pub retry_for: Option<Vec<TaskErrorCode>>,
+    pub retry_policy: Option<RetryPolicy>,
+    pub timeout_ms: u32,
+}
+
+impl DatabaseStepOptions {
+    /// The stored `task_options` text of the task: the keys of
+    /// [`TaskOptions::stored_options_text`] that a database step has
+    /// (`retry_policy`, `good_until`, `timeout_ms`), with no `execution` and
+    /// no `cancel_grace_ms`. Pure.
+    pub fn stored_options_text(&self) -> String {
+        let stored = StoredDatabaseStepOptions {
+            retry_policy: self.retry_policy.as_ref().map(|policy| StoredRetryPolicy {
+                max_retries: policy.max_retries,
+                intervals_seconds: &policy.intervals_seconds,
+                backoff_strategy: policy.backoff_strategy,
+                jitter: policy.jitter,
+                max_delay_seconds: policy.max_delay_seconds,
+                retry_for: self
+                    .retry_for
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            }),
+            good_until: None,
+            timeout_ms: self.timeout_ms,
+        };
+        // Every field is a plain number, string, bool or list of them, so the
+        // encode cannot fail.
+        serde_json::to_string(&stored).expect("stored database step options encode to JSON")
+    }
+}
+
+/// The stored text of a database step task, in the key order of
+/// [`StoredTaskOptions`].
+#[derive(Serialize)]
+struct StoredDatabaseStepOptions<'a> {
+    retry_policy: Option<StoredRetryPolicy<'a>>,
+    good_until: Option<String>,
+    timeout_ms: u32,
+}
+
 /// Python's stored task options, in its key order.
 #[derive(Serialize)]
 struct StoredTaskOptions<'a> {
