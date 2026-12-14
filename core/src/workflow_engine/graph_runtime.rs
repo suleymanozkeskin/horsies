@@ -2134,4 +2134,88 @@ mod tests {
         );
         assert_eq!(problems[0].code(), "GRAPH_BUILDER_DATA_REFUSED");
     }
+
+    /// A graph of no node is refused as empty.
+    #[test]
+    fn validate_refuses_a_graph_with_no_node() {
+        let empty = GraphBlueprint {
+            nodes: vec![],
+            end: GraphEndRule::all_of(None, vec![]),
+        };
+
+        let problems = validate_graph_blueprint(&empty).unwrap_err();
+
+        assert!(
+            problems.iter().any(|p| p.code() == "GRAPH_EMPTY"),
+            "{problems:?}"
+        );
+    }
+
+    /// A join node and an any-of node with no dependency can never be met:
+    /// both are refused as an empty join, each naming its node.
+    #[test]
+    fn validate_refuses_a_join_with_no_member() {
+        let blueprint = GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::join(1, "empty_join", GraphJoinRule::AllOf, vec![]),
+                GraphNodeSpec::task(2, "empty_any", GraphTaskNodeSpec::new("t"), vec![])
+                    .with_join_rule(GraphJoinRule::AnyOf),
+            ],
+            end: GraphEndRule::all_of(
+                None,
+                vec![
+                    GraphEdge::succeeded(0),
+                    GraphEdge::succeeded(1),
+                    GraphEdge::succeeded(2),
+                ],
+            ),
+        };
+
+        let problems = validate_graph_blueprint(&blueprint).unwrap_err();
+
+        let empty_joins: Vec<&String> = problems
+            .iter()
+            .filter_map(|problem| match problem {
+                GraphValidationProblem::EmptyJoin { context } => Some(context),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            empty_joins
+                .iter()
+                .any(|context| context.contains("empty_join")),
+            "{problems:?}"
+        );
+        assert!(
+            empty_joins
+                .iter()
+                .any(|context| context.contains("empty_any")),
+            "{problems:?}"
+        );
+    }
+
+    /// A static input that is no JSON, or that repeats a key, is refused at
+    /// the blueprint with the node that holds it.
+    #[test]
+    fn validate_refuses_a_static_input_that_is_no_valid_json_object() {
+        for text in [r#"{"existing": true"#, r#"{"a":1,"a":2}"#] {
+            let mut task = GraphTaskNodeSpec::new("t");
+            task.static_input = Some(encode_plain_json_bytes(text));
+            let blueprint = GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(0, "a", task, vec![])],
+                end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            };
+
+            let problems = validate_graph_blueprint(&blueprint).unwrap_err();
+
+            assert!(
+                problems.iter().any(|problem| matches!(
+                    problem,
+                    GraphValidationProblem::InvalidStaticInput { step_seq: 0, .. }
+                )),
+                "{text}: {problems:?}"
+            );
+        }
+    }
 }

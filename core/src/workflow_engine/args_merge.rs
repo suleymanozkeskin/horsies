@@ -1315,4 +1315,91 @@ mod tests {
             }
         );
     }
+
+    fn succeeded(text: &str) -> UpstreamStepOutcome {
+        UpstreamStepOutcome::Succeeded {
+            stored_value: encode_plain_json_bytes(text),
+        }
+    }
+
+    fn value_binding(field: &str, source_step_seq: i32) -> NodeInputBinding {
+        NodeInputBinding::NodeValue {
+            field: field.to_owned(),
+            source_step_seq,
+        }
+    }
+
+    /// The assembled input holds the members of the static input first, in
+    /// the order they were stored, then the bound fields in the order of the
+    /// bindings. The order is part of the bytes that the body reads.
+    #[test]
+    fn an_assembled_input_holds_its_static_members_first_then_its_bound_fields_in_binding_order() {
+        let static_in = encode_plain_json_bytes(r#"{"z": 1, "c": 2}"#);
+        let outcomes = HashMap::from([(0, succeeded("10")), (1, succeeded("11"))]);
+        let bindings = [value_binding("bb", 0), value_binding("a", 1)];
+
+        let assembled =
+            assemble_step_input(Some(&static_in), &bindings, &outcomes, 1_048_576).unwrap();
+
+        assert_eq!(assembled[0], CODEC_HEADER_PLAIN);
+        let text = std::str::from_utf8(&assembled[1..]).unwrap();
+        let position = |member: &str| {
+            text.find(&format!("\"{member}\":"))
+                .unwrap_or_else(|| panic!("member {member} in {text}"))
+        };
+        assert!(position("z") < position("c"), "{text}");
+        assert!(position("c") < position("bb"), "{text}");
+        assert!(position("bb") < position("a"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap(),
+            serde_json::json!({"z": 1, "c": 2, "bb": 10, "a": 11})
+        );
+    }
+
+    /// A static input that is not an object takes no named field: the step
+    /// that binds a field to it is refused, with the reason named.
+    #[test]
+    fn a_static_input_that_is_not_an_object_is_refused_when_the_step_has_bindings() {
+        let outcomes = HashMap::from([(0, succeeded("1"))]);
+        for text in ["[1]", "null", "7"] {
+            let static_in = encode_plain_json_bytes(text);
+            let refused = assemble_step_input(
+                Some(&static_in),
+                &[value_binding("v", 0)],
+                &outcomes,
+                1_048_576,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&refused, ArgsMergeError::InvalidPlainJson { reason } if reason.contains("JSON object")),
+                "{text}: {refused:?}"
+            );
+        }
+    }
+
+    /// A static input that is no JSON, or that repeats a key, is refused when
+    /// it is assembled and when the blueprint is checked.
+    #[test]
+    fn an_invalid_static_input_is_refused_at_assembly_and_at_the_blueprint_check() {
+        let outcomes = HashMap::from([(0, succeeded("1"))]);
+        for text in [r#"{"existing": true"#, r#"{"a":1,"a":2}"#] {
+            let static_in = encode_plain_json_bytes(text);
+            let refused = assemble_step_input(
+                Some(&static_in),
+                &[value_binding("v", 0)],
+                &outcomes,
+                1_048_576,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(refused, ArgsMergeError::InvalidPlainJson { .. }),
+                "{text}: {refused:?}"
+            );
+            let checked = static_json_object_keys(&static_in).unwrap_err();
+            assert!(
+                matches!(checked, ArgsMergeError::InvalidPlainJson { .. }),
+                "{text}: {checked:?}"
+            );
+        }
+    }
 }

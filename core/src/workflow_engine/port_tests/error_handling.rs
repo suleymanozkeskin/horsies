@@ -578,3 +578,202 @@ mod text_builder {
         assert_eq!(done.build_stage, Some(GraphBuildStage::Built));
     }
 }
+
+mod lost_and_failed_steps {
+
+    use crate::broker::workflow_reads::{
+        StepFailureCode, WorkflowStepOutcomeRead, WorkflowStepState,
+    };
+    use crate::catalog::{BuiltInCode, WorkflowRunState};
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+        GraphTaskNodeSpec,
+    };
+    use crate::workflow_engine::port_tests::joins_and_patterns::HeldGraph;
+
+    fn held_task(step_seq: i32, node_id: &str, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
+        GraphNodeSpec::task(
+            step_seq,
+            node_id,
+            GraphTaskNodeSpec::new("t.a"),
+            dependencies,
+        )
+    }
+
+    /// The code of the primary error of a failed run: a run whose end join is
+    /// not met fails with the code `END_JOIN_NOT_MET` and carries, in its
+    /// detail, the error code of the first failed step in node order.
+    fn primary_error_code_of(detail: &crate::broker::workflow_reads::WorkflowRunDetail) -> String {
+        use crate::core::history::reads::DecodedValue;
+
+        let failure = detail
+            .failure
+            .as_ref()
+            .expect("a failed run names its failure");
+        assert_eq!(failure.code, "END_JOIN_NOT_MET");
+        let Some(DecodedValue::Decoded(bytes)) = &failure.data else {
+            panic!("an unmet end join carries its detail: {failure:?}");
+        };
+        let detail: serde_json::Value = serde_json::from_slice(bytes).expect("the detail is JSON");
+        detail["primary_error_code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no primary error code in {detail}"))
+            .to_owned()
+    }
+
+    /// A step whose worker died fails with the code of a lost attempt, skips
+    /// the steps that need it to succeed, and lets a step that tolerates its
+    /// failure run.
+    #[tokio::test]
+    async fn a_step_whose_worker_is_lost_fails_skips_its_dependents_and_runs_the_tolerant_one() {
+        let mut graph = HeldGraph::start(
+            vec![
+                held_task(0, "lost", vec![]),
+                held_task(1, "needs", vec![GraphEdge::succeeded(0)]),
+                held_task(2, "tolerant", vec![GraphEdge::ended(0)]),
+            ],
+            GraphEndRule::all_of(None, vec![GraphEdge::ended(1), GraphEdge::ended(2)]),
+        )
+        .await;
+
+        graph.lose("lost").await;
+
+        let lost = graph.record("lost").await;
+        assert_eq!(lost.state, WorkflowStepState::Failed);
+        assert!(
+            matches!(
+                &lost.outcome,
+                Some(WorkflowStepOutcomeRead::SystemFailure {
+                    code: StepFailureCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                    ..
+                })
+            ),
+            "{:?}",
+            lost.outcome
+        );
+        assert_eq!(graph.state("needs").await, WorkflowStepState::Skipped);
+        assert_eq!(graph.state("tolerant").await, WorkflowStepState::Started);
+        graph.succeed("tolerant").await;
+        let detail = graph.h.read_run(graph.run, None).await;
+        assert_eq!(detail.run.state, WorkflowRunState::Completed);
+        graph.finish().await;
+    }
+
+    /// A run whose required step lost its worker fails, and the failure names
+    /// the code of the lost attempt.
+    #[tokio::test]
+    async fn a_run_whose_required_step_lost_its_worker_fails() {
+        let mut graph = HeldGraph::start(
+            vec![held_task(0, "lost", vec![])],
+            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        )
+        .await;
+
+        graph.lose("lost").await;
+
+        let detail = graph.h.read_run(graph.run, None).await;
+        assert_eq!(detail.run.state, WorkflowRunState::Failed);
+        assert_eq!(primary_error_code_of(&detail), "ATTEMPT_LOST_WITH_WORKER");
+        graph.finish().await;
+    }
+
+    /// A run that is evaluated with two failed steps carries the error of the
+    /// first of them in node order, whichever step failed first in time.
+    #[tokio::test]
+    async fn a_run_with_two_failed_steps_carries_the_error_of_the_first_step_in_node_order() {
+        let mut graph = HeldGraph::start(
+            vec![
+                held_task(0, "first", vec![]),
+                held_task(1, "second", vec![]),
+            ],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+        )
+        .await;
+
+        graph
+            .end_only(
+                "second",
+                crate::workflow_engine::port_tests::support::TaskHandlerOutcome::fail(
+                    "BOOM", "failed",
+                ),
+            )
+            .await;
+        graph
+            .end_only(
+                "first",
+                crate::workflow_engine::port_tests::support::TaskHandlerOutcome::fail(
+                    "USER_ERR", "failed",
+                ),
+            )
+            .await;
+        graph.settle().await;
+
+        let detail = graph.h.read_run(graph.run, None).await;
+        assert_eq!(detail.run.state, WorkflowRunState::Failed);
+        assert_eq!(primary_error_code_of(&detail), "USER_ERR");
+        graph.finish().await;
+    }
+}
+
+mod unregistered_targets {
+    use crate::catalog::QuarantineReason;
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+        GraphTaskNodeSpec,
+    };
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use crate::workflow_engine::steps::GraphWakeUpOutcome;
+
+    /// The reason that the first wake-up of a run of `node` quarantines the
+    /// run with.
+    async fn quarantine_reason_of(node: GraphNodeSpec) -> QuarantineReason {
+        let mut h = GraphTestHarness::default_harness().await;
+        h.register_builder("wf.main", 1, move |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![node.clone()],
+                end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0)]),
+            })
+        });
+        let _run = h.start_graph("wf.main", 1, br#"{}"#).await;
+        let (_, outcome) = h.pump_one_wake_up(None).await.expect("a wake-up executed");
+        h.teardown().await;
+        match outcome {
+            GraphWakeUpOutcome::Quarantined { reason, .. } => reason,
+            other => panic!("expected a quarantine, got {other:?}"),
+        }
+    }
+
+    /// A node whose queue or child workflow version the registry does not
+    /// hold quarantines the run as a deployment problem of the step start. A
+    /// node whose task or child workflow is not among the definitions of the
+    /// version is a refused build.
+    #[tokio::test]
+    async fn a_node_with_a_target_the_registry_lacks_quarantines_the_run() {
+        let mut other_queue = GraphTaskNodeSpec::new("t.a");
+        other_queue.queue_override = Some("no_such_queue".to_owned());
+        let mut other_version = GraphChildNodeSpec::new("wf.child");
+        other_version.version = Some(9);
+        let cases = [
+            (
+                GraphNodeSpec::task(0, "n", other_queue, vec![]),
+                QuarantineReason::StepStartDeploymentProblem,
+            ),
+            (
+                GraphNodeSpec::child(0, "n", other_version, vec![]),
+                QuarantineReason::StepStartDeploymentProblem,
+            ),
+            (
+                GraphNodeSpec::task(0, "n", GraphTaskNodeSpec::new("t.unregistered"), vec![]),
+                QuarantineReason::GraphBuildRefused,
+            ),
+            (
+                GraphNodeSpec::child(0, "n", GraphChildNodeSpec::new("wf.unregistered"), vec![]),
+                QuarantineReason::GraphBuildRefused,
+            ),
+        ];
+        for (node, expected) in cases {
+            let reason = quarantine_reason_of(node.clone()).await;
+            assert_eq!(reason, expected, "{node:?}");
+        }
+    }
+}

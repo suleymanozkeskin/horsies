@@ -653,7 +653,14 @@ async fn ensure_uuidv7(session: &Session) {
 /// Creates a fresh database, installs the baseline schema according to `mode`,
 /// and returns `(database, session)` ready to execute a suite.
 async fn prepare_v57_database(mode: SetupMode) -> (TestDatabase, Session) {
-    let database = TestDatabase::create_empty().await;
+    prepare_v57_database_on(TestDatabase::create_empty().await, mode).await
+}
+
+/// [`prepare_v57_database`] on the empty `database` that the caller made.
+async fn prepare_v57_database_on(
+    database: TestDatabase,
+    mode: SetupMode,
+) -> (TestDatabase, Session) {
     let session = Session::open(database.url()).await;
     session
         .run_script("set statement_timeout", "SET statement_timeout = '60s';")
@@ -900,6 +907,22 @@ async fn v57_baseline_object_counts() {
 #[tokio::test]
 async fn v57_correctness_suite() {
     let (_db, session) = prepare_v57_database(SetupMode::Full).await;
+    let mut runner = ScriptRunner::new(&session, &[]);
+    runner
+        .run_named("correctness_v57.sql", CORRECTNESS_SQL)
+        .await;
+    let output = runner.finish();
+    assert_eq!(output.check_ok_count(), EXPECTED_CORRECTNESS_CHECKS);
+}
+
+/// The correctness suite under a default collation that ignores punctuation
+/// at the first level, as glibc's `en_US.UTF-8` does: every check that the
+/// suite holds under the code point order holds under it too, so no function
+/// of the baseline orders text by the collation of the database.
+#[tokio::test]
+async fn v57_correctness_suite_under_a_collation_that_ignores_punctuation() {
+    let database = TestDatabase::create_empty_ignoring_punctuation().await;
+    let (_db, session) = prepare_v57_database_on(database, SetupMode::Full).await;
     let mut runner = ScriptRunner::new(&session, &[]);
     runner
         .run_named("correctness_v57.sql", CORRECTNESS_SQL)

@@ -320,3 +320,43 @@ async fn child_depth_exceeding_32_fails_step_with_child_depth_limit_reached() {
 
     h.teardown().await;
 }
+
+/// An any-of child node whose every dependency failed is skipped and starts
+/// no child run.
+#[tokio::test]
+async fn an_any_of_child_node_with_every_dependency_failed_is_skipped_and_starts_no_child() {
+    use crate::workflow_engine::port_tests::joins_and_patterns::HeldGraph;
+
+    let task =
+        |seq: i32, id: &str| GraphNodeSpec::task(seq, id, GraphTaskNodeSpec::new("t.a"), vec![]);
+    let mut graph = HeldGraph::start_with_children(
+        vec![
+            task(0, "r0"),
+            task(1, "r1"),
+            GraphNodeSpec::child(
+                2,
+                "child",
+                GraphChildNodeSpec::new("wf.child_a"),
+                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+            )
+            .with_join_rule(GraphJoinRule::AnyOf),
+        ],
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+        vec![(
+            "wf.child_a",
+            GraphBlueprint {
+                nodes: vec![task(0, "work")],
+                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            },
+        )],
+    )
+    .await;
+
+    graph.fail("r0").await;
+    graph.fail("r1").await;
+
+    let step = graph.record("child").await;
+    assert_eq!(step.state, WorkflowStepState::Skipped);
+    assert_eq!(step.child_workflow_run_id, None);
+    graph.finish().await;
+}

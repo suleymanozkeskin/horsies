@@ -263,4 +263,25 @@ mod tests {
         assert_ne!(cr_a, cr_b);
         assert_ne!(cr_a, cr_none);
     }
+
+    /// The digests of fixed keys, computed outside this code from the framing
+    /// the data design states: SHA-256 over the `u64` big-endian length and
+    /// bytes of the domain tag, the `u64` part count, and the `u64` length
+    /// and bytes of each part; the first 16 bytes. A change of a digest
+    /// orphans every stored key of that kind.
+    #[test]
+    fn key_digests_of_fixed_keys_match_the_stated_framing() {
+        assert_eq!(
+            task_key_digest("billing.charge", "inv-42"),
+            Uuid::parse_str("4b334e94-ffd1-6220-e2f3-192f0c8dd2a1").unwrap()
+        );
+        assert_eq!(
+            workflow_key_digest("billing.charge", "inv-42"),
+            Uuid::parse_str("c0165051-3a08-5894-be5d-f0dd941d65c4").unwrap()
+        );
+        assert_eq!(
+            task_key_digest("ab", "c"),
+            Uuid::parse_str("e6531008-9d09-4b10-a5a5-96e051e07b89").unwrap()
+        );
+    }
 }

@@ -326,3 +326,283 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
 
     h.teardown().await;
 }
+
+/// A parent run with a child node whose child run has a deadline of 30
+/// seconds and a sleep, so it is active and asleep. Returns the harness, the
+/// parent run and the child run. The test clock is installed.
+async fn parent_of_an_expiring_child() -> (GraphTestHarness, uuid::Uuid, uuid::Uuid) {
+    use crate::broker::registries::WorkflowRunDeadline;
+    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+    use std::time::Duration;
+
+    let cfg = HarnessConfig::default().with_workflow(
+        WorkflowSpecConfig::graph("wf.child_expiring")
+            .with_run_deadline(WorkflowRunDeadline::AfterDue(Duration::from_secs(30))),
+    );
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.install_test_clock().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.child_expiring", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(
+                    0,
+                    "nap",
+                    GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
+                    vec![],
+                ),
+                GraphNodeSpec::task(
+                    1,
+                    "after_nap",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(0)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                0,
+                "child",
+                GraphChildNodeSpec::new("wf.child_expiring"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+    let child = match h
+        .read_step(run, &StepSelector::ByNodeId("child".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(step) => step
+            .child_workflow_run_id
+            .expect("the step started its child run"),
+        other => panic!("expected the child step, got {other:?}"),
+    };
+    (h, run, child)
+}
+
+/// After the child expired: the child run is expired, its parent step failed
+/// and the parent run failed.
+async fn assert_the_parent_failed_with_its_expired_child(
+    h: &GraphTestHarness,
+    run: uuid::Uuid,
+    child: uuid::Uuid,
+) {
+    assert_eq!(
+        h.read_run(child, None).await.run.state,
+        WorkflowRunState::Expired
+    );
+    let step = match h
+        .read_step(run, &StepSelector::ByNodeId("child".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(step) => step,
+        other => panic!("expected the child step, got {other:?}"),
+    };
+    assert_eq!(step.state, WorkflowStepState::Failed);
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Failed
+    );
+}
+
+/// A child run whose deadline passes while it is paused ends expired, and
+/// the parent step that started it fails: the parent run fails.
+#[tokio::test]
+async fn a_paused_child_run_that_expires_fails_its_parent_step_and_its_parent_run() {
+    let (h, run, child) = parent_of_an_expiring_child().await;
+    h.command_applies(child, WorkflowRunCommandAction::Pause)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    h.advance_clock(31).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    assert_the_parent_failed_with_its_expired_child(&h, run, child).await;
+    h.teardown().await;
+}
+
+/// The same for a child run that is active and asleep when its deadline
+/// passes.
+#[tokio::test]
+async fn an_active_child_run_that_expires_fails_its_parent_step_and_its_parent_run() {
+    let (h, run, child) = parent_of_an_expiring_child().await;
+
+    h.advance_clock(31).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    assert_the_parent_failed_with_its_expired_child(&h, run, child).await;
+    h.teardown().await;
+}
+
+/// The expiry of a child run commits on its own: it writes the end of the
+/// child, the parent's inbox item and the parent's wake-up in one
+/// transaction, before the parent's wake-up runs, so a parent that cannot
+/// progress does not hold back the end of its child.
+#[tokio::test]
+async fn the_expiry_of_a_child_run_delivers_to_its_parent_before_the_parent_wakes() {
+    let (h, run, child) = parent_of_an_expiring_child().await;
+    h.command_applies(child, WorkflowRunCommandAction::Pause)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.advance_clock(31).await;
+
+    let (woke, _) = h.pump_one_wake_up(None).await.expect("the child's wake-up");
+
+    assert_eq!(woke, child);
+    assert_eq!(
+        h.read_run(child, None).await.run.state,
+        WorkflowRunState::Expired
+    );
+    let client = crate::test_support::connect(h.db.url()).await;
+    let inbox: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+             WHERE workflow_run_id = $1 AND kind = 3 AND step_seq = 0",
+            &[&run],
+        )
+        .await
+        .expect("count the inbox items")
+        .get(0);
+    let armed: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
+            &[&run],
+        )
+        .await
+        .expect("count the armed wake-ups")
+        .get(0);
+    assert_eq!(inbox, 1, "the child's end delivered to its parent");
+    assert_eq!(armed, 1, "the child's end armed its parent");
+    h.teardown().await;
+}
+
+/// A child task that fails on every attempt it has fails the child run and
+/// the parent step that started it: the parent run fails too.
+#[tokio::test]
+async fn a_child_task_that_spends_its_attempts_fails_the_child_and_the_parent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const ATTEMPTS: i16 = 3;
+    let mut h = GraphTestHarness::default_harness().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    h.on_task("t.fail", move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        TaskHandlerOutcome::fail_retry("USER_ERR", "transient", Duration::ZERO)
+    });
+    h.register_builder("wf.child", 1, |_| {
+        let mut task = GraphTaskNodeSpec::new("t.fail");
+        task.max_attempts = ATTEMPTS;
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(0, "flaky", task, vec![])],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                0,
+                "child",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 80).await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        usize::try_from(ATTEMPTS).unwrap()
+    );
+    let step = match h
+        .read_step(run, &StepSelector::ByNodeId("child".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(step) => step,
+        other => panic!("expected the child step, got {other:?}"),
+    };
+    assert_eq!(step.state, WorkflowStepState::Failed);
+    let child = step.child_workflow_run_id.expect("the child run");
+    assert_eq!(
+        h.read_run(child, None).await.run.state,
+        WorkflowRunState::Failed
+    );
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Failed
+    );
+    h.teardown().await;
+}
+
+/// A failure while a wake-up starts a child run rolls the whole wake-up
+/// back: the step that ended before stays started, the child step stays
+/// pending, and no child run row exists.
+#[tokio::test]
+async fn a_failure_while_a_wake_up_starts_a_child_run_rolls_the_whole_wake_up_back() {
+    use crate::workflow_engine::port_tests::joins_and_patterns::HeldGraph;
+
+    let task = |seq: i32, id: &str, dependencies: Vec<GraphEdge>| {
+        GraphNodeSpec::task(seq, id, GraphTaskNodeSpec::new("t.a"), dependencies)
+    };
+    let mut graph = HeldGraph::start_with_children(
+        vec![
+            task(0, "first", vec![]),
+            GraphNodeSpec::child(
+                1,
+                "child",
+                GraphChildNodeSpec::new("wf.child_a"),
+                vec![GraphEdge::succeeded(0)],
+            ),
+        ],
+        GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        vec![(
+            "wf.child_a",
+            GraphBlueprint {
+                nodes: vec![task(0, "work", vec![])],
+                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            },
+        )],
+    )
+    .await;
+    let client = crate::test_support::connect(graph.h.db.url()).await;
+    client
+        .batch_execute(
+            "CREATE FUNCTION horsies.refuse_a_run() RETURNS trigger LANGUAGE plpgsql AS $body$ \
+             BEGIN RAISE EXCEPTION 'run refused by the test' USING ERRCODE = 'XX000'; END \
+             $body$; \
+             CREATE TRIGGER refuse_a_run BEFORE INSERT ON horsies.horsies_workflow_runs \
+             FOR EACH ROW EXECUTE FUNCTION horsies.refuse_a_run()",
+        )
+        .await
+        .expect("install the failure");
+    graph
+        .end_only("first", TaskHandlerOutcome::ok_json(&json!(1)))
+        .await;
+
+    let failed = graph.try_next_wake_up().await;
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(graph.state("first").await, WorkflowStepState::Started);
+    let child = graph.record("child").await;
+    assert_eq!(child.state, WorkflowStepState::Pending);
+    assert_eq!(child.child_workflow_run_id, None);
+    let runs: i64 = client
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count the runs")
+        .get(0);
+    assert_eq!(runs, 1, "only the parent run exists");
+    graph.finish().await;
+}

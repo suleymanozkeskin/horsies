@@ -178,3 +178,66 @@ fn a_rerun_with_no_declared_limit_has_none() {
     let request = TaskRerunRequest::new(Uuid::nil(), 1, "rerun under test");
     assert_eq!(ready_limit(&request, None).expect("a ready rerun"), None);
 }
+
+fn prepared_with(
+    decoded_input: &[u8],
+    once: Option<SendOnce>,
+) -> Result<PreparedTaskRerun, TaskRerunError> {
+    let source = ended_source(Some(DecodedValue::Decoded(decoded_input.to_vec())));
+    let mut request = request_for(&source);
+    request.once = once;
+    match prepare_task_rerun_from_source(&request, source, &PrepareSendConfig::default())? {
+        PrepareTaskRerunOutcome::Ready(prepared) => Ok(*prepared),
+        PrepareTaskRerunOutcome::Refused(refusal) => panic!("the rerun was refused: {refusal:?}"),
+    }
+}
+
+/// A key of no bytes, or of more bytes than the key bound, is refused with
+/// its length before any write; a key of exactly the bound is accepted.
+#[test]
+fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length() {
+    use crate::core::defaults::KEY_TEXT_PLAIN_MAXIMUM;
+
+    for length in [0, KEY_TEXT_PLAIN_MAXIMUM + 1] {
+        let once = SendOnce {
+            key: "k".repeat(length),
+            keep_secs: None,
+        };
+        match prepared_with(b"{}", Some(once)) {
+            Err(TaskRerunError::Validation(SendValidationError::InvalidKey { actual_bytes })) => {
+                assert_eq!(actual_bytes, length);
+            }
+            other => panic!("{length} bytes: expected InvalidKey, got {other:?}"),
+        }
+    }
+
+    let at_the_bound = SendOnce {
+        key: "k".repeat(KEY_TEXT_PLAIN_MAXIMUM),
+        keep_secs: None,
+    };
+    let prepared = prepared_with(b"{}", Some(at_the_bound)).expect("a key at the bound");
+    assert!(prepared.send.once.is_some());
+}
+
+/// The bytes of a stored input are carried as they are: a float written with
+/// an exponent re-frames to the same bytes, and its spelling is part of the
+/// request digest (`1e-06` and `0.000001` are two requests).
+#[test]
+fn the_input_bytes_of_a_rerun_keep_their_exponent_spelling_and_drive_the_digest() {
+    use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
+
+    let spelled = br#"{"v":1e-06,"nested":[1e+20,0.0001,-0.0]}"#;
+    let plain = br#"{"v":0.000001,"nested":[100000000000000000000,0.0001,-0.0]}"#;
+    let from_spelled = prepared_with(spelled, None).expect("a rerun of the spelled input");
+    let from_plain = prepared_with(plain, None).expect("a rerun of the plain input");
+
+    let root = from_spelled.lineage.rerun_root_task_run_id;
+    let context = CodecContext::new(CodecRole::Input, root);
+    let stored = decode_stored_bytes(None, &from_spelled.send.encoded_input, &context)
+        .expect("the input decodes under the root of the rerun tree");
+    assert_eq!(stored, spelled.to_vec());
+    assert_ne!(
+        from_spelled.send.request_digest, from_plain.send.request_digest,
+        "the digest is over the exact bytes"
+    );
+}

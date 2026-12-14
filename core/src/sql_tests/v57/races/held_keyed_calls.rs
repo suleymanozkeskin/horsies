@@ -31,10 +31,11 @@ use crate::broker::outbox::{
     CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
 };
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
+use crate::broker::BrokerError;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::SendOnce;
-use crate::db::IsolationLevel;
+use crate::db::{IsolationLevel, StatementFailure};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::relay::relay_same_db_commands;
 
@@ -246,4 +247,149 @@ async fn a_relayed_apply_that_waits_for_a_held_send_of_its_key_replays_that_run_
         "got {stored:?}"
     );
     assert_eq!(queued_commands(&observer).await, 0);
+}
+
+/// A keyed send that waits for the first send of its key, which then rolls
+/// back, is the first send of the key: it writes its run and the key row.
+#[tokio::test]
+async fn a_keyed_send_that_waits_for_a_first_send_that_rolls_back_is_sent() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let config = PrepareSendConfig::default();
+    let first = prepare_task_send(&keyed(plain_item(&fx, "one request")), &config).expect("a send");
+    let second =
+        prepare_task_send(&keyed(plain_item(&fx, "one request")), &config).expect("a send");
+    let deadline = fx.core.caller_work_deadline();
+    let mut first_conn = checkout_batch(&fx.core, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut first_tx = first_conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin the first");
+    let first_pid = pid_in(&mut first_tx, deadline).await;
+    apply_send_items_on_tx(
+        &mut first_tx,
+        StatementLog::Off,
+        std::slice::from_ref(&first),
+        SendMode::Repeat,
+        deadline,
+    )
+    .await
+    .expect("the first send writes the key row");
+    let mut second_conn = checkout_batch(&fx.core, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut second_tx = second_conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin the second");
+
+    let (answer, ()) = tokio::join!(
+        apply_send_items_on_tx(
+            &mut second_tx,
+            StatementLog::Off,
+            std::slice::from_ref(&second),
+            SendMode::Repeat,
+            deadline,
+        ),
+        async {
+            let _second_waits = wait_until_blocked_by(&observer, first_pid, LockWait::Row).await;
+            let _rolled = first_tx.rollback(deadline).await;
+        }
+    );
+
+    let applied = answer.expect("the second send after the first rolled back");
+    assert!(
+        matches!(
+            applied.answer.items.as_slice(),
+            [SendItemOutcome::Sent { task_run_id, .. }] if *task_run_id == second.task_run_id
+        ),
+        "got {:?}",
+        applied.answer
+    );
+    second_tx.commit(deadline).await.expect("commit the second");
+    let holder: Uuid = observer
+        .query_one(
+            "SELECT subject_id FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+            &[&second.once.as_ref().expect("a key").key_digest],
+        )
+        .await
+        .expect("the key row")
+        .get(0);
+    assert_eq!(holder, second.task_run_id);
+}
+
+/// A keyed send in a `REPEATABLE READ` transaction that waits for a first
+/// send of its key, which then commits, is refused by the server with the
+/// serialization failure (`40001`): its snapshot cannot see the key row that
+/// blocks it. Nothing of the second send commits.
+#[tokio::test]
+async fn a_repeatable_read_keyed_send_that_waits_for_a_committed_first_send_is_a_serialization_failure(
+) {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let config = PrepareSendConfig::default();
+    let first = prepare_task_send(&keyed(plain_item(&fx, "one request")), &config).expect("a send");
+    let second =
+        prepare_task_send(&keyed(plain_item(&fx, "one request")), &config).expect("a send");
+    let deadline = fx.core.caller_work_deadline();
+    let mut first_conn = checkout_batch(&fx.core, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut first_tx = first_conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin the first");
+    let first_pid = pid_in(&mut first_tx, deadline).await;
+    apply_send_items_on_tx(
+        &mut first_tx,
+        StatementLog::Off,
+        std::slice::from_ref(&first),
+        SendMode::Repeat,
+        deadline,
+    )
+    .await
+    .expect("the first send writes the key row");
+    let mut second_conn = checkout_batch(&fx.core, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut second_tx = second_conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .expect("begin the second");
+
+    let (answer, ()) = tokio::join!(
+        apply_send_items_on_tx(
+            &mut second_tx,
+            StatementLog::Off,
+            std::slice::from_ref(&second),
+            SendMode::Repeat,
+            deadline,
+        ),
+        async {
+            let _second_waits = wait_until_blocked_by(&observer, first_pid, LockWait::Row).await;
+            first_tx.commit(deadline).await.expect("commit the first");
+        }
+    );
+
+    let refused = answer.expect_err("the second send is refused");
+    let crate::broker::enqueue_task::SendTaskError::Broker(BrokerError::Statement(
+        StatementFailure::StatementRefused { cause, .. },
+    )) = &refused
+    else {
+        panic!("expected a refused statement, got {refused:?}");
+    };
+    assert_eq!(
+        cause.server_error().code(),
+        &tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE
+    );
+    let _rolled = second_tx.rollback(deadline).await;
+    let runs: i64 = count(
+        &observer,
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+        &[&second.task_run_id],
+    )
+    .await;
+    assert_eq!(runs, 0);
 }

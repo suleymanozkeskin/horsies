@@ -123,4 +123,43 @@ mod tests {
         with_limit.declared_run_limit = Some(DeclaredRunLimit::whole("orders.limit"));
         assert_ne!(d_base, compute_workflow_start_digest(&with_limit));
     }
+
+    /// The options encoding and the digest of fixed starts, computed outside
+    /// this code from the framing of [`digest_plain_bytes`]: a change of
+    /// either turns every repeat of a keyed start that an earlier release
+    /// stored into a conflict.
+    #[test]
+    fn a_fixed_start_keeps_its_released_options_encoding_and_digest() {
+        let base = WorkflowStartItem::new("orders.flow", Some(1), 1, br#"{"id":42}"#.to_vec());
+        assert_eq!(
+            encode_workflow_start_options_fingerprint(&base),
+            [0_u8, 1, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            compute_workflow_start_digest(&base),
+            Uuid::parse_str("df4dd610-4f7c-35d6-f6dd-9e2a40af933c").unwrap()
+        );
+
+        let mut latest = base.clone();
+        latest.version = None;
+        assert_eq!(
+            compute_workflow_start_digest(&latest),
+            Uuid::parse_str("8e0102a2-ded4-0f6d-dccf-506d2230d434").unwrap()
+        );
+
+        let mut delayed = base.clone();
+        delayed.priority_override = Some(7);
+        delayed.due = WorkflowStartDue::AfterDelay(Duration::from_secs(30));
+        assert_eq!(
+            encode_workflow_start_options_fingerprint(&delayed),
+            [
+                0_u8, 1, 1, 0, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xc9, 0xc3, 0x80, 0,
+                0
+            ]
+        );
+        assert_eq!(
+            compute_workflow_start_digest(&delayed),
+            Uuid::parse_str("d00412dc-cfa4-dff9-ce03-f1b935692852").unwrap()
+        );
+    }
 }

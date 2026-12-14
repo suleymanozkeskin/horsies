@@ -144,7 +144,7 @@ pub(super) enum Prepared {
 
 /// Validate strict JSON and user-value rules on the stored task input text
 /// before handing its UTF-8 bytes to the task body.
-fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
+pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
     check_json_text(input).map_err(|error| {
         TaskError::built_in(
             OperationalCode::WorkerSerializationError,

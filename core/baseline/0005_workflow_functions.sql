@@ -1380,7 +1380,7 @@ BEGIN
     v_next_due := CASE
         WHEN p_ended_how = 1 AND (v_has_inbox OR v_has_ready)
             THEN least(v_now, coalesce(p_next_due_at, v_now))
-        WHEN p_ended_how = 1
+        WHEN p_ended_how IN (1, 2)
             THEN least(p_next_due_at, v_timer)
         ELSE coalesce(p_next_due_at, v_now)
     END;

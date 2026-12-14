@@ -1708,3 +1708,423 @@ async fn a_failed_candidate_read_keeps_its_retry_rule() {
     pool.close();
     gone.drop().await;
 }
+
+/// Closes the range of `class` that covers `at` and ends its retention
+/// period, so a drop pass takes it as a candidate. Returns the range.
+async fn expired_closed_task_range(
+    pool: &TestPool,
+    core: &CorePool,
+    class: i16,
+    at: chrono::DateTime<Utc>,
+) -> CoveredTaskRange {
+    let range = covered_task_range(core, class, at).await;
+    let closed = close_eligible_ranges(core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close past ranges");
+    assert!(closed.closed_count() >= 1, "{closed:?}");
+    sql::query(
+        "UPDATE horsies.horsies_partition_ranges \
+         SET closed_at = horsies.horsies_now() - interval '2 days' \
+         WHERE range_id = $1",
+    )
+    .bind(range.range_id)
+    .execute(pool)
+    .await
+    .expect("expire the closed range");
+    range
+}
+
+async fn state_of_range(pool: &TestPool, range_id: i32) -> i16 {
+    sql::query_scalar("SELECT state FROM horsies.horsies_partition_ranges WHERE range_id = $1")
+        .bind(range_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the range state")
+}
+
+/// The detach lock timeout of a drop pass is positive. A zero is refused
+/// before the pass reads a candidate or writes anything, by both the range
+/// drop and the feed leaf drop, and the refusal is not retryable.
+#[tokio::test]
+async fn a_drop_pass_with_a_zero_detach_lock_timeout_is_refused_before_it_writes() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let range =
+        expired_closed_task_range(&pool, &core, 1, Utc::now() - ChronoDuration::days(5)).await;
+    let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, range.lower_date).unwrap();
+    let zero = DropOptions {
+        detach_lock_timeout_ms: 0,
+        ..DropOptions::default()
+    };
+
+    let ranges = drop_expired_ranges(&core, StatementLog::Off, &zero)
+        .await
+        .expect_err("a zero timeout is refused by the range drop");
+    let feed = crate::core::history::maintenance::pruning::drop_expired_feed_leaves(
+        &core,
+        StatementLog::Off,
+        &zero,
+    )
+    .await
+    .expect_err("a zero timeout is refused by the feed leaf drop");
+
+    for refused in [ranges, feed] {
+        assert!(
+            matches!(&refused, HistoryError::Contract(text) if text.contains("detach_lock_timeout_ms")),
+            "{refused:?}"
+        );
+        assert!(!refused.is_retryable(), "{refused}");
+    }
+    assert_eq!(state_of_range(&pool, range.range_id).await, 2);
+    assert!(relation_exists(&pool, leaf.as_str()).await);
+    core.close();
+}
+
+/// A leaf that another worker detached before this pass is counted as dropped
+/// with the others, and a leaf that is gone is skipped: the range still ends
+/// at state 4.
+#[tokio::test]
+async fn a_range_whose_leaves_were_detached_or_dropped_out_of_band_is_still_dropped() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let range =
+        expired_closed_task_range(&pool, &core, 1, Utc::now() - ChronoDuration::days(5)).await;
+    let first_table = TASK_FACT_TABLES[0].table_name;
+    let second_table = TASK_FACT_TABLES[1].table_name;
+    let detached_leaf = period_leaf_name(first_table, 1, range.lower_date).unwrap();
+    let gone_leaf = period_leaf_name(second_table, 1, range.lower_date).unwrap();
+    let first_parent = class_partition_name(first_table, 1).unwrap();
+    sql::query(&format!(
+        "ALTER TABLE horsies.{first_parent} DETACH PARTITION horsies.{detached_leaf}"
+    ))
+    .execute(&pool)
+    .await
+    .expect("detach one leaf out of band");
+    sql::query(&format!("DROP TABLE horsies.{gone_leaf}"))
+        .execute(&pool)
+        .await
+        .expect("drop another leaf out of band");
+
+    let pass = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("the drop pass");
+
+    assert_eq!(
+        pass.fact_outcomes,
+        vec![RangeDropOutcome::Dropped {
+            range_id: range.range_id,
+            retention_class_id: 1,
+            leaves_dropped: TASK_FACT_TABLES.len() - 1,
+        }]
+    );
+    assert!(!relation_exists(&pool, detached_leaf.as_str()).await);
+    assert_eq!(state_of_range(&pool, range.range_id).await, 4);
+    core.close();
+}
+
+/// A bound of zero ranges is a bound: a close pass and a drop pass with it
+/// inspect and act on no range, and the ranges keep their states.
+#[tokio::test]
+async fn a_pass_bounded_to_zero_ranges_acts_on_no_range() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let older = covered_task_range(&core, 1, Utc::now() - ChronoDuration::days(6)).await;
+    let newer = covered_task_range(&core, 1, Utc::now() - ChronoDuration::days(5)).await;
+
+    let close_none = close_eligible_ranges(
+        &core,
+        StatementLog::Off,
+        &CloseOptions {
+            max_ranges_per_pass: Some(0),
+            ..CloseOptions::default()
+        },
+    )
+    .await
+    .expect("a close pass bounded to zero");
+    assert_eq!(close_none.candidates_checked, 0, "{close_none:?}");
+    assert!(close_none.outcomes.is_empty());
+    assert_eq!(state_of_range(&pool, older.range_id).await, 1);
+    assert_eq!(state_of_range(&pool, newer.range_id).await, 1);
+
+    let closed = close_eligible_ranges(&core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("an unbounded close pass");
+    assert_eq!(closed.closed_count(), 2, "{closed:?}");
+    sql::query(
+        "UPDATE horsies.horsies_partition_ranges \
+         SET closed_at = horsies.horsies_now() - interval '2 days' \
+         WHERE range_id IN ($1, $2)",
+    )
+    .bind(older.range_id)
+    .bind(newer.range_id)
+    .execute(&pool)
+    .await
+    .expect("expire both ranges");
+
+    let drop_none = drop_expired_ranges(
+        &core,
+        StatementLog::Off,
+        &DropOptions {
+            max_ranges_per_pass: Some(0),
+            ..DropOptions::default()
+        },
+    )
+    .await
+    .expect("a drop pass bounded to zero");
+    assert!(drop_none.fact_outcomes.is_empty(), "{drop_none:?}");
+    assert_eq!(state_of_range(&pool, older.range_id).await, 2);
+    assert_eq!(state_of_range(&pool, newer.range_id).await, 2);
+    core.close();
+}
+
+/// Waits until a `DETACH PARTITION ... CONCURRENTLY` statement of the
+/// database waits for a lock.
+async fn wait_for_a_waiting_detach(pool: &TestPool) {
+    for _ in 0..200 {
+        let waiting: i64 = sql::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND state = 'active' \
+               AND wait_event_type = 'Lock' AND query ILIKE '%DETACH PARTITION%CONCURRENTLY%'",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("read the waiting detaches");
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no detach waited for a lock");
+}
+
+/// Whether a session that is none of the detaching ones can take the DDL lock
+/// of `relation` now.
+async fn ddl_lock_is_free(url: &str, relation: &str) -> bool {
+    let probe = crate::test_support::connect(url).await;
+    let got: bool = probe
+        .query_one(
+            "SELECT pg_try_advisory_lock($1::integer, hashtext($2::text))",
+            &[&LOCK_NS_PARTITION_DDL, &relation],
+        )
+        .await
+        .expect("try the DDL lock")
+        .get(0);
+    got
+}
+
+/// A drop pass that is cancelled while its detach waits holds the session
+/// lock of the parent. The lock goes with the connection: the cancelled
+/// connection is not given back to the pool, so a session of another worker
+/// takes the lock after the backend ended.
+#[tokio::test]
+async fn a_cancelled_detach_frees_the_ddl_lock_of_its_parent() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = Arc::new(session_core_pool_for_test_url(pool.url(), 4));
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let _range =
+        expired_closed_task_range(&pool, &core, 1, Utc::now() - ChronoDuration::days(5)).await;
+    let parent = class_partition_name(TASK_FACT_TABLES[0].table_name, 1).unwrap();
+
+    let reader = crate::test_support::connect(pool.url()).await;
+    reader.batch_execute("BEGIN").await.expect("begin reader");
+    let _count: i64 = reader
+        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .await
+        .expect("read horsies_task_runs")
+        .get(0);
+    let pass_pool = Arc::clone(&core);
+    let pass = tokio::spawn(async move {
+        drop_expired_ranges(&pass_pool, StatementLog::Off, &DropOptions::default()).await
+    });
+    wait_for_a_waiting_detach(&pool).await;
+    assert!(
+        !ddl_lock_is_free(pool.url(), parent.as_str()).await,
+        "the detach holds the lock of its parent while it waits"
+    );
+
+    pass.abort();
+    assert!(pass
+        .await
+        .expect_err("the pass is cancelled")
+        .is_cancelled());
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("end the reader");
+    drop(reader);
+
+    let mut freed = false;
+    for _ in 0..200 {
+        if ddl_lock_is_free(pool.url(), parent.as_str()).await {
+            freed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(freed, "the cancelled detach released its session lock");
+    core.close();
+}
+
+/// After a coverage pass, a close pass, a drop pass and an analyze pass that
+/// all did work, no advisory lock of the database is held and no session is
+/// idle in a transaction.
+#[tokio::test]
+async fn the_maintenance_passes_leave_no_advisory_lock_and_no_open_transaction() {
+    let fx = TaskSendFixture::new().await;
+    init_feed_counter(&fx).await;
+    fx.advance_clock(3 * DAY).await;
+    let covered =
+        ensure_partition_coverage(&fx.core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("a coverage pass");
+    assert!(covered.leaves_attached >= 1, "{covered:?}");
+    let closed = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("a close pass");
+    assert!(closed.closed_count() >= 1, "{closed:?}");
+    fx.advance_clock(15 * DAY).await;
+    let dropped = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("a drop pass");
+    assert!(!dropped.fact_outcomes.is_empty(), "{dropped:?}");
+    let analyzed =
+        analyze_grown_open_leaves(&fx.core, StatementLog::Off, &AnalyzeOptions::default())
+            .await
+            .expect("an analyze pass");
+    assert!(analyzed.candidates_inspected >= 1, "{analyzed:?}");
+
+    let advisory_locks: i64 = sql::query_scalar(
+        "SELECT count(*) FROM pg_locks \
+         WHERE locktype = 'advisory' \
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the advisory locks");
+    let open_transactions: i64 = sql::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND state LIKE 'idle in transaction%'",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the open transactions");
+    assert_eq!(advisory_locks, 0);
+    assert_eq!(open_transactions, 0);
+}
+
+/// A coverage pass stops at the first class that fails, and the failure names
+/// the relation. The class before it is covered, the class after it is not
+/// touched in that pass, and the pass after the cause is removed covers both.
+#[tokio::test]
+async fn a_coverage_pass_stops_at_the_first_failing_class_and_the_next_pass_covers_the_rest() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    for class in 1..=3 {
+        register_period_class(&pool, class, 1, class, 1).await;
+    }
+    let table = TASK_FACT_TABLES[0].table_name;
+    let failing_partition = class_partition_name(table, 2).unwrap();
+    sql::query(&format!(
+        "CREATE TABLE horsies.{failing_partition} (stray int)"
+    ))
+    .execute(&pool)
+    .await
+    .expect("make an unattached table with the name of a class partition");
+
+    let failed = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect_err("the failing class stops the pass");
+
+    assert!(
+        matches!(&failed, HistoryError::Contract(text) if text.contains(failing_partition.as_str())),
+        "{failed:?}"
+    );
+    assert!(relation_exists(&pool, class_partition_name(table, 1).unwrap().as_str()).await);
+    assert!(!relation_exists(&pool, class_partition_name(table, 3).unwrap().as_str()).await);
+
+    sql::query(&format!("DROP TABLE horsies.{failing_partition}"))
+        .execute(&pool)
+        .await
+        .expect("remove the cause");
+    let later = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("the next coverage pass");
+    assert_eq!(later.classes_inspected, 3);
+    assert!(relation_exists(&pool, failing_partition.as_str()).await);
+    assert!(relation_exists(&pool, class_partition_name(table, 3).unwrap().as_str()).await);
+    core.close();
+}
+
+/// A leaf that another session holds is a refusal that the pass carries on
+/// from: the class after it is covered in the same pass.
+#[tokio::test]
+async fn a_leaf_held_by_another_session_does_not_stop_the_classes_after_it() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    register_period_class(&pool, 2, 1, 2, 1).await;
+    let today = db_today_utc(&pool).await;
+    let (lower_date, _upper) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
+    let table = TASK_FACT_TABLES[0].table_name;
+    let held_leaf = period_leaf_name(table, 1, lower_date).unwrap();
+    let later_leaf = period_leaf_name(table, 2, lower_date).unwrap();
+    let holder = hold_ddl_lock(pool.url(), held_leaf.as_str()).await;
+
+    let report = ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("a coverage pass");
+
+    assert!(report.units_held_by_another_worker >= 1, "{report:?}");
+    assert!(!relation_exists(&pool, held_leaf.as_str()).await);
+    assert!(relation_exists(&pool, later_leaf.as_str()).await);
+    drop(holder);
+    core.close();
+}
+
+/// A drop pass stops at the first range whose drop fails and names the cause.
+/// The failed range keeps its leaves (its drop transaction rolled back) and
+/// stays a candidate, the range after it is not touched in that pass, and the
+/// pass after the cause is removed drops both.
+#[tokio::test]
+async fn a_drop_pass_stops_at_the_first_failing_range_and_the_next_pass_finishes_both() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 1, 1).await;
+    let older =
+        expired_closed_task_range(&pool, &core, 1, Utc::now() - ChronoDuration::days(6)).await;
+    let newer =
+        expired_closed_task_range(&pool, &core, 1, Utc::now() - ChronoDuration::days(5)).await;
+    let table = TASK_FACT_TABLES[0].table_name;
+    let older_leaf = period_leaf_name(table, 1, older.lower_date).unwrap();
+    sql::query(&format!(
+        "CREATE VIEW horsies.leaf_reader AS SELECT * FROM horsies.{older_leaf}"
+    ))
+    .execute(&pool)
+    .await
+    .expect("make a view that blocks the drop of a leaf");
+
+    let failed = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect_err("the blocked drop fails the pass");
+
+    assert!(matches!(failed, HistoryError::Statement(_)), "{failed:?}");
+    assert!(!failed.is_retryable(), "{failed}");
+    assert_eq!(state_of_range(&pool, older.range_id).await, 3);
+    assert_eq!(state_of_range(&pool, newer.range_id).await, 2);
+    assert!(relation_exists(&pool, older_leaf.as_str()).await);
+
+    sql::query("DROP VIEW horsies.leaf_reader")
+        .execute(&pool)
+        .await
+        .expect("remove the cause");
+    let later = drop_expired_ranges(&core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("the next drop pass");
+    assert_eq!(later.fact_outcomes.len(), 2, "{later:?}");
+    assert_eq!(state_of_range(&pool, older.range_id).await, 4);
+    assert_eq!(state_of_range(&pool, newer.range_id).await, 4);
+    core.close();
+}

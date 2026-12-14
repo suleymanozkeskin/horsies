@@ -357,4 +357,57 @@ mod tests {
             Err(Uuid7Error::ClockOutOfRange)
         );
     }
+
+    #[test]
+    fn ids_stay_increasing_across_a_repeated_and_a_backward_clock_reading() {
+        let readings =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+                1_000_i64, 1_000, 999, 1_001,
+            ])));
+        let clock = std::sync::Arc::clone(&readings);
+        let mut generator = MonotonicUuid7Generator::new(
+            move || clock.lock().unwrap().pop_front().expect("a reading"),
+            || 7,
+        );
+
+        let ids: Vec<Uuid> = (0..4).map(|_| generator.mint().unwrap()).collect();
+
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
+        let birth = |id: Uuid| uuid7_birth_at(id).unwrap().timestamp_millis();
+        assert_eq!(
+            ids.iter().map(|id| birth(*id)).collect::<Vec<_>>(),
+            [1_000, 1_000, 1_000, 1_001],
+            "a repeated or backward reading keeps the last millisecond"
+        );
+    }
+
+    #[test]
+    fn an_exhausted_counter_waits_for_the_clock_to_advance() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_of_clock = std::sync::Arc::clone(&calls);
+        let mut generator = MonotonicUuid7Generator::new(
+            move || {
+                let call = calls_of_clock.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match call < usize::from(MAX_COUNTER) + 3 {
+                    true => 1_000,
+                    false => 1_001,
+                }
+            },
+            || 0,
+        );
+
+        let mut previous = generator.mint().unwrap();
+        for _ in 0..=MAX_COUNTER {
+            let current = generator.mint().unwrap();
+            assert!(previous < current);
+            previous = current;
+        }
+
+        assert_eq!(uuid7_birth_at(previous).unwrap().timestamp_millis(), 1_001);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(MAX_COUNTER) + 4,
+            "one reading per mint, then two more that did not move, then the one that did"
+        );
+    }
 }
