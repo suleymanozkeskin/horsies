@@ -300,74 +300,48 @@ pub(crate) async fn resolve_wire_call(
     context: &DurableContext,
     call: WireContextCall,
 ) -> Result<ContextCall, DurableBodyError> {
+    let wf = RetentionFamily::Workflow;
+    let task = RetentionFamily::Task;
     match call {
         WireContextCall::Direct(call) => Ok(call),
-        WireContextCall::Send(call) => {
-            let id = resolve_retention_id(
-                context,
-                RetentionFamily::Task,
-                call.retention,
-                StepCallKind::Send,
-            )
-            .await?;
-            Ok(ContextCall::Send(call.into_item(id)))
+        WireContextCall::Send(c) => {
+            let id = resolve_retention_id(context, task, c.retention, StepCallKind::Send).await?;
+            Ok(ContextCall::Send(c.into_item(id)))
         }
-        WireContextCall::Start(call) => {
-            let id = resolve_retention_id(
-                context,
-                RetentionFamily::Workflow,
-                call.retention,
-                StepCallKind::Start,
-            )
-            .await?;
-            Ok(ContextCall::Start(call.into_item(id)))
+        WireContextCall::Start(c) => {
+            let id = resolve_retention_id(context, wf, c.retention, StepCallKind::Start).await?;
+            Ok(ContextCall::Start(c.into_item(id)))
         }
-        WireContextCall::Signal(call) => {
+        WireContextCall::Signal(c) => {
             let target =
-                resolve_run_location(context, call.target.clone(), StepCallKind::Signal).await?;
-            Ok(ContextCall::Signal(call.into_request(target)))
+                resolve_run_location(context, c.target.clone(), StepCallKind::Signal).await?;
+            Ok(ContextCall::Signal(c.into_request(target)))
         }
-        WireContextCall::SignalOrStart(call) => {
-            let id = resolve_retention_id(
-                context,
-                RetentionFamily::Workflow,
-                call.start.retention,
-                StepCallKind::SignalOrStart,
-            )
-            .await?;
-            Ok(ContextCall::SignalOrStart(call.into_request(id)))
-        }
-        WireContextCall::RequestEnd(call) => {
-            let target =
-                resolve_run_location(context, call.target, StepCallKind::RequestEnd).await?;
-            Ok(ContextCall::RequestEnd {
-                target,
-                window: call.window.0,
-                reason: call.reason.0,
-            })
-        }
-        WireContextCall::CommandWorkflowRun(call) => {
-            let target =
-                resolve_run_location(context, call.target, StepCallKind::CommandWorkflowRun)
+        WireContextCall::SignalOrStart(c) => {
+            let id =
+                resolve_retention_id(context, wf, c.start.retention, StepCallKind::SignalOrStart)
                     .await?;
-            Ok(ContextCall::CommandWorkflowRun {
-                target,
-                action: call.action.into(),
-                reason: call.reason.0,
-            })
+            Ok(ContextCall::SignalOrStart(c.into_request(id)))
         }
-        WireContextCall::CancelTaskRun(call) => {
-            let target =
-                resolve_task_location(context, call.target, StepCallKind::CancelTaskRun).await?;
-            Ok(ContextCall::CancelTaskRun {
-                target,
-                scope: call.scope.into(),
-                reason: call.reason.0,
-            })
-        }
-        WireContextCall::ReadOtherRun(call) => resolve_read_other_run(context, call).await,
-        WireContextCall::WaitFirst(call) => resolve_wait_first(context, call).await,
-        WireContextCall::WaitAll(call) => resolve_wait_all(context, call).await,
+        WireContextCall::RequestEnd(c) => Ok(ContextCall::RequestEnd {
+            target: resolve_run_location(context, c.target, StepCallKind::RequestEnd).await?,
+            window: c.window.0,
+            reason: c.reason.0,
+        }),
+        WireContextCall::CommandWorkflowRun(c) => Ok(ContextCall::CommandWorkflowRun {
+            target: resolve_run_location(context, c.target, StepCallKind::CommandWorkflowRun)
+                .await?,
+            action: c.action.into(),
+            reason: c.reason.0,
+        }),
+        WireContextCall::CancelTaskRun(c) => Ok(ContextCall::CancelTaskRun {
+            target: resolve_task_location(context, c.target, StepCallKind::CancelTaskRun).await?,
+            scope: c.scope.into(),
+            reason: c.reason.0,
+        }),
+        WireContextCall::ReadOtherRun(c) => resolve_read_other_run(context, c).await,
+        WireContextCall::WaitFirst(c) => resolve_wait_first(context, c).await,
+        WireContextCall::WaitAll(c) => resolve_wait_all(context, c).await,
     }
 }
 

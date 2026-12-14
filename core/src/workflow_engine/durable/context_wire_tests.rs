@@ -941,6 +941,22 @@ async fn run_with_options(
         .expect("the wake-up runs")
 }
 
+fn assert_unknown_retention_refused(reply: &Heard) {
+    let refused = unanswered(reply);
+    assert_eq!(refused["reply"], "failed", "{refused}");
+    assert_eq!(refused["error"]["class"], "quarantine", "{refused}");
+    assert_eq!(
+        refused["error"]["reason"],
+        QuarantineReason::StepStartDeploymentProblem.as_str(),
+        "{refused}"
+    );
+    let detail = refused["error"]["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("RETENTION_CLASS_NOT_REGISTERED"),
+        "expected RETENTION_CLASS_NOT_REGISTERED in {detail}"
+    );
+}
+
 /// A durable body calling `send` with a named retention class resolves it once
 /// through the registry cache, commits the task run with the registered class
 /// id, reuses the cached id on repeat calls, and refuses an unregistered
@@ -1012,25 +1028,9 @@ async fn wire_send_resolves_named_retention_class_from_cache_and_refuses_unknown
     assert_eq!(second_ans["kind"], "sent", "{second_ans}");
     assert_eq!(seen[1].1, 1, "second send hits the registry cache");
 
-    let refused = unanswered(&seen[2].0);
-    assert_eq!(refused["reply"], "failed", "{refused}");
-    assert_eq!(refused["error"]["class"], "quarantine", "{refused}");
-    assert_eq!(
-        refused["error"]["reason"],
-        QuarantineReason::StepStartDeploymentProblem.as_str(),
-        "{refused}"
-    );
-    let detail = refused["error"]["detail"].as_str().expect("detail");
-    assert!(
-        detail.contains("RETENTION_CLASS_NOT_REGISTERED"),
-        "expected RETENTION_CLASS_NOT_REGISTERED in {detail}"
-    );
+    assert_unknown_retention_refused(&seen[2].0);
     assert_eq!(seen[2].1, 2, "unregistered retention class misses once");
-    assert_eq!(
-        journal(&fx, run).await.len(),
-        2,
-        "unknown retention class writes no journal step"
-    );
+    assert_eq!(journal(&fx, run).await.len(), 2);
 }
 
 fn read_published_wire_call(target_run: Uuid, value_name: &str) -> WireCall {

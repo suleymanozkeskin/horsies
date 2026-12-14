@@ -851,11 +851,13 @@ fn decode_override_queues(
     Ok(queue_by_name)
 }
 
+type RoutePriorityKeys = (BTreeSet<(i16, i16)>, Vec<(i16, i16, i16)>);
+
 fn resolve_route_keys(
     items: &[PreparedTaskSend],
     task_map: &HashMap<String, RegisteredTaskMeta>,
     queue_by_name: &HashMap<String, i16>,
-) -> Result<(BTreeSet<(i16, i16)>, Vec<(i16, i16, i16)>), SendTaskError> {
+) -> Result<RoutePriorityKeys, SendTaskError> {
     let mut needed_route_pairs: BTreeSet<(i16, i16)> = BTreeSet::new();
     let mut item_route_keys: Vec<(i16, i16, i16)> = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
