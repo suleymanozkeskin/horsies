@@ -1183,6 +1183,78 @@ pub async fn read_task_run_detail(
     })
 }
 
+/// Builds the leaf-named query of the definition name of a task run on
+/// `horsies_task_runs_<leaf>`. It names both PK columns and selects no value.
+pub(crate) fn build_task_run_definition_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT tn.name AS task_name \
+         FROM horsies.{leaf_name} t \
+         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         WHERE t.id = $1 AND t.retention_class_id = $2"
+    )
+}
+
+/// Reads the name of the task of a task run, and nothing else: no value of
+/// the run is read or decoded, so a stored value that no codec reads does not
+/// fail the read. The run is absent for the reasons that
+/// [`read_task_run_detail`] gives.
+///
+/// Errors: the failure of the read. The read writes nothing.
+pub async fn read_task_run_definition(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+) -> Result<TaskReadOutcome<String>, TaskReadError> {
+    const STMT: &str = "history_reads_task_run_definition";
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        });
+    };
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let mut missing_leaf_classes = HashSet::new();
+    let candidates = load_candidate_classes_in(&mut tx, log, family, None, deadline).await?;
+    for (class_id, meta) in candidates {
+        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let sql = build_task_run_definition_by_id_sql(&leaf);
+        match probe_leaf_with_savepoint(&mut tx, log, STMT, &sql, task_run_id, class_id, deadline)
+            .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+            }
+            LeafQueryOutcome::Rows(rows) => {
+                if let Some(row) = rows.first() {
+                    let name: String = decode_col(row, STMT, "task_name")?;
+                    roll_back(tx, deadline).await?;
+                    return Ok(TaskReadOutcome::Found(name));
+                }
+            }
+        }
+    }
+    roll_back(tx, deadline).await?;
+    let reason = classify_absent_task_run_on(
+        &mut conn,
+        log,
+        family,
+        task_run_id,
+        None,
+        &missing_leaf_classes,
+        deadline,
+    )
+    .await?;
+    Ok(TaskReadOutcome::Absent {
+        task_run_id,
+        reason,
+    })
+}
+
 /// Reads a task run's stored input bytes from its `horsies_task_runs_<leaf>`
 /// partition, decoding it under the context of its stored input
 /// ([`crate::workflow_engine::stored_input`]: a scheduled task run under its

@@ -931,7 +931,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (37 variants)
+// 8. InvalidCallCode (44 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -975,10 +975,17 @@ pub enum InvalidCallCode {
     FeedStartPositionOutOfRange,
     RunLimitHasNoKeyField,
     RunLimitNotKeyedByCreatingRun,
+    StepNotInSegment,
+    RunLimitKeyMissing,
+    ErrorCodeTextInvalid,
+    EndHookTargetNotQueuedTask,
+    RunLimitKeyOnEndHookTarget,
+    WaitNeedsUntil,
+    WaitAllSignalNotEarly,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 44] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1016,6 +1023,13 @@ impl InvalidCallCode {
         Self::FeedStartPositionOutOfRange,
         Self::RunLimitHasNoKeyField,
         Self::RunLimitNotKeyedByCreatingRun,
+        Self::StepNotInSegment,
+        Self::RunLimitKeyMissing,
+        Self::ErrorCodeTextInvalid,
+        Self::EndHookTargetNotQueuedTask,
+        Self::RunLimitKeyOnEndHookTarget,
+        Self::WaitNeedsUntil,
+        Self::WaitAllSignalNotEarly,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1057,6 +1071,13 @@ impl InvalidCallCode {
             Self::FeedStartPositionOutOfRange => "FEED_START_POSITION_OUT_OF_RANGE",
             Self::RunLimitHasNoKeyField => "RUN_LIMIT_HAS_NO_KEY_FIELD",
             Self::RunLimitNotKeyedByCreatingRun => "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
+            Self::StepNotInSegment => "STEP_NOT_IN_SEGMENT",
+            Self::RunLimitKeyMissing => "RUN_LIMIT_KEY_MISSING",
+            Self::ErrorCodeTextInvalid => "ERROR_CODE_TEXT_INVALID",
+            Self::EndHookTargetNotQueuedTask => "END_HOOK_TARGET_NOT_QUEUED_TASK",
+            Self::RunLimitKeyOnEndHookTarget => "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
+            Self::WaitNeedsUntil => "WAIT_NEEDS_UNTIL",
+            Self::WaitAllSignalNotEarly => "WAIT_ALL_SIGNAL_NOT_EARLY",
         }
     }
 
@@ -1099,6 +1120,13 @@ impl InvalidCallCode {
             "FEED_START_POSITION_OUT_OF_RANGE" => Some(Self::FeedStartPositionOutOfRange),
             "RUN_LIMIT_HAS_NO_KEY_FIELD" => Some(Self::RunLimitHasNoKeyField),
             "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" => Some(Self::RunLimitNotKeyedByCreatingRun),
+            "STEP_NOT_IN_SEGMENT" => Some(Self::StepNotInSegment),
+            "RUN_LIMIT_KEY_MISSING" => Some(Self::RunLimitKeyMissing),
+            "ERROR_CODE_TEXT_INVALID" => Some(Self::ErrorCodeTextInvalid),
+            "END_HOOK_TARGET_NOT_QUEUED_TASK" => Some(Self::EndHookTargetNotQueuedTask),
+            "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" => Some(Self::RunLimitKeyOnEndHookTarget),
+            "WAIT_NEEDS_UNTIL" => Some(Self::WaitNeedsUntil),
+            "WAIT_ALL_SIGNAL_NOT_EARLY" => Some(Self::WaitAllSignalNotEarly),
             _ => None,
         }
     }
@@ -2823,7 +2851,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 55);
-        assert_eq!(InvalidCallCode::ALL.len(), 37);
+        assert_eq!(InvalidCallCode::ALL.len(), 44);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

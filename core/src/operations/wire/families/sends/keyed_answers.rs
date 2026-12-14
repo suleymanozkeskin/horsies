@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::broker::history_reads::KeyedTaskRunRead;
 use crate::broker::outbox::{
     AppliedCommandOutcome, BatchAppliedItem, CallerCommandKind, DeferredCallRecord,
-    DeferredCallStorage, WorkflowBatchAppliedItem,
+    DeferredCallStorage, DeferredRunEntry, WorkflowBatchAppliedItem,
 };
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
@@ -71,16 +71,14 @@ unit_union!(CallerCommandKind, {
     CallerCommandKind::WorkflowRerun => "workflow_rerun",
 });
 
-/// One pre-assigned run of a deferred call: its id and its retention class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunEntry {
-    pub run: Uuid,
-    pub retention_class_id: i16,
-}
-
-wire_answer!(RunEntry {
-    run: Uuid = |entry| entry.run,
-    retention_class_id: ClassId = |entry| Int(i64::from(entry.retention_class_id)),
+wire_union!(DeferredRunEntry, "kind", {
+    DeferredRunEntry::InClass { run_id, retention_class_id } => "in_class" {
+        run: Uuid = *run_id,
+        retention_class_id: ClassId = Int(i64::from(*retention_class_id)),
+    },
+    DeferredRunEntry::NotYetFound { call_id } => "not_yet_found" {
+        call: Uuid = *call_id,
+    },
 });
 
 /// The text form of a deferred call record. A record that an operation
@@ -100,15 +98,7 @@ wire_answer!(DeferredCallRecord {
     storage: DeferredCallStorage = |call| call.storage,
     kind: CallerCommandKind = |call| call.kind,
     command_id: Uuid = |call| call.command_id,
-    runs: Items<RunEntry, BATCH_ITEM_MAXIMUM> = |call| Items(
-        call.run_entries
-            .iter()
-            .map(|(run, retention_class_id)| RunEntry {
-                run: *run,
-                retention_class_id: *retention_class_id,
-            })
-            .collect(),
-    ),
+    runs: Items<DeferredRunEntry, BATCH_ITEM_MAXIMUM> = |call| Items(call.run_entries.clone()),
 });
 
 wire_answer!(WorkflowRunLocation {

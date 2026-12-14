@@ -45,7 +45,7 @@ const INPUT_REFUSALS: &[RefusalCode] = refusal_set![READ_REFUSAL_CODES, [Refusal
 async fn read_task_input(on: &Connected, op: ReadTaskInput) -> Result<PlainValue, Failure> {
     let call = CallName::Input;
     let ctx = ReadContext::open(on, call)?;
-    check_task_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_task_definition(&ctx, call, op.run, &op.expected).await?;
     let read = read_task_run_input(
         ctx.pool(),
         ctx.log(),
@@ -67,7 +67,7 @@ async fn read_task_input(on: &Connected, op: ReadTaskInput) -> Result<PlainValue
 async fn read_workflow_input(on: &Connected, op: ReadWorkflowInput) -> Result<PlainValue, Failure> {
     let call = CallName::Input;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
     let read = read_workflow_run_input(ctx.pool(), ctx.log(), op.run.uuid(), None, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;

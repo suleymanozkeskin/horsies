@@ -87,7 +87,7 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
     let call = CallName::Steps;
     let window = window_of(ListKind::Steps, &op.page)?;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
     let read = read_workflow_steps(ctx.pool(), ctx.log(), op.run.uuid(), None, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;
@@ -202,7 +202,7 @@ async fn check_step_definition(
 async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, Failure> {
     let call = CallName::Step;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
     let read = read_workflow_step(
         ctx.pool(),
         ctx.log(),

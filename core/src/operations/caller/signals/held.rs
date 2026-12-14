@@ -24,8 +24,8 @@ use uuid::Uuid;
 use crate::broker::outbox::{
     app_outbox_insert_statement, check_call_id_skew, declared_signal_of, encode_held_values,
     encode_signal_payload, held_caller_command_statement, AppOutbox, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, HeldPayloadTooLarge, HeldSignalCallError, OutboxError,
-    PayloadBound,
+    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, HeldPayloadTooLarge,
+    HeldSignalCallError, OutboxError, PayloadBound,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -431,10 +431,23 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
             storage: DeferredCallStorage::SameDbHeld,
             kind: CallerCommandKind::Signal,
             command_id,
-            run_entries: admission.entries,
+            run_entries: DeferredRunEntry::in_classes(&admission.entries),
         },
         caller_transaction,
     })
+}
+
+/// The entry that an outbox call names for its target: the run in its class
+/// when the call found the run, and a target not yet found otherwise. Pure.
+fn outbox_entry_of(prepared: &PreparedSignal, command_id: Uuid) -> DeferredRunEntry {
+    match prepared.target_knowledge {
+        SignalTargetKnowledge::Located => {
+            DeferredRunEntry::in_class(command_id, prepared.target.retention_class_id)
+        }
+        SignalTargetKnowledge::NotYetLocated => DeferredRunEntry::NotYetFound {
+            call_id: command_id,
+        },
+    }
 }
 
 /// Writes `prepared` as an outbox row of kind 2 in the caller's open
@@ -466,7 +479,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
         storage: DeferredCallStorage::SeparateAppOutbox,
         kind: CallerCommandKind::Signal,
         command_id,
-        run_entries: vec![(command_id, prepared.target.retention_class_id)],
+        run_entries: vec![outbox_entry_of(prepared, command_id)],
     })
 }
 

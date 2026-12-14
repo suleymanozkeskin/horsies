@@ -37,7 +37,7 @@ use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{CallField, DefectCauseCode, HorsiesDefect};
 use crate::workflow_engine::durable::version_move::MoveDifference;
 use crate::workflow_engine::durable::{
-    DeferredCallCause, DurableBodyError, DurableBodyResult, NewSegmentError, V9Code,
+    DeferredCallCause, DurableBodyError, DurableBodyResult, NewSegmentError,
 };
 use crate::workflow_engine::quarantine::render_quarantine_detail;
 
@@ -326,7 +326,6 @@ context_union! {
             code: InvalidCallCodeWire,
             field: CallFieldWire,
         },
-        InvalidCallWithoutCode = "invalid_call_without_code" { detail: HostText },
         WakeUpTimeLimit = "wake_up_time_limit" { detail: HostText, step_seq: Int32 },
         LostClaim = "lost_claim" { detail: HostText },
         RunAbsent = "run_absent" { detail: HostText },
@@ -374,13 +373,11 @@ impl From<DurableBodyError> for BodyErrorWire {
             },
             DurableBodyError::InvalidCall(cause) => {
                 let detail = HostText::of(&cause.to_string());
-                match cause.v9_code() {
-                    V9Code::Coded { code, field } => Self::InvalidCall {
-                        detail,
-                        code: InvalidCallCodeWire(code),
-                        field: CallFieldWire(field),
-                    },
-                    V9Code::NotInV9 => Self::InvalidCallWithoutCode { detail },
+                let argument = cause.coded_argument();
+                Self::InvalidCall {
+                    detail,
+                    code: InvalidCallCodeWire(argument.code),
+                    field: CallFieldWire(argument.field),
                 }
             }
             DurableBodyError::WakeUpTimeLimit { step_seq } => Self::WakeUpTimeLimit {
@@ -488,14 +485,14 @@ mod invalid_call_tests {
     use serde_json::json;
 
     use super::*;
-    use crate::workflow_engine::durable::InvalidDurableCall;
+    use crate::workflow_engine::durable::{InvalidDurableCall, StepHandleArgument};
 
     fn written(error: DurableBodyError) -> Value {
         BodyErrorWire::from(error).write(&mut WireOut::new())
     }
 
     #[test]
-    fn an_invalid_call_with_a_v9_code_crosses_with_its_code_and_its_argument() {
+    fn an_invalid_call_crosses_with_its_code_and_its_argument() {
         let record = written(DurableBodyError::InvalidCall(
             InvalidDurableCall::SleepNotAboveZero,
         ));
@@ -505,11 +502,15 @@ mod invalid_call_tests {
     }
 
     #[test]
-    fn an_invalid_call_that_no_v9_code_names_crosses_as_its_own_class() {
+    fn an_invalid_call_of_a_step_handle_crosses_with_the_argument_that_held_the_handle() {
         let record = written(DurableBodyError::InvalidCall(
-            InvalidDurableCall::StepHandleNotInSegment { step_seq: 3 },
+            InvalidDurableCall::StepHandleNotInSegment {
+                step_seq: 3,
+                argument: StepHandleArgument::Pending,
+            },
         ));
-        assert_eq!(record["class"], "invalid_call_without_code");
-        assert!(record.get("code").is_none(), "{record}");
+        assert_eq!(record["class"], "invalid_call");
+        assert_eq!(record["code"], json!("STEP_NOT_IN_SEGMENT"));
+        assert_eq!(record["field"], json!("pending"));
     }
 }

@@ -6,13 +6,15 @@ use serde_json::{json, Value};
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
 use super::request_members::StepDatumWire;
-use super::requests::{PublishCall, TaskStepCall};
+use super::requests::{PublishCall, SignalOrStartCall, TaskStepCall};
+use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
 use crate::operations::wire::shape::{WireType, WireVariant};
 use crate::operations::wire::write::WireOut;
+use crate::refusal::CallField;
 
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
@@ -224,4 +226,79 @@ fn a_user_value_slot_that_is_not_json_is_a_value_refusal() {
         ReadFailure::Value(value) => assert_eq!(value.code, InvalidCallCode::InputRefused),
         ReadFailure::Shape(shape) => panic!("a value refusal was expected, got {shape:?}"),
     }
+}
+
+fn refused_field<R: ReadArguments>(members: &Value, values: &[u8]) -> Option<CallField> {
+    let root = Reader::root(members, ValueArea::new(values));
+    match R::read_arguments(&root) {
+        Err(ReadFailure::Value(refused)) => refused.field,
+        Err(ReadFailure::Shape(shape)) => panic!("a value refusal was expected, got {shape:?}"),
+        Ok(_) => panic!("the call was expected to refuse a value"),
+    }
+}
+
+#[test]
+fn a_value_refused_in_a_member_that_states_an_argument_names_that_argument() {
+    let mut out = WireOut::new();
+    let value = out.slot(b"{not json");
+    let members = json!({"name": "status", "plain_value": value});
+    assert_eq!(
+        refused_field::<PublishCall>(&members, &out.into_values()),
+        Some(CallField::Value)
+    );
+    let mut out = WireOut::new();
+    let value = out.slot(b"1");
+    let members = json!({"name": "n".repeat(256), "plain_value": value});
+    assert_eq!(
+        refused_field::<PublishCall>(&members, &out.into_values()),
+        Some(CallField::Published)
+    );
+}
+
+#[test]
+fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
+    let mut out = WireOut::new();
+    let input = out.slot(b"1");
+    let members = json!({
+        "task_name": "t",
+        "plain_input": input,
+        "max_attempts": 32_768,
+        "end_hooks": [],
+    });
+    assert_eq!(
+        refused_field::<TaskStepCall>(&members, &out.into_values()),
+        None
+    );
+}
+
+#[test]
+fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_start() {
+    let mut out = WireOut::new();
+    let bad_input = out.slot(b"{not json");
+    let payload = out.slot(b"1");
+    let start = json!({
+        "workflow_run_id": null,
+        "workflow_name": "w",
+        "version": null,
+        "priority_override": null,
+        "retention_class_id": 1,
+        "plain_input": bad_input,
+        "due": {"kind": "now"},
+        "deadline": {"kind": "none"},
+        "once": null,
+        "declared_run_limit": null,
+        "trace": null,
+        "started_at": null,
+    });
+    let members = json!({
+        "start": start,
+        "signal_name": "s",
+        "payload": payload,
+        "match_key": {"kind": "none"},
+        "dedup": {"kind": "none"},
+    });
+    assert_eq!(
+        refused_field::<SignalOrStartCall>(&members, &out.into_values()),
+        Some(CallField::Input)
+    );
 }

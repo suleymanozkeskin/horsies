@@ -30,7 +30,8 @@ use super::{
     classify_absent_partition_ranges, read_uuid_detail, wait_for_replication_on, write_opt_i16,
     write_opt_timestamp, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallerCommandAnswerCode, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
-    OutboxError, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
+    DeferredRunEntry, OutboxError, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
+    COMMAND_PAYLOAD_VERSION,
 };
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
@@ -94,9 +95,12 @@ pub(crate) struct WorkflowRerunCommand {
 }
 
 impl WorkflowRerunCommand {
-    /// The `(run id, retention class)` entry of the new run.
-    pub(crate) fn run_entries(&self) -> Vec<(Uuid, i16)> {
-        vec![(self.start.workflow_run_id, self.start.retention_class_id)]
+    /// The entry of the new run.
+    pub(crate) fn run_entries(&self) -> Vec<DeferredRunEntry> {
+        vec![DeferredRunEntry::in_class(
+            self.start.workflow_run_id,
+            self.start.retention_class_id,
+        )]
     }
 }
 
@@ -209,7 +213,7 @@ pub(super) async fn call_answer_inline_workflow_rerun(
     log: StatementLog,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
-    let (run_id, class_id) = call.run_entries[0];
+    let (run_id, class_id) = call.located_entries()?[0];
     let indexes = vec![0_i32];
     let classes = vec![class_id];
     let runs = vec![run_id];

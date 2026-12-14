@@ -148,7 +148,12 @@ pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
 const COMMAND_PAYLOAD_VERSION: u8 = 1;
 const ANSWER_DETAIL_VERSION: u8 = 1;
-const DEFERRED_CALL_VERSION: u8 = 1;
+const DEFERRED_CALL_VERSION: u8 = 2;
+
+/// The tag of a [`DeferredRunEntry::InClass`] in the text form.
+const RUN_ENTRY_TAG_IN_CLASS: u8 = 1;
+/// The tag of a [`DeferredRunEntry::NotYetFound`] in the text form.
+const RUN_ENTRY_TAG_NOT_YET_FOUND: u8 = 2;
 
 const ANSWER_TAG_TASK_SENT: u8 = 1;
 const ANSWER_TAG_TASK_BATCH_APPLIED: u8 = 2;
@@ -698,16 +703,65 @@ impl DeferredCallStorage {
     }
 }
 
+/// One run that a deferred call names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferredRunEntry {
+    /// A run whose id the call pre-assigned, or whose run the call found: its
+    /// retention class names its leaves.
+    InClass {
+        run_id: Uuid,
+        retention_class_id: i16,
+    },
+    /// A target that the call did not find (a signal to a run that may start
+    /// in the caller's own transaction). No class is known: the relay finds
+    /// the run when it applies the call. The id is the id of the call.
+    NotYetFound { call_id: Uuid },
+}
+
+impl DeferredRunEntry {
+    /// The entry of the run `run_id` in the class `retention_class_id`. Pure.
+    pub const fn in_class(run_id: Uuid, retention_class_id: i16) -> Self {
+        Self::InClass {
+            run_id,
+            retention_class_id,
+        }
+    }
+
+    /// The entries of `(run id, class)` pairs, in order. Pure.
+    pub fn in_classes(pairs: &[(Uuid, i16)]) -> Vec<Self> {
+        pairs
+            .iter()
+            .map(|(run_id, class_id)| Self::in_class(*run_id, *class_id))
+            .collect()
+    }
+
+    /// The id that the entry holds: the run id, or the call id of a target
+    /// not yet found. Pure.
+    pub const fn id(&self) -> Uuid {
+        match self {
+            Self::InClass { run_id, .. } => *run_id,
+            Self::NotYetFound { call_id } => *call_id,
+        }
+    }
+}
+
 /// Portable, payload-free reference to one caller-transaction call, encoded in
 /// the `dc_...` [`DeferredCallText`] opaque text form (`<= 32 KiB`).
+///
+/// Text form, version 2, after the `dc_` frame: one version byte (`2`), one
+/// storage byte, the command kind (`i16`, big endian), the app database name
+/// (`u32` length and bytes), the command id (16 bytes), the entry count
+/// (`u16`, `1..=1,000`), then each entry as a tag byte and its members: tag
+/// `1` (in a class) holds the run id (16 bytes) and the retention class
+/// (`i16`); tag `2` (not yet found) holds the call id (16 bytes) and no class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredCallRecord {
     pub app_database: AppDatabaseName,
     pub storage: DeferredCallStorage,
     pub kind: CallerCommandKind,
     pub command_id: Uuid,
-    /// Pre-assigned `(task_run_id, retention_class_id)` entries (`1..=1,000`).
-    pub run_entries: Vec<(Uuid, i16)>,
+    /// The runs that the call names (`1..=1,000`).
+    pub run_entries: Vec<DeferredRunEntry>,
 }
 
 impl DeferredCallRecord {
@@ -721,7 +775,7 @@ impl DeferredCallRecord {
             });
         }
         let mut buf = Vec::with_capacity(
-            4 + self.app_database.as_str().len() + 16 + self.run_entries.len() * 18,
+            4 + self.app_database.as_str().len() + 16 + self.run_entries.len() * 19,
         );
         buf.push(DEFERRED_CALL_VERSION);
         buf.push(self.storage.to_byte());
@@ -734,9 +788,21 @@ impl DeferredCallRecord {
                 reason: "deferred call run_entries count overflow",
             })?;
         buf.extend_from_slice(&count.to_be_bytes());
-        for (run_id, class_id) in &self.run_entries {
-            buf.extend_from_slice(run_id.as_bytes());
-            buf.extend_from_slice(&class_id.to_be_bytes());
+        for entry in &self.run_entries {
+            match entry {
+                DeferredRunEntry::InClass {
+                    run_id,
+                    retention_class_id,
+                } => {
+                    buf.push(RUN_ENTRY_TAG_IN_CLASS);
+                    buf.extend_from_slice(run_id.as_bytes());
+                    buf.extend_from_slice(&retention_class_id.to_be_bytes());
+                }
+                DeferredRunEntry::NotYetFound { call_id } => {
+                    buf.push(RUN_ENTRY_TAG_NOT_YET_FOUND);
+                    buf.extend_from_slice(call_id.as_bytes());
+                }
+            }
         }
         DeferredCallText(buf).to_text()
     }
@@ -756,6 +822,12 @@ impl DeferredCallRecord {
             return Err(TextFormError::NewerFormat {
                 expected: TextFormKind::DeferredCall,
                 version,
+            });
+        }
+        if version < DEFERRED_CALL_VERSION {
+            return Err(TextFormError::Malformed {
+                expected: TextFormKind::DeferredCall,
+                reason: "deferred call version is older than the form that this build reads",
             });
         }
         let storage_byte = reader.read_u8()?;
@@ -791,9 +863,21 @@ impl DeferredCallRecord {
         }
         let mut run_entries = Vec::with_capacity(count);
         for _ in 0..count {
-            let run_id = reader.read_uuid()?;
-            let class_id = reader.read_i16()?;
-            run_entries.push((run_id, class_id));
+            let tag = reader.read_u8()?;
+            let id = reader.read_uuid()?;
+            run_entries.push(match tag {
+                RUN_ENTRY_TAG_IN_CLASS => DeferredRunEntry::InClass {
+                    run_id: id,
+                    retention_class_id: reader.read_i16()?,
+                },
+                RUN_ENTRY_TAG_NOT_YET_FOUND => DeferredRunEntry::NotYetFound { call_id: id },
+                _ => {
+                    return Err(TextFormError::Malformed {
+                        expected: TextFormKind::DeferredCall,
+                        reason: "unknown deferred call run entry tag",
+                    })
+                }
+            });
         }
         reader.finish()?;
         Ok(Self {
@@ -803,6 +887,33 @@ impl DeferredCallRecord {
             command_id,
             run_entries,
         })
+    }
+
+    /// The `(run id, retention class)` pairs of the entries, for a call that
+    /// is stored on the horsies database. Every run of such a call is in a
+    /// class: only the outbox of a separate app database holds a target that
+    /// the call did not find.
+    ///
+    /// Errors: [`OutboxError::CorruptCommandRecord`] for an entry that names no
+    /// class.
+    pub(crate) fn located_entries(&self) -> Result<Vec<(Uuid, i16)>, OutboxError> {
+        self.run_entries
+            .iter()
+            .map(|entry| match entry {
+                DeferredRunEntry::InClass {
+                    run_id,
+                    retention_class_id,
+                } => Ok((*run_id, *retention_class_id)),
+                DeferredRunEntry::NotYetFound { call_id } => {
+                    Err(OutboxError::CorruptCommandRecord {
+                        reason: format!(
+                            "a call stored on the horsies database names the target of call \
+                             {call_id} as not yet found"
+                        ),
+                    })
+                }
+            })
+            .collect()
     }
 
     /// Validates that this record belongs to `expected_database`.
@@ -2031,12 +2142,13 @@ async fn call_answer_horsies_inline(
     log: StatementLog,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
-    let (first_run_id, first_class_id) = call.run_entries[0];
-    let item_indexes: Vec<i32> = (0..call.run_entries.len())
+    let entries = call.located_entries()?;
+    let (first_run_id, first_class_id) = entries[0];
+    let item_indexes: Vec<i32> = (0..entries.len())
         .map(|i| i32::try_from(i).unwrap_or(0))
         .collect();
-    let class_ids: Vec<i16> = call.run_entries.iter().map(|(_, c)| *c).collect();
-    let run_ids: Vec<Uuid> = call.run_entries.iter().map(|(id, _)| *id).collect();
+    let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
+    let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
     let deadline = horsies_pool.caller_work_deadline();
     let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_INLINE_CALL, deadline).await?;
@@ -2098,9 +2210,8 @@ async fn call_answer_horsies_inline(
                 }
             }
             CallerCommandKind::TaskSendBatch => {
-                let count = u32::try_from(call.run_entries.len()).unwrap_or(0);
-                let items = call
-                    .run_entries
+                let count = u32::try_from(entries.len()).unwrap_or(0);
+                let items = entries
                     .iter()
                     .map(|(task_run_id, _)| BatchAppliedItem {
                         task_run_id: *task_run_id,
@@ -2132,11 +2243,12 @@ async fn call_answer_horsies_held(
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let skew_secs = i64::try_from(MAX_CLIENT_CLOCK_SKEW_SECS).unwrap_or(300);
-    let item_indexes: Vec<i32> = (0..call.run_entries.len())
+    let entries = call.located_entries()?;
+    let item_indexes: Vec<i32> = (0..entries.len())
         .map(|i| i32::try_from(i).unwrap_or(0))
         .collect();
-    let class_ids: Vec<i16> = call.run_entries.iter().map(|(_, c)| *c).collect();
-    let run_ids: Vec<Uuid> = call.run_entries.iter().map(|(id, _)| *id).collect();
+    let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
+    let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
     let deadline = horsies_pool.caller_work_deadline();
     let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
@@ -2560,7 +2672,10 @@ mod tests {
         let cmd_id = mint_task_id().expect("mint cmd id");
         let mut entries = Vec::with_capacity(BATCH_ITEM_MAXIMUM);
         for _ in 0..BATCH_ITEM_MAXIMUM {
-            entries.push((mint_task_id().expect("mint run id"), 7_i16));
+            entries.push(DeferredRunEntry::in_class(
+                mint_task_id().expect("mint run id"),
+                7_i16,
+            ));
         }
         let record = DeferredCallRecord {
             app_database: db.clone(),
@@ -2589,6 +2704,90 @@ mod tests {
                 InvalidCallCode::CallOfAnotherDatabase
             ))
         );
+    }
+
+    fn record_with_entries(entries: Vec<DeferredRunEntry>) -> DeferredCallRecord {
+        DeferredCallRecord {
+            app_database: AppDatabaseName::parse("billing").expect("valid db name"),
+            storage: DeferredCallStorage::SeparateAppOutbox,
+            kind: CallerCommandKind::Signal,
+            command_id: Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
+            run_entries: entries,
+        }
+    }
+
+    #[test]
+    fn a_target_not_yet_found_has_its_own_entry_tag_and_holds_no_class() {
+        let in_class = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+        let not_found = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0003);
+        let record = record_with_entries(vec![
+            DeferredRunEntry::in_class(in_class, 7),
+            DeferredRunEntry::NotYetFound { call_id: not_found },
+        ]);
+        let mut expected = vec![DEFERRED_CALL_VERSION, 3];
+        expected.extend_from_slice(&CallerCommandKind::Signal.to_db_code().to_be_bytes());
+        write_len_prefixed(&mut expected, b"billing").expect("a short name");
+        expected.extend_from_slice(record.command_id.as_bytes());
+        expected.extend_from_slice(&2_u16.to_be_bytes());
+        expected.push(1);
+        expected.extend_from_slice(in_class.as_bytes());
+        expected.extend_from_slice(&7_i16.to_be_bytes());
+        expected.push(2);
+        expected.extend_from_slice(not_found.as_bytes());
+        assert_eq!(DEFERRED_CALL_VERSION, 2);
+        assert_eq!(
+            record.to_text().expect("encode"),
+            DeferredCallText(expected).to_text().expect("frame"),
+            "version 2: tag 1 holds a run id and a class, tag 2 holds a call id"
+        );
+        let parsed = DeferredCallRecord::parse(&record.to_text().expect("encode"))
+            .expect("the text form parses");
+        assert_eq!(parsed, record);
+    }
+
+    #[test]
+    fn a_text_form_of_another_version_or_with_an_unknown_entry_tag_is_refused() {
+        let record = record_with_entries(vec![DeferredRunEntry::NotYetFound {
+            call_id: Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0003),
+        }]);
+        let bytes = DeferredCallText::parse(&record.to_text().expect("encode"))
+            .expect("framed")
+            .0;
+        let reframed = |edit: &dyn Fn(&mut Vec<u8>)| {
+            let mut edited = bytes.clone();
+            edit(&mut edited);
+            DeferredCallRecord::parse(&DeferredCallText(edited).to_text().expect("frame"))
+        };
+        assert!(matches!(
+            reframed(&|edited| edited[0] = 1),
+            Err(TextFormError::Malformed { .. })
+        ));
+        assert!(matches!(
+            reframed(&|edited| edited[0] = 3),
+            Err(TextFormError::NewerFormat { version: 3, .. })
+        ));
+        let tag_at = bytes.len() - 17;
+        assert_eq!(bytes[tag_at], 2);
+        assert!(matches!(
+            reframed(&|edited| edited[tag_at] = 9),
+            Err(TextFormError::Malformed { .. })
+        ));
+    }
+
+    #[test]
+    fn a_call_on_the_horsies_database_with_a_target_not_yet_found_is_a_corrupt_record() {
+        let located = record_with_entries(vec![DeferredRunEntry::in_class(Uuid::from_u128(9), 4)]);
+        assert_eq!(
+            located.located_entries().expect("a class for each entry"),
+            vec![(Uuid::from_u128(9), 4)]
+        );
+        let not_found = record_with_entries(vec![DeferredRunEntry::NotYetFound {
+            call_id: Uuid::from_u128(9),
+        }]);
+        assert!(matches!(
+            not_found.located_entries(),
+            Err(OutboxError::CorruptCommandRecord { .. })
+        ));
     }
 
     #[test]
@@ -3144,14 +3343,14 @@ mod tests {
             storage: DeferredCallStorage::SameDbInline,
             kind: CallerCommandKind::TaskSend,
             command_id: inline_id,
-            run_entries: vec![(inline_id, fx.period_14d_class)],
+            run_entries: vec![DeferredRunEntry::in_class(inline_id, fx.period_14d_class)],
         };
         let held_call = DeferredCallRecord {
             app_database: db_name.clone(),
             storage: DeferredCallStorage::SameDbHeld,
             kind: CallerCommandKind::TaskSend,
             command_id: held_id,
-            run_entries: vec![(held_id, fx.period_14d_class)],
+            run_entries: vec![DeferredRunEntry::in_class(held_id, fx.period_14d_class)],
         };
 
         // Raise horsies_sweep_marks (record_kind = 1) past both IDs while the

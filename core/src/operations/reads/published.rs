@@ -124,7 +124,7 @@ async fn read_workflow_published(
 ) -> Result<PublishedRead, Failure> {
     let call = CallName::Published;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
     let id = op.run.uuid().to_string();
     let located = locate_workflow_run(ctx.pool(), ctx.log(), op.run.uuid())
         .await

@@ -48,7 +48,7 @@ use crate::core::value_codec::NoValueCodec;
 use crate::db::CorePool;
 use crate::refusal::CallField;
 use crate::test_support::TestDatabase;
-use crate::workflow_engine::durable::V9Code;
+use crate::workflow_engine::durable::CodedArgument;
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
@@ -2450,8 +2450,8 @@ pub(super) async fn deadline_step_body(
         other => panic!("the deadline is refused as an invalid call: {other:?}"),
     };
     assert_eq!(
-        refusal.v9_code(),
-        V9Code::Coded {
+        refusal.coded_argument(),
+        CodedArgument {
             code: InvalidCallCode::DeadlineNotAfterDueTime,
             field: CallField::Deadline,
         }

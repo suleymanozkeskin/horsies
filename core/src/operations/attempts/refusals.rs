@@ -133,6 +133,13 @@ pub(super) const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::CallOfAnotherDatabase,
     RefusalCode::RunLimitHasNoKeyField,
     RefusalCode::RunLimitNotKeyedByCreatingRun,
+    RefusalCode::StepNotInSegment,
+    RefusalCode::RunLimitKeyMissing,
+    RefusalCode::ErrorCodeTextInvalid,
+    RefusalCode::EndHookTargetNotQueuedTask,
+    RefusalCode::RunLimitKeyOnEndHookTarget,
+    RefusalCode::WaitNeedsUntil,
+    RefusalCode::WaitAllSignalNotEarly,
 ];
 
 /// The number of codes in `parts`.

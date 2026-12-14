@@ -649,9 +649,9 @@ impl Default for ClaimLimits {
 /// (`PostgresConfig::worker_process_config`). By default its size follows
 /// the seats of the profile (`core::config::child_sizing::PARENT_POOL_RULE`).
 /// AppConfig validation refuses a set size below
-/// [`PARENT_POOL_MIN_CONNECTIONS`]. A derived size is at least
-/// [`PARENT_POOL_CONNECTIONS_FLOOR`](super::child_sizing::PARENT_POOL_CONNECTIONS_FLOOR),
-/// which adds the connections of the relayed attempt calls.
+/// [`PARENT_POOL_MIN_CONNECTIONS`], which is also the floor of a derived
+/// size. The attempt calls that the children relay run on this pool under
+/// `relay_places` places of the worker, and wait for a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParentPool {
@@ -1234,8 +1234,8 @@ fn profile_pool_errors(name: &str, profile: &WorkerProfile) -> Vec<HorsiesError>
 }
 
 /// Refuse a set pool of the worker process below
-/// [`PARENT_POOL_MIN_CONNECTIONS`]. A size derived from the seats is above
-/// that minimum.
+/// [`PARENT_POOL_MIN_CONNECTIONS`]. A size derived from the seats is at
+/// least that minimum.
 fn profile_parent_pool_error(name: &str, profile: &WorkerProfile) -> Option<HorsiesError> {
     match profile.pool.max_size {
         PoolSizeSetting::PoolSize { connections }
@@ -2129,7 +2129,7 @@ mod tests {
         .iter()
         .map(|profile| profile.resolved_parent_pool().get())
         .collect();
-        assert_eq!(derived, [13, 13, 20, 20]);
+        assert_eq!(derived, [7, 10, 20, 20]);
         assert_eq!(
             WorkerProfile::default().resolved_parent_pool().get(),
             PARENT_POOL_CONNECTIONS_FLOOR,
@@ -2538,7 +2538,7 @@ mod tests {
             describe_worker_profile(&profile),
             "isolated=8 (recycle after no limit, above 1024 MB; pool 0 to 1 connections, \
              pre_ping off), shared_async=none, shared_thread=none, \
-             pool=13 \
+             pool=5 \
              connections (derived from 8 seats), claim per queue per pass: 4 tasks, claimed per \
              worker: no limit, drain_timeout=90s, preload=app, parent_cpu=OWN_CORE",
         );

@@ -35,7 +35,8 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{
-    read_refused_run_facts, signal_refusal_kind_of_stored, stored_answer_site,
+    location_of_refused_run, read_refused_run_facts, signal_refusal_kind_of_stored,
+    stored_answer_site,
 };
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
@@ -229,17 +230,15 @@ async fn another_definition(
     call: &DeferredCallRecord,
     run: Uuid,
 ) -> Result<RefusalKind, Failure> {
-    let class = call
+    let entry = call
         .run_entries
         .iter()
-        .find(|(id, _)| *id == run)
+        .find(|entry| entry.id() == run)
         .or(call.run_entries.first())
-        .map(|(_, class)| *class)
         .ok_or_else(|| stored_corrupt(StoredWhat::RowShape))?;
-    let location = WorkflowRunLocation {
-        workflow_run_id: run,
-        retention_class_id: class,
-    };
+    let location = location_of_refused_run(pool, log, entry, run)
+        .await
+        .map_err(|error| error.failure(&stored_answer_site()))?;
     let facts = read_refused_run_facts(pool, log, codec, location)
         .await
         .map_err(|error| error.failure(&stored_answer_site()))?;
@@ -363,17 +362,16 @@ pub(crate) async fn stored_refusal_kind(
             another_definition(pool, log, codec, call, target_id).await
         }
         Stored::Signal(refusal) => {
-            let receiving_class = call
+            let receiving = call
                 .run_entries
                 .first()
-                .map(|(_, class)| *class)
                 .ok_or_else(|| stored_corrupt(StoredWhat::RowShape))?;
             signal_refusal_kind_of_stored(
                 pool,
                 log,
                 codec,
                 &refusal,
-                receiving_class,
+                receiving,
                 &stored_answer_site(),
             )
             .await
@@ -387,9 +385,9 @@ fn run_ids_of(call: &DeferredCallRecord) -> Result<NonEmptyRunIds, Failure> {
     let ids = call
         .run_entries
         .iter()
-        .map(|(id, _)| match task_runs {
-            true => RunId::Task(TaskRunId::new(*id)),
-            false => RunId::Workflow(WorkflowRunId::new(*id)),
+        .map(|entry| match task_runs {
+            true => RunId::Task(TaskRunId::new(entry.id())),
+            false => RunId::Workflow(WorkflowRunId::new(entry.id())),
         })
         .collect();
     NonEmptyRunIds::new(ids).map_err(|_| stored_corrupt(StoredWhat::RowShape))

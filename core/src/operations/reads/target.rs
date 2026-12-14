@@ -14,9 +14,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::history_reads::read_task_run_detail;
+use crate::broker::history_reads::{read_task_run_definition, read_task_run_detail};
 use crate::broker::workflow_reads::WorkflowRunDetail;
-use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome};
+use crate::broker::workflow_reads::{
+    read_workflow_run, read_workflow_run_definition, WorkflowReadOutcome,
+};
 use crate::client::Connected;
 use crate::core::history::reads::{TaskReadOutcome, TaskRunDetail};
 use crate::operations::reads::context::{codec_of, read_failure, ReadContext};
@@ -117,9 +119,12 @@ pub(super) async fn workflow_detail(
 }
 
 /// Checks the definition of a task run before a read that gives no name.
-/// Reads nothing when the ref names no definition.
+/// Reads nothing when the ref names no definition; otherwise reads the name
+/// of the definition of the run and no value of the run.
+///
+/// Errors: the absence of the run, `RunOfAnotherDefinition`, or the failure of
+/// the read.
 pub(super) async fn check_task_definition(
-    on: &Connected,
     ctx: &ReadContext,
     call: CallName,
     run: TaskRunId,
@@ -127,14 +132,26 @@ pub(super) async fn check_task_definition(
 ) -> Result<(), Failure> {
     match expected {
         ExpectedDefinition::Any => Ok(()),
-        ExpectedDefinition::Named(_) => task_detail(on, ctx, call, run, expected).await.map(drop),
+        ExpectedDefinition::Named(_) => {
+            match read_task_run_definition(ctx.pool(), ctx.log(), run.uuid())
+                .await
+                .map_err(|error| read_failure(call, error))?
+            {
+                TaskReadOutcome::Found(found) => expected.check(NameKind::Task, &found),
+                TaskReadOutcome::Absent { reason, .. } => {
+                    Err(task_absent_failure(reason, &run.uuid().to_string()))
+                }
+            }
+        }
     }
 }
 
 /// Checks the definition of a workflow run before a read that gives no name.
-/// Reads nothing when the ref names no definition.
+/// Reads nothing when the ref names no definition; otherwise reads the name
+/// of the definition of the run and no value of the run.
+///
+/// Errors: as [`check_task_definition`].
 pub(super) async fn check_workflow_definition(
-    on: &Connected,
     ctx: &ReadContext,
     call: CallName,
     run: WorkflowRunId,
@@ -142,9 +159,17 @@ pub(super) async fn check_workflow_definition(
 ) -> Result<(), Failure> {
     match expected {
         ExpectedDefinition::Any => Ok(()),
-        ExpectedDefinition::Named(_) => workflow_detail(on, ctx, call, run, expected)
-            .await
-            .map(drop),
+        ExpectedDefinition::Named(_) => {
+            match read_workflow_run_definition(ctx.pool(), ctx.log(), run.uuid())
+                .await
+                .map_err(|error| read_failure(call, error))?
+            {
+                WorkflowReadOutcome::Found(found) => expected.check(NameKind::Workflow, &found),
+                WorkflowReadOutcome::Absent(reason) => {
+                    Err(workflow_absent_failure(reason, &run.uuid().to_string()))
+                }
+            }
+        }
     }
 }
 
@@ -164,7 +189,7 @@ pub(crate) async fn check_task_run_target(
         ExpectedDefinition::Any => Ok(()),
         ExpectedDefinition::Named(_) => {
             let ctx = ReadContext::open(on, call)?;
-            check_task_definition(on, &ctx, call, run, expected).await
+            check_task_definition(&ctx, call, run, expected).await
         }
     }
 }
@@ -184,7 +209,7 @@ pub(crate) async fn check_workflow_run_target(
         ExpectedDefinition::Any => Ok(()),
         ExpectedDefinition::Named(_) => {
             let ctx = ReadContext::open(on, call)?;
-            check_workflow_definition(on, &ctx, call, run, expected).await
+            check_workflow_definition(&ctx, call, run, expected).await
         }
     }
 }

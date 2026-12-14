@@ -1,9 +1,8 @@
 //! The causes for which a durable context call refuses an argument of its
 //! body, each with its one v9 code and its argument.
 //!
-//! A body sees the refusal as `InvalidCall(code, field)`. A cause that no v9
-//! code names yet is its own variant, and its [`V9Code`] is `NotInV9`: the
-//! owner names the code, and then the variant gets it.
+//! A body sees the refusal as `InvalidCall(code, field)`. Every cause has one
+//! code and one argument ([`CodedArgument`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -26,16 +25,33 @@ use crate::workflow_engine::signals::{EndRequestValidationError, SignalValidatio
 
 use crate::broker::task_run_cancel::TaskRunCancelValidationError;
 
-/// The v9 code of a cause: the code and the argument, or none yet.
+/// The code of a cause and the argument that it refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V9Code {
-    /// The refusal `InvalidCall(code)` at the argument `field`.
-    Coded {
-        code: InvalidCallCode,
-        field: CallField,
-    },
-    /// No code of v9 names the cause. The owner decides its code.
-    NotInV9,
+pub struct CodedArgument {
+    pub code: InvalidCallCode,
+    pub field: CallField,
+}
+
+/// The argument of a durable context call that holds a step handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepHandleArgument {
+    /// The handle of `await_step`.
+    Step,
+    /// The handles of `stop_steps`.
+    Pending,
+    /// The members of a wait.
+    Members,
+}
+
+impl StepHandleArgument {
+    /// The argument as the field of an invalid call. Pure.
+    pub const fn field(self) -> CallField {
+        match self {
+            Self::Step => CallField::Step,
+            Self::Pending => CallField::Pending,
+            Self::Members => CallField::Members,
+        }
+    }
 }
 
 /// One cause for which a durable context call refuses its argument.
@@ -106,15 +122,16 @@ pub enum InvalidDurableCall {
     #[error("{detail} ({})", code.as_str())]
     WireValueRefused {
         code: InvalidCallCode,
-        /// The argument that the wire names, when it names one.
-        field: Option<CallField>,
+        field: CallField,
         detail: String,
     },
-    // The causes below have no v9 code yet.
     /// A step handle that names no step of the active segment: a handle of
     /// another segment or of another run.
     #[error("step handle {step_seq} does not exist in the active segment")]
-    StepHandleNotInSegment { step_seq: i32 },
+    StepHandleNotInSegment {
+        step_seq: i32,
+        argument: StepHandleArgument,
+    },
     /// A run limit keyed by a field of the input, and the input holds no key
     /// value at run time.
     #[error("run limit {limit:?} requires an input-field key value")]
@@ -139,9 +156,13 @@ pub enum InvalidDurableCall {
 }
 
 impl InvalidDurableCall {
-    /// The v9 code of the cause. Pure.
-    pub fn v9_code(&self) -> V9Code {
-        let coded = |code, field| V9Code::Coded { code, field };
+    /// The code and the argument of the cause. Pure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each cause: a data table, with no logic to split"
+    )]
+    pub fn coded_argument(&self) -> CodedArgument {
+        let coded = |code, field| CodedArgument { code, field };
         match self {
             Self::SleepNotAboveZero => coded(InvalidCallCode::DurationOutOfRange, CallField::Until),
             Self::StopStepsCountOutOfRange { .. } => {
@@ -191,19 +212,30 @@ impl InvalidDurableCall {
             Self::EndHookDeadlineRefused { .. } => {
                 coded(InvalidCallCode::DurationOutOfRange, CallField::EndHooks)
             }
-            Self::WireValueRefused {
-                code,
-                field: Some(field),
-                ..
-            } => coded(*code, *field),
-            Self::WireValueRefused { field: None, .. } => V9Code::NotInV9,
-            Self::StepHandleNotInSegment { .. }
-            | Self::RunLimitKeyMissingAtRun { .. }
-            | Self::DeclaredErrorCodeRefused(_)
-            | Self::EndHookTargetNotQueuedTask { .. }
-            | Self::EndHookTargetKeyedByInputField { .. }
-            | Self::WaitOutsideMemberWithoutUntil
-            | Self::WaitAllSignalNotEarly => V9Code::NotInV9,
+            Self::WireValueRefused { code, field, .. } => coded(*code, *field),
+            Self::StepHandleNotInSegment { argument, .. } => {
+                coded(InvalidCallCode::StepNotInSegment, argument.field())
+            }
+            Self::RunLimitKeyMissingAtRun { .. } => {
+                coded(InvalidCallCode::RunLimitKeyMissing, CallField::Input)
+            }
+            Self::DeclaredErrorCodeRefused(_) => {
+                coded(InvalidCallCode::ErrorCodeTextInvalid, CallField::ErrorCode)
+            }
+            Self::EndHookTargetNotQueuedTask { .. } => coded(
+                InvalidCallCode::EndHookTargetNotQueuedTask,
+                CallField::EndHooks,
+            ),
+            Self::EndHookTargetKeyedByInputField { .. } => coded(
+                InvalidCallCode::RunLimitKeyOnEndHookTarget,
+                CallField::EndHooks,
+            ),
+            Self::WaitOutsideMemberWithoutUntil => {
+                coded(InvalidCallCode::WaitNeedsUntil, CallField::Until)
+            }
+            Self::WaitAllSignalNotEarly => {
+                coded(InvalidCallCode::WaitAllSignalNotEarly, CallField::Members)
+            }
         }
     }
 
@@ -248,7 +280,7 @@ impl InvalidDurableCall {
 /// The code of a recorded end request that the rules refuse. A command id
 /// that is not client-made cannot occur for a durable issuer; it takes the
 /// code that a malformed id text takes. Pure.
-fn end_request_code(refusal: &EndRequestValidationError) -> V9Code {
+fn end_request_code(refusal: &EndRequestValidationError) -> CodedArgument {
     let (code, field) = match refusal {
         EndRequestValidationError::WindowNotPositive
         | EndRequestValidationError::WindowNotRepresentable { .. } => {
@@ -261,11 +293,11 @@ fn end_request_code(refusal: &EndRequestValidationError) -> V9Code {
             (InvalidCallCode::TextFormMalformed, CallField::Id)
         }
     };
-    V9Code::Coded { code, field }
+    CodedArgument { code, field }
 }
 
 /// The code of a recorded command that the rules refuse. Pure.
-fn command_code(refusal: &CommandValidationError) -> V9Code {
+fn command_code(refusal: &CommandValidationError) -> CodedArgument {
     let (code, field) = match refusal {
         CommandValidationError::ReasonLength { .. } => {
             (InvalidCallCode::TextSizeOutOfRange, CallField::Reason)
@@ -277,11 +309,11 @@ fn command_code(refusal: &CommandValidationError) -> V9Code {
             (InvalidCallCode::CountOutOfRange, CallField::Version)
         }
     };
-    V9Code::Coded { code, field }
+    CodedArgument { code, field }
 }
 
 /// The code of a recorded cancel of a task run that the rules refuse. Pure.
-fn cancel_code(refusal: &TaskRunCancelValidationError) -> V9Code {
+fn cancel_code(refusal: &TaskRunCancelValidationError) -> CodedArgument {
     let (code, field) = match refusal {
         TaskRunCancelValidationError::ReasonLength { .. } => {
             (InvalidCallCode::TextSizeOutOfRange, CallField::Reason)
@@ -290,7 +322,7 @@ fn cancel_code(refusal: &TaskRunCancelValidationError) -> V9Code {
             (InvalidCallCode::TextFormMalformed, CallField::Id)
         }
     };
-    V9Code::Coded { code, field }
+    CodedArgument { code, field }
 }
 
 #[cfg(test)]
@@ -299,8 +331,8 @@ mod tests {
     use crate::core::task::error::ErrorCodeTextRefusal;
     use crate::core::value_codec::CodecRole;
 
-    fn coded(code: InvalidCallCode, field: CallField) -> V9Code {
-        V9Code::Coded { code, field }
+    fn coded(code: InvalidCallCode, field: CallField) -> CodedArgument {
+        CodedArgument { code, field }
     }
 
     #[test]
@@ -351,7 +383,7 @@ mod tests {
             ),
         ];
         for (cause, expected) in cases {
-            assert_eq!(cause.v9_code(), expected, "{cause}");
+            assert_eq!(cause.coded_argument(), expected, "{cause}");
         }
     }
 
@@ -413,36 +445,80 @@ mod tests {
             (
                 InvalidDurableCall::WireValueRefused {
                     code: InvalidCallCode::NameInvalid,
-                    field: Some(CallField::Name),
+                    field: CallField::Name,
                     detail: String::new(),
                 },
                 coded(InvalidCallCode::NameInvalid, CallField::Name),
             ),
         ];
         for (cause, expected) in cases {
-            assert_eq!(cause.v9_code(), expected, "{cause}");
+            assert_eq!(cause.coded_argument(), expected, "{cause}");
         }
     }
 
     #[test]
-    fn each_cause_that_no_v9_code_names_answers_not_in_v9() {
-        let causes = [
-            InvalidDurableCall::StepHandleNotInSegment { step_seq: 1 },
-            InvalidDurableCall::RunLimitKeyMissingAtRun {
-                limit: "l".to_owned(),
-            },
-            InvalidDurableCall::DeclaredErrorCodeRefused(ErrorCodeTextRefusal::Empty),
-            InvalidDurableCall::EndHookTargetNotQueuedTask {
-                detail: String::new(),
-            },
-            InvalidDurableCall::EndHookTargetKeyedByInputField {
-                detail: String::new(),
-            },
-            InvalidDurableCall::WaitOutsideMemberWithoutUntil,
-            InvalidDurableCall::WaitAllSignalNotEarly,
+    fn each_cause_that_a_v9_code_was_added_for_names_its_code_and_its_argument() {
+        let cases = [
+            (
+                InvalidDurableCall::StepHandleNotInSegment {
+                    step_seq: 1,
+                    argument: StepHandleArgument::Step,
+                },
+                coded(InvalidCallCode::StepNotInSegment, CallField::Step),
+            ),
+            (
+                InvalidDurableCall::StepHandleNotInSegment {
+                    step_seq: 1,
+                    argument: StepHandleArgument::Pending,
+                },
+                coded(InvalidCallCode::StepNotInSegment, CallField::Pending),
+            ),
+            (
+                InvalidDurableCall::StepHandleNotInSegment {
+                    step_seq: 1,
+                    argument: StepHandleArgument::Members,
+                },
+                coded(InvalidCallCode::StepNotInSegment, CallField::Members),
+            ),
+            (
+                InvalidDurableCall::RunLimitKeyMissingAtRun {
+                    limit: "l".to_owned(),
+                },
+                coded(InvalidCallCode::RunLimitKeyMissing, CallField::Input),
+            ),
+            (
+                InvalidDurableCall::DeclaredErrorCodeRefused(ErrorCodeTextRefusal::Empty),
+                coded(InvalidCallCode::ErrorCodeTextInvalid, CallField::ErrorCode),
+            ),
+            (
+                InvalidDurableCall::EndHookTargetNotQueuedTask {
+                    detail: String::new(),
+                },
+                coded(
+                    InvalidCallCode::EndHookTargetNotQueuedTask,
+                    CallField::EndHooks,
+                ),
+            ),
+            (
+                InvalidDurableCall::EndHookTargetKeyedByInputField {
+                    detail: String::new(),
+                },
+                coded(
+                    InvalidCallCode::RunLimitKeyOnEndHookTarget,
+                    CallField::EndHooks,
+                ),
+            ),
+            (
+                InvalidDurableCall::WaitOutsideMemberWithoutUntil,
+                coded(InvalidCallCode::WaitNeedsUntil, CallField::Until),
+            ),
+            (
+                InvalidDurableCall::WaitAllSignalNotEarly,
+                coded(InvalidCallCode::WaitAllSignalNotEarly, CallField::Members),
+            ),
         ];
-        for cause in causes {
-            assert_eq!(cause.v9_code(), V9Code::NotInV9, "{cause}");
+        for (cause, expected) in cases {
+            assert_eq!(cause.coded_argument(), expected, "{cause}");
         }
     }
 

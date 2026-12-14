@@ -11,7 +11,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, RowDecodeError};
@@ -147,6 +147,7 @@ impl DurableContext {
                     return Err(DurableBodyError::InvalidCall(
                         InvalidDurableCall::StepHandleNotInSegment {
                             step_seq: handle.step_seq,
+                            argument: StepHandleArgument::Members,
                         },
                     ));
                 }

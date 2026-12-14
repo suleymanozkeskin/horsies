@@ -38,9 +38,9 @@ use super::{
     format_range_ids_csv, read_opt_i16_detail, read_opt_timestamp_detail, read_u32_detail,
     read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
     AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, OutboxError, WorkflowBatchAppliedItem,
-    ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
-    HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
+    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, OutboxError,
+    WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
+    COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -527,12 +527,17 @@ async fn hold_workflow_command(
     })
 }
 
-/// The `(run id, retention class)` entries of the starts, in item order.
-pub(crate) fn run_entries_of(items: &[PreparedWorkflowStart]) -> Vec<(Uuid, i16)> {
+/// The `(run id, retention class)` pairs of the starts, in item order.
+pub(crate) fn run_classes_of(items: &[PreparedWorkflowStart]) -> Vec<(Uuid, i16)> {
     items
         .iter()
         .map(|item| (item.workflow_run_id, item.retention_class_id))
         .collect()
+}
+
+/// The entries of a deferred call of the starts, in item order.
+pub(crate) fn run_entries_of(items: &[PreparedWorkflowStart]) -> Vec<DeferredRunEntry> {
+    DeferredRunEntry::in_classes(&run_classes_of(items))
 }
 
 /// Resolves the period ranges of the starts' run ids, then admits them and
@@ -544,7 +549,7 @@ pub(super) async fn admit_and_hold_starts(
     items: &[PreparedWorkflowStart],
     deadline: WorkDeadline,
 ) -> Result<CallerTransactionId, OutboxError> {
-    let ranges = match resolve_period_ranges(tx, log, &run_entries_of(items), deadline).await? {
+    let ranges = match resolve_period_ranges(tx, log, &run_classes_of(items), deadline).await? {
         EntryRanges::Resolved(ranges) => ranges,
         EntryRanges::NoOpenRange {
             entry_index,
@@ -879,7 +884,7 @@ pub(super) async fn write_outbox_row(
     log: StatementLog,
     outbox: &AppOutbox,
     held: &HeldWrite<'_>,
-    run_entries: Vec<(Uuid, i16)>,
+    run_entries: Vec<DeferredRunEntry>,
     deadline: WorkDeadline,
 ) -> Result<DeferredCallRecord, OutboxError> {
     if !is_client_uuid7(held.command_id) {
@@ -986,7 +991,7 @@ pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
     let db_now: DateTime<Utc> = read(&row, &clock, "db_now")?;
     let limit: Option<i64> = read_opt(&row, &clock, "stored_value_limit")?;
     check_start_items(items, db_now, limit)?;
-    let ranges = resolve_ranges_in_caller(run, &run_entries_of(items)).await?;
+    let ranges = resolve_ranges_in_caller(run, &run_classes_of(items)).await?;
     let ranges = match ranges {
         EntryRanges::Resolved(ranges) => ranges,
         EntryRanges::NoOpenRange {
@@ -1132,7 +1137,7 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     outbox: &AppOutbox,
     held: &HeldWrite<'_>,
-    run_entries: Vec<(Uuid, i16)>,
+    run_entries: Vec<DeferredRunEntry>,
 ) -> Result<DeferredCallRecord, HeldWriteError> {
     let statement =
         app_outbox_insert_statement(outbox, held.command_id, held.kind, held.payload.to_vec())?;

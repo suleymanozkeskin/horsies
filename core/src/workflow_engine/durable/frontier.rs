@@ -17,7 +17,7 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -1741,6 +1741,7 @@ impl DurableContext {
             return Err(DurableBodyError::InvalidCall(
                 InvalidDurableCall::StepHandleNotInSegment {
                     step_seq: handle.step_seq,
+                    argument: StepHandleArgument::Step,
                 },
             ));
         };
@@ -2646,7 +2647,10 @@ impl DurableContext {
             for &mseq in &member_seqs {
                 let Some(mstep) = self.cursor.step(mseq) else {
                     return Err(DurableBodyError::InvalidCall(
-                        InvalidDurableCall::StepHandleNotInSegment { step_seq: mseq },
+                        InvalidDurableCall::StepHandleNotInSegment {
+                            step_seq: mseq,
+                            argument: StepHandleArgument::Pending,
+                        },
                     ));
                 };
                 if mstep.state.is_ended() {

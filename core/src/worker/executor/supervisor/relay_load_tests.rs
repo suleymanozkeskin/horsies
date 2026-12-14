@@ -25,17 +25,18 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::pools::{CoreHandle, OpenPools};
 use crate::broker::PoolProfile;
 use crate::client::{Connected, ConnectedScope, FaultSeam};
+use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::{CheckoutClass, ConnectionEnvironment};
-use crate::operations::wire::WireCall;
+use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
-    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReplyFrame, DispatchNumber,
-    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
+    DispatchNumber, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
 };
 
 /// The seats of the load test.
@@ -45,6 +46,20 @@ const SEATS: u64 = 200;
 const POOL_CONNECTIONS: u32 = 12;
 /// The longest that a `begin` of the load test may wait for its connection.
 const BEGIN_BOUND: Duration = Duration::from_millis(500);
+/// The wait of a checkout of the load test, in seconds.
+const DEFAULT_CHECKOUT_WAIT_SECONDS: u32 = 30;
+/// The wait of a checkout of the default pool test, in seconds: shorter than
+/// the two lock windows of the test together.
+const SHORT_CHECKOUT_WAIT_SECONDS: u32 = 2;
+/// The time that the value names of the default pool test are locked, and the
+/// time that the published values are locked after them: the two windows
+/// together are longer than the checkout wait, one window is shorter.
+const LOCK_WINDOW: Duration = Duration::from_millis(1200);
+/// The places of a worker on the default pool of 5 connections: the 5
+/// connections less the 2 that batch work leaves free.
+const DEFAULT_POOL_PLACES: usize = 3;
+/// The calls of the default pool test: the most that a worker relays at once.
+const DEFAULT_POOL_CALLS: u64 = ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER as u64;
 /// The name of the value that the load reads.
 const VALUE_NAME: &str = "progress";
 
@@ -149,8 +164,15 @@ async fn load_fixture() -> LoadFixture {
 
 /// The pools of a worker of `connections` connections on the test database.
 fn worker_pools(url: &str, connections: u32) -> Arc<OpenPools> {
+    worker_pools_waiting(url, connections, DEFAULT_CHECKOUT_WAIT_SECONDS)
+}
+
+/// The pools of a worker of `connections` connections whose checkout waits
+/// at most `checkout_wait_seconds`.
+fn worker_pools_waiting(url: &str, connections: u32, checkout_wait_seconds: u32) -> Arc<OpenPools> {
     let mut config = crate::core::PostgresConfig::from_database_url(url);
     config.pool_size = connections;
+    config.pool_timeout_seconds = checkout_wait_seconds;
     config.max_overflow = 0;
     CoreHandle::open_with_environment(
         &config,
@@ -203,7 +225,7 @@ async fn lock_waiters(client: &tokio_postgres::Client) -> i64 {
 }
 
 /// The relay of a worker whose 200 seats are admitted for the attempt of
-/// `load`.
+/// `load`, on a worker pool of `POOL_CONNECTIONS` connections.
 struct Flood {
     pools: Arc<OpenPools>,
     runner: Arc<WorkerAttemptCalls>,
@@ -214,6 +236,12 @@ struct Flood {
 
 fn flood_of(load: &LoadFixture) -> Flood {
     let pools = worker_pools(load.fixture.pool.url(), POOL_CONNECTIONS);
+    flood_on(load, pools, POOL_CONNECTIONS)
+}
+
+/// The relay of `flood_of` on `pools`, whose main pool has `connections`
+/// connections.
+fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Flood {
     let connected = Arc::new(Connected::new(
         ConnectedScope::WorkerParent {
             pools: Arc::clone(&pools),
@@ -224,6 +252,7 @@ fn flood_of(load: &LoadFixture) -> Flood {
     ));
     let runner = Arc::new(WorkerAttemptCalls::new(
         connected,
+        connections,
         crate::broker::client_family::ClientFamily::Rust,
         FaultSeam::Production,
         crate::client::AttemptApp::NoClient,
@@ -320,6 +349,103 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
     .await
     .expect("every call is answered once the lock is gone");
     assert_eq!(line.count(), total);
+}
+
+/// Two sessions that hold the value names and the published values locked in
+/// `ACCESS EXCLUSIVE` mode, the first for the names and the second for the
+/// values.
+async fn lock_names_and_values(url: &str) -> (tokio_postgres::Client, tokio_postgres::Client) {
+    let names = crate::test_support::connect(url).await;
+    names
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the value names");
+    let values = crate::test_support::connect(url).await;
+    values
+        .batch_execute(
+            "BEGIN; LOCK TABLE horsies.horsies_task_run_published_values IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .expect("lock the published values");
+    (names, values)
+}
+
+/// The replies of `line` that are not answers of their operation.
+fn replies_that_are_not_answers(line: &CountingLine) -> Vec<AttemptReply> {
+    line.replies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .map(AttemptReplyFrame::into_reply)
+        .filter(|reply| !matches!(reply, AttemptReply::Reply(WireReply::Answered { .. })))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_none() {
+    let connections = WorkerProfile::default().resolved_parent_pool().get();
+    let load = load_fixture().await;
+    let pools = worker_pools_waiting(
+        load.fixture.pool.url(),
+        connections,
+        SHORT_CHECKOUT_WAIT_SECONDS,
+    );
+    let Flood {
+        runner,
+        relay,
+        line,
+        _held,
+        ..
+    } = flood_on(&load, pools, connections);
+
+    // A call reads the value names, then the published values. The value
+    // names are locked for one window and the published values for two, so a
+    // call holds its place through both windows, longer than a checkout may
+    // wait, and each statement waits less than the statement bound. The
+    // worker has 3 places for 8 calls: the 5 calls above the places wait for
+    // a place, and every call is answered.
+    let (names_locker, values_locker) = lock_names_and_values(load.fixture.pool.url()).await;
+    for index in 1..=DEFAULT_POOL_CALLS {
+        assert_eq!(
+            relay.accept(frame(&load, 1, seat(index))),
+            Accepted::Started
+        );
+    }
+    tokio::time::sleep(LOCK_WINDOW).await;
+    assert_eq!(
+        runner.free_places(),
+        0,
+        "every place of the worker is taken, and the calls above the places wait for a place"
+    );
+    names_locker
+        .batch_execute("COMMIT")
+        .await
+        .expect("unlock the value names");
+    tokio::time::sleep(LOCK_WINDOW).await;
+    values_locker
+        .batch_execute("COMMIT")
+        .await
+        .expect("unlock the published values");
+
+    let total = usize::try_from(DEFAULT_POOL_CALLS).expect("a small count");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while line.count() < total {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("every call is answered once the lock is gone");
+    assert_eq!(
+        runner.free_places(),
+        DEFAULT_POOL_PLACES,
+        "the worker has the places of its pool, and each is free again"
+    );
+    let unanswered = replies_that_are_not_answers(&line);
+    assert!(
+        unanswered.is_empty(),
+        "no call fails on the default pool: {unanswered:?}"
+    );
 }
 
 /// The calls per second of `calls` read calls of the one attempt, with

@@ -93,11 +93,12 @@ pub enum CallField {
     StandIn,
     MaxSteps,
     WakeUpCrashLimit,
+    ErrorCode,
 }
 
 impl CallField {
     /// Every member, in declaration order.
-    pub const ALL: [Self; 73] = [
+    pub const ALL: [Self; 74] = [
         Self::Key,
         Self::KeyKeep,
         Self::Task,
@@ -171,6 +172,7 @@ impl CallField {
         Self::StandIn,
         Self::MaxSteps,
         Self::WakeUpCrashLimit,
+        Self::ErrorCode,
     ];
 
     /// The text of the field in the snake case of Python and Rust (`max_wait`,
@@ -254,6 +256,7 @@ impl CallField {
             Self::StandIn => "stand_in",
             Self::MaxSteps => "max_steps",
             Self::WakeUpCrashLimit => "wake_up_crash_limit",
+            Self::ErrorCode => "error_code",
         }
     }
 

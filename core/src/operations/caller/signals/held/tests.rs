@@ -217,6 +217,11 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
         panic!("outboxed");
     };
     assert_eq!(call.storage, DeferredCallStorage::SeparateAppOutbox);
+    assert_eq!(
+        call.run_entries,
+        vec![DeferredRunEntry::in_class(command_id, h.workflow_class_id)],
+        "a run that the call found is named with its class"
+    );
     let sql = format!("SELECT count(*) FROM public.{APP_OUTBOX_TABLE} WHERE command_id = $1");
     let inside: i64 = caller
         .client()
@@ -233,6 +238,40 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
         .expect("count")
         .get(0);
     assert_eq!(after, 0, "the core never commits the caller's transaction");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_outboxed_signal_to_a_run_that_the_call_did_not_find_names_a_target_not_yet_found() {
+    let h = fixture().await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let outbox =
+        AppOutbox::in_public_schema_without_notice(AppDatabaseName::parse("orders").expect("name"));
+    ensure_app_outbox_schema(&h.pool, &outbox, StatementLog::Off)
+        .await
+        .expect("outbox table");
+    let req = request(&h, mint_workflow_id().expect("a run id"), None);
+    let command_id = req.request_id;
+    let op = SignalWorkflowInCaller::on_outbox(req, SignalTargetKnowledge::NotYetLocated, outbox)
+        .expect("op");
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let SignalInCallerAnswer::Outboxed { call } =
+        dispatch_caller(&on, op, &mut caller, &FaultSeam::Production)
+            .await
+            .expect("outboxed")
+    else {
+        panic!("outboxed");
+    };
+    caller.rollback().await;
+    assert_eq!(
+        call.run_entries,
+        vec![DeferredRunEntry::NotYetFound {
+            call_id: command_id
+        }],
+        "the call names no class for a target that it did not find"
+    );
+    let text = call.to_text().expect("the text form writes");
+    assert_eq!(DeferredCallRecord::parse(&text).expect("parses"), call);
     h.teardown().await;
 }
 
