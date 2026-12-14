@@ -25,6 +25,7 @@ use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::config::CheckedWorker;
+use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -36,7 +37,6 @@ use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::SchedulerChoice;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 /// The live check codes that the settings of the test server decide, not
@@ -453,7 +453,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

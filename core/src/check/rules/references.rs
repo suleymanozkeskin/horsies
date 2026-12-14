@@ -119,6 +119,21 @@ pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
             {
                 not_listed(found, &owner, "workflow", workflow_name);
             }
+            ScheduleTargetSpec::Workflow {
+                workflow_name,
+                version,
+                ..
+            } if !listed
+                .versions
+                .contains(&(workflow_name.as_str(), *version)) =>
+            {
+                not_listed(
+                    found,
+                    &owner,
+                    "workflow version",
+                    &format!("{workflow_name} version {version}"),
+                );
+            }
             ScheduleTargetSpec::Workflow { .. } => {}
         }
     }

@@ -90,6 +90,7 @@ async fn create(
         timezone: "UTC".to_owned(),
         target: ScheduleTarget::Workflow {
             workflow_name: workflow.to_owned(),
+            version: 1,
         },
         plain_input: input.to_vec(),
         retention_class_id: h.workflow_class_id,
@@ -368,6 +369,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
         timezone: "UTC".to_owned(),
         target: ScheduleTarget::Workflow {
             workflow_name: "dur.sched".to_owned(),
+            version: 1,
         },
         plain_input: br#"{"n":6}"#.to_vec(),
         retention_class_id: h.workflow_class_id,
@@ -572,6 +574,7 @@ async fn refuse_the_fire_time_by_another_input(
         timezone: "UTC".to_owned(),
         target: ScheduleTarget::Workflow {
             workflow_name: "dur.sched".to_owned(),
+            version: 1,
         },
         plain_input: br#"{"n":6}"#.to_vec(),
         retention_class_id: h.workflow_class_id,
@@ -603,4 +606,63 @@ fn assert_fired_workflow_run(entry: &ScheduleFireEntry, fire_time: DateTime<Utc>
             panic!("expected a fired workflow run, got {other:?}")
         }
     }
+}
+
+#[tokio::test]
+async fn a_workflow_schedule_stores_the_version_that_it_declares() {
+    let h = fixture().await;
+    let (schedule, _next_fire_at) = create(&h, "pinned.graph", "wf.sched", PLAIN_INPUT).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let stored: Option<i16> = client
+        .query_one(
+            "SELECT workflow_version FROM horsies.horsies_schedule_definitions \
+             WHERE schedule_name_id = $1",
+            &[&schedule],
+        )
+        .await
+        .expect("read the stored version")
+        .get(0);
+    assert_eq!(stored, Some(1));
+    let record = get_schedule(&h.pool, StatementLog::Off, "pinned.graph")
+        .await
+        .expect("read the schedule");
+    assert_eq!(
+        record.target,
+        ScheduleTarget::Workflow {
+            workflow_name: "wf.sched".to_owned(),
+            version: 1,
+        }
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_workflow_schedule_of_a_version_that_is_not_registered_is_refused() {
+    let h = fixture().await;
+    let request = CreateDataScheduleRequest {
+        name: "missing.version".to_owned(),
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "a version that no worker registered".to_owned(),
+        pattern: every_minute(),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Workflow {
+            workflow_name: "wf.sched".to_owned(),
+            version: 9,
+        },
+        plain_input: PLAIN_INPUT.to_vec(),
+        retention_class_id: h.workflow_class_id,
+        catch_up: 1,
+    };
+    let refused = create_data_schedule(&h.pool, StatementLog::Off, &request, None)
+        .await
+        .expect_err("version 9 is not registered");
+    assert!(
+        matches!(
+            refused,
+            ScheduleError::ScheduleTargetNotRegistered { ref target_name }
+                if target_name == "wf.sched version 9"
+        ),
+        "{refused:?}"
+    );
+    h.teardown().await;
 }

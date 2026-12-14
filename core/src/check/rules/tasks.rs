@@ -55,8 +55,12 @@ fn input_problems(defs: &AppDefinitions, checks: &[TaskCheckDeclaration], found:
     }
 }
 
-/// `RETRY_CODE_NAMED_TWICE`, `RETRY_CODE_NOT_DECLARED_BY_TASK` and
+/// `RETRY_POLICY_HAS_NO_CODES`, `RETRY_CODE_NAMED_TWICE`,
+/// `RETRY_CODE_NOT_DECLARED_BY_TASK` and
 /// `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`.
+///
+/// A policy that retries names at least one code (`Retry.none()` is the form
+/// of no retry).
 ///
 /// A retry code is named once. It is a retryable built-in code or an error
 /// code that this task declares. A policy that retries the crash of the own
@@ -72,6 +76,13 @@ pub(crate) fn retry_code_problems(
             continue;
         };
         let owner = format!("task {}", check.task_name);
+        if codes.is_empty() {
+            found.add(
+                CheckProblemCode::RetryPolicyHasNoCodes,
+                &owner,
+                "the retry policy retries and names no code; use no retry for none",
+            );
+        }
         for code in repeated(codes.iter()) {
             found.add(
                 CheckProblemCode::RetryCodeNamedTwice,

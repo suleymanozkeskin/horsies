@@ -23,8 +23,8 @@ use super::error::{
 };
 use super::execution::{ExecutionMode, GraceUse, TimeoutUse};
 use super::options::{
-    check_cancel_grace_ms, RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,
-    MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    check_cancel_grace_ms, DatabaseStepOptions, RetryPolicy, RetryPolicyError, TaskOptions,
+    DEFAULT_CANCEL_GRACE_MS, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
 };
 
 /// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
@@ -147,6 +147,50 @@ impl DeclaredOptionRefusal {
             Self::GraceNotTaken { .. } => HorsiesErrorCode::TaskCancelGraceRequiresSharedAsync,
             Self::GraceOutOfRange { .. } => HorsiesErrorCode::TaskCancelGraceOutOfRange,
         }
+    }
+}
+
+/// The options of one database step task, as a client declares them: a
+/// database step has no queue, no execution class and no cancel grace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredDatabaseStepOptions {
+    pub task_name: String,
+    /// The timeout, in milliseconds: at least [`MIN_TASK_TIMEOUT_MS`].
+    pub timeout_ms: u32,
+    pub retry: DeclaredRetry,
+    pub retry_codes: RetryCodeScope,
+}
+
+/// The core's options of a database step task, or every refusal of its
+/// declaration: the retry policy, the codes that retry the task (in their
+/// order), the timeout. Pure.
+pub fn check_declared_database_step_options(
+    declared: DeclaredDatabaseStepOptions,
+) -> Result<DatabaseStepOptions, Vec<DeclaredOptionRefusal>> {
+    let retry = checked_retry(&declared.retry, &declared.retry_codes);
+    let timeout = match u64::from(declared.timeout_ms) < MIN_TASK_TIMEOUT_MS {
+        true => Err(DeclaredOptionRefusal::TimeoutBelowMinimum),
+        false => Ok(declared.timeout_ms),
+    };
+    match (retry, timeout) {
+        (Ok(retry), Ok(timeout_ms)) => {
+            let (retry_policy, retry_for) = match retry {
+                CheckedRetry::NoRetry => (None, None),
+                CheckedRetry::Policy { policy, codes } => (Some(policy), Some(codes)),
+            };
+            Ok(DatabaseStepOptions {
+                task_name: declared.task_name,
+                retry_for,
+                retry_policy,
+                timeout_ms,
+            })
+        }
+        (retry, timeout) => Err(retry
+            .err()
+            .into_iter()
+            .flatten()
+            .chain(timeout.err())
+            .collect()),
     }
 }
 
@@ -621,11 +665,50 @@ mod tests {
     }
 
     #[test]
+    fn a_database_step_declares_no_execution_and_no_grace() {
+        let options = check_declared_database_step_options(DeclaredDatabaseStepOptions {
+            task_name: "reconcile".to_owned(),
+            timeout_ms: 10_000,
+            retry: DeclaredRetry::NoRetry,
+            retry_codes: RetryCodeScope::AnyCustomCode,
+        })
+        .expect("a declaration inside its rules");
+        let text = options.stored_options_text();
+        assert_eq!(
+            text,
+            r#"{"retry_policy":null,"good_until":null,"timeout_ms":10000}"#
+        );
+        assert!(!text.contains("execution"));
+        assert!(!text.contains("cancel_grace_ms"));
+    }
+
+    #[test]
+    fn a_database_step_refuses_a_timeout_below_the_minimum_and_a_policy_with_no_code() {
+        let refused = check_declared_database_step_options(DeclaredDatabaseStepOptions {
+            task_name: "reconcile".to_owned(),
+            timeout_ms: 1,
+            retry: DeclaredRetry::Fixed {
+                intervals_seconds: vec![60],
+                jitter: false,
+                retry_for: Vec::new(),
+            },
+            retry_codes: RetryCodeScope::AnyCustomCode,
+        })
+        .expect_err("two refusals");
+        assert!(matches!(
+            refused.as_slice(),
+            [
+                DeclaredOptionRefusal::NoRetryCode,
+                DeclaredOptionRefusal::TimeoutBelowMinimum
+            ]
+        ));
+    }
+
+    #[test]
     fn a_grace_outside_its_bounds_is_hrs_111() {
         for (execution, milliseconds) in [
-            (ExecutionMode::Isolated, 99),
-            (ExecutionMode::Isolated, 10_001),
-            (ExecutionMode::SharedAsync, 99),
+            (ExecutionMode::Isolated, 0),
+            (ExecutionMode::SharedAsync, 0),
         ] {
             assert_eq!(
                 codes_of(DeclaredTaskOptions {

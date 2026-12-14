@@ -27,8 +27,8 @@ pub use crate::worker::from_manifest::AppDefinitions;
 // The task options that a client declares, the stored options that
 // `TaskOptionsSpec::of_declared` makes of them, and their refusals.
 pub use crate::core::task::declared_options::{
-    DeclaredMaxDelay, DeclaredMilliseconds, DeclaredOptionRefusal, DeclaredRetry,
-    DeclaredTaskOptions, RetryCodeScope,
+    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds, DeclaredOptionRefusal,
+    DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
 };
 pub use crate::core::task::error::CodeTextRefusal;
 pub use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
@@ -37,4 +37,9 @@ pub use crate::core::task::{GraceUse, RetryPolicyError, TimeoutUse};
 pub use crate::core::config::schedule::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
     IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
+};
+// The fire times of a schedule pattern, from the start of a call or from the
+// anchor of a stored schedule.
+pub use crate::worker::scheduler::calculator::{
+    fire_times_after_anchor, fire_times_between, FireTimesError,
 };

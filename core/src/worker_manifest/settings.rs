@@ -50,8 +50,8 @@ use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::client::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
     PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, SharedProcessSettings, SharedProcessesSettings, WorkerSettings,
-    WorkflowPolicySettings,
+    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
+    WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
@@ -66,7 +66,7 @@ use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MI
 use crate::manifest::{SendManifest, SessionDatabase, WholeSeconds};
 use crate::telemetry::listen::{ListenHost, ListenPort};
 use crate::worker::executor::supervisor::spawner::ChildCommand;
-use crate::worker_manifest::SchedulerChoice;
+use crate::worker_manifest::{SchedulerCheckIntervalSeconds, SchedulerChoice};
 
 /// The bytes of one MiB: the unit of the memory limit of a child process.
 const MIB: u64 = 1_048_576;
@@ -105,6 +105,8 @@ pub(crate) enum WorkerSettingField {
     SelfStopAfter,
     LivenessMargin,
     ShutdownWaitLimit,
+    /// v9 `Scheduler.check_interval`.
+    SchedulerCheckInterval,
     /// The queue at `position` of the served queues, from 0.
     Queue {
         position: usize,
@@ -190,6 +192,7 @@ impl std::fmt::Display for WorkerSettingField {
             Self::SelfStopAfter => f.write_str("self_stop_after"),
             Self::LivenessMargin => f.write_str("liveness_margin"),
             Self::ShutdownWaitLimit => f.write_str("shutdown_wait_limit"),
+            Self::SchedulerCheckInterval => f.write_str("scheduler.check_interval"),
             Self::LaunchCommand => f.write_str("launch.command"),
             Self::PreloadCommand => f.write_str("launch.preload.command"),
             Self::MetricsPort => f.write_str("telemetry.metrics_port"),
@@ -225,6 +228,9 @@ pub(crate) enum WorkerSettingCause {
     /// The length has a part below a millisecond.
     #[error("it has a part below a millisecond")]
     NotWholeMilliseconds,
+    /// The length has a part below a second.
+    #[error("it has a part below a second")]
+    NotWholeSeconds,
     /// A part of the command is not UTF-8 text.
     #[error("a part of it is not UTF-8 text")]
     NotUtf8,
@@ -246,7 +252,7 @@ pub(crate) struct WorkerManifestParts<'a> {
     /// The broker config that the check parsed of `database`.
     pub(crate) connect: &'a PostgresConfig,
     pub(crate) app_databases: &'a AppDatabasesManifest,
-    pub(crate) scheduler: SchedulerChoice,
+    pub(crate) scheduler: &'a SchedulerSettings,
     pub(crate) telemetry: &'a TelemetrySettings,
     pub(crate) cluster: &'a ClusterSettingsDeclaration,
 }
@@ -492,7 +498,28 @@ fn profile_of(worker: &WorkerSettings) -> Result<WorkerProfileManifest, WorkerSe
                 PreloadImports::App => Preload::App,
             },
         },
-        parent_cpu: ParentCpu::Shared,
+        parent_cpu: worker.parent_cpu,
+    })
+}
+
+/// The scheduler choice of the settings: the check interval as whole
+/// seconds from 1 to 60. Pure.
+///
+/// Errors: [`WorkerSettingCause::NotWholeSeconds`] for a part below a
+/// second; [`WorkerSettingCause::OutsideBound`], in seconds, outside 1 to 60.
+fn scheduler_of(settings: &SchedulerSettings) -> Result<SchedulerChoice, WorkerSettingRefused> {
+    let field = WorkerSettingField::SchedulerCheckInterval;
+    let SchedulerSettings::RunScheduler { check_interval } = settings else {
+        return Ok(SchedulerChoice::NoScheduler);
+    };
+    if check_interval.subsec_nanos() != 0 {
+        return Err(WorkerSettingRefused {
+            field,
+            cause: WorkerSettingCause::NotWholeSeconds,
+        });
+    }
+    bounded(check_interval.as_secs(), field).map(|seconds| SchedulerChoice::RunScheduler {
+        check_interval_seconds: SchedulerCheckIntervalSeconds(seconds),
     })
 }
 
@@ -845,7 +872,7 @@ impl WorkerManifest {
             },
             child_launch: launch_of(&worker.launch, worker.child_process_start)?,
             app_databases: parts.app_databases.clone(),
-            scheduler: parts.scheduler,
+            scheduler: scheduler_of(parts.scheduler)?,
         })
     }
 }

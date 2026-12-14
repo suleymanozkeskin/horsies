@@ -36,6 +36,7 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use crate::core::workflow::definition::{MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION};
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::commands::types::{CommandEffect, CommandId, OperatorReason};
@@ -64,6 +65,9 @@ const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
 
 /// The priority of the runs of a task schedule: 1 to 100.
 type Priority = SmallInt<MIN_PRIORITY, MAX_PRIORITY>;
+
+/// The version that every fire of a workflow schedule starts.
+type WorkflowVersionWire = SmallInt<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>;
 
 /// The days of a retention class: 1 to 18,250.
 type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
@@ -99,11 +103,18 @@ impl WireShape for ScheduleTargetArgs {
             },
             WireVariant {
                 tag: "workflow",
-                fields: &[WireField {
-                    name: "name",
-                    ty: <RegisteredName as WireShape>::SHAPE,
-                    presence: Presence::Required,
-                }],
+                fields: &[
+                    WireField {
+                        name: "name",
+                        ty: <RegisteredName as WireShape>::SHAPE,
+                        presence: Presence::Required,
+                    },
+                    WireField {
+                        name: "version",
+                        ty: <WorkflowVersionWire as WireShape>::SHAPE,
+                        presence: Presence::Required,
+                    },
+                ],
             },
         ],
     };
@@ -127,10 +138,13 @@ impl ReadWire for ScheduleTargetArgs {
                 }))
             }
             "workflow" => {
-                from.only_members(&[TAG, "name"])?;
+                from.only_members(&[TAG, "name", "version"])?;
                 let name: RegisteredName = read_member(from, "name", CallField::Target)?;
+                let version: WorkflowVersionWire =
+                    read_member(from, "version", CallField::Version)?;
                 Ok(Self(ScheduleTarget::Workflow {
                     workflow_name: name.as_str().to_owned(),
+                    version: version.0,
                 }))
             }
             _ => Err(at.shape(ShapeCause::VariantUnknown)),
@@ -158,9 +172,18 @@ impl WriteWire for ScheduleTargetArgs {
                 }
                 tagged_object("task", members)
             }
-            ScheduleTarget::Workflow { workflow_name } => tagged_object(
+            ScheduleTarget::Workflow {
+                workflow_name,
+                version,
+            } => tagged_object(
                 "workflow",
-                vec![("name", Value::String(workflow_name.clone()))],
+                vec![
+                    ("name", Value::String(workflow_name.clone())),
+                    (
+                        "version",
+                        SmallInt::<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>(*version).write(out),
+                    ),
+                ],
             ),
         }
     }

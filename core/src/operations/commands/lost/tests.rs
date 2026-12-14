@@ -122,6 +122,7 @@ fn workflow_definition() -> ScheduleDefinition {
         timezone: "Europe/Istanbul".to_owned(),
         target: ScheduleTarget::Workflow {
             workflow_name: "flow".to_owned(),
+            version: 2,
         },
         plain_input: b"[]".to_vec(),
         retention_class_id: 2,
@@ -351,7 +352,7 @@ const STORED_RECORDS: [(LostCommandName, &str); 18] = [
     ),
     (
         LostCommandName::ChangeSchedule,
-        r#"{"name":"nightly","command_id":"0193b3c4-0000-7000-8000-000000000001","reason":"a lost record","pattern":{"kind":"daily","time":"09:30:00"},"timezone":"Europe/Istanbul","target":{"workflow":"flow"},"input_hex":"5b5d","retention_class_id":2,"catch_up":3,"op":"change_schedule"}"#,
+        r#"{"name":"nightly","command_id":"0193b3c4-0000-7000-8000-000000000001","reason":"a lost record","pattern":{"kind":"daily","time":"09:30:00"},"timezone":"Europe/Istanbul","target":{"workflow":"flow","version":2},"input_hex":"5b5d","retention_class_id":2,"catch_up":3,"op":"change_schedule"}"#,
     ),
     (
         LostCommandName::RemoveSchedule,
