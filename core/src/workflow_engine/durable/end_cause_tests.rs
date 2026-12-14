@@ -33,8 +33,8 @@ use crate::broker::workflow_start::{
     StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartItem,
 };
 use crate::catalog::{
-    BuiltInCode, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowFailureCause,
-    WorkflowRunState, WorkflowStateChangeCause,
+    BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, QuarantineReason, RunEndKind,
+    WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::db::{CheckoutClass, IsolationLevel};
 use crate::feed::event::{DeclaredErrorCode, FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
@@ -249,7 +249,7 @@ async fn a_run_cancelled_by_an_operator_with_open_steps_ends_with_the_cancel_cau
         end_in_the_feed(&h, run).await,
         (
             RunEndKind::Cancelled,
-            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel)
+            WorkflowRunEndCause::Cancel(CancelCause::CancelledByOperator)
         )
     );
     h.teardown().await;
@@ -271,7 +271,7 @@ async fn a_run_whose_deadline_passes_with_open_steps_ends_with_the_deadline_caus
         end_in_the_feed(&h, run).await,
         (
             RunEndKind::DeadlinePassed,
-            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByDeadline)
+            WorkflowRunEndCause::Deadline(DeadlineCause::WorkflowRunDeadlinePassed)
         )
     );
     h.teardown().await;

@@ -191,8 +191,8 @@ async fn assert_the_start_packs_its_fire(h: &GraphTestHarness, fire_time: DateTi
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
                     origin: crate::feed::event::RunOrigin::ScheduledFire {
-                        schedule: crate::feed::event::FeedField::Known(name),
-                        fire_time: crate::feed::event::FeedField::Known(packed),
+                        schedule: name,
+                        fire_time: packed,
                     },
                     ..
                 }

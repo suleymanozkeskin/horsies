@@ -3211,10 +3211,7 @@ async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an
         events.iter().any(|event| matches!(
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::VersionMoved {
-                    version: crate::feed::event::FeedField::Known(_),
-                    ..
-                }
+                crate::feed::event::WorkflowRunEvent::VersionMoved { .. }
             )
         )),
         "a segment version move names the version it moved to: {events:?}"

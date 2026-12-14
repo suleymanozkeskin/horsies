@@ -94,10 +94,8 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
                 crate::feed::event::WorkflowRunEvent::Started {
                     run,
                     origin: crate::feed::event::RunOrigin::SentByRun {
-                        run: crate::feed::event::FeedField::Known(crate::refusal::RunId::Task(
-                            sender
-                        )),
-                        step: crate::feed::event::FeedField::Known(None),
+                        run: crate::refusal::RunId::Task(sender),
+                        step: None,
                     },
                     ..
                 }

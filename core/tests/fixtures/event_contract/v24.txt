@@ -37,84 +37,24 @@ variants OptionalReason
   Absent
   Present(value: Text(1024))
 
-variants NameField
-  Known(value: Text(255))
-  NotPacked
-  DroppedByRetention
-
-variants TimeField
-  Known(value: Time)
-  NotPacked
-  DroppedByRetention
-
-variants RunField
-  Known(value: Uuid)
-  NotPacked
-  DroppedByRetention
-
 variants RunRefNotice
   Task(id: Uuid)
   Workflow(id: Uuid)
-
-variants RunRefField
-  Known(value: RunRefNotice)
-  NotPacked
-  DroppedByRetention
 
 choice StepKindNotice: QUEUED_TASK | INLINE_TASK | DATABASE_TASK | CHILD_WORKFLOW | SLEEP | SIGNAL_WAIT | RECORDED_COMMAND | PUBLISHED_VALUE | RECORDED_VALUE | SIGNAL_REPLY | RECORDED_READ | SIGNAL_OR_START | WAIT_FOR_FIRST | WAIT_FOR_ALL | STOP_STEPS | SIGNAL | JOIN | SEND | START
 
 choice StepStateNotice: PENDING | READY | STARTED | SUCCEEDED | FAILED | SKIPPED | CANCELLED | RELEASED
 
-variants StepKindField
-  Known(value: StepKindNotice)
-  NotPacked
-  DroppedByRetention
-
-variants StepField
-  Known(value: WholeNumber(1..=2147483647))
-  NotPacked
-  DroppedByRetention
-
-variants OptionalStepField
-  Known(value: OptionalStep)
-  NotPacked
-  DroppedByRetention
-
-variants SequenceField
-  Known(value: WholeNumber(-9223372036854775808..=9223372036854775807))
-  NotPacked
-  DroppedByRetention
-
-variants SmallNumberField
-  Known(value: WholeNumber(0..=65535))
-  NotPacked
-  DroppedByRetention
-
-variants HookNumberField
-  Known(value: WholeNumber(1..=65536))
-  NotPacked
-  DroppedByRetention
-
-variants StateField
-  Known(value: Codes(WorkflowRunStateCode))
-  NotPacked
-  DroppedByRetention
-
 variants FailureNotice
   BuiltIn(code: Codes(BuiltInCode))
   DeclaredError(code: Text(64))
 
-variants FailureField
-  Known(value: FailureNotice)
-  NotPacked
-  DroppedByRetention
-
 variants OriginNotice
   SentByCaller
-  ScheduledFire(schedule: NameField, fire_time: TimeField)
-  SentByRun(run: RunRefField, step: OptionalStepField)
-  RerunOf(source: RunRefField)
-  EndHookOf(run: RunField, step: OptionalStepField)
+  ScheduledFire(schedule: Text(255), fire_time: Time)
+  SentByRun(run: RunRefNotice, step: OptionalStep)
+  RerunOf(source: RunRefNotice)
+  EndHookOf(run: Uuid, step: OptionalStep)
 
 variants TaskEndCauseNotice
   NoCause
@@ -129,7 +69,8 @@ variants WorkflowEndCauseNotice
   BuiltIn(code: Codes(BuiltInCode))
   DeclaredError(code: Text(64))
   WorkflowFailure(cause: Codes(WorkflowFailureCause))
-  Stored(cause: Codes(WorkflowStateChangeCause))
+  Cancel(cause: Codes(CancelCause))
+  Deadline(cause: Codes(DeadlineCause))
 
 variants CommandIssuerNotice
   Operator
@@ -143,25 +84,25 @@ variants CommandNotice
 variants TaskRunNotice
   Sent(run: Uuid, task_name: Text(255), origin: OriginNotice)
   Ended(run: Uuid, end: Codes(RunEndKind), cause: TaskEndCauseNotice)
-  AttemptSuperseded(run: Uuid, attempt: WholeNumber(0..=65535), ended_how: Codes(SeatEndCode), code: FailureField)
+  AttemptSuperseded(run: Uuid, attempt: WholeNumber(0..=65535), ended_how: Codes(SeatEndCode), code: FailureNotice)
 
 variants WorkflowRunNotice
   Started(run: Uuid, workflow_name: Text(255), workflow_version: WholeNumber(0..=65535), origin: OriginNotice)
-  SignalAccepted(run: Uuid, signal: NameField, delivery: SignalDeliveryNotice)
-  EndRequested(run: Uuid, window_ends_at: TimeField, reason: Text(1024))
-  SignalConsumed(run: Uuid, signal: NameField, signal_seq: SequenceField, step: StepField)
+  SignalAccepted(run: Uuid, signal: Text(255), delivery: SignalDeliveryNotice)
+  EndRequested(run: Uuid, window_ends_at: Time, reason: Text(1024))
+  SignalConsumed(run: Uuid, signal: Text(255), signal_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: WholeNumber(1..=2147483647))
   WakeUpEnded(run: Uuid, generation: WholeNumber(-9223372036854775808..=9223372036854775807), began_at: Time, ended_at: Time, worker_id: WholeNumber(-2147483648..=2147483647), steps_recorded: WholeNumber(-2147483648..=2147483647), ended_how: Codes(WakeUpEndCode), exit_kind: OptionalExitKind, exit_value: OptionalCount)
   Ended(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), end: Codes(RunEndKind), cause: WorkflowEndCauseNotice, command: CommandNotice, reason: OptionalReason)
-  StateChanged(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), cause: Codes(WorkflowStateChangeCause), state: StateField, command: CommandNotice, reason: OptionalReason)
+  StateChanged(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), cause: Codes(WorkflowStateChangeCause), state: Codes(WorkflowRunStateCode), command: CommandNotice, reason: OptionalReason)
   Quarantined(run: Uuid, quarantine_seq: WholeNumber(-9223372036854775808..=9223372036854775807), reason: Codes(QuarantineReason), since: Time)
   CommandApplied(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), action: Codes(WorkflowCommand), command: CommandNotice, reason: OptionalReason)
-  EndHookNotStarted(run: Uuid, step: OptionalStepField, hook: HookNumberField, cause: HookNotStartedNotice)
-  StepRecorded(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: StepField, kind: StepKindField, state: StepStateNotice)
-  ChildStepReleased(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: StepField, child: RunField)
-  SignalNotConsumedAtEnd(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), signal: NameField)
+  EndHookNotStarted(run: Uuid, step: OptionalStep, hook: WholeNumber(1..=65536), cause: HookNotStartedNotice)
+  StepRecorded(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: WholeNumber(1..=2147483647), kind: StepKindNotice, state: StepStateNotice)
+  ChildStepReleased(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: WholeNumber(1..=2147483647), child: Uuid)
+  SignalNotConsumedAtEnd(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), signal: Text(255))
   DuplicateInboxItemDropped(run: Uuid, item_kind: InboxItemNotice)
-  VersionMoved(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: SmallNumberField)
-  VersionMoveRefused(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: SmallNumberField, detail: Text(512))
+  VersionMoved(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: WholeNumber(0..=65535))
+  VersionMoveRefused(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: WholeNumber(0..=65535), detail: Text(512))
 
 variants FeedEventNotice
   TaskRun(event: TaskRunNotice)
@@ -171,8 +112,6 @@ variants FeedEventNotice
 
 codes ChildProcessExitKind: ChildProcessExitKind
 
-codes WorkflowRunStateCode: WorkflowRunStateCode
-
 codes BuiltInCode: BuiltInCode
 
 codes CancelCause: CancelCause
@@ -181,13 +120,15 @@ codes DeadlineCause: DeadlineCause
 
 codes WorkflowFailureCause: WorkflowFailureCause
 
-codes WorkflowStateChangeCause: WorkflowStateChangeCause
-
 codes RunEndKind: RunEndKind
 
 codes SeatEndCode: SeatEndCode
 
 codes WakeUpEndCode: WakeUpEndCode
+
+codes WorkflowStateChangeCause: WorkflowStateChangeCause
+
+codes WorkflowRunStateCode: WorkflowRunStateCode
 
 codes QuarantineReason: QuarantineReason
 

@@ -33,9 +33,9 @@ use crate::catalog::{
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
-use crate::feed::decode::failed_end_cause_of_code;
+use crate::feed::decode::{failed_end_cause_of_code, workflow_end_cause_of_stored};
 use crate::feed::event::{
-    FeedField, RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::workflow_engine::hooks::end_cause::ending_event_cause;
@@ -284,59 +284,48 @@ fn step_of(step: i32, what: &str) -> Result<u32, HistoryBuildError> {
 fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = &detail.run;
     let shape = |what: &str| HistoryBuildError::Shape(format!("the run row holds no {what}"));
-    let known_step = |step: Option<i32>| -> Result<FeedField<Option<u32>>, HistoryBuildError> {
-        Ok(FeedField::Known(
-            step.map(|step| step_of(step, "a step number"))
-                .transpose()?,
-        ))
+    let known_step = |step: Option<i32>| -> Result<Option<u32>, HistoryBuildError> {
+        step.map(|step| step_of(step, "a step number")).transpose()
     };
     let origin = match run.origin {
         WorkflowOrigin::CallerStart => RunOrigin::SentByCaller,
         WorkflowOrigin::ScheduleFire => RunOrigin::ScheduledFire {
-            schedule: FeedField::Known(
-                run.schedule_name
-                    .clone()
-                    .ok_or_else(|| shape("schedule name"))?,
-            ),
-            fire_time: FeedField::Known(run.fire_time.ok_or_else(|| shape("fire time"))?),
+            schedule: run
+                .schedule_name
+                .clone()
+                .ok_or_else(|| shape("schedule name"))?,
+            fire_time: run.fire_time.ok_or_else(|| shape("fire time"))?,
         },
         WorkflowOrigin::ChildStart => RunOrigin::SentByRun {
-            run: FeedField::Known(crate::refusal::RunId::Workflow(
-                crate::refusal::WorkflowRunId::new(
-                    run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?,
-                ),
+            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
+                run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?,
             )),
             step: known_step(run.parent_step_seq)?,
         },
         WorkflowOrigin::DurableStart => RunOrigin::SentByRun {
-            run: FeedField::Known(crate::refusal::RunId::Workflow(
-                crate::refusal::WorkflowRunId::new(
-                    run.started_by_workflow_run_id
-                        .ok_or_else(|| shape("starting run"))?,
-                ),
+            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
+                run.started_by_workflow_run_id
+                    .ok_or_else(|| shape("starting run"))?,
             )),
             step: known_step(run.started_by_step_seq)?,
         },
         WorkflowOrigin::StartedByTaskRun => RunOrigin::SentByRun {
-            run: FeedField::Known(crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
+            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
                 run.started_by_workflow_run_id
                     .ok_or_else(|| shape("starting run"))?,
-            ))),
-            step: FeedField::Known(None),
+            )),
+            step: None,
         },
         WorkflowOrigin::Rerun => RunOrigin::RerunOf {
-            source: FeedField::Known(crate::refusal::RunId::Workflow(
-                crate::refusal::WorkflowRunId::new(
-                    run.rerun_of_workflow_run_id
-                        .ok_or_else(|| shape("rerun source"))?,
-                ),
+            source: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
+                run.rerun_of_workflow_run_id
+                    .ok_or_else(|| shape("rerun source"))?,
             )),
         },
         WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
-            run: FeedField::Known(
-                run.hook_of_workflow_run_id
-                    .ok_or_else(|| shape("hook subject"))?,
-            ),
+            run: run
+                .hook_of_workflow_run_id
+                .ok_or_else(|| shape("hook subject"))?,
             step: known_step(run.hook_of_step_seq)?,
         },
     };
@@ -362,9 +351,9 @@ fn ended_event(
     })?;
     let stored = || {
         run.ending_cause
-            .map(WorkflowRunEndCause::Stored)
+            .and_then(|stored| workflow_end_cause_of_stored(end, stored))
             .ok_or_else(|| {
-                HistoryBuildError::Shape("an ended run holds no ending cause".to_owned())
+                HistoryBuildError::Shape("an ended run holds no valid ending cause".to_owned())
             })
     };
     let cause = match (end, &detail.failure) {
@@ -425,7 +414,7 @@ fn signal_event(
             decode_end_request_payload(&plain).map_err(HistoryBuildError::EndRequestPayload)?;
         return Ok(WorkflowRunEvent::EndRequested {
             run,
-            window_ends_at: FeedField::Known(requested.window_ends_at),
+            window_ends_at: requested.window_ends_at,
             reason: requested.reason,
         });
     }
@@ -440,7 +429,7 @@ fn signal_event(
     };
     Ok(WorkflowRunEvent::SignalAccepted {
         run,
-        signal: FeedField::Known(row.name.clone()),
+        signal: row.name.clone(),
         delivery,
     })
 }

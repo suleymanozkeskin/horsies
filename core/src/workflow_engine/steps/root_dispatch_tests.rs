@@ -481,10 +481,7 @@ async fn assert_the_starts_pack_their_steps(h: &GraphTestHarness) {
         events.iter().any(|event| matches!(
             event,
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
-                origin: crate::feed::event::RunOrigin::SentByRun {
-                    step: crate::feed::event::FeedField::Known(Some(_)),
-                    ..
-                },
+                origin: crate::feed::event::RunOrigin::SentByRun { step: Some(_), .. },
                 ..
             })
         )),
@@ -495,10 +492,7 @@ async fn assert_the_starts_pack_their_steps(h: &GraphTestHarness) {
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
-                    origin: crate::feed::event::RunOrigin::SentByRun {
-                        step: crate::feed::event::FeedField::Known(Some(_)),
-                        ..
-                    },
+                    origin: crate::feed::event::RunOrigin::SentByRun { step: Some(_), .. },
                     ..
                 }
             )

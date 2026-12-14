@@ -959,8 +959,8 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
             event,
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 origin: crate::feed::event::RunOrigin::ScheduledFire {
-                    schedule: crate::feed::event::FeedField::Known(name),
-                    fire_time: crate::feed::event::FeedField::Known(packed),
+                    schedule: name,
+                    fire_time: packed,
                 },
                 ..
             }) if name == "manual.sched" && *packed == slot1

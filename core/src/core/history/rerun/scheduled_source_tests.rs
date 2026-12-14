@@ -130,9 +130,7 @@ async fn assert_the_rerun_packs_its_source(
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 run,
                 origin: crate::feed::event::RunOrigin::RerunOf {
-                    source: crate::feed::event::FeedField::Known(crate::refusal::RunId::Task(
-                        packed_source,
-                    )),
+                    source: crate::refusal::RunId::Task(packed_source),
                 },
                 ..
             }) if *run == new_task_run_id && packed_source.uuid() == source

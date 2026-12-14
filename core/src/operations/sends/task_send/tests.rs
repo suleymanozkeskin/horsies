@@ -139,8 +139,8 @@ async fn a_task_attempt_send_records_sender_task_run_and_decodes_sent_by_task_ru
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 run,
                 origin: crate::feed::event::RunOrigin::SentByRun {
-                    run: crate::feed::event::FeedField::Known(RunId::Task(sender)),
-                    step: crate::feed::event::FeedField::Known(None),
+                    run: RunId::Task(sender),
+                    step: None,
                 },
                 ..
             }) if *run == id && sender.uuid() == sender_id

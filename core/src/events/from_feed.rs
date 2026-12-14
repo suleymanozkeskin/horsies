@@ -21,28 +21,25 @@
     clippy::unused_result_ok
 )]
 
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::feed_values::{
-    CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
-    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumberField, InboxItemNotice,
-    IncidentModeNotice, IncidentSuspectsNotice, NameField, NoticeName, OptionalCount,
-    OptionalExitKind, OptionalReason, OptionalStep, OptionalStepField, OriginNotice, ReasonText,
-    RunField, RunRefField, RunRefNotice, SequenceField, SignalDeliveryNotice, SmallNumber,
-    SmallNumberField, StateField, StepField, StepKindField, StepKindNotice, StepNumber,
-    StepStateNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
-    TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
+    CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureNotice, FeedEventNotice,
+    FireRefusalNotice, HookNotStartedNotice, HookNumber, InboxItemNotice, IncidentModeNotice,
+    IncidentSuspectsNotice, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
+    OptionalStep, OriginNotice, ReasonText, RunRefNotice, SignalDeliveryNotice, SmallNumber,
+    StepKindNotice, StepNumber, StepStateNotice, SuspectGroupList, SuspectGroupNotice,
+    SuspectRunIds, TaskEndCauseNotice, TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
+    MAX_EVENT_HOOK,
 };
 use super::records::FeedNotice;
 use super::schema::ListRefusal;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::catalog::WorkflowRunStateCode;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::error::ErrorCodeText;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
-    FeedField, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
     ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
     WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
@@ -151,68 +148,10 @@ fn optional_reason(
     }
 }
 
-/// The wire field of a feed field: a known value is converted with
-/// `convert`; the two reasons for a missing fact keep their names.
-macro_rules! field_of {
-    ($wire:ident, $feed:expr, $convert:expr) => {
-        match $feed {
-            FeedField::Known(value) => $wire::Known {
-                value: ($convert)(value)?,
-            },
-            FeedField::NotPacked => $wire::NotPacked,
-            FeedField::FactRowGone => $wire::DroppedByRetention,
-        }
-    };
-}
-
-fn name_field(field: &'static str, source: &FeedField<String>) -> Result<NameField, NoticeRefusal> {
-    Ok(field_of!(NameField, source, |value: &String| name(
-        field, value
-    )))
-}
-
-fn time_field(source: &FeedField<DateTime<Utc>>) -> TimeField {
+fn run_ref(source: crate::refusal::RunId) -> RunRefNotice {
     match source {
-        FeedField::Known(value) => TimeField::Known { value: *value },
-        FeedField::NotPacked => TimeField::NotPacked,
-        FeedField::FactRowGone => TimeField::DroppedByRetention,
-    }
-}
-
-fn run_field(source: &FeedField<Uuid>) -> RunField {
-    match source {
-        FeedField::Known(value) => RunField::Known { value: *value },
-        FeedField::NotPacked => RunField::NotPacked,
-        FeedField::FactRowGone => RunField::DroppedByRetention,
-    }
-}
-
-fn run_ref_field(source: &FeedField<crate::refusal::RunId>) -> RunRefField {
-    match source {
-        FeedField::Known(crate::refusal::RunId::Task(id)) => RunRefField::Known {
-            value: RunRefNotice::Task { id: id.uuid() },
-        },
-        FeedField::Known(crate::refusal::RunId::Workflow(id)) => RunRefField::Known {
-            value: RunRefNotice::Workflow { id: id.uuid() },
-        },
-        FeedField::NotPacked => RunRefField::NotPacked,
-        FeedField::FactRowGone => RunRefField::DroppedByRetention,
-    }
-}
-
-fn step_field(field: &'static str, source: &FeedField<u32>) -> Result<StepField, NoticeRefusal> {
-    Ok(field_of!(StepField, source, |value: &u32| step(
-        field, *value
-    )))
-}
-
-fn step_kind_field(source: &FeedField<WorkflowStepKind>) -> StepKindField {
-    match source {
-        FeedField::Known(kind) => StepKindField::Known {
-            value: step_kind_notice(*kind),
-        },
-        FeedField::NotPacked => StepKindField::NotPacked,
-        FeedField::FactRowGone => StepKindField::DroppedByRetention,
+        crate::refusal::RunId::Task(id) => RunRefNotice::Task { id: id.uuid() },
+        crate::refusal::RunId::Workflow(id) => RunRefNotice::Workflow { id: id.uuid() },
     }
 }
 
@@ -253,52 +192,16 @@ fn step_kind_notice(kind: WorkflowStepKind) -> StepKindNotice {
     }
 }
 
-fn optional_step_field(
-    field: &'static str,
-    source: &FeedField<Option<u32>>,
-) -> Result<OptionalStepField, NoticeRefusal> {
-    Ok(field_of!(OptionalStepField, source, |value: &Option<
-        u32,
-    >| match value {
-        None => Ok(OptionalStep::Absent),
-        Some(number) => step(field, *number).map(|value| OptionalStep::Present { value }),
-    }))
-}
-
-fn sequence_field(source: &FeedField<i64>) -> SequenceField {
+fn optional_step(field: &'static str, source: Option<u32>) -> Result<OptionalStep, NoticeRefusal> {
     match source {
-        FeedField::Known(value) => SequenceField::Known { value: *value },
-        FeedField::NotPacked => SequenceField::NotPacked,
-        FeedField::FactRowGone => SequenceField::DroppedByRetention,
+        None => Ok(OptionalStep::Absent),
+        Some(number) => step(field, number).map(|value| OptionalStep::Present { value }),
     }
-}
-
-fn small_field(
-    field: &'static str,
-    source: &FeedField<u16>,
-) -> Result<SmallNumberField, NoticeRefusal> {
-    Ok(field_of!(SmallNumberField, source, |value: &u16| small(
-        field,
-        u32::from(*value)
-    )))
 }
 
 /// A hook number: the store counts hooks from 0, the number from 1.
-fn hook_field(
-    field: &'static str,
-    source: &FeedField<u16>,
-) -> Result<HookNumberField, NoticeRefusal> {
-    Ok(field_of!(HookNumberField, source, |value: &u16| {
-        counted_from_one::<1, MAX_EVENT_HOOK>(field, u32::from(*value))
-    }))
-}
-
-fn state_field(source: &FeedField<WorkflowRunStateCode>) -> StateField {
-    match source {
-        FeedField::Known(value) => StateField::Known { value: *value },
-        FeedField::NotPacked => StateField::NotPacked,
-        FeedField::FactRowGone => StateField::DroppedByRetention,
-    }
+fn hook_number(field: &'static str, source: u16) -> Result<HookNumber, NoticeRefusal> {
+    counted_from_one::<1, MAX_EVENT_HOOK>(field, u32::from(source))
 }
 
 fn origin(source: &RunOrigin) -> Result<OriginNotice, NoticeRefusal> {
@@ -308,19 +211,19 @@ fn origin(source: &RunOrigin) -> Result<OriginNotice, NoticeRefusal> {
             schedule,
             fire_time,
         } => OriginNotice::ScheduledFire {
-            schedule: name_field("origin.schedule", schedule)?,
-            fire_time: time_field(fire_time),
+            schedule: name("origin.schedule", schedule)?,
+            fire_time: *fire_time,
         },
         RunOrigin::SentByRun { run, step } => OriginNotice::SentByRun {
-            run: run_ref_field(run),
-            step: optional_step_field("origin.step", step)?,
+            run: run_ref(*run),
+            step: optional_step("origin.step", *step)?,
         },
         RunOrigin::RerunOf { source } => OriginNotice::RerunOf {
-            source: run_ref_field(source),
+            source: run_ref(*source),
         },
         RunOrigin::EndHookOf { run, step } => OriginNotice::EndHookOf {
-            run: run_field(run),
-            step: optional_step_field("origin.step", step)?,
+            run: *run,
+            step: optional_step("origin.step", *step)?,
         },
     })
 }
@@ -356,24 +259,17 @@ fn workflow_end_cause(source: &WorkflowRunEndCause) -> WorkflowEndCauseNotice {
         WorkflowRunEndCause::WorkflowFailure(cause) => {
             WorkflowEndCauseNotice::WorkflowFailure { cause: *cause }
         }
-        WorkflowRunEndCause::Stored(cause) => WorkflowEndCauseNotice::Stored { cause: *cause },
+        WorkflowRunEndCause::Cancel(cause) => WorkflowEndCauseNotice::Cancel { cause: *cause },
+        WorkflowRunEndCause::Deadline(cause) => WorkflowEndCauseNotice::Deadline { cause: *cause },
     }
 }
 
-fn failure_field(source: &FeedField<AttemptFailureCode>) -> FailureField {
+fn failure_notice(source: &AttemptFailureCode) -> FailureNotice {
     match source {
-        FeedField::Known(AttemptFailureCode::BuiltIn(code)) => FailureField::Known {
-            value: FailureNotice::BuiltIn { code: *code },
+        AttemptFailureCode::BuiltIn(code) => FailureNotice::BuiltIn { code: *code },
+        AttemptFailureCode::DeclaredError(declared_error) => FailureNotice::DeclaredError {
+            code: declared(&declared_error.code),
         },
-        FeedField::Known(AttemptFailureCode::DeclaredError(declared_error)) => {
-            FailureField::Known {
-                value: FailureNotice::DeclaredError {
-                    code: declared(&declared_error.code),
-                },
-            }
-        }
-        FeedField::NotPacked => FailureField::NotPacked,
-        FeedField::FactRowGone => FailureField::DroppedByRetention,
     }
 }
 
@@ -402,7 +298,7 @@ fn task_run(source: &TaskRunEvent) -> Result<TaskRunNotice, NoticeRefusal> {
             run: *run,
             attempt: small("attempt", *attempt)?,
             ended_how: *ended_how,
-            code: failure_field(code),
+            code: failure_notice(code),
         },
     })
 }
@@ -488,7 +384,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             delivery,
         } => Ok(WorkflowRunNotice::SignalAccepted {
             run: *run,
-            signal: name_field("signal", signal)?,
+            signal: name("signal", signal)?,
             delivery: signal_delivery(*delivery),
         }),
         WorkflowRunEvent::EndRequested {
@@ -497,7 +393,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             reason,
         } => Ok(WorkflowRunNotice::EndRequested {
             run: *run,
-            window_ends_at: time_field(window_ends_at),
+            window_ends_at: *window_ends_at,
             reason: reason_text("reason", reason)?,
         }),
         WorkflowRunEvent::SignalConsumed {
@@ -507,9 +403,9 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             step: consumed_step,
         } => Ok(WorkflowRunNotice::SignalConsumed {
             run: *run,
-            signal: name_field("signal", signal)?,
-            signal_seq: sequence_field(signal_seq),
-            step: step_field("step", consumed_step)?,
+            signal: name("signal", signal)?,
+            signal_seq: *signal_seq,
+            step: step("step", *consumed_step)?,
         }),
         WorkflowRunEvent::WakeUpEnded { run, facts } => Ok(wake_up_ended(*run, facts)),
         WorkflowRunEvent::StateChanged {
@@ -523,7 +419,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             run: *run,
             event_seq: *event_seq,
             cause: *cause,
-            state: state_field(state),
+            state: *state,
             command: command(issued),
             reason: optional_reason("reason", reason)?,
         }),
@@ -571,30 +467,30 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             step,
             hook,
             cause,
-        } => end_hook_not_started(*run, step, hook, *cause),
+        } => end_hook_not_started(*run, *step, *hook, *cause),
         WorkflowRunEvent::StepRecorded {
             run,
             event_seq,
-            step,
+            step: recorded_step,
             kind,
             state,
         } => Ok(WorkflowRunNotice::StepRecorded {
             run: *run,
             event_seq: *event_seq,
-            step: step_field("step", step)?,
-            kind: step_kind_field(kind),
+            step: step("step", *recorded_step)?,
+            kind: step_kind_notice(*kind),
             state: step_state_notice(*state),
         }),
         WorkflowRunEvent::ChildStepReleased {
             run,
             event_seq,
-            step,
+            step: released_step,
             child,
         } => Ok(WorkflowRunNotice::ChildStepReleased {
             run: *run,
             event_seq: *event_seq,
-            step: step_field("step", step)?,
-            child: run_field(child),
+            step: step("step", *released_step)?,
+            child: *child,
         }),
         WorkflowRunEvent::SignalNotConsumedAtEnd {
             run,
@@ -603,7 +499,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
         } => Ok(WorkflowRunNotice::SignalNotConsumedAtEnd {
             run: *run,
             event_seq: *event_seq,
-            signal: name_field("signal", signal)?,
+            signal: name("signal", signal)?,
         }),
         WorkflowRunEvent::DuplicateInboxItemDropped { run, item_kind } => {
             Ok(WorkflowRunNotice::DuplicateInboxItemDropped {
@@ -618,7 +514,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
         } => Ok(WorkflowRunNotice::VersionMoved {
             run: *run,
             event_seq: *event_seq,
-            version: small_field("version", version)?,
+            version: small("version", u32::from(*version))?,
         }),
         WorkflowRunEvent::VersionMoveRefused {
             run,
@@ -628,7 +524,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
         } => Ok(WorkflowRunNotice::VersionMoveRefused {
             run: *run,
             event_seq: *event_seq,
-            version: small_field("version", version)?,
+            version: small("version", u32::from(*version))?,
             detail: text("detail", detail)?,
         }),
     }
@@ -650,14 +546,14 @@ fn started(
 
 fn end_hook_not_started(
     run: Uuid,
-    step: &FeedField<Option<u32>>,
-    hook: &FeedField<u16>,
+    step: Option<u32>,
+    hook: u16,
     cause: HookNotStartedCause,
 ) -> Result<WorkflowRunNotice, NoticeRefusal> {
     Ok(WorkflowRunNotice::EndHookNotStarted {
         run,
-        step: optional_step_field("step", step)?,
-        hook: hook_field("hook", hook)?,
+        step: optional_step("step", step)?,
+        hook: hook_number("hook", hook)?,
         cause: hook_cause(cause),
     })
 }
